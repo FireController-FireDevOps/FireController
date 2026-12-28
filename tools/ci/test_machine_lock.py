@@ -100,13 +100,15 @@ if not os.fork():
     print(leader, flush=True)
     os.read(0, 1)
 else:
-    signal.pause()
+    os.read(0, 1)
 """
-        for cancel in (False, True):
+        for cancel in (False, True, None):
             with self.subTest(cancel=cancel):
                 proc = self.run_tool("run", "--", sys.executable, "-c", leader, stdin=subprocess.PIPE)
                 pid = int(self.read_notice(proc.stdout, "separate process group"))
-                if cancel:
+                if cancel is None:
+                    proc.stdin.close()
+                elif cancel:
                     proc.terminate()
                 else:
                     os.kill(pid, signal.SIGUSR1)
@@ -284,6 +286,66 @@ with machine_lock.held("direct"):
                 fcntl.flock(contender, fcntl.LOCK_EX | fcntl.LOCK_NB)
         self.assertEqual(outer.wait(timeout=10), 128 + signal.SIGTERM)
         self.assertFalse(machine_lock._metadata_path(path).exists())
+
+    def test_direct_holder_without_runner_defers_second_term_until_phase_drain(self):
+        driver = """
+import fcntl, os, signal, sys
+sys.path.insert(0, sys.argv[1])
+import machine_lock
+machine_lock.CANCEL_GRACE_SECONDS = 0.05
+original = fcntl.flock
+def flock(handle, operation):
+    if operation == fcntl.LOCK_EX:
+        print("draining", flush=True)
+    return original(handle, operation)
+fcntl.flock = flock
+with machine_lock.held("direct no runner"):
+    status = machine_lock.run_held([sys.executable, "-c",
+        'import sys; print("ready", flush=True); sys.stdin.buffer.read(1)'])
+sys.exit(status)
+"""
+        self.env.pop("HEAVY_JOB_RUNNER", None)
+        outer = subprocess.Popen([sys.executable, "-c", driver, str(TOOL.parent)],
+                                 env=self.env, stdin=subprocess.PIPE,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.addCleanup(self.cleanup_tool, outer)
+        self.assertEqual(self.read_notice(outer.stdout, "direct workload"), b"ready")
+        path = Path(self.env[machine_lock.ENV_PATH])
+        with machine_lock._metadata_path(path).open() as phases, path.open("a+") as contender:
+            fcntl.flock(phases, fcntl.LOCK_SH)
+            outer.terminate()
+            self.assertEqual(self.read_notice(outer.stdout, "phase drain"), b"draining")
+            outer.terminate()
+            # An unprotected default TERM exits the holder immediately.
+            # A protected holder must remain blocked until the phase lease is released.
+            with self.assertRaises(subprocess.TimeoutExpired):
+                outer.wait(timeout=0.2)
+            with self.assertRaises(BlockingIOError):
+                fcntl.flock(contender, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        self.assertEqual(outer.wait(timeout=8), 128 + signal.SIGTERM)
+        self.assertFalse(machine_lock._metadata_path(path).exists())
+        with path.open("a+") as contender:
+            fcntl.flock(contender, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def test_direct_holder_restores_default_term_after_unlock(self):
+        driver = """
+import signal, sys
+sys.path.insert(0, sys.argv[1])
+import machine_lock
+signal.signal(signal.SIGTERM, signal.SIG_DFL)
+with machine_lock.held("direct no runner"):
+    pass
+print("unlocked", flush=True)
+sys.stdin.buffer.read(1)
+"""
+        self.env.pop("HEAVY_JOB_RUNNER", None)
+        outer = subprocess.Popen([sys.executable, "-c", driver, str(TOOL.parent)],
+                                 env=self.env, stdin=subprocess.PIPE,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.addCleanup(self.cleanup_tool, outer)
+        self.assertEqual(self.read_notice(outer.stdout, "unlocked holder"), b"unlocked")
+        outer.terminate()
+        self.assertEqual(outer.wait(timeout=5), -signal.SIGTERM)
 
     def test_owned_exit_cleanup_cancellation_reaches_pinned_caller(self):
         reap = machine_lock._reap_owned
