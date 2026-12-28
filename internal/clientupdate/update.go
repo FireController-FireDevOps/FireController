@@ -63,6 +63,8 @@ type reportTarget struct {
 	Identity      string  `json:"identity"`
 	Reference     string  `json:"reference,omitempty"`
 	ResolutionKey string  `json:"resolution_key,omitempty"`
+	OpenKey       string  `json:"open_key,omitempty"`
+	OpenDetail    string  `json:"open_detail,omitempty"`
 }
 
 // State is kept between checks by whichever program made the last one.
@@ -435,6 +437,14 @@ func (i Installation) move(ctx context.Context, revision string, binding *Bindin
 		current, err := i.readStateLocked()
 		helper := i.HelperRevision()
 		unchanged := helper == "" || helper == revision
+		if err == nil && unchanged {
+			trial, found, trialErr := i.activeHelperTrial()
+			if trialErr != nil {
+				err = trialErr
+			} else if found && trial.Rollback {
+				err = errPendingHelperRollback
+			}
+		}
 		if err == nil && unchanged && !(automatic && current.exhausted(revision)) {
 			working.mergeRollback(current)
 		}
@@ -551,6 +561,10 @@ func (i Installation) report(ctx context.Context, service *client.Client, bindin
 		// A prior resolution may have committed even though its reply was
 		// lost. Reconcile that exact request before considering a new failure.
 		action = "resolved"
+	case failure.ReportTarget != nil && failure.ReportTarget.OpenKey != "" && !failure.Reported:
+		// Reconcile an uncertain open before resolving even if the update
+		// has since recovered; a delayed old open cannot follow resolution.
+		action = "open"
 	case failure.Attempts >= maxAttempts && !failure.Reported:
 		action = "open"
 	case failure.Attempts == 0 && (failure.Reported || failure.ReportTarget != nil):
@@ -629,11 +643,44 @@ func (i Installation) report(ctx context.Context, service *client.Client, bindin
 		}
 	}
 	detail := ""
-	if action == "open" {
-		detail = boundedHealthReportDetail(fmt.Sprintf("Client update to %s failed on %s, which stays on its current clients: %s", failure.Revision, host, failure.Reason))
-	}
 	key := fmt.Sprintf("client-update-%s-%s-%d", action, reference, time.Now().UnixNano())
-	if action == "resolved" {
+	if action == "open" {
+		// Retain the exact request before its first send. A lost reply or a
+		// changed failure detail must not create another open occurrence.
+		unlock, err := i.lockHelperContext(ctx)
+		if err != nil {
+			log.Printf("client update: %v", err)
+			return
+		}
+		current, readErr := i.readStateLocked()
+		if readErr != nil {
+			unlock()
+			log.Printf("client update: %v", readErr)
+			return
+		}
+		if current.Failure == nil || current.Failure.ReportTarget == nil || *current.Failure.ReportTarget != *target ||
+			current.Failure.Reported || (current.Failure.Attempts < maxAttempts && target.OpenKey == "") {
+			unlock()
+			return
+		}
+		if target.OpenKey != "" {
+			key, detail = target.OpenKey, target.OpenDetail
+		} else {
+			detail = boundedHealthReportDetail(fmt.Sprintf("Client update to %s failed on %s, which stays on its current clients: %s", current.Failure.Revision, host, current.Failure.Reason))
+			candidate := *target
+			candidate.Reference, candidate.OpenKey, candidate.OpenDetail = reference, key, detail
+			current.Failure.ReportTarget = &candidate
+			err = writeJSON(i.statePath(), current)
+			if err == nil {
+				target = &candidate
+			}
+		}
+		unlock()
+		if err != nil {
+			log.Printf("client update: %v", err)
+			return
+		}
+	} else if action == "resolved" {
 		// Store the exact reference and idempotency key before sending.
 		// A later helper rollback cannot erase the uncertain resolution.
 		unlock, err := i.lockHelperContext(ctx)
@@ -690,9 +737,13 @@ func (i Installation) report(ctx context.Context, service *client.Client, bindin
 		unlock()
 		return
 	}
-	reopen := false
+	reopen, settle := false, false
 	if action == "open" {
 		current.Failure.Reported = true
+		candidate := *target
+		candidate.OpenKey, candidate.OpenDetail = "", ""
+		current.Failure.ReportTarget = &candidate
+		settle = current.Failure.Attempts == 0
 	} else if current.Failure.Attempts == 0 {
 		current.Failure = nil
 	} else {
@@ -709,6 +760,10 @@ func (i Installation) report(ctx context.Context, service *client.Client, bindin
 	if reopen {
 		// The old resolution is now settled. Report the newer exhausted
 		// failure using the current service, not the old report binding.
+		i.report(ctx, service, binding)
+	} else if settle {
+		// Recovery raced the uncertain open. Now that it is confirmed,
+		// settle that one original report with the durable resolution key.
 		i.report(ctx, service, binding)
 	}
 }

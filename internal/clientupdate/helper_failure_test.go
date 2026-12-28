@@ -339,3 +339,100 @@ func TestManualHelperSelectionRemediesEarlierButNotLaterRollback(t *testing.T) {
 		t.Fatal("newer rollback was erased by old success", got)
 	}
 }
+
+func TestInterruptedHelperReplacementPreservesPriorRollbackIntent(t *testing.T) {
+	for _, target := range []string{revisionC, revisionA} {
+		t.Run(target, func(t *testing.T) {
+			i := failedHelperTrial(t)
+			prior, found, err := i.activeHelperTrial()
+			if err != nil || !found || prior.ID == "" {
+				t.Fatal(prior, found, err)
+			}
+			interrupted := errors.New("controlled interrupted rename")
+			failRename := func(_, _ string) error { return interrupted }
+			if restored, err := startFixtureHelperWithRename(t.Context(), i, revisionB, failRename); restored || !errors.Is(err, interrupted) {
+				t.Fatal(restored, err)
+			}
+			release := filepath.Join(i.Root, target)
+			if err := writeFile(filepath.Join(release, "bin", "fc-wake"), []byte(newRelease(target).programs["fc-wake"]), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			working := i.readState()
+			if installed, err := i.installHelperWithRename(t.Context(), release, target, false, &working, failRename); installed || !errors.Is(err, interrupted) {
+				t.Fatal(installed, err)
+			}
+			retained, found, err := i.activeHelperTrial()
+			if err != nil || !found || retained.ID != prior.ID || !retained.Rollback {
+				t.Fatal("interrupted replacement lost rejected prior trial", retained, found, err)
+			}
+			// An already running B must not confirm the rejected trial.
+			if err := i.ConfirmHelper(t.Context(), revisionB, prior.ID); err != nil {
+				t.Fatal(err)
+			}
+			if retained, found, err := i.activeHelperTrial(); err != nil || !found || !retained.Rollback {
+				t.Fatal("rejected helper confirmed", retained, found, err)
+			}
+			if binaryRevision(i.previousHelper()) != revisionA {
+				t.Fatal("settled fallback was overwritten")
+			}
+			// A stop after the actual rollback rename must also recover the
+			// prior failure, including when A is the new prepared revision.
+			if restored, err := startFixtureHelperWithRename(t.Context(), i, revisionB, func(from, to string) error {
+				if err := os.Rename(from, to); err != nil {
+					return err
+				}
+				return interrupted
+			}); restored || !errors.Is(err, interrupted) {
+				t.Fatal(restored, err)
+			}
+			// If A also names the replacement, recovery must still retire
+			// the rejected prior journal, not create a new A trial.
+			state, err := i.readStateForUpdate()
+			if err != nil || !state.exhausted(revisionB) || state.LastRollbackTrial != prior.ID || state.Rollbacks != 1 ||
+				i.HelperRevision() != revisionA || i.HelperOnTrial() {
+				t.Fatal("rollback recovery lost failure or left stale trial", state, err)
+			}
+		})
+	}
+}
+
+func TestPendingHelperRollbackCannotBeClearedBySameRevisionUpdate(t *testing.T) {
+	f := setup(t)
+	release := newRelease(revisionB)
+	if _, err := f.Install(t.Context(), f.local(release), false); err != nil {
+		t.Fatal(err)
+	}
+	for range helperStarts {
+		if restored, err := startFixtureHelper(t.Context(), f.Installation, revisionB); restored || err != nil {
+			t.Fatal(restored, err)
+		}
+	}
+	interrupted := errors.New("controlled failed rollback rename")
+	if restored, err := startFixtureHelperWithRename(t.Context(), f.Installation, revisionB, func(_, _ string) error { return interrupted }); restored || !errors.Is(err, interrupted) {
+		t.Fatal(restored, err)
+	}
+	prior := f.readState()
+	if !prior.exhausted(revisionB) {
+		t.Fatal(prior)
+	}
+	if result, err := f.Install(t.Context(), f.local(release), false); !errors.Is(err, errPendingHelperRollback) {
+		t.Fatal("same revision local install falsely succeeded", result, err)
+	}
+	working := f.readState()
+	if installed, err := f.installHelperForUpdate(t.Context(), filepath.Join(f.Root, revisionB), revisionB, false, &working); installed || !errors.Is(err, errPendingHelperRollback) {
+		t.Fatal("same revision helper install falsely succeeded", installed, err)
+	}
+	f.publish(release)
+	if result, err := f.Update(t.Context(), f.binding, false); !errors.Is(err, errPendingHelperRollback) {
+		t.Fatal("same revision service update falsely succeeded", result, err)
+	}
+	if got := f.readState(); !got.exhausted(revisionB) || got.LastRollbackTrial != prior.LastRollbackTrial || got.Rollbacks != prior.Rollbacks {
+		t.Fatal("pending failure was cleared", got)
+	}
+	if restored, err := startFixtureHelper(t.Context(), f.Installation, revisionB); !restored || err != nil {
+		t.Fatal(restored, err)
+	}
+	if got := f.readState(); !got.exhausted(revisionB) || got.LastRollbackTrial != prior.LastRollbackTrial || f.HelperRevision() != revisionA {
+		t.Fatal("restoring settled fallback lost retained failure", got)
+	}
+}

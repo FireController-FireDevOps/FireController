@@ -1881,6 +1881,41 @@ class LocalClientRefresh(unittest.TestCase):
         self.assertEqual(current.readlink(), Path(OLD))
         self.assertEqual((unrelated / "keep").read_text(), "existing work")
 
+    @unittest.skipUnless(sys.platform.startswith(("linux", "darwin")), "installation flock is Unix-only")
+    def test_refresh_uses_the_same_installation_flock_as_client_updates(self):
+        import fcntl
+        current = self.root / "current"
+        current.symlink_to(self.release(OLD, 0).name)
+        archive = self.home / "local-clients" / deploy.local_client_archive()
+        archive.parent.mkdir()
+        archive.touch()
+        settings = {"clients": {"root": str(self.root)}}
+        lock_path = self.root / ".update.lock"
+
+        # Independently opened descriptors model the Go client's flock. A busy
+        # update must prevent the whole local refresh, not merely pruning.
+        with lock_path.open("a+b") as other:
+            fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with patch.object(deploy, "_refresh_local_clients") as refresh:
+                self.assertFalse(deploy.refresh_local_clients(NEW, self.home, settings))
+                refresh.assert_not_called()
+            self.assertEqual(current.readlink(), Path(OLD))
+            self.assertFalse((self.root / NEW).exists())
+
+        def assert_held(*args):
+            with lock_path.open("a+b") as other:
+                with self.assertRaises(BlockingIOError):
+                    fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+        # The lock spans the entire mutation and is also released on failure.
+        with patch.object(deploy, "_refresh_local_clients", side_effect=assert_held) as refresh:
+            self.assertTrue(deploy.refresh_local_clients(NEW, self.home, settings))
+            refresh.assert_called_once()
+        with patch.object(deploy, "_refresh_local_clients", side_effect=ValueError("fixture failure")):
+            self.assertFalse(deploy.refresh_local_clients(NEW, self.home, settings))
+        with lock_path.open("a+b") as other:
+            fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
     def test_successful_archive_refresh_keeps_the_renamed_release(self):
         current = self.root / "current"
         current.symlink_to(self.release(OLD, 0).name)
