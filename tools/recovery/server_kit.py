@@ -35,9 +35,21 @@ def add_bytes(archive, name, body):
 
 
 def folder_files(root):
-    """Yield (path, reason): reason is None for a file to save."""
+    """Yield (path, reason): reason is None for a nonrecursive member to save."""
+    try:
+        root_info = root.lstat()
+    except OSError:
+        yield root, "unreadable folder"
+        return
+    if stat.S_ISLNK(root_info.st_mode):
+        # os.walk follows a symlink supplied as its starting directory.
+        yield root, None
+        return
     unreadable = []
     for directory, names, files in os.walk(root, onerror=unreadable.append):
+        # A visited real directory has metadata of its own, even if empty.
+        # An unvisited or unreadable directory is reported below instead.
+        yield Path(directory), None
         descend = []
         for name in sorted(names):
             path = Path(directory, name)
@@ -99,7 +111,7 @@ def collect(settings, output, systemd=Path("/etc/systemd/system"), host_config=P
     """Runs on the server: write the archive to output."""
     root = Path(settings["data_root"])
     kubectl, namespace = settings["kubectl"], ["-n", settings["namespace"]]
-    skipped, saved, total = [], [], 0
+    skipped, saved, directories, total = [], [], [], 0
     with tarfile.open(fileobj=output, mode="w|gz") as archive:
         main = objects(kubectl + namespace + ["get", KINDS, "-o", "json"])
         main["items"] = [i for i in main["items"] if i.get("type") not in ("kubernetes.io/tls", "helm.sh/release.v1")]
@@ -116,13 +128,31 @@ def collect(settings, output, systemd=Path("/etc/systemd/system"), host_config=P
         else:
             folders.append(host_config)
         mounted = sorted(set(host_paths(main)))
+        protected = (root / "data", root / "managed-backups")
+        resolved_root = root.resolve()
+        resolved_protected = tuple(p.resolve() for p in protected)
         for path in map(Path, mounted):
-            # The records are in the backups; every other mount is set-up.
-            if root == path or path in (root / "data", root / "managed-backups") or any(f == path or f in path.parents for f in folders):
+            # Never walk the retained records or a broad mount that could
+            # contain them. Check aliases as well as the declared path.
+            try:
+                resolved = path.resolve()
+            except (OSError, RuntimeError):
+                skipped.append(str(path) + ": mounted, unresolved; put it back by hand")
                 continue
-            if path.is_dir() and path not in root.parents:
+            if (any(p == path or p in path.parents for p in protected)
+                    or any(p == resolved or p in resolved.parents for p in resolved_protected)):
+                skipped.append(str(path) + ": mounted, records excluded; recover from backups")
+                continue
+            if (path == root or path in root.parents or resolved == resolved_root
+                    or resolved in resolved_root.parents
+                    or any(resolved in p.parents for p in resolved_protected)):
+                skipped.append(str(path) + ": mounted, contains data root; put other contents back by hand")
+                continue
+            if any(f == path or f in path.parents for f in folders):
+                continue
+            if path.is_dir():
                 folders.append(path)
-            elif not path.is_dir():
+            else:
                 skipped.append(str(path) + ": mounted, not a folder; put it back by hand")
         files = [item for folder in folders for item in folder_files(folder)]
         files += [(p, None) for p in sorted(systemd.glob("firecontroller-*")) if p.is_file()]
@@ -136,19 +166,36 @@ def collect(settings, output, systemd=Path("/etc/systemd/system"), host_config=P
             seen.add(path)
             if reason is None:
                 try:
-                    if not path.is_symlink():
-                        total += path.stat().st_size
+                    info = path.lstat()
+                    name = "files" + str(path)
+                    directory = stat.S_ISDIR(info.st_mode)
+                    if directory:
+                        member = archive.gettarinfo(str(path), arcname=name)
+                        if member is None or not member.isdir():
+                            skipped.append(str(path) + ": folder changed during collection")
+                            continue
+                        # Charge actual directory headers (including PAX) and
+                        # their manifest paths, not filesystem directory sizes.
+                        total += len(member.tobuf(archive.format, archive.encoding, archive.errors))
+                        total += len(json.dumps(str(path)).encode()) + 2
+                    elif not stat.S_ISLNK(info.st_mode):
+                        total += info.st_size
                     if total > MAX_TOTAL:
                         raise SystemExit("the private folders hold more than %d MB; nothing was saved" % (MAX_TOTAL >> 20))
-                    archive.add(path, arcname="files" + str(path), recursive=False)
-                    saved.append(str(path))
+                    if directory:
+                        archive.addfile(member)  # metadata only, never recurse
+                        directories.append(str(path))
+                    else:
+                        archive.add(path, arcname=name, recursive=False)
+                        saved.append(str(path))
                     continue
                 except OSError as error:
                     reason = "unreadable: " + (error.strerror or "error")
             skipped.append("%s: %s" % (path, reason))
         # Last, so an archive cut short is recognised by its absence.
         add_bytes(archive, "kit.json", json.dumps({"version": 1, "settings": settings, "mounted": mounted,
-                                                   "saved": saved, "skipped": skipped}, indent=1).encode())
+                                                   "saved": saved, "directories": directories,
+                                                   "skipped": skipped}, indent=1).encode())
 
 
 def read_kit(path):

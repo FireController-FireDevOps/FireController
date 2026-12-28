@@ -22,5 +22,7 @@ ProtectKernelModules=yes
 ProtectControlGroups=yes
 RestrictSUIDSGID=yes
 ReadOnlyPaths=/var/lib/firecontroller/managed-backups
+# If phase_lease is configured, ensure that exact lease file is writable under
+# ReadWritePaths (or already lies in one of the writable directories).
 # Never list a destination's rclone.conf in ReadOnlyPaths: rclone must be able to replace it.
 ReadWritePaths=/var/lib/firecontroller-offsite -/var/lib/firecontroller-health
