@@ -115,6 +115,9 @@ func (m *changedLinesMemo) compare(ctx context.Context, g *GitHub, repository, f
 	if from == to {
 		return 0, nil
 	}
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
 	key := repository + "\x00" + from + "\x00" + to
 	known, cached, admitted := m.admit(key, time.Now)
 	if cached {
