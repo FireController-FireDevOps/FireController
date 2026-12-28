@@ -63,7 +63,18 @@ func (p *batchPreparation) checkPackedArchive(ctx context.Context, archive strin
 	}
 	packed, err := v.Finish(r.ID)
 	packed.Path, packed.State = s.Path, s.State
-	if err != nil || packed != s {
+	if err != nil {
+		return failure("offsite_archive_invalid")
+	}
+	// The stream has no database reader for the local warning list. Only
+	// carry that list over after proving the exact inspected manifest.
+	if p.selected != nil {
+		if packed.ManifestSHA256 != p.selected.ManifestSHA256 || p.selected.Summary != s {
+			return failure("offsite_archive_invalid")
+		}
+		packed.UnreadableReviews = p.selected.UnreadableReviews
+	}
+	if packed.Summary != s {
 		return failure("offsite_archive_invalid")
 	}
 	p.markVerified(r)

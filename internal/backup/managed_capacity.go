@@ -22,7 +22,7 @@ func (m *Manager) retentionCount(ctx context.Context) (int, bool, error) {
 	budget := max(m.retainedByteBudget()-held, 0)
 	rows, err := m.store.DB().QueryContext(ctx, `SELECT id `+managedUsableBundlesSQL+` ORDER BY sequence DESC LIMIT ?`, m.config.Destination, m.store.InstanceID(), m.config.Keep)
 	if err != nil {
-		return 0, false, unavailable()
+		return 0, false, retentionReadError(ctx, err)
 	}
 	var ids []string
 	for rows.Next() {
@@ -36,7 +36,7 @@ func (m *Manager) retentionCount(ctx context.Context) (int, bool, error) {
 	err = rows.Err()
 	rows.Close()
 	if err != nil {
-		return 0, false, unavailable()
+		return 0, false, retentionReadError(ctx, err)
 	}
 	var used int64
 	keep := 0
@@ -47,6 +47,9 @@ func (m *Manager) retentionCount(ctx context.Context) (int, bool, error) {
 		path := filepath.Join(m.config.Destination, id)
 		size, err := bundleDiskBytes(ctx, path)
 		if err != nil {
+			if retentionDeployCancellationOnly(err) {
+				return 0, false, err
+			}
 			if _, missing, witnessErr := m.witnessedMissing(ctx, id); witnessErr != nil {
 				return 0, false, witnessErr
 			} else if missing != nil {
@@ -79,14 +82,14 @@ func bundleDiskBytes(ctx context.Context, path string) (int64, error) {
 
 func boundedBundleDiskBytes(ctx context.Context, path string, limit int) (int64, error) {
 	if ctx.Err() != nil {
-		return 0, unavailable()
+		return 0, retentionContextError(ctx)
 	}
 	var total int64
 	count := 1 // Count the root, as well as the bounded descendants.
 	pending := []string{path}
 	for len(pending) > 0 {
 		if ctx.Err() != nil {
-			return 0, unavailable()
+			return 0, retentionContextError(ctx)
 		}
 		last := len(pending) - 1
 		dir := pending[last]
@@ -109,15 +112,18 @@ func boundedBundleDiskBytes(ctx context.Context, path string, limit int) (int64,
 			// checks; ReadDir(-1) and WalkDir sort the whole directory.
 			for {
 				if ctx.Err() != nil {
-					return unavailable()
+					return retentionContextError(ctx)
 				}
 				entries, readErr := handle.ReadDir(128)
+				if readErr != nil && !errors.Is(readErr, io.EOF) {
+					return invalid()
+				}
 				if ctx.Err() != nil {
-					return unavailable()
+					return retentionContextError(ctx)
 				}
 				for _, entry := range entries {
 					if ctx.Err() != nil {
-						return unavailable()
+						return retentionContextError(ctx)
 					}
 					count++
 					if count > limit || entry.Type()&fs.ModeSymlink != 0 {
@@ -136,9 +142,6 @@ func boundedBundleDiskBytes(ctx context.Context, path string, limit int) (int64,
 				if errors.Is(readErr, io.EOF) {
 					return nil
 				}
-				if readErr != nil {
-					return invalid()
-				}
 			}
 		}()
 		if err != nil {
@@ -153,7 +156,7 @@ func boundedBundleDiskBytes(ctx context.Context, path string, limit int) (int64,
 func (m *Manager) retainedByteBudgetReached(ctx context.Context) (bool, error) {
 	rows, err := m.store.DB().QueryContext(ctx, `SELECT id `+managedUsableBundlesSQL+` ORDER BY sequence DESC`, m.config.Destination, m.store.InstanceID())
 	if err != nil {
-		return false, unavailable()
+		return false, retentionReadError(ctx, err)
 	}
 	defer rows.Close()
 	held, err := m.unusableBytes(ctx)
@@ -166,8 +169,14 @@ func (m *Manager) retainedByteBudgetReached(ctx context.Context) (bool, error) {
 	}
 	for rows.Next() {
 		var id string
-		if rows.Scan(&id) != nil || !backupID.MatchString(id) {
+		if err := rows.Scan(&id); err != nil {
+			return false, validationReadError(ctx, err)
+		}
+		if !backupID.MatchString(id) {
 			return false, invalid()
+		}
+		if stop := checkContext(ctx); stop != nil {
+			return false, stop
 		}
 		size, err := bundleDiskBytes(ctx, filepath.Join(m.config.Destination, id))
 		if err != nil {
@@ -180,15 +189,21 @@ func (m *Manager) retainedByteBudgetReached(ctx context.Context) (bool, error) {
 			}
 			return false, err
 		}
+		if stop := checkContext(ctx); stop != nil {
+			return false, stop
+		}
 		if size >= remaining {
 			return true, nil
 		}
 		remaining -= size
 	}
-	if rows.Err() != nil {
-		return false, unavailable()
+	if err := rows.Err(); err != nil {
+		return false, retentionReadError(ctx, err)
 	}
-	return false, nil
+	if err := rows.Close(); err != nil {
+		return false, retentionReadError(ctx, err)
+	}
+	return false, checkContext(ctx)
 }
 
 // Refuse more staging when unresolved deletion custody already prevents retention
@@ -228,19 +243,19 @@ func (m *Manager) admitSnapshotGrowth(ctx context.Context) (result error) {
 func (m *Manager) deletionCustodyHeld(ctx context.Context) (bool, error) {
 	rows, err := m.store.DB().QueryContext(ctx, `SELECT DISTINCT destination FROM managed_backup_bundles WHERE source_instance_id=? AND state IN ('deleting','cleanup_failed')`, m.store.InstanceID())
 	if err != nil {
-		return false, unavailable()
+		return false, retentionReadError(ctx, err)
 	}
 	defer rows.Close()
 	var stored []string
 	for rows.Next() {
 		var destination string
 		if err = rows.Scan(&destination); err != nil {
-			return false, unavailable()
+			return false, retentionReadError(ctx, err)
 		}
 		stored = append(stored, destination)
 	}
-	if rows.Err() != nil {
-		return false, unavailable()
+	if err := rows.Err(); err != nil {
+		return false, retentionReadError(ctx, err)
 	}
 	// An exact stored spelling holds whatever its disk state, so check every
 	// spelling before a missing selected destination can end the scan.

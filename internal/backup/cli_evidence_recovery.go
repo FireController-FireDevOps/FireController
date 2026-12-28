@@ -80,7 +80,7 @@ func validateCLIEvidenceRecovery(ctx context.Context, db sqlReader, dataDir stri
 			if _, present := refs[path]; !present {
 				gone, err := released.cli(next.AttemptID)
 				if err != nil {
-					return captureReleaseReadError(ctx, err)
+					return retainedReviewTransactionError(ctx, db, err)
 				}
 				if gone {
 					return nil

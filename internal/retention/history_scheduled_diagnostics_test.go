@@ -33,7 +33,7 @@ func TestScheduledRetentionSnapshotFailureDiagnostics(t *testing.T) {
 	}{
 		{"storage", "RAISE(ABORT,'" + marker + "')", "storage", false},
 		{"storage_and_report", "RAISE(ABORT,'" + marker + "')", "storage", true},
-		{"deadline", name + "()", "deadline_or_busy", false},
+		{"deadline", name + "()", "deadline", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := privateTempDir(t)

@@ -199,6 +199,30 @@ func TestValidatePathMatchesLeaseConfigurationSyntax(t *testing.T) {
 	}
 }
 
+// The storage lease itself must never be interpreted as a deploy request.
+// WatchDeploy checks synchronously at startup and again while the lease is held.
+func TestWatchDeployIgnoresHeldPhaseLease(t *testing.T) {
+	path := leaseFile(t)
+	release, err := Acquire(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	ctx, stop, err := WatchDeploy(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	if cause := context.Cause(ctx); cause != nil {
+		t.Fatalf("the storage lease was mistaken for a deploy request at startup: %v", cause)
+	}
+	select {
+	case <-ctx.Done():
+		t.Fatalf("the storage lease was mistaken for a deploy request during work: %v", context.Cause(ctx))
+	case <-time.After(250 * time.Millisecond):
+	}
+}
+
 // The serving container (uid 65532) owns the shared lease directory and file;
 // the root offsite helper must still acquire it. Simulate that foreign owner
 // for exactly the lease directory and file: one private co-owner is accepted,

@@ -53,7 +53,7 @@ type batchPreparation struct {
 	destination    int
 	work           string
 	archive        string
-	selected       *backup.Summary
+	selected       *backup.InspectedSource
 	schemaMismatch bool
 	receipt        *Receipt
 	floor          int64
@@ -68,7 +68,7 @@ func (p *batchPreparation) selectSource(ctx context.Context, c Config) (_ backup
 		return backup.Summary{}, false, failure("offsite_cancelled")
 	}
 	if p.selected != nil {
-		return *p.selected, false, nil
+		return p.selected.Summary, false, nil
 	}
 	if p.schemaMismatch {
 		return backup.Summary{}, true, nil
@@ -85,14 +85,14 @@ func (p *batchPreparation) selectSource(ctx context.Context, c Config) (_ backup
 	}
 	s, schemaMismatch, err := backup.InspectTransferSource(ctx, filepath.Join(c.SourceRoot, selected.ID), c.InstanceID)
 	if err != nil || ctx.Err() != nil {
-		return s, false, cancelOrFailure(ctx, "offsite_source_invalid")
+		return s.Summary, false, cancelOrFailure(ctx, "offsite_source_invalid")
 	}
 	if schemaMismatch {
 		p.schemaMismatch = true
-		return s, true, nil
+		return s.Summary, true, nil
 	}
 	p.selected = &s
-	return s, false, nil
+	return s.Summary, false, nil
 }
 func (p *batchPreparation) linkArchive(ctx context.Context, s backup.Summary, target string, c Config) (Receipt, error) {
 	archive := p.archive

@@ -2,6 +2,7 @@ package backup
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"os"
@@ -10,6 +11,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/FireController-FireDevOps/FireController/internal/backupphase"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
 func retentionCancellationFixture(t *testing.T) (*Manager, ownedBundle, map[string]string) {
@@ -347,5 +351,156 @@ func TestManagedRetentionRetriesCandidateMissingBeforeUnlink(t *testing.T) {
 	}
 	if err := m.retain(t.Context()); err != nil || retentionBundleState(t, m, b) != "deleted" {
 		t.Fatal("restored candidate did not pass fresh verification", err)
+	}
+}
+
+func TestManagedRetentionDeployDuringUnlinkReportsFailure(t *testing.T) {
+	_, m := newManagedFixture(t, 1)
+	if err := m.attempt(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	bundles := retainedIntegrityBundles(t, m)
+	if len(bundles) != 1 {
+		t.Fatal("expected exactly one retained backup")
+	}
+	b := bundles[0]
+	ctx, cancel := context.WithCancelCause(t.Context())
+	defer cancel(nil)
+	m.remove = func(_ context.Context, path string, _ Manifest) error {
+		if err := os.Remove(filepath.Join(path, "manifest.sha256")); err != nil {
+			t.Fatal(err)
+		}
+		cancel(backupphase.ErrCancelledByDeploy)
+		return unavailable()
+	}
+	err := m.attempt(ctx)
+	if !errors.Is(context.Cause(ctx), backupphase.ErrCancelledByDeploy) {
+		t.Fatalf("did not reach partial unlink: %v", err)
+	}
+	if err == nil || errors.Is(err, errDeployCancelled) {
+		t.Fatalf("partial deletion hidden as cancellation: %v", err)
+	}
+	backupCode(t, err, "backup_retention_failed")
+	status, err := ReadStoreStatus(t.Context(), m.store)
+	if err != nil || status.Retention == nil || status.Retention.State != "failed" ||
+		status.Retention.Reason != "backup_retention_failed" || retentionBundleState(t, m, b) != "cleanup_failed" {
+		t.Fatal(status.Retention, err)
+	}
+}
+
+func TestManagedRetentionDeployCancellationErrorComposition(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		err   error
+		retry bool
+	}{
+		{"direct", context.Canceled, true},
+		{"cause", backupphase.ErrCancelledByDeploy, true},
+		{"wrapped", fmt.Errorf("wrapped stop: %w", context.Canceled), true},
+		{"joined pure", errors.Join(context.Canceled, backupphase.ErrCancelledByDeploy), true},
+		{"verification interrupted", errManagedVerificationInterrupted, true},
+		{"hard unavailable", unavailable(), false},
+		{"hard invalid", invalid(), false},
+		{"wrapped hard", fmt.Errorf("wrapped error: %w", invalid()), false},
+		{"mixed", errors.Join(context.Canceled, errors.New("synthetic independent retention failure")), false},
+		{"mixed safe", errors.Join(context.Canceled, unavailable()), false},
+		{"nested mixed", fmt.Errorf("combined: %w", errors.Join(context.Canceled, invalid())), false},
+		{"independent deadline", context.DeadlineExceeded, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, m := newManagedFixture(t, 1)
+			if err := m.attempt(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancelCause(t.Context())
+			defer cancel(nil)
+			err := m.maintainWithRetention(ctx, false, func(context.Context) error {
+				cancel(backupphase.ErrCancelledByDeploy)
+				return tc.err
+			})
+			status, readErr := ReadStoreStatus(t.Context(), m.store)
+			if readErr != nil || status.Retention == nil {
+				t.Fatal(status, readErr)
+			}
+			if tc.retry {
+				if !errors.Is(err, errDeployCancelled) || status.Retention.State != backupphase.CancelledByDeploy || status.Retention.Reason != "" {
+					t.Fatalf("pure deploy stop not retryable: %+v %v", status.Retention, err)
+				}
+			} else {
+				if err == nil || errors.Is(err, errDeployCancelled) || status.Retention.State != "failed" || status.Retention.Reason != "backup_retention_failed" {
+					t.Fatalf("hard retention failure masked by deployment: %+v %v", status.Retention, err)
+				}
+				backupCode(t, err, "backup_retention_failed")
+			}
+		})
+	}
+}
+
+func TestManagedRetentionPureDeployCancellationSettlesKnownDeletionBoundary(t *testing.T) {
+	for _, afterDelete := range []bool{false, true} {
+		t.Run(fmt.Sprintf("after_delete_%v", afterDelete), func(t *testing.T) {
+			_, m := newManagedFixture(t, 1)
+			if err := m.attempt(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			b := retainedIntegrityBundles(t, m)[0]
+			ctx, cancel := context.WithCancelCause(t.Context())
+			defer cancel(nil)
+			m.remove = func(c context.Context, path string, manifest Manifest) error {
+				if afterDelete {
+					if err := removeManagedBundle(c, path, manifest); err != nil {
+						return err
+					}
+					cancel(backupphase.ErrCancelledByDeploy)
+					return nil
+				}
+				cancel(backupphase.ErrCancelledByDeploy)
+				return removeManagedBundle(c, path, manifest)
+			}
+			err := m.attempt(ctx)
+			if !errors.Is(err, errDeployCancelled) {
+				t.Fatalf("pure deploy stop was not retryable: %v", err)
+			}
+			status, err := ReadStoreStatus(t.Context(), m.store)
+			if err != nil || status.Retention == nil || status.Retention.State != backupphase.CancelledByDeploy || status.Retention.Reason != "" {
+				t.Fatal(status.Retention, err)
+			}
+			want := "retained"
+			if afterDelete {
+				want = "deleted"
+			}
+			if state := retentionBundleState(t, m, b); state != want {
+				t.Fatal("known deletion boundary lost", state, want)
+			}
+		})
+	}
+}
+
+func TestManagedRetentionCancellationProvenanceFromCapacityAndStorage(t *testing.T) {
+	_, m := newManagedFixture(t, 1)
+	ctx, cancel := context.WithCancelCause(t.Context())
+	cancel(backupphase.ErrCancelledByDeploy)
+	_, err := bundleDiskBytes(ctx, t.TempDir())
+	if !retentionDeployCancellationOnly(err) || !errors.Is(err, context.Canceled) {
+		t.Fatalf("capacity lost explicit cancellation: %v", err)
+	}
+	if retentionDeployCancellationOnly(errors.Join(err, unavailable())) {
+		t.Fatal("capacity cancellation hid independent failure")
+	}
+	storageErr := m.store.BackgroundWrite(ctx, func(context.Context, *sql.Tx) error {
+		t.Fatal("cancelled writer admitted")
+		return nil
+	})
+	if !core.IsClassifiedStorageCancellation(storageErr) || !retentionDeployCancellationOnly(storageErr) {
+		t.Fatalf("classified storage cancellation lost: %v", storageErr)
+	}
+	if retentionDeployCancellationOnly(errors.Join(storageErr, invalid())) {
+		t.Fatal("storage cancellation hid independent failure")
+	}
+	if retentionDeployCancellationOnly(retentionReadError(t.Context(), errors.Join(context.Canceled, unavailable()))) {
+		t.Fatal("mixed read failure classified as cancellation")
+	}
+	if !retentionDeployCancellationOnly(retentionReadError(t.Context(), fmt.Errorf("driver: %w", context.Canceled))) {
+		t.Fatal("pure read cancellation lost")
 	}
 }

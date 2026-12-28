@@ -424,7 +424,7 @@ func (m *Manager) attempt(parent context.Context) error {
 	defer stop()
 	release, leaseErr := backupphase.Acquire(parent, m.phaseLease)
 	if leaseErr != nil {
-		if errors.Is(context.Cause(parent), backupphase.ErrCancelledByDeploy) {
+		if managedStop(parent, leaseErr) == backupphase.DeployStop {
 			return errDeployCancelled
 		}
 		return unavailable()
@@ -437,9 +437,10 @@ func (m *Manager) attempt(parent context.Context) error {
 	// creation proceeds immediately with its unchanged phase budget.
 	readCtx, readDone := context.WithTimeout(parent, managedSettlementTimeout)
 	prior, readErr := loadManaged(readCtx, m.store.DB())
+	readStop := managedStop(readCtx, readErr)
 	readDone()
 	if readErr != nil {
-		if errors.Is(context.Cause(parent), backupphase.ErrCancelledByDeploy) {
+		if readStop == backupphase.DeployStop {
 			return errDeployCancelled
 		}
 		return readErr
@@ -478,7 +479,7 @@ func (m *Manager) attempt(parent context.Context) error {
 			carryKeeperWarning = errors.Is(err, errManagedRetentionKeeperDropped)
 		}
 	}
-	if errors.Is(context.Cause(parent), backupphase.ErrCancelledByDeploy) {
+	if backupphase.ContextStop(parent) == backupphase.DeployStop {
 		return errDeployCancelled
 	}
 	ctx, cancel := context.WithTimeout(parent, m.config.Timeout)
@@ -491,7 +492,7 @@ func (m *Manager) attempt(parent context.Context) error {
 		return nil
 	})
 	if err != nil {
-		if errors.Is(context.Cause(ctx), backupphase.ErrCancelledByDeploy) {
+		if managedStop(ctx, err) == backupphase.DeployStop {
 			return errDeployCancelled
 		}
 		return err
@@ -518,13 +519,14 @@ func (m *Manager) attempt(parent context.Context) error {
 		}
 	}
 	if err != nil {
+		stopReason := managedStop(ctx, err)
 		reason := "backup_unavailable"
 		state := "failed"
 		if registration {
 			reason = "backup_registration_failed"
-		} else if errors.Is(context.Cause(ctx), backupphase.ErrCancelledByDeploy) {
+		} else if stopReason == backupphase.DeployStop {
 			state, reason = backupphase.CancelledByDeploy, ""
-		} else if ctx.Err() != nil {
+		} else if stopReason != backupphase.NoStop && stopReason == backupphase.ContextStop(ctx) {
 			reason = "backup_interrupted"
 			state = "interrupted"
 		} else {
@@ -558,6 +560,10 @@ func (m *Manager) attempt(parent context.Context) error {
 // keeper set aside earlier in the same attempt reported even when this pass
 // is clean; a later attempt's clean pass clears it.
 func (m *Manager) maintainCarrying(parent context.Context, carryKeeperWarning bool) error {
+	return m.maintainWithRetention(parent, carryKeeperWarning, m.retain)
+}
+
+func (m *Manager) maintainWithRetention(parent context.Context, carryKeeperWarning bool, retain func(context.Context) error) error {
 	// Creation proves the keeper only for this immediate pass. A failed
 	// admission can leave the directory intact until a much later retry.
 	defer func() { m.validated = createdBundle{} }()
@@ -575,9 +581,16 @@ func (m *Manager) maintainCarrying(parent context.Context, carryKeeperWarning bo
 	// Retention has its own bounded phase budget, still owned by this worker's
 	// parent cancellation rather than detached from shutdown.
 	retentionCtx, cancelRetention := context.WithTimeout(parent, m.config.Timeout)
-	err := m.retain(retentionCtx)
-	deployCancelled := err != nil && errors.Is(context.Cause(retentionCtx), backupphase.ErrCancelledByDeploy)
+	err := retain(retentionCtx)
+	deployCancelled := !carryKeeperWarning && managedStop(retentionCtx, err) == backupphase.DeployStop
 	cancelRetention()
+	if deployCancelled {
+		// A retry is safe only when no deletion is waiting for settlement.
+		check, done := context.WithTimeout(context.WithoutCancel(parent), managedSettlementTimeout)
+		held, checkErr := m.deletionCustodyHeld(check)
+		done()
+		deployCancelled = checkErr == nil && !held
+	}
 	if err == nil && carryKeeperWarning {
 		err = errManagedRetentionKeeperDropped
 	}
@@ -609,7 +622,7 @@ func (m *Manager) maintainCarrying(parent context.Context, carryKeeperWarning bo
 		return saveErr
 	}
 	if deployCancelled {
-		return nil
+		return errDeployCancelled
 	}
 	if errors.Is(err, errManagedRetentionKeeperDropped) {
 		return errors.Join(errManagedRetentionKeeperDropped, core.Fail("backup_retention_failed", "A protected backup was missing or corrupt; it was set aside without deletion and newer backups replace it.", 503))

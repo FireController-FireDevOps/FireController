@@ -24,16 +24,20 @@ func validateProjectHandleRows(ctx context.Context, db sqlReader) error {
 	var bad int
 	err := db.QueryRowContext(ctx, `SELECT 1 FROM projects p LEFT JOIN project_handles h ON h.project_id=p.id WHERE h.project_id IS NULL LIMIT 1`).Scan(&bad)
 	if !errors.Is(err, sql.ErrNoRows) {
-		return invalid()
+		return snapshotReadError(ctx, db, err, invalid())
 	}
 	rows, err := db.QueryContext(ctx, `SELECT CASE WHEN typeof(h.project_id)='text' AND EXISTS(SELECT 1 FROM projects p WHERE p.id=h.project_id) THEN 1 END,CASE WHEN typeof(h.handle)='text' AND length(CAST(h.handle AS BLOB))<=63 THEN h.handle END FROM project_handles h`)
 	if err != nil {
-		return invalid()
+		return snapshotReadError(ctx, db, err, invalid())
 	}
 	for rows.Next() {
 		var projectExists int
 		var handle string
-		if rows.Scan(&projectExists, &handle) != nil || projectExists != 1 || !core.ValidProjectHandle(handle) {
+		if err := rows.Scan(&projectExists, &handle); err != nil {
+			rows.Close()
+			return snapshotReadError(ctx, db, err, invalid())
+		}
+		if projectExists != 1 || !core.ValidProjectHandle(handle) {
 			rows.Close()
 			return invalid()
 		}
@@ -41,17 +45,17 @@ func validateProjectHandleRows(ctx context.Context, db sqlReader) error {
 	err = rows.Err()
 	rows.Close()
 	if err != nil {
-		return invalid()
+		return snapshotReadError(ctx, db, err, invalid())
 	}
 	err = db.QueryRowContext(ctx, `SELECT 1 FROM project_handles h JOIN projects p ON p.id=h.handle WHERE p.id<>h.project_id LIMIT 1`).Scan(&bad)
 	if !errors.Is(err, sql.ErrNoRows) {
-		return invalid()
+		return snapshotReadError(ctx, db, err, invalid())
 	}
 	// The DDL's unique BINARY key prevents duplicate handles. Its relation to a
 	// separately published slug is also part of the shared address namespace.
 	err = db.QueryRowContext(ctx, `SELECT 1 FROM project_handles h JOIN project_publications p ON p.slug=h.handle WHERE p.project_id<>h.project_id LIMIT 1`).Scan(&bad)
 	if !errors.Is(err, sql.ErrNoRows) {
-		return invalid()
+		return snapshotReadError(ctx, db, err, invalid())
 	}
 	return nil
 }
@@ -104,23 +108,27 @@ func validateJobSummaryRows(ctx context.Context, db sqlReader) error {
 	var bad int
 	err := db.QueryRowContext(ctx, `SELECT 1 FROM job_summaries c WHERE NOT EXISTS(SELECT 1 FROM job_summary_history h WHERE h.project_id=c.project_id AND h.job_id=c.job_id AND h.revision=c.revision AND h.job_revision=c.job_revision AND h.title=c.title AND h.body=c.body AND h.actor_id=c.actor_id AND h.worker_id=c.worker_id AND h.created_at=c.created_at) OR EXISTS(SELECT 1 FROM job_summary_history h WHERE h.project_id=c.project_id AND h.job_id=c.job_id AND h.revision>c.revision) LIMIT 1`).Scan(&bad)
 	if !errors.Is(err, sql.ErrNoRows) {
-		return invalid()
+		return snapshotReadError(ctx, db, err, invalid())
 	}
 	// A historical source revision may have aged out of the job archive. Its
 	// owning job and valid source revision range must still hold.
 	err = db.QueryRowContext(ctx, `SELECT 1 FROM job_summary_history h WHERE NOT EXISTS(SELECT 1 FROM job_summaries c WHERE c.project_id=h.project_id AND c.job_id=h.job_id) OR NOT EXISTS(SELECT 1 FROM jobs j WHERE j.project_id=h.project_id AND j.id=h.job_id AND j.revision>=h.job_revision) LIMIT 1`).Scan(&bad)
 	if !errors.Is(err, sql.ErrNoRows) {
-		return invalid()
+		return snapshotReadError(ctx, db, err, invalid())
 	}
 	for _, table := range []string{"job_summaries", "job_summary_history"} {
 		rows, err := db.QueryContext(ctx, `SELECT `+boundedSummaryColumns+` FROM `+table+` s ORDER BY s.project_id,s.job_id,s.revision`)
 		if err != nil {
-			return invalid()
+			return snapshotReadError(ctx, db, err, invalid())
 		}
 		var previous retainedSummary
 		for rows.Next() {
 			var row retainedSummary
-			if rows.Scan(&row.project, &row.job, &row.revision, &row.jobRevision, &row.title, &row.body, &row.actor, &row.worker, &row.created) != nil || !summaryIdentity(row.job) || row.revision < 1 || row.jobRevision < 1 || !validRetainedSummary(row.title, row.body) || !summaryIdentity(row.actor) || !jobs.ValidSummaryWorkerID(row.worker) {
+			if err := rows.Scan(&row.project, &row.job, &row.revision, &row.jobRevision, &row.title, &row.body, &row.actor, &row.worker, &row.created); err != nil {
+				rows.Close()
+				return snapshotReadError(ctx, db, err, invalid())
+			}
+			if !summaryIdentity(row.job) || row.revision < 1 || row.jobRevision < 1 || !validRetainedSummary(row.title, row.body) || !summaryIdentity(row.actor) || !jobs.ValidSummaryWorkerID(row.worker) {
 				rows.Close()
 				return invalid()
 			}
@@ -145,7 +153,7 @@ func validateJobSummaryRows(ctx context.Context, db sqlReader) error {
 		err = rows.Err()
 		rows.Close()
 		if err != nil {
-			return invalid()
+			return snapshotReadError(ctx, db, err, invalid())
 		}
 	}
 	// The active change projection can intentionally outlive its source
@@ -164,7 +172,7 @@ func validateJobChangeEntries(ctx context.Context, db sqlReader) error {
  OR (c.title<>'' AND NOT EXISTS(SELECT 1 FROM job_change_entries e WHERE e.project_id=c.project_id AND e.job_id=c.job_id AND e.title=c.title AND e.body=c.body AND e.last_revision=c.revision))
 LIMIT 1`).Scan(&bad)
 	if !errors.Is(err, sql.ErrNoRows) {
-		return invalid()
+		return snapshotReadError(ctx, db, err, invalid())
 	}
 	// The contiguous terminal history suffix (after any retained clear) proves
 	// every distinct active title in that suffix. Older retained rows across
@@ -192,11 +200,11 @@ SELECT 1 FROM active a JOIN job_summary_history h
  AND e.first_revision<=a.first_proven AND e.last_revision=a.last_proven AND e.body=h.body)
 LIMIT 1`).Scan(&bad)
 	if !errors.Is(err, sql.ErrNoRows) {
-		return invalid()
+		return snapshotReadError(ctx, db, err, invalid())
 	}
 	err = db.QueryRowContext(ctx, jobChangeEntryHistoryConsistency).Scan(&bad)
 	if !errors.Is(err, sql.ErrNoRows) {
-		return invalid()
+		return snapshotReadError(ctx, db, err, invalid())
 	}
 	// A summary revision names exactly one title, even if its source row
 	// has been pruned. Group the two durable endpoints per entry, allowing
@@ -207,16 +215,16 @@ LIMIT 1`).Scan(&bad)
  SELECT project_id,job_id,title,last_revision AS revision FROM job_change_entries
 ) GROUP BY project_id,job_id,revision HAVING min(title)<>max(title) LIMIT 1`).Scan(&bad)
 	if !errors.Is(err, sql.ErrNoRows) {
-		return invalid()
+		return snapshotReadError(ctx, db, err, invalid())
 	}
 	err = db.QueryRowContext(ctx, jobChangeEntryFirstSourceConsistency).Scan(&bad)
 	if !errors.Is(err, sql.ErrNoRows) {
-		return invalid()
+		return snapshotReadError(ctx, db, err, invalid())
 	}
 	err = db.QueryRowContext(ctx, `SELECT 1 FROM job_change_entries GROUP BY project_id,job_id
  HAVING min(at_is_latest_possible_start)<>max(at_is_latest_possible_start) LIMIT 1`).Scan(&bad)
 	if !errors.Is(err, sql.ErrNoRows) {
-		return invalid()
+		return snapshotReadError(ctx, db, err, invalid())
 	}
 	rows, err := db.QueryContext(ctx, `SELECT
  CASE WHEN typeof(job_id)='text' AND length(CAST(job_id AS BLOB))<=128 THEN job_id END,
@@ -228,13 +236,17 @@ LIMIT 1`).Scan(&bad)
  CASE WHEN typeof(at_is_latest_possible_start)='integer' THEN at_is_latest_possible_start END
  FROM job_change_entries`)
 	if err != nil {
-		return invalid()
+		return snapshotReadError(ctx, db, err, invalid())
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var job, title, body, at string
 		var first, last, uncertain int64
-		if rows.Scan(&job, &title, &body, &at, &first, &last, &uncertain) != nil || !summaryIdentity(job) || title == "" || !validRetainedSummary(title, body) || first < 1 || last < first || (uncertain != 0 && uncertain != 1) {
+		if err := rows.Scan(&job, &title, &body, &at, &first, &last, &uncertain); err != nil {
+			rows.Close()
+			return snapshotReadError(ctx, db, err, invalid())
+		}
+		if !summaryIdentity(job) || title == "" || !validRetainedSummary(title, body) || first < 1 || last < first || (uncertain != 0 && uncertain != 1) {
 			return invalid()
 		}
 		date, err := time.Parse(time.RFC3339Nano, at)
@@ -242,8 +254,8 @@ LIMIT 1`).Scan(&bad)
 			return invalid()
 		}
 	}
-	if rows.Err() != nil {
-		return invalid()
+	if err := rows.Err(); err != nil {
+		return snapshotReadError(ctx, db, err, invalid())
 	}
 	return nil
 }

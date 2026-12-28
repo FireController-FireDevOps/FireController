@@ -158,3 +158,15 @@ func TestManagedHealthUsesOnlyCurrentInstanceAndConfiguredSchedule(t *testing.T)
 		})
 	}
 }
+
+func TestOffsiteCancellationCannotHideStaleCopy(t *testing.T) {
+	m, now := healthFixture()
+	m.AttemptState = "cancelled_by_deploy"
+	// Batch reports arrive on attempt boundaries. Only snapshot age decides freshness.
+	for age, want := range map[time.Duration]string{0: "healthy", time.Hour: "healthy", 3 * time.Hour: "overdue"} {
+		row := Offsite(m, m.InstanceID, now.Add(age))
+		if row.State != want || row.LastSuccessAt != m.LastSnapshotAt {
+			t.Fatal(age, row)
+		}
+	}
+}

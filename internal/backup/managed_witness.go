@@ -30,37 +30,40 @@ func destinationUnverified() error {
 func (m *Manager) managedDestinationWitness(ctx context.Context, missingID string) (os.FileInfo, error) {
 	root := m.config.Destination
 	before, err := os.Lstat(root)
-	if err != nil || !before.IsDir() || privateDirectory(root, false) != nil || ctx.Err() != nil {
+	if err != nil || !before.IsDir() || privateDirectory(root, false) != nil {
 		return nil, destinationUnverified()
 	}
 	rows, err := m.store.DB().QueryContext(ctx, `SELECT id,manifest_sha256 `+managedUsableBundlesSQL+` AND id<>? ORDER BY sequence DESC LIMIT ?`, root, m.store.InstanceID(), missingID, managedWitnessLimit)
 	if err != nil {
-		return nil, unavailable()
+		return nil, retentionReadError(ctx, err)
 	}
 	type sibling struct{ id, hash string }
 	var siblings []sibling
 	for rows.Next() {
 		var s sibling
-		if rows.Scan(&s.id, &s.hash) != nil {
+		if err := rows.Scan(&s.id, &s.hash); err != nil {
 			rows.Close()
-			return nil, invalid()
+			return nil, validationReadError(ctx, err)
 		}
 		siblings = append(siblings, s)
 	}
 	err = rows.Err()
 	rows.Close()
 	if err != nil {
-		return nil, unavailable()
+		return nil, retentionReadError(ctx, err)
 	}
 	for _, s := range siblings {
-		if ctx.Err() != nil {
-			return nil, unavailable()
+		if stop := checkContext(ctx); stop != nil {
+			return nil, stop
 		}
 		if !backupID.MatchString(s.id) || !digest.MatchString(s.hash) {
 			return nil, invalid()
 		}
 		body, err := readBounded(ctx, filepath.Join(root, s.id, "manifest.json"), maxManifestBytes)
 		if err != nil {
+			if stop := observedReadInterruption(ctx, err); stop != nil {
+				return nil, stop
+			}
 			continue
 		}
 		hash := sha256.Sum256(body)
@@ -68,8 +71,11 @@ func (m *Manager) managedDestinationWitness(ctx context.Context, missingID strin
 			continue
 		}
 		after, err := os.Lstat(root)
-		if err != nil || !os.SameFile(before, after) || ctx.Err() != nil {
+		if err != nil || !os.SameFile(before, after) {
 			return nil, unavailable()
+		}
+		if stop := checkContext(ctx); stop != nil {
+			return nil, stop
 		}
 		return before, nil
 	}
@@ -88,8 +94,11 @@ func (m *Manager) provenMissing(ctx context.Context, id string) (bool, error) {
 // so setting it aside can check that root again in its own transaction.
 func (m *Manager) witnessedMissing(ctx context.Context, id string) (os.FileInfo, *managedKeeperUnusable, error) {
 	_, err := os.Lstat(filepath.Join(m.config.Destination, id))
-	if !errors.Is(err, os.ErrNotExist) || ctx.Err() != nil {
+	if !errors.Is(err, os.ErrNotExist) {
 		return nil, nil, nil
+	}
+	if stop := checkContext(ctx); stop != nil {
+		return nil, nil, stop
 	}
 	root, err := m.managedDestinationWitness(ctx, id)
 	if err != nil {
@@ -125,7 +134,7 @@ func (m *Manager) newestRetainedRootMissing(ctx context.Context) error {
 		if errors.Is(err, sql.ErrNoRows) {
 			return m.setAsideCopiesPresent(ctx)
 		}
-		return unavailable()
+		return retentionReadError(ctx, err)
 	}
 	if !backupID.MatchString(id) {
 		return invalid()
@@ -144,7 +153,7 @@ func (m *Manager) setAsideCopiesPresent(ctx context.Context) error {
 		return nil
 	}
 	if err != nil {
-		return unavailable()
+		return retentionReadError(ctx, err)
 	}
 	if !backupID.MatchString(id) {
 		return invalid()

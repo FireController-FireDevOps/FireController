@@ -8,9 +8,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"github.com/FireController-FireDevOps/FireController/internal/backupphase"
 	"io"
 	"maps"
 	"math"
+	sqlite3 "modernc.org/sqlite/lib"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -88,9 +90,13 @@ func copyInventory(ctx context.Context, source, destination, id string, base *li
 			}
 			for _, entry := range batch {
 				entries++
-				if entries > maxArtifacts || checkContext(ctx) != nil {
+				if entries > maxArtifacts {
 					f.Close()
 					return nil, unavailable()
+				}
+				if err := checkContext(ctx); err != nil {
+					f.Close()
+					return nil, err
 				}
 				relative := name + "/" + entry.Name()
 				_, limit, recognized := artifactPath(relative)
@@ -174,16 +180,16 @@ func checkBundleFiles(ctx context.Context, root string, expected map[string]bool
 			directory.Close()
 			return unavailable()
 		}
-		if checkContext(ctx) != nil {
+		if stop := checkContext(ctx); stop != nil {
 			directory.Close()
-			return unavailable()
+			return stop
 		}
 	}
 	directory.Close()
 	found := map[string]bool{}
 	for _, entry := range entries {
-		if checkContext(ctx) != nil {
-			return unavailable()
+		if stop := checkContext(ctx); stop != nil {
+			return stop
 		}
 		name := entry.Name()
 		if name == "review-captures" || name == "hosted-review-captures" || name == "cli-exhaustion-captures" {
@@ -245,12 +251,15 @@ type sqlReader interface {
 
 func validatePublicSiteIdentity(ctx context.Context, db sqlReader) error {
 	var uniqueSlug bool
-	if db.QueryRowContext(ctx, `SELECT EXISTS (
+	if err := db.QueryRowContext(ctx, `SELECT EXISTS (
  SELECT 1 FROM pragma_index_list('project_publications') i WHERE i."unique"=1 AND i.partial=0
  AND (SELECT count(*) FROM pragma_index_xinfo(i.name) WHERE key=1)=1
  AND EXISTS (SELECT 1 FROM pragma_index_xinfo(i.name) WHERE key=1 AND name='slug' AND cid>=0 AND coll='BINARY')
-)`).Scan(&uniqueSlug) != nil || !uniqueSlug {
-		return classifySnapshotCheck(ctx)
+)`).Scan(&uniqueSlug); err != nil {
+		return snapshotReadError(ctx, db, err, unavailable())
+	}
+	if !uniqueSlug {
+		return invalid()
 	}
 	return nil
 }
@@ -262,27 +271,39 @@ var jobUpdateSequence = regexp.MustCompile(`(?i)^CREATE\s+TABLE\s+(?:job_updates
 
 func validateJobUpdateIdentity(ctx context.Context, db sqlReader) error {
 	var definition sql.NullString
-	if db.QueryRowContext(ctx, `SELECT CASE WHEN length(CAST(sql AS BLOB))<=4096 THEN sql ELSE NULL END FROM sqlite_schema WHERE type='table' AND name='job_updates'`).Scan(&definition) != nil || !definition.Valid || !jobUpdateSequence.MatchString(definition.String) {
-		return classifySnapshotCheck(ctx)
+	if err := db.QueryRowContext(ctx, `SELECT CASE WHEN length(CAST(sql AS BLOB))<=4096 THEN sql ELSE NULL END FROM sqlite_schema WHERE type='table' AND name='job_updates'`).Scan(&definition); err != nil {
+		if err == sql.ErrNoRows {
+			return invalid()
+		}
+		return snapshotReadError(ctx, db, err, unavailable())
+	}
+	if !definition.Valid || !jobUpdateSequence.MatchString(definition.String) {
+		return invalid()
 	}
 	// The generated opaque ID is independently unique; an index with extra
 	// columns, an expression, a partial predicate or another collation cannot
 	// substitute for that identity. Index names are not part of the contract.
 	var uniqueID bool
-	if db.QueryRowContext(ctx, `SELECT EXISTS (
+	if err := db.QueryRowContext(ctx, `SELECT EXISTS (
  SELECT 1 FROM pragma_index_list('job_updates') i WHERE i."unique"=1 AND i.partial=0
  AND (SELECT count(*) FROM pragma_index_xinfo(i.name) WHERE key=1)=1
  AND EXISTS (SELECT 1 FROM pragma_index_xinfo(i.name) WHERE key=1 AND name='id' AND cid>=0 AND coll='BINARY')
-)`).Scan(&uniqueID) != nil || !uniqueID {
-		return classifySnapshotCheck(ctx)
+)`).Scan(&uniqueID); err != nil {
+		return snapshotReadError(ctx, db, err, unavailable())
+	}
+	if !uniqueID {
+		return invalid()
 	}
 	return nil
 }
 
 func schemaVersionsMatch(ctx context.Context, db sqlReader) (bool, error) {
 	var version int
-	if db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version) != nil || version <= 0 {
-		return false, classifySnapshotCheck(ctx)
+	if err := db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
+		return false, snapshotReadError(ctx, db, err, unavailable())
+	}
+	if version <= 0 {
+		return false, invalid()
 	}
 	_, domainsMatch, err := readDomainVersions(ctx, db)
 	return version == core.SchemaVersion && domainsMatch, err
@@ -291,14 +312,18 @@ func schemaVersionsMatch(ctx context.Context, db sqlReader) (bool, error) {
 func readDomainVersions(ctx context.Context, db sqlReader) (map[string]int, bool, error) {
 	rows, err := db.QueryContext(ctx, `SELECT CASE WHEN length(CAST(key AS BLOB))<=128 THEN key END,CASE WHEN length(CAST(value AS BLOB))<=4096 THEN value END FROM metadata WHERE key LIKE 'schema:%' LIMIT 129`)
 	if err != nil {
-		return nil, false, classifySnapshotCheck(ctx)
+		return nil, false, snapshotReadError(ctx, db, err, invalid())
 	}
 	versions := map[string]int{}
 	for rows.Next() {
 		var key, value string
-		if rows.Scan(&key, &value) != nil || len(versions) >= 128 || !strings.HasPrefix(key, "schema:") || key == "schema:" {
+		if err := rows.Scan(&key, &value); err != nil {
 			rows.Close()
-			return nil, false, classifySnapshotCheck(ctx)
+			return nil, false, snapshotReadError(ctx, db, err, invalid())
+		}
+		if len(versions) >= 128 || !strings.HasPrefix(key, "schema:") || key == "schema:" {
+			rows.Close()
+			return nil, false, invalid()
 		}
 		n, e := strconv.Atoi(value)
 		if e != nil || n <= 0 || strconv.Itoa(n) != value {
@@ -309,8 +334,11 @@ func readDomainVersions(ctx context.Context, db sqlReader) (map[string]int, bool
 	}
 	err = rows.Err()
 	rows.Close()
-	if err != nil || len(versions) == 0 {
-		return nil, false, classifySnapshotCheck(ctx)
+	if len(versions) == 0 && err == nil {
+		return nil, false, invalid()
+	}
+	if err != nil {
+		return nil, false, snapshotReadError(ctx, db, err, invalid())
 	}
 	history, err := restoreHistoryPresent(ctx, db)
 	if err != nil {
@@ -331,8 +359,11 @@ var ErrSnapshotSchemaOutdated = errors.New("backup snapshot uses older schema ve
 // tables, indexes, views and triggers, and the same domain versions.
 func validateSchema(ctx context.Context, db sqlReader, allowInactive bool) (map[string]int, error) {
 	var version int
-	if db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version) != nil || version <= 0 {
-		return nil, classifySnapshotCheck(ctx)
+	if err := db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
+		return nil, snapshotReadError(ctx, db, err, unavailable())
+	}
+	if version <= 0 {
+		return nil, invalid()
 	}
 	versions, domainsMatch, err := readDomainVersions(ctx, db)
 	if err != nil {
@@ -347,7 +378,7 @@ func validateSchema(ctx context.Context, db sqlReader, allowInactive bool) (map[
 	}
 	matches, err := core.MatchesBaselineSchema(ctx, db)
 	if err != nil {
-		return nil, classifySnapshotCheck(ctx)
+		return nil, snapshotReadError(ctx, db, err, invalid())
 	}
 	if !matches {
 		return nil, invalid()
@@ -361,8 +392,11 @@ func validateSchema(ctx context.Context, db sqlReader, allowInactive bool) (map[
 		OR EXISTS(SELECT 1 FROM connector_credentials GROUP BY credential_id HAVING count(DISTINCT project_id)>16)
 		OR EXISTS(SELECT 1 FROM connector_credentials GROUP BY credential_id,project_id HAVING count(*)>16)
 		OR EXISTS(SELECT 1 FROM connector_credentials b WHERE b.worker_id<>'*' AND NOT EXISTS(SELECT 1 FROM workers w WHERE w.project_id=b.project_id AND w.id=b.worker_id))
-		OR EXISTS(SELECT 1 FROM connector_credentials b WHERE b.worker_id='*' AND EXISTS(SELECT 1 FROM connector_credentials o WHERE o.credential_id=b.credential_id AND o.project_id=b.project_id AND o.worker_id<>'*'))`).Scan(&invalidBindings); err != nil || invalidBindings {
-		return nil, classifySnapshotCheck(ctx)
+		OR EXISTS(SELECT 1 FROM connector_credentials b WHERE b.worker_id='*' AND EXISTS(SELECT 1 FROM connector_credentials o WHERE o.credential_id=b.credential_id AND o.project_id=b.project_id AND o.worker_id<>'*'))`).Scan(&invalidBindings); err != nil {
+		return nil, snapshotReadError(ctx, db, err, invalid())
+	}
+	if invalidBindings {
+		return nil, invalid()
 	}
 	if err = validatePublicSiteIdentity(ctx, db); err != nil {
 		return nil, err
@@ -371,22 +405,25 @@ func validateSchema(ctx context.Context, db sqlReader, allowInactive bool) (map[
 		return nil, err
 	}
 	if err = jobs.ValidateHistorySnapshot(ctx, db); err != nil {
-		return nil, classifySnapshotCheck(ctx)
+		return nil, snapshotReadError(ctx, db, err, invalid())
 	}
 	if err = validateRetentionMetadata(ctx, db); err != nil {
 		return nil, err
 	}
 	if err = validateLegacyQueuePositions(ctx, db); err != nil {
-		return nil, classifySnapshotCheck(ctx)
+		return nil, snapshotReadError(ctx, db, err, invalid())
 	}
 	var empty int
 	err = db.QueryRowContext(ctx, `SELECT 1 FROM receipts WHERE instance_id='' LIMIT 1`).Scan(&empty)
 	if !errors.Is(err, sql.ErrNoRows) {
-		return nil, classifySnapshotCheck(ctx)
+		return nil, snapshotReadError(ctx, db, err, invalid())
 	}
 	status, err := readRecoveryStatus(ctx, db)
-	if err != nil || status.State == "inactive" && !allowInactive {
-		return nil, classifySnapshotCheck(ctx)
+	if err != nil {
+		return nil, snapshotReadError(ctx, db, err, invalid())
+	}
+	if status.State == "inactive" && !allowInactive {
+		return nil, invalid()
 	}
 	return versions, nil
 }
@@ -410,8 +447,8 @@ func noNewerDomainVersions(versions map[string]int) bool {
 // ValidateSource is a read-only preflight for operator commands before core.Open.
 // Unlike immutable snapshots, a live source must read its current WAL.
 func ValidateSource(ctx context.Context, dataDir string) error {
-	if checkContext(ctx) != nil {
-		return unavailable()
+	if err := checkContext(ctx); err != nil {
+		return err
 	}
 	if strings.TrimSpace(dataDir) == "" || privateDirectory(dataDir, false) != nil {
 		return invalid()
@@ -426,14 +463,23 @@ func ValidateSource(ctx context.Context, dataDir string) error {
 	defer db.Close()
 	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
-		return unavailable()
+		return retentionReadError(ctx, err)
 	}
 	defer tx.Rollback()
 	if _, err = validateSchema(ctx, tx, false); err != nil {
 		return err
 	}
 	var identity, key string
-	if tx.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key='instance_id'`).Scan(&identity) != nil || !instanceID.MatchString(identity) || tx.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key='signing_key'`).Scan(&key) != nil || !digest.MatchString(key) {
+	if err := tx.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key='instance_id'`).Scan(&identity); err != nil {
+		return validationReadError(ctx, err)
+	}
+	if !instanceID.MatchString(identity) {
+		return invalid()
+	}
+	if err := tx.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key='signing_key'`).Scan(&key); err != nil {
+		return validationReadError(ctx, err)
+	}
+	if !digest.MatchString(key) {
 		return invalid()
 	}
 	return nil
@@ -492,77 +538,106 @@ func validateSnapshotContent(ctx context.Context, dataDir string, m Manifest, al
 	defer db.Close()
 	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
-		return unavailable()
+		return retentionReadError(ctx, err)
 	}
 	defer tx.Rollback()
 	// One review record already reported as unreadable must not stop every
 	// backup of the installation. The summary lists such records.
 	ctx, _, err = reviewexec.WithReportedUnreadable(ctx, tx)
 	if err != nil {
-		return classifySnapshotCheck(ctx)
+		return snapshotReadError(ctx, tx, err, invalid())
 	}
 	diagnostics.next(validationSchema)
+	if err := checkContext(ctx); err != nil {
+		return err
+	}
 	versions, err := validateSchema(ctx, tx, allowInactive)
 	if err != nil {
 		return err
 	}
 	diagnostics.next(validationAdministration)
 	if err := inbox.ValidateSnapshot(ctx, tx); err != nil {
-		return classifySnapshotCheck(ctx)
+		return snapshotReadError(ctx, tx, err, invalid())
 	}
 	if err := inbox.ValidateAttentionSnapshot(ctx, tx); err != nil {
-		return classifySnapshotCheck(ctx)
+		return snapshotReadError(ctx, tx, err, invalid())
 	}
 	if err := reviews.ValidateNotificationPreferences(ctx, tx); err != nil {
-		return classifySnapshotCheck(ctx)
+		return snapshotReadError(ctx, tx, err, invalid())
 	}
 	if err := validateAdministrationContent(ctx, tx); err != nil {
 		return err
 	}
 	if err := coordimport.ValidateSnapshot(ctx, tx); err != nil {
-		return classifySnapshotCheck(ctx)
+		return snapshotReadError(ctx, tx, err, invalid())
 	}
 	// Published source bundles must leave room to archive their active source.
 	// Live preflight/status/startup keep accepting a valid bounded history.
 	if !allowInactive && versions["recovery_history"] != 0 {
 		status, err := readRecoveryStatus(ctx, tx)
 		var count int
-		if err != nil || tx.QueryRowContext(ctx, `SELECT count(*) FROM restore_history`).Scan(&count) != nil || status.State == "coordination_active" && count >= maxRecoveryGenerations {
-			return classifySnapshotCheck(ctx)
+		if err != nil {
+			return snapshotReadError(ctx, tx, err, invalid())
+		}
+		if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM restore_history`).Scan(&count); err != nil {
+			return snapshotReadError(ctx, tx, err, invalid())
+		}
+		if status.State == "coordination_active" && count >= maxRecoveryGenerations {
+			return invalid()
 		}
 	}
 	if err := validateSnapshotIdentity(ctx, tx, m); err != nil {
 		return err
 	}
 	diagnostics.next(validationIntegrity)
+	if err := checkContext(ctx); err != nil {
+		return err
+	}
 	integrity, err := tx.QueryContext(ctx, `PRAGMA integrity_check`)
 	if err != nil {
-		return classifySnapshotCheck(ctx)
+		return snapshotReadError(ctx, tx, err, invalid())
 	}
 	n := 0
 	for integrity.Next() {
 		var result string
-		if integrity.Scan(&result) != nil || result != "ok" {
+		if err := integrity.Scan(&result); err != nil {
 			integrity.Close()
-			return classifySnapshotCheck(ctx)
+			return snapshotReadError(ctx, tx, err, invalid())
+		}
+		if result != "ok" {
+			integrity.Close()
+			return invalid()
 		}
 		n++
+		if n > 1 {
+			integrity.Close()
+			return invalid()
+		}
 	}
 	err = integrity.Err()
 	integrity.Close()
-	if err != nil || n != 1 {
-		return classifySnapshotCheck(ctx)
+	if err != nil {
+		return snapshotReadError(ctx, tx, err, invalid())
+	}
+	if n != 1 {
+		return invalid()
 	}
 	diagnostics.next(validationForeignKeys)
+	if err := checkContext(ctx); err != nil {
+		return err
+	}
 	foreign, err := tx.QueryContext(ctx, `PRAGMA foreign_key_check`)
 	if err != nil {
-		return classifySnapshotCheck(ctx)
+		return snapshotReadError(ctx, tx, err, invalid())
 	}
 	bad := foreign.Next()
 	err = foreign.Err()
 	foreign.Close()
-	if bad || err != nil {
-		return classifySnapshotCheck(ctx)
+	if bad {
+		return invalid()
+	}
+	if err != nil {
+		return snapshotReadError(ctx, tx, err, invalid())
 	}
 	diagnostics.next(validationReviewHistory)
 	for _, check := range []struct {
@@ -578,7 +653,7 @@ func validateSnapshotContent(ctx context.Context, dataDir string, m Manifest, al
 		{7, reviews.ValidatePullMetadataHistory},
 	} {
 		if err = check.validate(ctx, tx); err != nil {
-			return classifySnapshotCheck(ctx)
+			return retainedReviewTransactionError(ctx, tx, err)
 		}
 	}
 	hasHostedDiscovery, err := hostedDiscoveryPresent(ctx, tx)
@@ -587,39 +662,39 @@ func validateSnapshotContent(ctx context.Context, dataDir string, m Manifest, al
 	}
 	if hasHostedDiscovery {
 		if err = reviews.ValidateExternalHostedFrontiers(ctx, tx); err != nil {
-			return classifySnapshotCheck(ctx)
+			return snapshotReadError(ctx, tx, err, invalid())
 		}
 	}
 	diagnostics.next(validationProjectsJobs)
 	if err = validateSharedProjectRows(ctx, tx); err != nil {
-		return classifySnapshotCheck(ctx)
+		return snapshotReadError(ctx, tx, err, invalid())
 	}
 	if err = jobs.ValidateProgressSnapshot(ctx, tx); err != nil {
-		return classifySnapshotCheck(ctx)
+		return snapshotReadError(ctx, tx, err, invalid())
 	}
 	if err = jobs.ValidateNotesSnapshot(ctx, tx); err != nil {
-		return classifySnapshotCheck(ctx)
+		return snapshotReadError(ctx, tx, err, invalid())
 	}
 	if err = projectmap.ValidateSnapshot(ctx, tx); err != nil {
-		return classifySnapshotCheck(ctx)
+		return snapshotReadError(ctx, tx, err, invalid())
 	}
 	if err = presentation.ValidateSnapshot(ctx, tx); err != nil {
-		return classifySnapshotCheck(ctx)
+		return snapshotReadError(ctx, tx, err, invalid())
 	}
 	if err = opvars.ValidateSnapshot(ctx, tx); err != nil {
-		return classifySnapshotCheck(ctx)
+		return snapshotReadError(ctx, tx, err, invalid())
 	}
 	if err = publicsite.ValidateSnapshot(ctx, tx); err != nil {
-		return classifySnapshotCheck(ctx)
+		return snapshotReadError(ctx, tx, err, invalid())
 	}
 	if err = historycollect.ValidateSnapshot(ctx, tx); err != nil {
-		return classifySnapshotCheck(ctx)
+		return snapshotReadError(ctx, tx, err, invalid())
 	}
 	if err = reviews.ValidateActiveQueueProjectionBackup(ctx, tx); err != nil {
-		return classifySnapshotCheck(ctx)
+		return snapshotReadError(ctx, tx, err, invalid())
 	}
 	if err = reviews.ValidateActivityIndex(ctx, tx); err != nil {
-		return classifySnapshotCheck(ctx)
+		return snapshotReadError(ctx, tx, err, invalid())
 	}
 	diagnostics.next(validationArtifactReferences)
 	refs := map[string]Artifact{}
@@ -659,80 +734,80 @@ func validateSnapshotContent(ctx context.Context, dataDir string, m Manifest, al
 	}
 	diagnostics.next(validationExecutionControls)
 	if err := reviewexec.ValidateAllowanceSnapshot(ctx, tx); err != nil {
-		return classifySnapshotCheck(ctx)
+		return snapshotReadError(ctx, tx, err, invalid())
 	}
 	if err := validateHostedReplyCheckCounts(ctx, tx); err != nil {
 		return err
 	}
 	if err := reviewexec.ValidateHostedContinuationsSnapshot(ctx, tx); err != nil {
-		return classifySnapshotCheck(ctx)
+		return snapshotReadError(ctx, tx, err, invalid())
 	}
 	if err := reviewexec.ValidateSourceRetriesSnapshot(ctx, tx); err != nil {
-		return classifySnapshotCheck(ctx)
+		return snapshotReadError(ctx, tx, err, invalid())
 	}
 	if err := reviewexec.ValidateOperationWaitsSnapshot(ctx, tx); err != nil {
-		return classifySnapshotCheck(ctx)
+		return snapshotReadError(ctx, tx, err, invalid())
 	}
 	if err = reviewexec.ValidateSourceRefusalsSnapshot(ctx, tx); err != nil {
-		return classifySnapshotCheck(ctx)
+		return snapshotReadError(ctx, tx, err, invalid())
 	}
 	diagnostics.next(validationComparisonProofs)
 	if err = reviewexec.ValidateComparisonProofs(ctx, tx); err != nil {
-		return classifySnapshotCheck(ctx)
+		return snapshotReadError(ctx, tx, err, invalid())
 	}
 	diagnostics.next(validationApplicability)
 	if err = reviewexec.ValidateReviewApplicability(ctx, tx); err != nil {
-		return classifySnapshotCheck(ctx)
+		return snapshotReadError(ctx, tx, err, invalid())
 	}
 	diagnostics.next(validationRoutePolicy)
 	if err = reviewexec.ValidateRoutePolicyFacts(ctx, tx); err != nil {
-		return classifySnapshotCheck(ctx)
+		return snapshotReadError(ctx, tx, err, invalid())
 	}
 	diagnostics.next(validationAdoptionObligations)
 	if err = adoptionholds.ValidateSnapshot(ctx, tx); err != nil {
-		return classifySnapshotCheck(ctx)
+		return snapshotReadError(ctx, tx, err, invalid())
 	}
 	diagnostics.next(validationRounds)
 	if err = reviewexec.ValidateRoundSnapshot(ctx, tx); err != nil {
-		return classifySnapshotCheck(ctx)
+		return snapshotReadError(ctx, tx, err, invalid())
 	}
 	diagnostics.next(validationIntentRebindings)
 	if err = reviewexec.ValidateIntentRebindingSnapshot(ctx, tx); err != nil {
-		return classifySnapshotCheck(ctx)
+		return snapshotReadError(ctx, tx, err, invalid())
 	}
 	diagnostics.next(validationDecisionHistory)
 	if err = reviewexec.ValidateDecisionHistorySnapshot(ctx, tx); err != nil {
-		return classifySnapshotCheck(ctx)
+		return snapshotReadError(ctx, tx, err, invalid())
 	}
 	diagnostics.next(validationQueueMembership)
 	if err = validateQueueMembershipContent(ctx, tx); err != nil {
-		return classifySnapshotCheck(ctx)
+		return snapshotReadError(ctx, tx, err, invalid())
 	}
 	diagnostics.next(validationNextReviews)
 	if err = reviewexec.ValidateStoredNextReviews(ctx, tx); err != nil {
-		return classifySnapshotCheck(ctx)
+		return snapshotReadError(ctx, tx, err, invalid())
 	}
 	diagnostics.next(validationSelection)
 	if err = reviewexec.ValidateSelectionSnapshot(ctx, tx); err != nil {
-		return classifySnapshotCheck(ctx)
+		return snapshotReadError(ctx, tx, err, invalid())
 	}
 	diagnostics.next(validationScheduling)
 	if err = reviewexec.ValidateSchedulingSnapshot(ctx, tx); err != nil {
-		return classifySnapshotCheck(ctx)
+		return snapshotReadError(ctx, tx, err, invalid())
 	}
 	if err = reviews.ValidateQueuePrioritySnapshot(ctx, tx); err != nil {
-		return classifySnapshotCheck(ctx)
+		return snapshotReadError(ctx, tx, err, invalid())
 	}
 	diagnostics.next(validationReviewOrder)
 	if err = validateReviewOrderRows(ctx, tx); err != nil {
-		return classifySnapshotCheck(ctx)
+		return snapshotReadError(ctx, tx, err, invalid())
 	}
 	diagnostics.next(validationActivityEvidence)
 	if err := reviewexec.ValidateActivityEvidenceSnapshot(ctx, tx); err != nil {
-		return classifySnapshotCheck(ctx)
+		return snapshotReadError(ctx, tx, err, invalid())
 	}
 	if err := reviewexec.ValidateHostedSubmissionEvidenceSnapshot(ctx, tx); err != nil {
-		return classifySnapshotCheck(ctx)
+		return snapshotReadError(ctx, tx, err, invalid())
 	}
 	return checkContext(ctx)
 }
@@ -740,15 +815,30 @@ func validateSnapshotContent(ctx context.Context, dataDir string, m Manifest, al
 func validateSnapshotIdentity(ctx context.Context, db sqlReader, m Manifest) error {
 	var identity, key string
 	var sequence int64
-	if db.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key='instance_id'`).Scan(&identity) != nil || identity != m.SourceInstanceID || !instanceID.MatchString(identity) || db.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key='signing_key'`).Scan(&key) != nil || !digest.MatchString(key) || db.QueryRowContext(ctx, `SELECT coalesce(max(sequence),0) FROM events`).Scan(&sequence) != nil || sequence != m.EventSequence {
-		return classifySnapshotCheck(ctx)
+	if err := db.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key='instance_id'`).Scan(&identity); err != nil {
+		return snapshotReadError(ctx, db, err, invalid())
+	}
+	if identity != m.SourceInstanceID || !instanceID.MatchString(identity) {
+		return invalid()
+	}
+	if err := db.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key='signing_key'`).Scan(&key); err != nil {
+		return snapshotReadError(ctx, db, err, invalid())
+	}
+	if !digest.MatchString(key) {
+		return invalid()
+	}
+	if err := db.QueryRowContext(ctx, `SELECT coalesce(max(sequence),0) FROM events`).Scan(&sequence); err != nil {
+		return snapshotReadError(ctx, db, err, invalid())
+	}
+	if sequence != m.EventSequence {
+		return invalid()
 	}
 	return nil
 }
 func hostedDiscoveryPresent(ctx context.Context, db sqlReader) (bool, error) {
 	var present bool
 	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='review_hosted_discovery_state')`).Scan(&present); err != nil {
-		return false, classifySnapshotCheck(ctx)
+		return false, snapshotReadError(ctx, db, err, invalid())
 	}
 	return present, nil
 }
@@ -797,7 +887,7 @@ func validateCaptureReference(ctx context.Context, refs map[string]Artifact, att
 	}
 	found, err := lookupRelease()
 	if err != nil {
-		return captureReleaseReadError(ctx, err)
+		return retainedReviewTransactionError(ctx, nil, err)
 	}
 	if !found {
 		return invalid()
@@ -805,25 +895,46 @@ func validateCaptureReference(ctx context.Context, refs map[string]Artifact, att
 	return nil
 }
 
-func captureReleaseReadError(ctx context.Context, err error) error {
-	if checkContext(ctx) != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
-		errors.Is(err, sql.ErrTxDone) || errors.Is(err, driver.ErrBadConn) {
-		return unavailable()
+// Snapshot validators run on the transaction opened with ctx. Keep the
+// observed error separate from a later cancellation or independent mismatch.
+func snapshotReadError(ctx context.Context, db sqlReader, err, fallback error) error {
+	if err == nil {
+		return fallback
+	}
+	if observed := managedTransactionReadError(ctx, db, err); backupphase.RecordedStop(observed) != backupphase.NoStop {
+		return observed
+	}
+	return fallback
+}
+
+type reviewStorageFailure struct{ public, cause error }
+
+func (e *reviewStorageFailure) Error() string   { return e.public.Error() }
+func (e *reviewStorageFailure) Unwrap() []error { return []error{e.public, e.cause} }
+
+func retainedReviewTransactionError(ctx context.Context, db sqlReader, err error) error {
+	if stopped := snapshotReadError(ctx, db, err, nil); stopped != nil {
+		return stopped
 	}
 	var coded interface{ Code() int }
 	if errors.As(err, &coded) {
 		switch coded.Code() & 255 {
-		case 5, 6, 9: // SQLITE_BUSY, SQLITE_LOCKED, SQLITE_INTERRUPT.
+		case sqlite3.SQLITE_FULL:
+			return &reviewStorageFailure{core.Fail("backup_unavailable", "SQLite ran out of writable storage while checking retained review history.", 500), err}
+		case sqlite3.SQLITE_IOERR, sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED, sqlite3.SQLITE_INTERRUPT, sqlite3.SQLITE_NOMEM, sqlite3.SQLITE_CANTOPEN:
 			return unavailable()
 		}
 	}
-	return classifySnapshotCheck(ctx)
+	if errors.Is(err, sql.ErrTxDone) || errors.Is(err, driver.ErrBadConn) {
+		return unavailable()
+	}
+	return invalid()
 }
 
 func validateEvidenceReferences(ctx context.Context, db sqlReader, refs map[string]Artifact, released captureReleases) error {
 	rows, err := db.QueryContext(ctx, `SELECT id,project_id,attempt_id,operation_id,CASE WHEN length(CAST(body_json AS BLOB))<=2105344 THEN body_json ELSE NULL END,fingerprint FROM review_execution_evidence`)
 	if err != nil {
-		return classifySnapshotCheck(ctx)
+		return retainedReviewTransactionError(ctx, db, err)
 	}
 	defer rows.Close()
 	count := 0
@@ -832,13 +943,13 @@ func validateEvidenceReferences(ctx context.Context, db sqlReader, refs map[stri
 		if count > maxReviewRows {
 			return invalid()
 		}
-		if checkContext(ctx) != nil {
-			return unavailable()
+		if stop := checkContext(ctx); stop != nil {
+			return stop
 		}
 		var id, project, attempt, operation, fingerprint string
 		var body sql.NullString
-		if rows.Scan(&id, &project, &attempt, &operation, &body, &fingerprint) != nil {
-			return classifySnapshotCheck(ctx)
+		if err := rows.Scan(&id, &project, &attempt, &operation, &body, &fingerprint); err != nil {
+			return retainedReviewTransactionError(ctx, db, err)
 		}
 		err := func() error {
 			if !body.Valid {
@@ -879,8 +990,8 @@ func validateEvidenceReferences(ctx context.Context, db sqlReader, refs map[stri
 			return err
 		}
 	}
-	if rows.Err() != nil {
-		return classifySnapshotCheck(ctx)
+	if err := rows.Err(); err != nil {
+		return retainedReviewTransactionError(ctx, db, err)
 	}
 	return nil
 }
@@ -896,7 +1007,7 @@ JOIN review_hosted_observations o ON o.attempt_id=r.attempt_id AND o.capture_sha
 LEFT JOIN review_execution_attempts a ON a.id=r.attempt_id
 LEFT JOIN review_execution_evidence e ON e.attempt_id=r.attempt_id
 WHERE NOT COALESCE(`+reviewexec.HostedCaptureReleaseValidSQL+`,0))`).Scan(&bad); err != nil {
-		return classifySnapshotCheck(ctx)
+		return retainedReviewTransactionError(ctx, db, err)
 	}
 	if bad {
 		return invalid()
@@ -912,7 +1023,7 @@ func prunedHostedObservations(ctx context.Context, db sqlReader) error {
 	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_hosted_observation_prunes p
 LEFT JOIN review_execution_attempts a ON a.id=p.attempt_id
 WHERE NOT COALESCE(`+reviewexec.HostedObservationPruneValidSQL+`,0))`).Scan(&bad); err != nil {
-		return classifySnapshotCheck(ctx)
+		return retainedReviewTransactionError(ctx, db, err)
 	}
 	if bad {
 		return invalid()
@@ -925,7 +1036,7 @@ func validateHostedReplyCheckCounts(ctx context.Context, db sqlReader) error {
 	var bad bool
 	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_hosted_reply_waits
 WHERE typeof(checks) <> 'integer' OR checks < 0 OR checks >= ?)`, int64(math.MaxInt64)).Scan(&bad); err != nil {
-		return classifySnapshotCheck(ctx)
+		return retainedReviewTransactionError(ctx, db, err)
 	}
 	if bad {
 		return invalid()
@@ -940,7 +1051,7 @@ func releasedUnreadHosted(ctx context.Context, db sqlReader) error {
 	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_hosted_unread_releases r
 LEFT JOIN review_operations o ON o.id=r.operation_id
 WHERE NOT COALESCE(`+reviewexec.HostedUnreadReleaseValidSQL+`,0))`).Scan(&bad); err != nil {
-		return classifySnapshotCheck(ctx)
+		return retainedReviewTransactionError(ctx, db, err)
 	}
 	if bad {
 		return invalid()
@@ -981,7 +1092,7 @@ func releasedCLICaptures(ctx context.Context, db sqlReader) error {
 	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_cli_capture_releases r
 LEFT JOIN review_execution_attempts a ON a.id=r.attempt_id
 WHERE NOT COALESCE(`+reviewexec.CLICaptureReleaseValidSQL+`,0))`).Scan(&bad); err != nil {
-		return classifySnapshotCheck(ctx)
+		return retainedReviewTransactionError(ctx, db, err)
 	}
 	if bad {
 		return invalid()
@@ -992,7 +1103,7 @@ WHERE NOT COALESCE(`+reviewexec.CLICaptureReleaseValidSQL+`,0))`).Scan(&bad); er
 func validateObservationReferences(ctx context.Context, db sqlReader, refs map[string]Artifact, released captureReleases) error {
 	rows, err := db.QueryContext(ctx, `SELECT id,project_id,attempt_id,operation_id,position,capture_sha256,capture_bytes,CASE WHEN length(CAST(body_json AS BLOB))<=24576 THEN body_json ELSE NULL END FROM review_hosted_observations`)
 	if err != nil {
-		return classifySnapshotCheck(ctx)
+		return retainedReviewTransactionError(ctx, db, err)
 	}
 	defer rows.Close()
 	count := 0
@@ -1001,14 +1112,14 @@ func validateObservationReferences(ctx context.Context, db sqlReader, refs map[s
 		if count > maxReviewRows {
 			return invalid()
 		}
-		if checkContext(ctx) != nil {
-			return unavailable()
+		if stop := checkContext(ctx); stop != nil {
+			return stop
 		}
 		var id, project, attempt, operation, hash string
 		var position, size int64
 		var body sql.NullString
-		if rows.Scan(&id, &project, &attempt, &operation, &position, &hash, &size, &body) != nil {
-			return classifySnapshotCheck(ctx)
+		if err := rows.Scan(&id, &project, &attempt, &operation, &position, &hash, &size, &body); err != nil {
+			return retainedReviewTransactionError(ctx, db, err)
 		}
 		err := func() error {
 			if !body.Valid {
@@ -1033,8 +1144,8 @@ func validateObservationReferences(ctx context.Context, db sqlReader, refs map[s
 			return err
 		}
 	}
-	if rows.Err() != nil {
-		return classifySnapshotCheck(ctx)
+	if err := rows.Err(); err != nil {
+		return retainedReviewTransactionError(ctx, db, err)
 	}
 	return nil
 }
@@ -1042,16 +1153,13 @@ func validateObservationReferences(ctx context.Context, db sqlReader, refs map[s
 // Keep administration validation queryable for cancellation and bounded-read proof.
 func validateAdministrationContent(ctx context.Context, db sqlReader) error {
 	if err := core.ValidateWorkerRetirementsSnapshot(ctx, db); err != nil {
-		if checkContext(ctx) != nil {
-			return unavailable()
-		}
-		return invalid()
+		return snapshotReadError(ctx, db, err, invalid())
 	}
 	var bad int
-	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM grants WHERE typeof(can_manage)<>'integer' OR can_manage NOT IN (0,1) OR (can_manage=1 AND (can_read<>1 OR can_write<>1))`).Scan(&bad); err != nil || bad != 0 {
-		if checkContext(ctx) != nil {
-			return unavailable()
-		}
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM grants WHERE typeof(can_manage)<>'integer' OR can_manage NOT IN (0,1) OR (can_manage=1 AND (can_read<>1 OR can_write<>1))`).Scan(&bad); err != nil {
+		return snapshotReadError(ctx, db, err, invalid())
+	}
+	if bad != 0 {
 		return invalid()
 	}
 	return nil

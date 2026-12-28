@@ -129,7 +129,7 @@ func openLease(path string) (*os.File, func() bool, error) {
 	return f, valid, nil
 }
 
-// WatchDeploy observes the deploy's advisory cancellation request on the
+// WatchDeploy observes the Linux host's advisory cancellation request on the
 // existing phase inode. Begin before waiting for custody: the offsite helper
 // can already hold the generation lease while a local backup owns the phase.
 func WatchDeploy(parent context.Context, path string) (context.Context, func(), error) {

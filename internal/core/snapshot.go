@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -28,8 +29,8 @@ func snapshotDatabase(ctx context.Context, source *sql.DB, destination string, s
 	if ctx == nil || source == nil || !filepath.IsAbs(destination) || filepath.Clean(destination) != destination {
 		return Fail("configuration_invalid", "A snapshot requires an absolute destination in a private staging directory.", 400)
 	}
-	if ctx.Err() != nil {
-		return snapshotUnavailable()
+	if err := ctx.Err(); err != nil {
+		return &snapshotInterruption{snapshotUnavailable(), err}
 	}
 	parent := filepath.Dir(destination)
 	info, err := os.Lstat(parent)
@@ -54,13 +55,22 @@ func snapshotDatabase(ctx context.Context, source *sql.DB, destination string, s
 	stopWriteOut := startWriteOut(ctx, file)
 	_, err = source.ExecContext(ctx, "VACUUM INTO ?", destination)
 	writeErr := stopWriteOut()
-	if err != nil || writeErr != nil {
+	if writeErr != nil {
+		return snapshotUnavailable()
+	}
+	if err != nil {
+		if cause := ctx.Err(); cause != nil && backgroundErrorOnly(err, func(leaf error) bool { return errors.Is(leaf, cause) }) {
+			return &snapshotInterruption{snapshotUnavailable(), cause}
+		}
 		return snapshotUnavailable()
 	}
 	reserved, err := file.Stat()
 	current, statErr := os.Lstat(destination)
-	if err != nil || statErr != nil || !current.Mode().IsRegular() || !os.SameFile(reserved, current) || current.Size() == 0 || ctx.Err() != nil {
+	if err != nil || statErr != nil || !current.Mode().IsRegular() || !os.SameFile(reserved, current) || current.Size() == 0 {
 		return snapshotUnavailable()
+	}
+	if err := ctx.Err(); err != nil {
+		return &snapshotInterruption{snapshotUnavailable(), err}
 	}
 	if err = file.Sync(); err != nil {
 		return snapshotUnavailable()
@@ -87,4 +97,22 @@ func snapshotDatabase(ctx context.Context, source *sql.DB, destination string, s
 
 func snapshotUnavailable() error {
 	return Fail("backup_unavailable", "The database snapshot could not be completed.", 503)
+}
+
+// A positively observed interruption retains the exact safe snapshot error
+// while allowing the backup scheduler to distinguish it from storage failure.
+type snapshotInterruption struct {
+	err, cause error
+}
+
+func (e *snapshotInterruption) Error() string { return e.err.Error() }
+func (e *snapshotInterruption) Unwrap() error { return e.err }
+
+// SnapshotInterruptionCause returns only direct, positively observed snapshot
+// cancellation or deadline provenance, not guesses from caller context.
+func SnapshotInterruptionCause(err error) error {
+	if e, ok := err.(*snapshotInterruption); ok {
+		return e.cause
+	}
+	return nil
 }
