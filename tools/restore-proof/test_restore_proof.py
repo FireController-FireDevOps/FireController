@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
 import sqlite3
@@ -32,7 +33,28 @@ INVOCATION_ID = "d" * 32
 OLD, NEW = "b" * 40, "c" * 40
 
 
+def proof_instant(value):
+    # The Python launcher supplies microseconds and stamp trims trailing zeroes.
+    # Python 3.10 fromisoformat accepts only three or six fractional digits.
+    if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?Z", value):
+        raise ValueError(value)
+    fmt = "%Y-%m-%dT%H:%M:%S.%fZ" if "." in value else "%Y-%m-%dT%H:%M:%SZ"
+    return datetime.datetime.strptime(value, fmt).replace(tzinfo=datetime.timezone.utc)
+
+
 class UTCArgumentCompatibility(unittest.TestCase):
+    def test_running_proof_accepts_trimmed_microseconds(self):
+        second = datetime.datetime(2026, 12, 28, 1, 39, 25, tzinfo=datetime.timezone.utc)
+        for fraction, micros in (("", 0), (".7", 700000), (".71", 710000), (".709", 709000),
+                                 (".7095", 709500), (".70958", 709580), (".709581", 709581)):
+            with self.subTest(fraction=fraction):
+                self.assertEqual(proof_instant("2026-12-28T01:39:25" + fraction + "Z"),
+                                 second.replace(microsecond=micros))
+        for suffix in (".Z", ".1234567Z", ".123", "+01:00", "Zjunk"):
+            with self.subTest(suffix=suffix), self.assertRaises(ValueError):
+                proof_instant("2026-12-28T01:39:25" + suffix)
+
+
     def test_accepts_rfc3339_z_and_equivalent_utc_offset(self):
         zulu = restore_proof.utc_argument("2026-12-07T00:00:00Z")
         offset = restore_proof.utc_argument("2026-12-07T00:00:00+00:00")
@@ -750,8 +772,8 @@ class RestoreProofExclusion(unittest.TestCase):
         self.assertEqual(running["state"], "running")
         self.assertEqual(running["attempt_id"], INVOCATION_ID)
         self.assertNotIn("completed_at", running)
-        custody = datetime.datetime.fromisoformat(running["custody_acquired_at"].replace("Z", "+00:00"))
-        deadline = datetime.datetime.fromisoformat(running["attempt_deadline_at"].replace("Z", "+00:00"))
+        custody = proof_instant(running["custody_acquired_at"])
+        deadline = proof_instant(running["attempt_deadline_at"])
         self.assertGreaterEqual(custody, before_release)
         self.assertEqual(deadline - custody, datetime.timedelta(hours=2))
         self.assertEqual(running["last_attempt_at"], running["custody_acquired_at"])
