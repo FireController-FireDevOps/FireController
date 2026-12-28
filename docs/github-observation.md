@@ -28,6 +28,8 @@ Automatic CI uses the repository default branch's required-check gate, including
 
 The queue shows the review check as the only hold when every other required check has passed without an overlapping active or failed rerun of the same workflow. A failed or pending assessment keeps its original verdict even when the queue cannot single out one blocker.
 
+A PR into another branch can have a successful workflow on its head while a check required on the default branch is missing. The row distinguishes these when the latest head workflows are green and at least one pull request run succeeded. It flags a moved base only with evidence of the change. Required CI stays unknown. Merge reports GitHub’s decision for the actual target branch and the review controls still apply.
+
 This replaces the previous selected-base CI read rather than adding a second scan. One final repository read verifies that the default branch selection did not change during collection; all reads share the existing forty-second CI budget. Required workflow fanout, conditional revalidation, five-minute fallback cadence and independent metadata/review scheduling remain unchanged. A formerly empty feature-base gate can now require result and current-attempt reads for the final branch's checks. Collection observes only; it never dispatches or reruns a workflow. Actual base drift retains the collector's existing strict/non-strict rules and never credits a stale test merge. Final-gate labels are process-local observation health: a restart or moved comparison cannot label older retained CI as newly verified final-target proof.
 
 ## Cadence shadow diagnostics

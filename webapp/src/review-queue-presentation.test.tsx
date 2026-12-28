@@ -1792,6 +1792,27 @@ describe('retained CI explanation', () => {
     },
   );
 
+  it.each([
+    ['ci_head_passed_gate_missing', 'Run passed'],
+    ['ci_head_passed_base_moved', 'Base moved'],
+  ])('separates a successful head run from missing checks on the final branch (%s)', (ci_error, label) => {
+    const value: ReviewPullSummary = {
+      ...pull(254),
+      base_ref: 'develop',
+      ci_state: 'unknown',
+      merge_status: { state: 'ready', reason: 'github_clean' },
+      observation: { state: 'current', ci_gate_ref: 'main', ci_gate_state: 'unknown', ci_error },
+    };
+    const html = markup(<ReviewPullFacts pull={value} reviewClosed />);
+    expect(html).toContain(label);
+    expect(html).toContain('main unverified');
+    expect(html).toContain('Merge: Ready');
+    expect(html).toContain('A check required for main is missing');
+    expect(html.includes('The develop branch has moved')).toBe(ci_error === 'ci_head_passed_base_moved');
+    expect(reviewCITone(reviewCIDisplay(value))).toBe('waiting');
+    expect(reviewCIDisplay({ ...value, base_ref: 'main' }).label).toBe('CI unverified');
+  });
+
   it('shows pending while a workflow has not reported its required check, and conflicts rather than missing checks', () => {
     const running: ReviewPullSummary = {
       ...pull(7),

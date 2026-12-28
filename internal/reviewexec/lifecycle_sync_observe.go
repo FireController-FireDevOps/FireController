@@ -258,7 +258,7 @@ func (e *Engine) observeLifecycle(ctx context.Context, target lifecycleTarget, s
 			target.due.ciGateRef = repo.DefaultBranch
 			target.due.ciCommit = observation.SelectedCommitSHA
 			summary := summarizeSourceCI(observation)
-			ciReason = summary.Reason
+			ciReason = lifecycleCIReason(observation, summary.Reason)
 			target.due.ciRequiredChecks, target.due.ciFailedChecks = summary.Required, summary.Failed
 			target.due.ciReviewCheck = ciReviewCheck(observation, pull.BaseRef)
 			if observation.Authority.State == "complete" && observation.Authority.Checks != nil {
@@ -512,6 +512,28 @@ func (e *Engine) lifecycleBinding(ctx context.Context, tx *sql.Tx, target lifecy
 		return false, err
 	}
 	return visible, nil
+}
+
+// On a PR into develop, GitHub may allow a merge even when a check only
+// required on main is absent. Explain the two scopes without changing either
+// verdict. A skipped workflow alone is not a successful PR run.
+func lifecycleCIReason(o reviewprovider.CIObservation, reason string) string {
+	if reason != "ci_required_check_missing" || o.State != "unproven" ||
+		o.Authority.State != "complete" || o.Authority.Branch == "" || o.Authority.Branch == o.Target.BaseRef ||
+		o.Selection != "head" || o.SelectedCommitSHA != o.Target.HeadSHA || o.Actions == nil ||
+		o.Actions.HeadSHA != o.Target.HeadSHA || IntegrationHeadCI(o.Actions.Runs) != "green" {
+		return reason
+	}
+	for _, run := range latestHeadRuns(o.Actions.Runs) {
+		if run.HeadSHA != o.Target.HeadSHA || run.Event != "pull_request" || run.Conclusion != "success" {
+			continue
+		}
+		if o.Candidate != nil && reviewprovider.NonstrictHeadCICandidate(*o.Candidate, o.Target, o.Authority) {
+			return "ci_head_passed_base_moved"
+		}
+		return "ci_head_passed_gate_missing"
+	}
+	return reason
 }
 
 func observeLifecycleCIGateWithCohort(ctx context.Context, reader TargetReader, plan SourcePlan, cohort *reviewprovider.CIGateCohort) (reviewprovider.CIObservation, string, error) {

@@ -130,3 +130,51 @@ func TestLifecycleFinalGateRefusals(t *testing.T) {
 		})
 	}
 }
+
+// #254 passed validate for develop. Main's additional requirements stayed unknown.
+func TestLifecycleCIReasonForMissingFinalBranchCheck(t *testing.T) {
+	const missing = "ci_required_check_missing"
+	target := reviewprovider.CITarget{Repository: "owner/name", RepositoryID: 1, PullNumber: 254, BaseRef: "develop", HeadSHA: strings.Repeat("a", 40), BaseSHA: strings.Repeat("b", 40)}
+	o := sourceCITestObservation(target, "satisfied")
+	o.State = "unproven"
+	o.Authority.Branch = "main"
+	run := headCIRun(1, 2, "completed", "success", 1)
+	run.HeadSHA = target.HeadSHA
+	o.Actions.Runs = []reviewprovider.ActionsHeadRun{run}
+	check := func(want string) {
+		t.Helper()
+		if got := lifecycleCIReason(o, missing); got != want {
+			t.Fatalf("got %s, want %s", got, want)
+		}
+	}
+	check("ci_head_passed_gate_missing")
+	if got := lifecycleCIReason(o, "ci_observation_changed"); got != "ci_observation_changed" {
+		t.Fatal(got)
+	}
+	o.Authority.Branch = "develop"
+	check(missing)
+	o.Authority.Branch = "main"
+	o.Candidate.State = "unproven"
+	o.Candidate.MergeState = "unproven"
+	o.Candidate.Reason = "ci_merge_base_mismatch"
+	o.Candidate.MergeBaseMismatch = &reviewprovider.CIMergeBaseMismatch{PRBaseSHA: target.BaseSHA, MergeBaseParentSHA: target.BaseSHA, LiveBaseSHA: strings.Repeat("c", 40), MergeSHA: strings.Repeat("d", 40)}
+	check("ci_head_passed_base_moved")
+	for _, status := range []string{"failure", "skipped", "neutral", "cancelled", ""} {
+		newer := headCIRun(2, 2, "completed", status, 2)
+		newer.HeadSHA = target.HeadSHA
+		if status == "" {
+			newer.Status = "in_progress"
+		}
+		o.Actions.Runs = []reviewprovider.ActionsHeadRun{run, newer}
+		check(missing)
+	}
+	o.Actions.Runs = []reviewprovider.ActionsHeadRun{run}
+	o.Actions.Runs[0].Event = "workflow_dispatch"
+	check(missing)
+	o.Actions.Runs[0] = run
+	o.Actions.HeadSHA = target.BaseSHA
+	check(missing)
+	o.Actions.HeadSHA = target.HeadSHA
+	o.Selection = "test_merge"
+	check(missing)
+}

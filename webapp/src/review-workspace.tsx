@@ -609,6 +609,22 @@ export function reviewCIDisplay(pull: ReviewPullSummary) {
   }
   if (attempted || observation?.ci_gate_state === 'unknown' || pull.state !== 'open') {
     const state = 'unknown';
+    const gate = observation?.ci_gate_ref;
+    if (
+      pull.state === 'open' &&
+      gate &&
+      gate !== pull.base_ref &&
+      observation?.ci_gate_state === 'unknown' &&
+      (reason === 'ci_head_passed_gate_missing' || reason === 'ci_head_passed_base_moved')
+    ) {
+      const moved = pull.parent_base_moved || reason === 'ci_head_passed_base_moved';
+      return {
+        state,
+        label: moved ? 'Base moved' : 'Run passed',
+        scope: moved ? `Run passed, ${gate} unverified` : `${gate} unverified`,
+        detail: `A workflow passed on this commit. ${moved ? `The ${pull.base_ref} branch has moved. Check the new comparison before relying on CI. ` : ''}A check required for ${gate} is missing. Merge shows whether GitHub allows merging into ${pull.base_ref}.`,
+      };
+    }
     if (reason === 'ci_required_check_missing' && pull.state === 'open' && pull.mergeability === 'conflicting') {
       return {
         state: 'pending',
@@ -890,7 +906,7 @@ export function ReviewPullFacts({
 }) {
   const missing = missingPullFacts(pull);
   const ci = reviewCIDisplay(pull);
-  const ciScope = pull.parent_base_moved ? 'previous base' : pull.observation?.ci_gate_ref;
+  const ciScope = 'scope' in ci ? ci.scope : pull.parent_base_moved ? 'previous base' : pull.observation?.ci_gate_ref;
   const ciScopeLabel = ciScope ? (
     <>
       <DetailGap />
