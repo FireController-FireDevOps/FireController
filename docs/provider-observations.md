@@ -12,6 +12,8 @@ Conditional GET reuse is scoped to one authenticated adapter and exact request U
 
 Parent lookup returns a unique open same-repository PR whose head branch is the selected base only after a fresh matching read of that PR. A complete unpaginated empty inventory returns a zero `Pull` without an error. Valid multiple matching candidates or a valid paginated candidate page returns `ErrParentAmbiguous` without another fetch. Malformed candidate inventories, unsafe/malformed pagination and ordinary provider failures retain their provider error classes. Moving or mismatched fresh parent identity remains an error. Queue position and historical captures cannot supply that identity. Explicit history-page readers preserve original IDs, actors, bodies, reply relationships and locations. Normalized history validation checks one selected page; cross-page completeness, durable acquisition and import authority remain caller responsibilities.
 
+Working-shape discovery resolves development candidates and the default branch by exact branch name, then compares their observed commit IDs. A tag-only candidate is not a development branch; these bounded reads do not establish an atomic repository snapshot.
+
 Required-check rule decoding preserves the distinction between documented rules and unavailable or unsupported authority. Decoding a requirement set does not establish current workflow success; CI selection and assessment remain with their existing owner.
 
 ## Nonterminal Actions diagnostics

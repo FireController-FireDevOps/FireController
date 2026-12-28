@@ -1,12 +1,16 @@
 package reviewprovider
 
 import (
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 )
 
 func TestWorkingShapeReadsBranchesAndStacks(t *testing.T) {
+	const mainHead = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	const developHead = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 	const repository = `{"id":7,"full_name":"owner/one","default_branch":"master"}`
 	pull := func(head, base, repo string) string {
 		return `{"head":{"ref":"` + head + `","repo":{"id":` + repo + `}},"base":{"ref":"` + base + `"}}`
@@ -45,8 +49,16 @@ func TestWorkingShapeReadsBranchesAndStacks(t *testing.T) {
 				switch r.URL.Path {
 				case "/repositories/7":
 					_, _ = w.Write([]byte(repository))
-				case "/repos/owner/one/compare/master...develop":
-					if r.URL.Query().Get("page") != "2" {
+				case "/repos/owner/one/branches/master":
+					fmt.Fprintf(w, `{"name":"master","commit":{"sha":%q}}`, mainHead)
+				case "/repos/owner/one/branches/develop":
+					if tc.ahead == "" {
+						w.WriteHeader(http.StatusNotFound)
+						return
+					}
+					fmt.Fprintf(w, `{"name":"develop","commit":{"sha":%q}}`, developHead)
+				case "/repos/owner/one/compare/" + mainHead + "..." + developHead:
+					if r.URL.Query().Get("page") != "2" || r.URL.Query().Get("per_page") != "1" {
 						t.Error("the comparison would carry its files")
 					}
 					if tc.ahead != "" {
@@ -70,5 +82,53 @@ func TestWorkingShapeReadsBranchesAndStacks(t *testing.T) {
 				t.Fatalf("got %+v, %v", got, err)
 			}
 		})
+	}
+}
+
+func TestWorkingShapeSkipsTagOnlyDevelopmentName(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/repositories/7":
+			_, _ = w.Write([]byte(`{"id":7,"full_name":"owner/one","default_branch":"master"}`))
+		case "/repos/owner/one/branches/develop", "/repos/owner/one/branches/dev", "/repos/owner/one/branches/development":
+			w.WriteHeader(http.StatusNotFound)
+		case "/repos/owner/one/compare/master...develop":
+			// GitHub comparison also accepts tags; this name has an ahead tag but no branch.
+			t.Error("the tag-only development name must not be compared")
+			_, _ = w.Write([]byte(`{"ahead_by":5}`))
+		case "/repos/owner/one/pulls":
+			_, _ = w.Write([]byte(`[]`))
+		default:
+			t.Errorf("unexpected request %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer upstream.Close()
+	got, err := testGitHub(upstream, "token").ReadWorkingShape(t.Context(), 7)
+	if err != nil || got != (WorkingShape{MainBranch: "master", AllPulls: true}) {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+}
+
+func TestWorkingShapePreservesBranchLookupPressure(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/repositories/7":
+			_, _ = w.Write([]byte(`{"id":7,"full_name":"owner/one","default_branch":"master"}`))
+		case "/repos/owner/one/branches/develop":
+			w.Header().Set("Retry-After", "60")
+			w.WriteHeader(http.StatusTooManyRequests)
+		default:
+			t.Errorf("unexpected request after branch pressure: %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer upstream.Close()
+	got, err := testGitHub(upstream, "token").ReadWorkingShape(t.Context(), 7)
+	var failure *Error
+	if got != (WorkingShape{}) || !errors.As(err, &failure) || failure.Status != http.StatusTooManyRequests || failure.RetryAfterSeconds != 60 {
+		t.Fatalf("got %+v, %v", got, err)
 	}
 }

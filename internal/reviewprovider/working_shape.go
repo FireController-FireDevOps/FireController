@@ -38,17 +38,33 @@ func (g *GitHub) ReadWorkingShape(ctx context.Context, repositoryID int64) (Work
 		return WorkingShape{}, invalidResponse(false, http.StatusOK)
 	}
 	shape := WorkingShape{MainBranch: repository.DefaultBranch}
+	var mainHead string
 	for _, branch := range developBranches {
 		if branch == shape.MainBranch {
 			continue
+		}
+		// The comparison endpoint also accepts tags. Resolve branch names in the
+		// branch namespace and compare their exact observed commit IDs instead.
+		developHead, err := g.BranchHead(ctx, repository.FullName, branch)
+		var failure *Error
+		if errors.As(err, &failure) && failure.Status == http.StatusNotFound {
+			continue
+		}
+		if err != nil {
+			return WorkingShape{}, err
+		}
+		if mainHead == "" {
+			mainHead, err = g.BranchHead(ctx, repository.FullName, shape.MainBranch)
+			if err != nil {
+				return WorkingShape{}, err
+			}
 		}
 		var compared struct {
 			AheadBy int64 `json:"ahead_by,required"`
 		}
 		// Only the first page of a comparison lists its files.
 		query := url.Values{"per_page": {"1"}, "page": {"2"}}
-		err := g.getJSON(ctx, "/repos/"+repository.FullName+"/compare/"+url.PathEscape(shape.MainBranch)+"..."+branch, query, &compared)
-		var failure *Error
+		err = g.getJSON(ctx, "/repos/"+repository.FullName+"/compare/"+mainHead+"..."+developHead, query, &compared)
 		if errors.As(err, &failure) && failure.Status == http.StatusNotFound {
 			continue
 		}
