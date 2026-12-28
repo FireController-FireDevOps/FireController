@@ -2,12 +2,15 @@ package client
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/FireController-FireDevOps/FireController/internal/healthidentity"
 )
 
 var healthIssueID = regexp.MustCompile(`^health_issue_[0-9a-f]{32}$`)
@@ -235,27 +238,105 @@ func (c *Client) HealthTestPush(ctx context.Context, key string) (map[string]str
 
 // HealthReport is the result of a worker health report.
 type HealthReport struct {
-	Outcome string       `json:"outcome"`
-	Issue   *HealthIssue `json:"issue,omitempty"`
+	Identity string       `json:"report_identity,omitempty"`
+	Outcome  string       `json:"outcome"`
+	Issue    *HealthIssue `json:"issue,omitempty"`
 }
 
-// ReportHealthIssue opens or resolves a worker's wake_failed, wake_stuck or
-// controller_fault issue. A repeated open only bumps the one open issue; a
-// controller_fault reference (one FireController ID) makes it its own issue.
-func (c *Client) ReportHealthIssue(ctx context.Context, key, worker, kind, state, detail, reference string) (HealthReport, error) {
+// healthReportProjectID reads the immutable project through this authenticated
+// selection. A saved local profile may resolve its exact handle, but aliases
+// and a connector's mismatched project are not mutation targets.
+func (c *Client) healthReportProjectID(ctx context.Context) (string, error) {
+	var project ProjectSummary
+	if err := c.requestBounded(ctx, http.MethodGet, c.projectPath(), nil, true, "", nil, http.StatusOK, false, &project, 8<<10, decodeResponse); err != nil {
+		return "", err
+	}
+	selector := c.identity.ProjectID
+	if !healthEntityID.MatchString(project.ID) || !strings.HasPrefix(project.ID, "project_") ||
+		selector != project.ID && (c.credentialFile == "" || !handlePattern.MatchString(selector) || selector != project.Handle) {
+		return "", invalidResponse()
+	}
+	return project.ID, nil
+}
+
+func validHealthReportInput(worker, kind, state, detail, reference string) bool {
+	return healthEntityID.MatchString(worker) && strings.HasPrefix(worker, "worker_") &&
+		(kind == "wake_failed" || kind == "wake_stuck" || kind == "controller_fault") &&
+		(state == "open" || state == "resolved") && len(detail) <= 2000 &&
+		(reference == "" || kind == "controller_fault" && healthReference.MatchString(reference))
+}
+
+// HealthReportIdentity reads the canonical destination without writing it.
+func (c *Client) HealthReportIdentity(ctx context.Context, worker, kind, reference string) (string, error) {
 	if worker == "" {
 		worker = c.identity.WorkerID
 	}
-	if !validMutationKey(key) || !healthEntityID.MatchString(worker) || !strings.HasPrefix(worker, "worker_") || kind != "wake_failed" && kind != "wake_stuck" && kind != "controller_fault" || state != "open" && state != "resolved" || len(detail) > 2000 || reference != "" && (kind != "controller_fault" || !healthReference.MatchString(reference)) {
+	if !validHealthReportInput(worker, kind, "open", "", reference) || strings.HasPrefix(reference, "fc_admin_") {
+		return "", mutationValidation()
+	}
+	projectID, err := c.healthReportProjectID(ctx)
+	if err != nil {
+		return "", err
+	}
+	_, identity := healthidentity.Report(projectID, worker, kind, reference)
+	return identity, nil
+}
+
+// ReportHealthIssue opens or resolves a worker's wake_failed, wake_stuck or
+// controller_fault issue. Repeated opens bump that one open issue.
+func (c *Client) ReportHealthIssue(ctx context.Context, key, worker, kind, state, detail, reference string) (HealthReport, error) {
+	return c.reportHealthIssue(ctx, key, worker, kind, state, detail, reference, "")
+}
+
+// ReportHealthIssueForIdentity refuses to send if the authenticated project
+// and worker no longer name the retained report, even after a profile change.
+func (c *Client) ReportHealthIssueForIdentity(ctx context.Context, key, worker, kind, state, detail, reference, expectedIdentity string) (HealthReport, error) {
+	if expectedIdentity == "" || strings.HasPrefix(reference, "fc_admin_") {
 		return HealthReport{}, mutationValidation()
+	}
+	return c.reportHealthIssue(ctx, key, worker, kind, state, detail, reference, expectedIdentity)
+}
+
+func (c *Client) reportHealthIssue(ctx context.Context, key, worker, kind, state, detail, reference, expectedIdentity string) (HealthReport, error) {
+	if worker == "" {
+		worker = c.identity.WorkerID
+	}
+	if !validMutationKey(key) || !validHealthReportInput(worker, kind, state, detail, reference) {
+		return HealthReport{}, mutationValidation()
+	}
+	path := c.projectPath("workers", worker, "health-issues", kind)
+	if expectedIdentity != "" {
+		projectID, err := c.healthReportProjectID(ctx)
+		if err != nil {
+			return HealthReport{}, err
+		}
+		_, identity := healthidentity.Report(projectID, worker, kind, reference)
+		if identity != expectedIdentity {
+			return HealthReport{}, fail("health_report_target_changed", "The retained health report belongs to a different project or worker.", "Restore the original report binding before retrying.", 0)
+		}
+		// Pin the authenticated immutable ID, not a handle that could be rebound.
+		path = []string{"api", "v1", "projects", projectID, "workers", worker, "health-issues", kind}
 	}
 	body := map[string]string{"state": state, "detail": detail}
 	if reference != "" {
 		body["reference"] = reference
 	}
 	var result HealthReport
-	if err := c.mutate(ctx, http.MethodPut, c.projectPath("workers", worker, "health-issues", kind), key, body, http.StatusOK, &result); err != nil {
-		return HealthReport{}, err
+	if expectedIdentity == "" {
+		if err := c.mutate(ctx, http.MethodPut, path, key, body, http.StatusOK, &result); err != nil {
+			return HealthReport{}, err
+		}
+	} else {
+		encoded, err := json.Marshal(body)
+		if err != nil {
+			return HealthReport{}, mutationValidation()
+		}
+		if err := c.requestWithCapabilities(ctx, http.MethodPut, path, nil, true, key, encoded, http.StatusOK, true, &result, maxResponseBytes, decodeResponse, nil, requestTimeout, readFacts{healthReportIdentity: true}); err != nil {
+			return HealthReport{}, err
+		}
+		if result.Identity != expectedIdentity {
+			return HealthReport{}, unknownMutation("invalid_response", "The service did not confirm the retained report identity; its outcome is unknown.", http.StatusOK)
+		}
 	}
 	if result.Outcome == "unchanged" && state == "resolved" && result.Issue == nil {
 		return result, nil

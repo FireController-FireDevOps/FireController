@@ -14,6 +14,7 @@ import (
 
 	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/healthidentity"
 	"github.com/FireController-FireDevOps/FireController/internal/permissions"
 )
 
@@ -92,6 +93,32 @@ type reportRequest struct {
 type ReportResult struct {
 	Outcome string `json:"outcome"`
 	Issue   *Issue `json:"issue,omitempty"`
+}
+
+// Only the guarded client requests the exact identity receipt. Keep the
+// historical response and persisted idempotency receipt unchanged for older
+// clients; the identity is derived from the same authoritative (kind,subject)
+// tuple under native immutable IDs, not from caller display text.
+type identifiedReportResult struct {
+	ReportResult
+	Identity string `json:"report_identity"`
+}
+
+func identifyReportReceipt(raw json.RawMessage, project, worker, kind string, body reportRequest) (identifiedReportResult, error) {
+	subject := project + "/" + worker
+	if body.Reference != "" {
+		subject += "/" + body.Reference
+	}
+	var receipt ReportResult
+	if len(subject) > 160 || json.Unmarshal(raw, &receipt) != nil ||
+		(receipt.Outcome != body.State && !(body.State == "resolved" && receipt.Outcome == "unchanged")) ||
+		(receipt.Outcome == "unchanged" && receipt.Issue != nil) ||
+		(receipt.Outcome != "unchanged" && (receipt.Issue == nil || receipt.Issue.Kind != kind ||
+			receipt.Issue.Subject != subject || receipt.Issue.State != body.State)) {
+		return identifiedReportResult{}, core.Fail("storage_unavailable", "The retained health report receipt does not match its exact identity.", 500)
+	}
+	_, identity := healthidentity.Report(project, worker, kind, body.Reference)
+	return identifiedReportResult{ReportResult: receipt, Identity: identity}, nil
 }
 
 // bootstrapCredentialPrefix marks the admin credential, which is otherwise shaped
@@ -182,6 +209,11 @@ func reportIssue(store *core.Store) http.HandlerFunc {
 			core.WriteError(w, err)
 			return
 		}
+		identified := r.Header.Get(healthidentity.ReportIdentityHeader) == "1"
+		if identified && (!entityIDPattern.MatchString(scope.ProjectID) || !strings.HasPrefix(scope.ProjectID, "project_")) {
+			core.WriteError(w, core.Fail("validation_failed", "An exact health report receipt requires a native project identity.", 400))
+			return
+		}
 		var pendingOpening string
 		raw, err := store.Mutate(r.Context(), scope, core.Mutation{Operation: "instance.health.report", Target: worker + ":" + kind, Key: key, Request: body}, func(ctx context.Context, tx *sql.Tx) (any, error) {
 			// A connector reports only for workers it may act as.
@@ -248,6 +280,11 @@ func reportIssue(store *core.Store) http.HandlerFunc {
 			// The report and its replay receipt are committed. If delivery fails,
 			// the pending issue stays visible and the monitor retries its notice.
 			_ = deliverReportedOpening(r.Context(), store, pendingOpening)
+		}
+		if err == nil && identified {
+			receipt, err := identifyReportReceipt(raw, scope.ProjectID, worker, kind, body)
+			respond(w, receipt, err)
+			return
 		}
 		respond(w, json.RawMessage(raw), err)
 	}

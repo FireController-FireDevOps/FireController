@@ -10,6 +10,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -59,10 +60,36 @@ func main() {
 	launchMessage := flag.String("message-file", "", "with -launch: file holding the first message")
 	flag.Parse()
 	log.SetFlags(log.LstdFlags)
+	if *verify {
+		if err := verifyPrivateWakeDirectory(filepath.Join(home, ".local", "state")); err != nil {
+			log.Fatal(err)
+		}
+		if err := verifyLocalConfiguration(*configPath, *profilesDir); err != nil {
+			log.Fatal(err)
+		}
+		if err := json.NewEncoder(os.Stdout).Encode(buildinfo.Current("")); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	updates := newSelfUpdate()
-	if !*check && !*verify && !*launch && *testWake == "" {
+	ctx := context.Background()
+	if !*check && !*launch && *testWake == "" {
+		var stop context.CancelFunc
+		ctx, stop = signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+		defer stop()
 		// Before anything a broken new helper could stop at.
-		updates.start()
+		host, _ := os.Hostname()
+		release, err := startConsumer(ctx, filepath.Join(home, ".local", "state"), host, updates.start)
+		if release != nil {
+			defer release()
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		if err != nil {
+			log.Fatal(err)
+		}
 	}
 	config, err := loadConfig(*configPath)
 	if err != nil {
@@ -93,18 +120,12 @@ func main() {
 	if err := config.discover(*profilesDir); err != nil {
 		log.Fatal(err)
 	}
-	if *verify {
-		_ = json.NewEncoder(os.Stdout).Encode(buildinfo.Current(""))
-		return
-	}
 	if *check || *testWake != "" {
 		os.Exit(oneShot(config, *check, *testWake))
 	}
 
 	cursors = openCursorStore(filepath.Join(home, ".local", "state", "fc-wake", "cursors.json"))
 	codexUsageGate = newUsageGate(config, cursors)
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	var wg sync.WaitGroup
 	go updates.run(ctx)
 	if config.ClaudeUsage {
@@ -116,12 +137,12 @@ func main() {
 	for _, w := range config.Workers {
 		n := newNotifier(config, w, cursors)
 		wg.Add(2)
-		go func() { defer wg.Done(); listen(ctx, w, n) }()
+		go func() { defer wg.Done(); listen(ctx, w, n, updates) }()
 		go func() { defer wg.Done(); n.run(ctx) }()
 	}
 	for _, source := range config.hostWakeSources {
 		wg.Add(1)
-		go func() { defer wg.Done(); listenHostWake(ctx, config, source) }()
+		go func() { defer wg.Done(); listenHostWake(ctx, config, source, updates) }()
 	}
 	if len(config.hostWakeSources) != 0 && len(config.ProjectCheckouts) != 0 {
 		wg.Add(1)
@@ -136,6 +157,41 @@ func main() {
 	}
 	log.Printf("watching %d local workers and %d host wake logins as host %s", len(config.Workers), len(config.hostWakeSources), config.Host)
 	wg.Wait()
+}
+
+// The lock spans trial accounting, configuration, and all listeners.
+// Exec releases the descriptor. Failed exec keeps the original owner.
+func startConsumer(ctx context.Context, base, host string, start func(context.Context, string) error) (func(), error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	dir, err := preparePrivateWakeDirectory(base)
+	if err != nil {
+		return nil, err
+	}
+	release, err := lockState(filepath.Join(dir, "consumer.lock"))
+	if err != nil {
+		return nil, err
+	}
+	if err := start(ctx, wakeHelperKey(dir, host)); err != nil {
+		release()
+		return nil, err
+	}
+	return release, nil
+}
+
+// The canonical helper serves all configured projects from one per-user state
+// directory. Profile changes must not reset its startup trial accounting.
+func wakeHelperKey(statePath, host string) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(filepath.Clean(statePath)+"\x00"+strings.ToLower(host))))
+}
+
+func verifyLocalConfiguration(configPath, profilesDir string) error {
+	config, err := loadConfig(configPath)
+	if err != nil {
+		return err
+	}
+	return config.discover(profilesDir)
 }
 
 // cursors is the helper's saved event position per worker.
@@ -259,7 +315,7 @@ func readWakeTarget(ctx context.Context, w *Worker, withDigest bool) (client.Wak
 
 // listen holds one worker's incoming stream for the life of the helper,
 // reconnecting with backoff and checking retained inboxes for reminders.
-func listen(ctx context.Context, w *Worker, n *notifier) {
+func listen(ctx context.Context, w *Worker, n *notifier, updates *selfUpdate) {
 	go n.watchInbox(ctx)
 	backoff := time.Second
 	fail := func(stage string, err error) {
@@ -301,10 +357,10 @@ func listen(ctx context.Context, w *Worker, n *notifier) {
 			failover("connect", err)
 			continue
 		}
-		reached.Store(true)
+		listener, release := updates.watch(c)
 		w.client.Store(c)
 		streaming := false
-		err = follow(ctx, w, c, n, &cursor, firstStart, func() {
+		err = follow(ctx, w, listener, n, &cursor, firstStart, func() {
 			backoff = time.Second
 			if streaming {
 				return
@@ -320,9 +376,13 @@ func listen(ctx context.Context, w *Worker, n *notifier) {
 				sort.Strings(broken)
 				detail := fmt.Sprintf("duplicate profiles for this worker: %s failed, watching with %s. Skip or remove the broken profile in the wake config.", strings.Join(broken, ", "), name)
 				log.Printf("WARNING: worker %s: %s", w.key, detail)
-				openProblems.raise(w, "wake_failed", detail)
+				if activity.RLock(ctx) == nil {
+					openProblems.raise(w, "wake_failed", detail)
+					activity.RUnlock()
+				}
 			}
 		})
+		release()
 		// Only a successful snapshot consumes the first backlog wake.
 		if cursor != "" {
 			firstStart = false

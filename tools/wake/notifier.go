@@ -218,7 +218,9 @@ func (n *notifier) run(ctx context.Context) {
 			}
 		}
 		if wait == 0 {
-			activity.RLock()
+			if err := activity.RLock(ctx); err != nil {
+				return
+			}
 			wait = n.fire(ctx)
 			activity.RUnlock()
 			if wait == 0 {
@@ -518,6 +520,10 @@ func (n *notifier) watchCodex(thread string) {
 	}
 	var check func()
 	check = func() {
+		if err := activity.RLock(context.Background()); err != nil {
+			return
+		}
+		defer activity.RUnlock()
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		waiting, err := codexWakeWaiting(ctx, thread)
 		cancel()
