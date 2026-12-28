@@ -70,9 +70,11 @@ func settingArguments(name string, data json.RawMessage) (arguments, error) {
 		}
 		var value string
 		if name == "setting_set" {
-			if json.Unmarshal(in.Value, &value) != nil || !desc.ValidValue(value) {
+			var explicit *string
+			if json.Unmarshal(in.Value, &explicit) != nil || explicit == nil || !desc.ValidValue(*explicit) {
 				return arguments{}, invalidArguments()
 			}
+			value = *explicit
 		} else if len(in.Value) != 0 {
 			return arguments{}, invalidArguments()
 		}

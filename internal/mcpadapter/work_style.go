@@ -29,19 +29,29 @@ func parseWorkStyle(name string, raw json.RawMessage) (arguments, error) {
 		return arguments{workStyle: workStyleArguments{project: in.TargetProject, request: workstylemodel.SetRequest{Branch: in.Branch}}}, nil
 	}
 	var in struct {
-		Style          string            `json:"style"`
-		Amount         string            `json:"amount,omitempty"`
-		Branch         string            `json:"branch,omitempty"`
-		Changes        map[string]string `json:"changes,omitempty"`
-		Basis          string            `json:"basis"`
-		IdempotencyKey string            `json:"idempotency_key"`
-		TargetProject  string            `json:"target_project,omitempty"`
-		TargetWorker   string            `json:"target_worker,omitempty"`
+		Style          string             `json:"style"`
+		Amount         string             `json:"amount,omitempty"`
+		Branch         string             `json:"branch,omitempty"`
+		Changes        map[string]*string `json:"changes,omitempty"`
+		Basis          string             `json:"basis"`
+		IdempotencyKey string             `json:"idempotency_key"`
+		TargetProject  string             `json:"target_project,omitempty"`
+		TargetWorker   string             `json:"target_worker,omitempty"`
 	}
 	if strictjson.Decode(raw, &in) != nil {
 		return arguments{}, invalidArguments()
 	}
-	request := workstylemodel.SetRequest{Style: in.Style, Amount: in.Amount, Branch: in.Branch, Changes: in.Changes, Basis: in.Basis}
+	var changes map[string]string
+	if in.Changes != nil {
+		changes = make(map[string]string, len(in.Changes))
+		for key, value := range in.Changes {
+			if value == nil {
+				return arguments{}, invalidArguments()
+			}
+			changes[key] = *value
+		}
+	}
+	request := workstylemodel.SetRequest{Style: in.Style, Amount: in.Amount, Branch: in.Branch, Changes: changes, Basis: in.Basis}
 	if !request.Valid() || !validKey(in.IdempotencyKey) || in.TargetProject != "" && !validID(in.TargetProject) ||
 		in.TargetWorker != "" && (in.TargetProject == "" || !validID(in.TargetWorker)) {
 		return arguments{}, invalidArguments()
