@@ -37,6 +37,7 @@ const (
 // permits one bounded recollection of the same immutable commit.
 type GitHub struct {
 	mergeObjects      immutableMergeCache
+	changedLines      changedLinesMemo
 	readGate          func(context.Context) error
 	quota             *GitHubQuota
 	token             string

@@ -31,6 +31,14 @@ type classifiedStorageOverload struct {
 func (e *classifiedStorageOverload) Error() string { return e.err.Error() }
 func (e *classifiedStorageOverload) Unwrap() error { return e.err }
 
+// IsClassifiedStorageCancellation reports whether this exact storage error
+// was classified as context cancellation. It deliberately does not search
+// wrappers or joined errors, which may contain an independent failure.
+func IsClassifiedStorageCancellation(err error) bool {
+	e, ok := err.(*classifiedStorageOverload)
+	return ok && e.cause == "canceled"
+}
+
 func classifyStorageOverload(err error) string {
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):

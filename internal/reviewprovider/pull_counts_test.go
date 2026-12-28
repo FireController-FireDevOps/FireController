@@ -20,6 +20,7 @@ func TestPullCounts(t *testing.T) {
 		}
 		// Friday 25 December 2026 is in the week of Monday the 21st.
 		for _, want := range []string{
+			`merged:pullRequests(states:MERGED,first:20,orderBy:{field:CREATED_AT,direction:ASC}){totalCount nodes{mergedAt}}`,
 			`month:search(type:ISSUE,query:"repo:owner/repo is:pr is:merged merged:2026-11-26..2026-12-25")`,
 			`week0:search(type:ISSUE,query:"repo:owner/repo is:pr is:merged merged:2026-10-05..2026-10-11")`,
 			`week11:search(type:ISSUE,query:"repo:owner/repo is:pr is:merged merged:2026-12-21..2026-12-27")`,
@@ -65,6 +66,19 @@ func TestPullCounts(t *testing.T) {
 			repo["merged"].(map[string]any)["totalCount"] = 0
 		case "fewer merges than nodes":
 			repo["merged"].(map[string]any)["totalCount"] = 1
+		case "null sample node":
+			repo["merged"] = map[string]any{"totalCount": 1, "nodes": []any{nil}}
+		case "malformed sample node":
+			repo["merged"] = map[string]any{"totalCount": 1, "nodes": []any{map[string]string{"mergedAt": "not-a-date"}}}
+		case "complete sample":
+			repo["merged"].(map[string]any)["totalCount"] = 2
+		case "full bounded partial sample":
+			// A later-created 21st PR can merge before all 20 returned PRs.
+			nodes := make([]any, 20)
+			for i := range nodes {
+				nodes[i] = map[string]string{"mergedAt": "2025-04-12T08:00:00Z"}
+			}
+			repo["merged"] = map[string]any{"totalCount": 21, "nodes": nodes}
 		case "zeros":
 			repo["open"] = map[string]int{"totalCount": 0}
 			repo["merged"] = map[string]any{"totalCount": 0, "nodes": []any{}}
@@ -79,11 +93,19 @@ func TestPullCounts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.RepositoryID != 42 || got.Open != 6 || got.Merged != 3310 || got.Month != 131 || !got.FirstMergeAt.Equal(time.Date(2025, 4, 11, 8, 0, 0, 0, time.UTC)) ||
+	if got.RepositoryID != 42 || got.Open != 6 || got.Merged != 3310 || got.Month != 131 || !got.FirstMergeAt.IsZero() ||
 		len(got.Weeks) != 12 || got.Weeks[11].Merged != 11 || got.Weeks[11].Monday.Format(time.DateOnly) != "2026-12-21" {
-		t.Fatalf("counts %+v", got)
+		t.Errorf("counts %+v", got)
 	}
-	for _, name := range []string{"missing week", "null week", "empty week", "empty month", "missing open", "missing merged", "open total", "merged total", "missing nodes", "null nodes", "empty positive nodes", "missing zero nodes", "zero with nodes", "fewer merges than nodes"} {
+	broken.Store("complete sample")
+	if got, err := g.PullCounts(t.Context(), "owner/repo", now); err != nil || got.Merged != 2 || !got.FirstMergeAt.Equal(time.Date(2025, 4, 11, 8, 0, 0, 0, time.UTC)) {
+		t.Errorf("complete sample must establish first merge: %+v, %v", got, err)
+	}
+	broken.Store("full bounded partial sample")
+	if got, err := g.PullCounts(t.Context(), "owner/repo", now); err != nil || got.Merged != 21 || !got.FirstMergeAt.IsZero() {
+		t.Errorf("bounded partial sample cannot establish first merge: %+v, %v", got, err)
+	}
+	for _, name := range []string{"missing week", "null week", "empty week", "empty month", "missing open", "missing merged", "open total", "merged total", "missing nodes", "null nodes", "empty positive nodes", "missing zero nodes", "zero with nodes", "fewer merges than nodes", "null sample node", "malformed sample node"} {
 		broken.Store(name)
 		if _, err := g.PullCounts(t.Context(), "owner/repo", now); err == nil {
 			t.Fatal(name, "was counted as none")

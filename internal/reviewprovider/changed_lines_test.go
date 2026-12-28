@@ -3,6 +3,7 @@ package reviewprovider
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -12,7 +13,7 @@ import (
 	"time"
 )
 
-// The process-wide comparison cache survives repeated runs with -count.
+// Unique fixture selectors permit repeated independent regression runs.
 var changedLinesTestSequence atomic.Uint64
 
 func changedLinesTestRepository(name string) string {
@@ -236,5 +237,72 @@ func TestChangedLinesAdmissionKeepsInflightUnderConcurrentCapacityPressure(t *te
 	}
 	if activeCalls.Load() != 1 || len(memo.asked)+len(memo.lines) != changedLinesCapacity {
 		t.Fatal("duplicate provider calls or capacity bound violated", activeCalls.Load(), len(memo.asked)+len(memo.lines))
+	}
+}
+
+func TestChangedLinesIsolatesAdapterTotalsAndRetryMarkers(t *testing.T) {
+	repo := changedLinesTestRepository("credential-bound-comparison")
+	from, first, second := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
+	var allowedCalls, refusedCalls atomic.Int64
+	transport := ciRoundTripper(func(r *http.Request) (*http.Response, error) {
+		status, body := http.StatusOK, `{"files":[{"additions":7,"deletions":3}]}`
+		switch r.Header.Get("Authorization") {
+		case "Bearer synthetic-allowed":
+			allowedCalls.Add(1)
+		case "Bearer synthetic-refused":
+			refusedCalls.Add(1)
+			status, body = http.StatusNotFound, `{}`
+		default:
+			t.Error("unexpected synthetic credential")
+			status, body = http.StatusUnauthorized, `{}`
+		}
+		return &http.Response{StatusCode: status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+	})
+	adapter := func(token string) *GitHub {
+		return &GitHub{token: token, baseURL: githubAPIURL, httpClient: &http.Client{Transport: transport}}
+	}
+	allowed, refused := adapter("synthetic-allowed"), adapter("synthetic-refused")
+	t.Run("success_does_not_leak", func(t *testing.T) {
+		if n, err := allowed.ChangedLines(t.Context(), repo, from, first); err != nil || n != 10 {
+			t.Fatal("authorized comparison refused", n, err)
+		}
+		if n, err := refused.ChangedLines(t.Context(), repo, from, first); !hasCode(err, "provider_not_found") || n != 0 {
+			t.Fatal("unauthorized adapter did not make its own 404 comparison", n, err)
+		}
+		if _, err := refused.ChangedLines(t.Context(), repo, from, first); !hasCode(err, "provider_unavailable") {
+			t.Fatal("adapter-local failure cooldown not retained", err)
+		}
+		if n, err := allowed.ChangedLines(t.Context(), repo, from, first); err != nil || n != 10 {
+			t.Fatal("unauthorized comparison affected the authorized cache", n, err)
+		}
+		if allowedCalls.Load() != 1 || refusedCalls.Load() != 1 {
+			t.Fatal("wrong comparison request count", allowedCalls.Load(), refusedCalls.Load())
+		}
+	})
+	t.Run("cooldown_does_not_leak", func(t *testing.T) {
+		allowedBefore, refusedBefore := allowedCalls.Load(), refusedCalls.Load()
+		if n, err := refused.ChangedLines(t.Context(), repo, from, second); !hasCode(err, "provider_not_found") || n != 0 {
+			t.Fatal("fixture did not receive a 404", n, err)
+		}
+		if n, err := allowed.ChangedLines(t.Context(), repo, from, second); err != nil || n != 10 {
+			t.Fatal("foreign failure prevented an authorized comparison", n, err)
+		}
+		if _, err := refused.ChangedLines(t.Context(), repo, from, second); !hasCode(err, "provider_unavailable") {
+			t.Fatal("adapter-local failure cooldown not retained", err)
+		}
+		if n, err := allowed.ChangedLines(t.Context(), repo, from, second); err != nil || n != 10 {
+			t.Fatal("authorized cache not retained", n, err)
+		}
+		if allowedCalls.Load() != allowedBefore+1 || refusedCalls.Load() != refusedBefore+1 {
+			t.Fatal("wrong comparison request count", allowedCalls.Load(), refusedCalls.Load())
+		}
+	})
+	// Even a newly built adapter with the same credential cannot inherit an
+	// earlier adapter's memo; credential rotation and adapter lifetime stay
+	// aligned without retaining any credential-derived cache key.
+	fresh := adapter("synthetic-allowed")
+	before := allowedCalls.Load()
+	if n, err := fresh.ChangedLines(t.Context(), repo, from, first); err != nil || n != 10 || allowedCalls.Load() != before+1 {
+		t.Fatal("fresh adapter inherited comparison state", n, err)
 	}
 }
