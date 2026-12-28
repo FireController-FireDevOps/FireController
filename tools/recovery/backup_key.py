@@ -20,6 +20,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 import zipfile
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
@@ -29,7 +30,7 @@ KEY, NOTE, SETUP = "backup-key.conf", "HOW-TO-RESTORE.txt", "set-up-files.zip"
 # connection's chosen folder at the top of the whole drive instead.
 FOLDER = "how-to-restore"
 # Settings of a cloud connection that say where it points, not who may use it.
-PUBLIC = ("type", "provider", "region", "endpoint", "drive_type", "root_folder_id")
+PUBLIC = ("type", "provider", "region", "endpoint", "drive_type", "root_folder_id", "team_drive")
 ROOT = "/var/lib/firecontroller"
 # How the last run went, for FireController to read.
 RESULT = "var/lib/firecontroller/operator-health/backup-key.json"
@@ -314,8 +315,10 @@ You need: this cloud account, the FireController repository, and a Linux machine
                                           each person, worker and connected app
    HTTPS certificate                      issued again by itself once the web address points at the new server
 
-If a backup does not open, the key was changed after it was made. The earlier key is
-here too, as backup-key-until-DATE.conf: use that one for backups from before the date.
+If a backup does not open, the key was changed after it was made. Earlier keys are
+here too, as backup-key-until-DATE.conf or backup-key-until-DATE-ID.conf. The ID
+only distinguishes files. Use a retained key for backups from before its date; if
+several keys have the same date, try the different retained keys.
 """
     return base, key, note
 
@@ -345,10 +348,10 @@ class Folder:
     def read(self, name):
         return self.run("cat", self.base + name)
 
-    def write(self, name, body):
+    def write(self, name, body, *, immutable=False):
         path = self.work / "upload"
         path.write_bytes(body)
-        self.run("copyto", str(path), self.base + name, "--ignore-times")
+        self.run("copyto", str(path), self.base + name, "--immutable" if immutable else "--ignore-times")
         if self.read(name) != body:
             raise RetryableFailed(name + " did not read back as written")
 
@@ -369,8 +372,10 @@ def keep(config_path, now, setup=None):
         old = folder.read(KEY).decode() if KEY in names else None
         if old != key:
             if old is not None and sections(old) != sections(key):
-                earlier = "backup-key-until-%s.conf" % now.strftime("%Y%m%d-%H%M%S")
-                folder.write(earlier, old.encode())  # first, so a key is never lost
+                # Keep names distinct even for same-second rotations or retries;
+                # the suffix is random, not derived from any key material.
+                earlier = "backup-key-until-%s-%s.conf" % (now.strftime("%Y%m%d-%H%M%S"), uuid.uuid4().hex)
+                folder.write(earlier, old.encode(), immutable=True)  # never replace an earlier key
                 done.append("the earlier key kept as " + earlier)
             folder.write(KEY, key.encode())
             done.append("key written")
