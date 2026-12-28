@@ -279,9 +279,6 @@ func (i Installation) startHelper(ctx context.Context, revision, key string, run
 	if !found || trial.Revision != revision {
 		return false, "", recoverErr
 	}
-	if recoverErr != nil {
-		return false, "", recoverErr
-	}
 	// A stale process can still have the same revision after A→B→A. Its
 	// original running image, not the newly installed pathname, must match.
 	installed, err := os.Stat(i.helper())
@@ -289,10 +286,27 @@ func (i Installation) startHelper(ctx context.Context, revision, key string, run
 		return false, "", err
 	}
 	if running == nil || !os.SameFile(installed, running) {
-		return false, "", nil
+		return false, "", recoverErr
 	}
 	if !validHelperKey(key) {
-		return false, "", errors.New("wake helper trial requires a stable helper key")
+		return false, "", errors.Join(recoverErr, errors.New("wake helper trial requires a stable helper key"))
+	}
+	if recoverErr != nil {
+		// Recovery can fail to read or persist the separate bookkeeping
+		// state. Do not award a new start or allow confirmation in that
+		// case. An identified process which has exhausted its own budget
+		// (or a trial already marked rejected) must still be able to put
+		// back the intact settled helper despite that bookkeeping failure.
+		count := trial.StartsByHelper[key]
+		if len(trial.StartsByHelper) == 0 {
+			count = trial.Starts
+		}
+		if !trial.Rollback && count != helperStarts {
+			return false, "", recoverErr
+		}
+		if _, err := os.Lstat(i.previousHelper()); err != nil {
+			return false, "", errors.Join(recoverErr, err)
+		}
 	}
 	// Once rollback has been durably prepared, a different project's start
 	// must not replace that evidence with a fresh count or settle the trial.
@@ -413,9 +427,6 @@ func (i Installation) recoverHelperRollback() error {
 			// A replacement may have the same revision as the settled
 			// rollback binary. Only the absent previous pathname proves
 			// the earlier rollback rename happened instead of selection.
-			if !trial.BeforeRollback {
-				return nil
-			}
 			if _, err := os.Lstat(i.previousHelper()); !errors.Is(err, os.ErrNotExist) {
 				return err
 			}
@@ -426,9 +437,10 @@ func (i Installation) recoverHelperRollback() error {
 	if installed == "" || installed == "unknown" {
 		return errors.New("installed wake helper revision is unknown")
 	}
-	if installed == trial.Revision && !trial.Rollback {
-		return nil
-	}
+	// At this point the selected trial is explicitly rejected or exhausted.
+	// An intact previous pathname still permits confirmation of an unmarked
+	// healthy trial. If it is gone, the rollback rename happened even when
+	// the restored binary has the same revision and writing the marker failed.
 	if _, err := os.Lstat(i.previousHelper()); !errors.Is(err, os.ErrNotExist) {
 		return err
 	}

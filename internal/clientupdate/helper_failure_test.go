@@ -511,3 +511,111 @@ func TestExhaustedStartCountWithoutRejectionStillConfirms(t *testing.T) {
 		t.Fatal("three starts alone blocked healthy confirmation", err)
 	}
 }
+
+// The rollback rename can succeed while both the explicit rollback-marker
+// write and the separate state write fail. Retain exactly the files that
+// survive that interruption, including the exhausted but unmarked trial.
+func TestUnmarkedSameRevisionRollbackRecovery(t *testing.T) {
+	for _, preparedReplacement := range []bool{false, true} {
+		name := "same_revision"
+		if preparedReplacement {
+			name = "prepared_replacement"
+		}
+		t.Run(name, func(t *testing.T) {
+			i := settledTrialFixture(t, revisionA)
+			installTrialHelper(t, i, revisionB)
+			failedRevision := revisionB
+			if !preparedReplacement {
+				// Install A again without replacing the settled fallback A.
+				installTrialHelper(t, i, revisionA)
+				failedRevision = revisionA
+			}
+			for range helperStarts {
+				if restored, err := startFixtureHelper(t.Context(), i, failedRevision); restored || err != nil {
+					t.Fatal(restored, err)
+				}
+			}
+			failed, found, err := i.activeHelperTrial()
+			if err != nil || !found || failed.Starts != helperStarts || failed.Rollback || failed.ID == "" {
+				t.Fatal("expected exhausted but unmarked trial", failed, found, err)
+			}
+			if preparedReplacement {
+				// Replacement A has been prepared but not renamed. The prior B
+				// is still running and reaches rollback before A's install.
+				release := filepath.Join(i.Root, revisionA)
+				if err := writeFile(filepath.Join(release, "bin", "fc-wake"), []byte(newRelease(revisionA).programs["fc-wake"]), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				interrupted := errors.New("interrupted before replacement rename")
+				working := i.readState()
+				if installed, err := i.installHelperWithRename(t.Context(), release, revisionA, false, &working, func(_, _ string) error { return interrupted }); installed || !errors.Is(err, interrupted) {
+					t.Fatal(installed, err)
+				}
+			}
+			// Both journal marker and state writes failed, but .previous was
+			// restored. Model the exact durable rename boundary directly.
+			if err := os.Rename(i.previousHelper(), i.helper()); err != nil {
+				t.Fatal(err)
+			}
+			if i.HelperRevision() != revisionA {
+				t.Fatal("fixture did not restore A")
+			}
+			if _, err := os.Lstat(i.previousHelper()); !errors.Is(err, os.ErrNotExist) {
+				t.Fatal("fixture retained the previous pathname", err)
+			}
+			state, err := i.readStateForUpdate()
+			if err != nil || !state.exhausted(failedRevision) || state.LastRollbackTrial != failed.ID || state.Rollbacks != 1 || i.HelperOnTrial() {
+				t.Fatalf("unmarked completed rollback was not recovered: %+v %v", state, err)
+			}
+			if _, err := os.Stat(i.helperTrialPath()); !errors.Is(err, os.ErrNotExist) {
+				t.Fatal("completed journal was not retired", err)
+			}
+			// The next trial must preserve the restored settled helper so a
+			// second failing update can roll back too.
+			installTrialHelper(t, i, revisionC)
+			if binaryRevision(i.previousHelper()) != revisionA {
+				t.Fatal("next trial did not preserve the settled fallback")
+			}
+			for start := 1; start <= helperStarts+1; start++ {
+				if restored, err := startFixtureHelper(t.Context(), i, revisionC); restored != (start > helperStarts) || err != nil {
+					t.Fatal(start, restored, err)
+				}
+			}
+			if state := i.readState(); state.Rollbacks != 2 || !state.exhausted(revisionC) || i.HelperRevision() != revisionA || i.HelperOnTrial() {
+				t.Fatal("subsequent rollback failed or counted twice", state)
+			}
+		})
+	}
+}
+
+func TestUnrecoverableStateDoesNotAuthorizeOtherHelperStartOrConfirmation(t *testing.T) {
+	i := settledTrialFixture(t, revisionA)
+	installTrialHelper(t, i, revisionB)
+	var trialID string
+	for range helperStarts {
+		restored, id, err := beginFixtureHelper(t.Context(), i, revisionB, fixtureHelperKey)
+		if restored || err != nil || id == "" {
+			t.Fatal(restored, id, err)
+		}
+		trialID = id
+	}
+	if err := os.Mkdir(i.statePath(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	otherKey := strings.Repeat("b", 64)
+	if restored, id, err := beginFixtureHelper(t.Context(), i, revisionB, otherKey); restored || id != "" || err == nil {
+		t.Fatal("unreconciled state authorized a new helper start", restored, id, err)
+	}
+	if err := i.ConfirmHelper(t.Context(), revisionB, trialID); err == nil || !i.HelperOnTrial() {
+		t.Fatal("unreconciled state authorized confirmation", err)
+	}
+	if restored, _, err := beginFixtureHelper(t.Context(), i, revisionB, fixtureHelperKey); !restored || err == nil || i.HelperRevision() != revisionA {
+		t.Fatal("the exhausted helper did not restore fallback", restored, err)
+	}
+	if err := os.Remove(i.statePath()); err != nil {
+		t.Fatal(err)
+	}
+	if state, err := i.readStateForUpdate(); err != nil || !state.exhausted(revisionB) || state.Rollbacks != 1 || state.LastRollbackTrial != trialID {
+		t.Fatal("the exact rejected trial was not recovered", state, err)
+	}
+}
