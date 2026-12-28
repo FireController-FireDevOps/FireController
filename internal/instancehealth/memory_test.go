@@ -1,8 +1,10 @@
 package instancehealth
 
 import (
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -181,6 +183,62 @@ func TestCgroupMemoryRequiresStableLimit(t *testing.T) {
 			})
 			if reads != 2 || (err == nil) != tc.ok || tc.ok && (used != 480 || limit != 1024) || !tc.ok && (used != 0 || limit != 0) {
 				t.Fatalf("reads=%d used=%d limit=%d err=%v", reads, used, limit, err)
+			}
+		})
+	}
+}
+
+func TestVisibleCgroupMemorySamplesEachFiniteGroup(t *testing.T) {
+	const root = defaultCgroupDir
+	const parent = root + "/service"
+	const leaf = parent + "/worker"
+	const mount = "35 29 0:32 / " + root + " rw - cgroup2 cgroup rw\n"
+	for _, tc := range []struct {
+		name                                    string
+		leafMax, parentUsed, mounts, membership string
+		wantUsed, wantLimit                     uint64
+		wantErr, forbidMemoryRead               bool
+	}{
+		{name: "unlimited leaf has busy parent", leafMax: "max", parentUsed: "920", wantUsed: 900, wantLimit: 1000},
+		{name: "finite leaf is tighter", leafMax: "100", parentUsed: "500", wantUsed: 95, wantLimit: 100},
+		{name: "finite parent is tighter", leafMax: "1000", parentUsed: "920", wantUsed: 900, wantLimit: 1000},
+		{name: "missing parent sample", leafMax: "100", wantErr: true},
+		{name: "intervening mount refused", mounts: mount + "36 35 0:33 / " + parent + " rw - tmpfs tmpfs rw\n", wantErr: true, forbidMemoryRead: true},
+		{name: "nonunified mount refused", mounts: "35 29 0:32 / " + root + " rw - tmpfs tmpfs rw\n", wantErr: true, forbidMemoryRead: true},
+		{name: "outside membership refused", membership: "0::/../service\n", wantErr: true, forbidMemoryRead: true},
+		{name: "ambiguous membership refused", membership: "0::/service\n0::/worker\n", wantErr: true, forbidMemoryRead: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mounts, membership := tc.mounts, tc.membership
+			if mounts == "" {
+				mounts = mount
+			}
+			if membership == "" {
+				membership = "0::/service/worker\n"
+			}
+			files := map[string]string{
+				"/proc/self/cgroup": membership, "/proc/self/mountinfo": mounts,
+				leaf + "/memory.max": tc.leafMax, leaf + "/memory.current": "95", leaf + "/memory.stat": "file 0\n",
+				parent + "/memory.max": "1000", parent + "/memory.current": tc.parentUsed,
+				parent + "/memory.stat": "file 30\nshmem 10\n",
+			}
+			open := func(name string) (io.ReadCloser, error) {
+				name = filepath.ToSlash(name)
+				if tc.forbidMemoryRead && strings.HasPrefix(name, root+"/") {
+					t.Fatalf("unsupported layout read a memory interface: %s", name)
+				}
+				if !strings.HasPrefix(name, root+"/") && name != "/proc/self/cgroup" && name != "/proc/self/mountinfo" {
+					t.Fatalf("walk left its cgroup mount: %s", name)
+				}
+				raw, ok := files[name]
+				if !ok || raw == "" {
+					return nil, os.ErrNotExist
+				}
+				return io.NopCloser(strings.NewReader(raw)), nil
+			}
+			used, limit, err := visibleCgroupMemory(open)
+			if (err != nil) != tc.wantErr || used != tc.wantUsed || limit != tc.wantLimit {
+				t.Fatalf("unexpected hierarchy observation used=%d limit=%d err=%v", used, limit, err)
 			}
 		})
 	}

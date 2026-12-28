@@ -33,29 +33,37 @@ type Pusher struct {
 // It checks Unix group/other mode bits. Windows ACL privacy must be verified
 // by the administrator; this function does not inspect Windows ACLs.
 func LoadPusher(path string) (*Pusher, error) {
+	target, err := loadPrivateURL(path)
+	if err != nil {
+		return nil, err
+	}
+	return NewPusher(target, nil), nil
+}
+
+func loadPrivateURL(path string) (string, error) {
 	info, err := os.Lstat(path)
 	if err != nil || !info.Mode().IsRegular() || runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0 || info.Size() > maxPushURLBytes {
-		return nil, errPushConfig
+		return "", errPushConfig
 	}
 	file, err := os.Open(path)
 	if err != nil {
-		return nil, errPushConfig
+		return "", errPushConfig
 	}
 	defer file.Close()
 	opened, err := file.Stat()
 	if err != nil || !os.SameFile(info, opened) {
-		return nil, errPushConfig
+		return "", errPushConfig
 	}
 	raw, err := io.ReadAll(io.LimitReader(file, maxPushURLBytes+1))
 	if err != nil || len(raw) > maxPushURLBytes {
-		return nil, errPushConfig
+		return "", errPushConfig
 	}
 	target := strings.TrimSpace(string(raw))
 	parsed, err := url.Parse(target)
 	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" || strings.Trim(parsed.Path, "/") == "" || strings.ContainsAny(target, " \t\r\n") {
-		return nil, errPushConfig
+		return "", errPushConfig
 	}
-	return NewPusher(target, nil), nil
+	return target, nil
 }
 
 // NewPusher is also the test seam for a loopback receiver.

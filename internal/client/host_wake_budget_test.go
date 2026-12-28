@@ -124,3 +124,62 @@ func TestHostWakeMalformedAndOversizedFramesStayTerminal(t *testing.T) {
 		})
 	}
 }
+
+func TestHostWakeStreamUsesSharedEventIdentityAndPreservesCursor(t *testing.T) {
+	sentinel := errors.New("done")
+	s := waitServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-FC-Wake-Pause") != "" {
+			t.Error("stream must not opt into pause delivery")
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		switch r.URL.Query().Get("cursor") {
+		case "start":
+			fmt.Fprint(w, "event: host-wake\nid: pause\ndata: {\"items\":[{\"worker_id\":\"worker-one\",\"kind\":\"codex\",\"target\":\"chat\",\"claim_generation\":1,\"sequence\":2,\"event_type\":\"worker.pause_requested\"}],\"next_cursor\":\"pause\",\"has_more\":false}\n\n")
+		case "pause":
+			fmt.Fprint(w, "event: host-wake\nid: resume\ndata: {\"items\":[{\"worker_id\":\"worker-one\",\"kind\":\"codex\",\"target\":\"chat\",\"claim_generation\":1,\"sequence\":3,\"event_type\":\"worker.resumed\"}],\"next_cursor\":\"resume\",\"has_more\":false}\n\n")
+		default:
+			t.Errorf("unexpected cursor %q", r.URL.Query().Get("cursor"))
+		}
+	})
+	c := newClient(t, s)
+	cursor := "start"
+	for i, event := range []string{"worker.pause_requested", "worker.resumed"} {
+		expectedCursor := []string{"pause", "resume"}[i]
+		err := c.StreamHostWake(t.Context(), "host-one", cursor, func(p client.HostWakeAttentionPage) error {
+			if len(p.Items) != 1 || p.Items[0].EventType != event || p.Items[0].JobID != "" ||
+				p.Items[0].Sequence != int64(i+2) || p.NextCursor != expectedCursor {
+				t.Fatalf("wrong event or cursor: %+v", p)
+			}
+			cursor = p.NextCursor
+			return sentinel
+		})
+		if !errors.Is(err, sentinel) || cursor != expectedCursor {
+			t.Fatalf("event %s not delivered: cursor %q (%v)", event, cursor, err)
+		}
+	}
+}
+
+func TestHostWakeStreamRejectsInvalidEventIdentityBeforeDelivery(t *testing.T) {
+	for _, tc := range []struct{ event, extra string }{
+		{"worker.pause_requested", `,"job_id":"job-42"`},
+		{"worker.resumed", `,"job_id":"job-42"`},
+		{"unknown.event", ""},
+	} {
+		t.Run(tc.event, func(t *testing.T) {
+			s := waitServer(t, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				fmt.Fprintf(w, "event: host-wake\nid: next\ndata: {\"items\":[{\"worker_id\":\"worker-one\",\"kind\":\"codex\",\"target\":\"chat\",\"claim_generation\":1,\"sequence\":2,\"event_type\":%q%s}],\"next_cursor\":\"next\",\"has_more\":false}\n\n", tc.event, tc.extra)
+			})
+			c := newClient(t, s)
+			delivered := false
+			err := c.StreamHostWake(t.Context(), "host-one", "start", func(p client.HostWakeAttentionPage) error {
+				delivered = true
+				return errors.New("unexpected delivery")
+			})
+			var failure *client.Error
+			if delivered || !errors.As(err, &failure) || failure.Code != "invalid_response" {
+				t.Fatalf("invalid event advanced delivery: %t (%v)", delivered, err)
+			}
+		})
+	}
+}
