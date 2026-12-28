@@ -6,9 +6,11 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"syscall"
 	"testing"
+	"time"
 )
 
 func TestConsumerOwnershipPrecedesTrial(t *testing.T) {
@@ -56,4 +58,39 @@ func TestConsumerOwnershipPrecedesTrial(t *testing.T) {
 		t.Fatal("failed trial kept lock", count, err)
 	}
 	release2()
+}
+func TestWakeConsumerLockClosesOnExec(t *testing.T) {
+	const stageEnv = "FC_TEST_WAKE_CONSUMER_EXEC_STAGE"
+	const pathEnv = "FC_TEST_WAKE_CONSUMER_EXEC_PATH"
+	if stage := os.Getenv(stageEnv); stage != "" {
+		release, err := lockState(os.Getenv(pathEnv))
+		if err != nil {
+			t.Fatalf("handover stage %s could not acquire consumer ownership: %v", stage, err)
+		}
+		// This defer must not run when exec succeeds. The file descriptor
+		// must close automatically as it does during the actual update.
+		defer release()
+		if stage == "replacement" {
+			return
+		}
+		if stage != "original" {
+			t.Fatal("unknown handover stage", stage)
+		}
+		if err := os.Setenv(stageEnv, "replacement"); err != nil {
+			t.Fatal(err)
+		}
+		executable, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Fatal("exec did not replace the process", executeInstalledHelper(executable, []string{executable, "-test.run=^TestWakeConsumerLockClosesOnExec$"}, os.Environ()))
+	}
+	path := filepath.Join(t.TempDir(), "consumer.lock")
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestWakeConsumerLockClosesOnExec$")
+	cmd.Env = append(os.Environ(), stageEnv+"=original", pathEnv+"="+path)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("the real exec handover did not release consumer ownership: %v\n%s", err, out)
+	}
 }

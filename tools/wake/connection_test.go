@@ -95,3 +95,29 @@ func TestWakeConnectionPlannedRotationAndStaleProof(t *testing.T) {
 		t.Fatal("dead open transport retained fresh proof")
 	}
 }
+
+func TestWakeTrialDoesNotCombineListeners(t *testing.T) {
+	now := time.Now()
+	var first, second wakeConnection
+	listeners := wakeListeners{active: map[*wakeConnection]struct{}{&first: {}, &second: {}}}
+	for i := 0; i < 8; i++ {
+		proof := &first
+		if i >= 4 {
+			proof = &second
+		}
+		proof.observe(t.Context(), now.Add(time.Duration(i-8)*15*time.Second))
+	}
+	if _, cancel, ok := listeners.settlement(now, selfUpdateSettle); ok {
+		cancel()
+		t.Fatal("combined two short listeners")
+	}
+	first.disconnected(false)
+	for i := 0; i < 8; i++ {
+		second.observe(t.Context(), now.Add(time.Duration(i)*15*time.Second))
+	}
+	_, cancel, ok := listeners.settlement(now.Add(105*time.Second), selfUpdateSettle)
+	if !ok {
+		t.Fatal("an unrelated failure reset the healthy listener")
+	}
+	cancel()
+}
