@@ -306,7 +306,14 @@ describe('Health page', () => {
 
   it('shows retained backup health only on the authorized Health list', () => {
     expect(render('')).toContain('Snapshot time of last successful local backup');
-    expect(render('')).toContain('Last checked <time dateTime="2026-12-12T10:00:00Z">');
+    const timeZone = 'Pacific/Auckland';
+    vi.stubEnv('TZ', timeZone);
+    try {
+      const title = new Date('2026-12-12T10:00:00Z').toLocaleString(undefined, { timeZone });
+      expect(render('')).toContain(`Last checked <time dateTime="2026-12-12T10:00:00Z" title="${title}">`);
+    } finally {
+      vi.unstubAllEnvs();
+    }
     expect(render('')).toContain('Last verified restore</strong> Not recorded');
     expect(render('', true, [open], 'project_other')).not.toContain('Backup health');
     expect(render('/' + open.id)).not.toContain('Backup health');
