@@ -388,7 +388,7 @@ def held(label, out=sys.stderr, *, path=None, turn=True):
 def _locked(path, label, out):
     path.parent.mkdir(parents=True, exist_ok=True)
     meta = _metadata_path(path)
-    with open(path, "a+") as handle:
+    with contextlib.ExitStack() as after_unlock, open(path, "a+") as handle:
         try:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
@@ -419,6 +419,11 @@ def _locked(path, label, out):
                 # last watchdog closes its copy. Never explicitly unlock it.
                 yield handle.fileno()
             finally:
+                # Direct held() callers without an external runner may have
+                # already restored the workload's temporary signal handlers.
+                # Defer any further cancellation until the phase leases drain
+                # and the actual lock descriptor has closed.
+                after_unlock.enter_context(_defer_drain_cancellation())
                 if previous is None:
                     os.environ.pop(ENV_HOLDER, None)
                 else:
@@ -747,6 +752,20 @@ def _record_cancellation():
     finally:
         for signum, handler in handlers.items():
             signal.signal(signum, handler)
+
+
+@contextlib.contextmanager
+def _defer_drain_cancellation():
+    """Restore and notify the prior handler only after the lock is released."""
+    handlers = {signum: signal.getsignal(signum) for signum in cancellation_signals()}
+    with _record_cancellation() as interrupted:
+        yield
+    if (signum := interrupted()) is not None:
+        handler = handlers[signum]
+        if handler == signal.SIG_DFL:
+            raise SystemExit(128 + signum)
+        if callable(handler):
+            handler(signum, None)
 
 
 def _run_owned(command, pass_fds=(), *, env=None, drain_phase=None):
