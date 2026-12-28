@@ -67,7 +67,7 @@ fcd backup-fetch --config /private/offsite.json --destination /private/fetched
 fcd restore --bundle /private/fetched/BACKUP_ID --data-dir /private/data --timeout 45m
 ```
 
-If `fcd` refuses the backup's layout, it names the release that can read it: follow [restoring an old backup](restore-old-backup.md) through its restore, activation and migration steps, with these path substitutions throughout:
+If the reader refuses a potentially older-layout backup, it does not identify the writer or layout versions. A failed cloud fetch can report `offsite_archive_invalid` and attempts to remove the new destination on failure; that error alone is not proof of incompatibility. Do not restore from a failed fetch. Follow [restoring an old backup](restore-old-backup.md) to select the exact backup ID using its receipt, identify a trusted candidate release from historical evidence, and verify the backup with that build. If no matching candidate can be established from the available evidence, stop and preserve the backup. For a verified older release, follow that guide through its restore, activation and migration steps, with these path substitutions throughout:
 
 - Real recovery: use `/private/data` instead of `/private/restored`, and `/private/admin-token` instead of `/private/new-admin-token`.
 - Rehearsal: fetch with the matching release outside the sandbox into `/private/drill/fetched`. Place the required old, intermediate and current binaries in `/private/drill/bin` so they are available under `/app` inside the sandbox. Restore from `/fetched/BACKUP_ID` into `/data/restored`, and use `/local/admin-token` instead of `/private/new-admin-token`. Keep activation, migration and checks inside the same networkless sandbox.
