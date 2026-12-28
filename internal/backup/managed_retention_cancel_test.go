@@ -299,7 +299,15 @@ func TestManagedRetentionPreservesWitnessedMissingCandidateAfterReturn(t *testin
 }
 
 func TestManagedRetentionDeployDuringUnlinkReportsFailure(t *testing.T) {
-	m, b, _ := retentionCancellationFixture(t)
+	_, m := newManagedFixture(t, 1)
+	if err := m.attempt(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	bundles := retainedIntegrityBundles(t, m)
+	if len(bundles) != 1 {
+		t.Fatal("expected exactly one retained backup")
+	}
+	b := bundles[0]
 	ctx, cancel := context.WithCancelCause(t.Context())
 	defer cancel(nil)
 	m.remove = func(_ context.Context, path string, _ Manifest) error {
@@ -309,9 +317,14 @@ func TestManagedRetentionDeployDuringUnlinkReportsFailure(t *testing.T) {
 		cancel(backupphase.ErrCancelledByDeploy)
 		return unavailable()
 	}
-	if _, err := m.maintain(ctx, time.Minute, false); err == nil || errors.Is(err, errDeployCancelled) {
+	err := m.attempt(ctx)
+	if !errors.Is(context.Cause(ctx), backupphase.ErrCancelledByDeploy) {
+		t.Fatalf("did not reach partial unlink: %v", err)
+	}
+	if err == nil || errors.Is(err, errDeployCancelled) {
 		t.Fatalf("partial deletion hidden as cancellation: %v", err)
 	}
+	backupCode(t, err, "backup_retention_failed")
 	status, err := ReadStoreStatus(t.Context(), m.store)
 	if err != nil || status.Retention == nil || status.Retention.State != "failed" ||
 		status.Retention.Reason != "backup_retention_failed" || retentionBundleState(t, m, b) != "cleanup_failed" {
