@@ -95,17 +95,19 @@ func loadManaged(ctx context.Context, db sqlReader) (*managedRecord, error) {
 	defer rows.Close()
 	var result *managedRecord
 	for rows.Next() {
-		var id int
-		var body sql.NullString
-		if result != nil || rows.Scan(&id, &body) != nil || id != 1 || !body.Valid {
+		if result != nil {
 			return nil, invalid()
 		}
+		body, err := scanManagedStatusRow(ctx, rows)
+		if err != nil {
+			return nil, err
+		}
 		var r managedRecord
-		if strictjson.Validate([]byte(body.String)) != nil || json.Unmarshal([]byte(body.String), &r) != nil {
+		if strictjson.Validate([]byte(body)) != nil || json.Unmarshal([]byte(body), &r) != nil {
 			return nil, invalid()
 		}
 		encoded, e := encodeManaged(r)
-		if e != nil || string(encoded) != body.String {
+		if e != nil || string(encoded) != body {
 			return nil, invalid()
 		}
 		result = &r
@@ -115,6 +117,20 @@ func loadManaged(ctx context.Context, db sqlReader) (*managedRecord, error) {
 	}
 	return result, nil
 }
+
+// scanManagedStatusRow reads and validates the retained singleton columns.
+func scanManagedStatusRow(ctx context.Context, rows *sql.Rows) (string, error) {
+	var id int
+	var body sql.NullString
+	if err := rows.Scan(&id, &body); err != nil {
+		return "", validationReadError(ctx, err)
+	}
+	if id != 1 || !body.Valid {
+		return "", invalid()
+	}
+	return body.String, nil
+}
+
 func encodeManaged(r managedRecord) ([]byte, error) {
 	if r.SourceInstanceID != "" && !instanceID.MatchString(r.SourceInstanceID) {
 		return nil, invalid()
