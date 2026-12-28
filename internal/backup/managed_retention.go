@@ -109,6 +109,15 @@ func retentionReadError(err error) error {
 	return unavailable()
 }
 
+// Validation reads historically reject invalid snapshots. Preserve that
+// classification unless the read itself establishes a pure context stop.
+func validationReadError(err error) error {
+	if stopped := observedReadInterruption(err); stopped != nil {
+		return stopped
+	}
+	return invalid()
+}
+
 // Only read-only deadline exhaustion or a boundary after settled deletions may
 // defer maintenance. Corruption, shutdown cancellation and partial unlink stay errors.
 var errManagedRetentionDeferred = errors.New("managed retention deferred")

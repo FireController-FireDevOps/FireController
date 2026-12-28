@@ -702,7 +702,7 @@ func createBundleWithClock(ctx context.Context, sourceDB *sql.DB, identity, data
 	err = db.QueryRowContext(ctx, `SELECT coalesce(max(sequence),0) FROM events`).Scan(&m.EventSequence)
 	db.Close()
 	if err != nil {
-		return out, invalid()
+		return out, validationReadError(err)
 	}
 	if !validManifest(m) {
 		return out, invalid()
