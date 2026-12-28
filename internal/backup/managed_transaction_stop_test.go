@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/backupphase"
+	"github.com/FireController-FireDevOps/FireController/internal/reviews"
 )
 
 // Model the grabConn race deterministically: its first Done check has already
@@ -75,13 +76,24 @@ func TestManagedOwnedTransactionRollbackStop(t *testing.T) {
 			if managedStop(ctx, err) != tc.stop {
 				t.Fatalf("load retained stop=%v want=%v err=%v", managedStop(ctx, err), tc.stop, err)
 			}
+			err = validateInstalledRetainedReviewProjections(observed, tx, false)
+			if managedStop(ctx, err) != tc.stop {
+				t.Fatalf("retained review projection stop=%v want=%v err=%v", managedStop(ctx, err), tc.stop, err)
+			}
+			raw := reviews.ValidateHistoryReferences(observed, tx)
+			if raw != sql.ErrTxDone {
+				t.Fatal("expected exact raw rollback sentinel", raw)
+			}
+			if err = retainedReviewTransactionError(observed, tx, raw); managedStop(ctx, err) != tc.stop {
+				t.Fatalf("snapshot history stop=%v want=%v err=%v", managedStop(ctx, err), tc.stop, err)
+			}
 			for _, hard := range []error{sql.ErrTxDone, errors.Join(sql.ErrTxDone, sql.ErrNoRows), sql.ErrNoRows} {
-				if managedStop(ctx, retentionReadError(ctx, hard)) != backupphase.NoStop || managedStop(ctx, managedTransactionReadError(ctx, m.store.DB(), hard)) != backupphase.NoStop {
+				if managedStop(ctx, retentionReadError(ctx, hard)) != backupphase.NoStop || managedStop(ctx, managedTransactionReadError(ctx, m.store.DB(), hard)) != backupphase.NoStop || managedStop(ctx, retainedReviewTransactionError(ctx, m.store.DB(), hard)) != backupphase.NoStop {
 					t.Fatal("generic read incorrectly acquired owned rollback provenance", hard)
 				}
 			}
 			for _, hard := range []error{errors.Join(sql.ErrTxDone, sql.ErrNoRows), sql.ErrNoRows} {
-				if managedStop(ctx, managedTransactionReadError(ctx, tx, hard)) != backupphase.NoStop {
+				if managedStop(ctx, managedTransactionReadError(ctx, tx, hard)) != backupphase.NoStop || managedStop(ctx, retainedReviewTransactionError(ctx, tx, hard)) != backupphase.NoStop {
 					t.Fatal("independent transaction failure became a stop", hard)
 				}
 			}
@@ -94,6 +106,9 @@ func TestManagedOwnedTransactionRollbackStop(t *testing.T) {
 	}
 	if err = tx.Rollback(); err != nil {
 		t.Fatal(err)
+	}
+	if err = retainedReviewTransactionError(t.Context(), tx, sql.ErrTxDone); managedStop(t.Context(), err) != backupphase.NoStop {
+		t.Fatal("independently closed history transaction became a stop", err)
 	}
 	_, err = m.pendingRetention(t.Context(), tx)
 	if managedStop(t.Context(), err) != backupphase.NoStop {
