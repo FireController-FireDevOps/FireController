@@ -426,7 +426,11 @@ function jobAnswer(at: DemoProject, [selected, ...rest]: string[], query: URLSea
           (!worker || row.worker_id === worker) &&
           (!status || status === row.status || (status === 'open' && row.status !== 'completed')),
       );
-    return ok(paged(rows, query));
+    const page = paged(rows, query);
+    // Project shows the five most recently moved jobs but counts the full page.
+    if (query.get('view') === 'latest')
+      return ok({ ...page, page_count: page.items.length, items: page.items.slice(0, 5) });
+    return ok(page);
   }
   const job = at.jobs.find((item) => jobID(at, item.key) === selected);
   if (!job) return missing;
