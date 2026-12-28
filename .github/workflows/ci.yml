@@ -47,6 +47,7 @@ jobs:
       website_only: ${{ steps.select.outputs.website_only }}
       docs_only: ${{ steps.select.outputs.docs_only }}
       race_mode: ${{ steps.race.outputs.mode }}
+      batch_run: ${{ steps.reuse.outputs.batch_run }}
       heavy_reuse: ${{ steps.reuse.outputs.heavy }}
       macos_reuse: ${{ steps.reuse.outputs.macos }}
       native_os: ${{ steps.native.outputs.os }}
@@ -126,7 +127,10 @@ jobs:
         run: bash tools/ci/select-stack-qualification.sh race
       - name: Find passing CI for this exact comparison
         id: reuse
-        if: github.event_name == 'pull_request' && steps.race.outputs.mode == 'full' && steps.select.outputs.docs_only != 'true'
+        if: >-
+          steps.race.outputs.mode == 'full' &&
+          ((github.event_name == 'pull_request' && steps.select.outputs.docs_only != 'true') ||
+           (github.event_name == 'push' && github.ref == 'refs/heads/develop'))
         env:
           GH_TOKEN: ${{ github.token }}
           FC_CI_DEVELOPMENT: "true"
@@ -335,7 +339,7 @@ jobs:
   container:
     name: Container runtime
     needs: [changes]
-    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.heavy_reuse != 'true' }}
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.docs_only != 'true' && (github.event_name == 'push' || needs.changes.outputs.heavy_reuse != 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -511,6 +515,7 @@ jobs:
           HEAD_REF: ${{ github.head_ref }}
           SAME_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
           RACE_MODE: ${{ needs.changes.outputs.race_mode }}
+          BATCH_RUN: ${{ needs.changes.outputs.batch_run }}
           HEAVY_REUSE: ${{ needs.changes.outputs.heavy_reuse }}
           MACOS_REUSE: ${{ needs.changes.outputs.macos_reuse }}
           STATIC_RESULT: ${{ needs.static.result }}
@@ -521,16 +526,16 @@ jobs:
           NATIVE_OS: ${{ needs.changes.outputs.native_os }}
         run: bash tools/ci/validate-ci.sh
       - name: Write exact full CI proof
+        id: full-proof
         if: >-
-          github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+          ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
+          || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/claude/batch-test-')
+              && github.workflow_sha == github.sha))
           && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.race_mode == 'full'
           && needs.changes.outputs.macos_reuse != 'true' && needs.native-smoke.result == 'success'
         run: printf '%s\n' "$GITHUB_SHA" > "$RUNNER_TEMP/fc-full-ci-proof"
       - name: Retain exact full CI proof
-        if: >-
-          github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
-          && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.race_mode == 'full'
-          && needs.changes.outputs.macos_reuse != 'true' && needs.native-smoke.result == 'success'
+        if: steps.full-proof.outcome == 'success'
         continue-on-error: true # CI still passed if optional reuse evidence cannot be stored.
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:

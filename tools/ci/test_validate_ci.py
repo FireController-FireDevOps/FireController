@@ -118,6 +118,25 @@ class ValidateCiTests(unittest.TestCase):
         self.assert_rejected(**{**light, "EVENT_NAME": "push"})
         self.assert_rejected(**{**light, "LINUX_RESULT": "success"})
 
+    def test_batch_reuse_requires_develop_and_fresh_publication_inputs(self):
+        reuse = dict(DEVELOPMENT="true", EVENT_NAME="push", SOURCE_REF="refs/heads/develop",
+                     BASE_REF="", BATCH_RUN="201", HEAVY_REUSE="true", MACOS_REUSE="false",
+                     NATIVE_OS='["windows-latest"]', LINUX_RESULT="skipped",
+                     QUALIFICATION_RESULT="skipped", NATIVE_RESULT="skipped")
+        self.assertEqual(self.gate(**reuse).returncode, 0)
+        self.assertEqual(self.gate(**reuse, WEBSITE_ONLY="true").returncode, 0)
+        docs = dict(reuse, DOCS_ONLY="true", CONTAINER_RESULT="skipped")
+        self.assertEqual(self.gate(**docs).returncode, 0)
+        self.assert_rejected(**dict(docs, BATCH_RUN=""))
+        for key, value in (("BATCH_RUN", ""), ("BATCH_RUN", "0"), ("EVENT_NAME", "pull_request"),
+                           ("SOURCE_REF", "refs/heads/main"), ("DEVELOPMENT", "false"),
+                           ("RACE_MODE", "light"), ("MACOS_REUSE", "true"), ("HEAVY_REUSE", "false"),
+                           ("LINUX_RESULT", "cancelled"), ("NATIVE_RESULT", "failure"),
+                           ("QUALIFICATION_RESULT", "failure"), ("CONTAINER_RESULT", "skipped"),
+                           ("STATIC_RESULT", "skipped")):
+            with self.subTest(key=key):
+                self.assert_rejected(**{**reuse, key: value})
+
     def test_heavy_reuse_requires_exact_prior_proof_shape(self):
         reuse = {
             "HEAVY_REUSE": "true",

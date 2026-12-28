@@ -5,6 +5,29 @@ set -euo pipefail
 test "$CHANGES_RESULT" = success
 test "$STATIC_RESULT" = success
 
+# An exact full batch already ran every race shard, packaging and both
+# native platforms. Publication still needs this push's own tested image.
+if [[ -n "${BATCH_RUN:-}" ]]; then
+    [[ "$BATCH_RUN" =~ ^[1-9][0-9]*$ ]]
+    test "$DEVELOPMENT" = true
+    test "$EVENT_NAME" = push
+    test "$SOURCE_REF" = refs/heads/develop
+    test "$RACE_MODE" = full
+    test "$HEAVY_REUSE" = true
+    test "$MACOS_REUSE" = false
+    test "$NATIVE_OS" = '["windows-latest"]'
+    test "$LINUX_RESULT" = skipped
+    test "$QUALIFICATION_RESULT" = skipped
+    test "$NATIVE_RESULT" = skipped
+    case "$DOCS_ONLY" in
+        true) test "$CONTAINER_RESULT" = skipped ;;
+        false) test "$CONTAINER_RESULT" = success ;;
+        *) exit 1 ;;
+    esac
+    echo "Full checks passed in candidate run $BATCH_RUN."
+    exit 0
+fi
+
 case "$DOCS_ONLY" in
     true)
         test "$QUALIFICATION_RESULT" = skipped

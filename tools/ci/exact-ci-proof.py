@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Find direct GitHub Actions proof for the immutable PR comparison."""
+"""Find direct GitHub Actions proof for an immutable PR comparison or batch commit."""
 
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -191,6 +192,26 @@ BATCH_JOBS = frozenset((
 ))
 
 
+def newest_batch_run(source, read):
+    repo = f"repos/{CANONICAL_REPOSITORY}/actions"
+    runs = [run for run in complete_items(read(
+        f"{repo}/workflows/{CANONICAL_CI_WORKFLOW_ID}/runs?event=push&head_sha={source}&per_page=100"
+    ), "workflow_runs") if BATCH_BRANCH.fullmatch(run["head_branch"] or "")]
+    if not runs:
+        return None
+    for run in runs:
+        if (run["event"] != "push" or run["head_sha"] != source or run["workflow_id"] != CANONICAL_CI_WORKFLOW_ID
+                or run["path"].partition("@")[0] != WORKFLOW
+                or not identifier(run["run_number"]) or not identifier(run["run_attempt"])
+                or any(run[key]["id"] != CANONICAL_REPOSITORY_ID
+                       or run[key]["full_name"].lower() != CANONICAL_REPOSITORY.lower()
+                       for key in ("repository", "head_repository"))):
+            raise ValueError("unexpected GitHub run")
+    if len({run["run_number"] for run in runs}) != len(runs):
+        raise ValueError("ambiguous GitHub run number")
+    return max(runs, key=lambda item: item["run_number"])
+
+
 def exact_batch_push(source, read):
     """Judge a release candidate by its newest claude/batch-test-* push run: (passed, what to tell the deployer).
 
@@ -200,25 +221,7 @@ def exact_batch_push(source, read):
         return False, "not a full commit SHA"
     repo = f"repos/{CANONICAL_REPOSITORY}/actions"
 
-    def newest():
-        runs = [run for run in complete_items(read(
-            f"{repo}/workflows/{CANONICAL_CI_WORKFLOW_ID}/runs?event=push&head_sha={source}&per_page=100"
-        ), "workflow_runs") if BATCH_BRANCH.fullmatch(run["head_branch"] or "")]
-        if not runs:
-            return None
-        for run in runs:
-            if (run["event"] != "push" or run["head_sha"] != source or run["workflow_id"] != CANONICAL_CI_WORKFLOW_ID
-                    or run["path"].partition("@")[0] != WORKFLOW
-                    or not identifier(run["run_number"]) or not identifier(run["run_attempt"])
-                    or any(run[key]["id"] != CANONICAL_REPOSITORY_ID
-                           or run[key]["full_name"].lower() != CANONICAL_REPOSITORY.lower()
-                           for key in ("repository", "head_repository"))):
-                raise ValueError("unexpected GitHub run")
-        if len({run["run_number"] for run in runs}) != len(runs):
-            raise ValueError("ambiguous GitHub run number")
-        return max(runs, key=lambda item: item["run_number"])
-
-    run = newest()
+    run = newest_batch_run(source, read)
     if run is None:
         return False, "no claude/batch-test-* push run for this commit; push exactly this commit to one"
     run_id, attempt = run["id"], run["run_attempt"]
@@ -290,7 +293,7 @@ def exact_batch_push(source, read):
         red = [name for name in red if name not in (MACOS, "validate")]
     if red:
         return False, "not green in run %s: %s" % (run["id"], ", ".join(red))
-    confirmed = newest()
+    confirmed = newest_batch_run(source, read)
     if (confirmed is None or not same_push_run(run, confirmed)
             or not same_push_run(run, read(endpoint))):
         return False, "the run changed; try again"
@@ -318,13 +321,18 @@ def matches_comparison(run, repository, repository_id, number, base, head, merge
     )
 
 
-def has_artifact(artifacts, name, run, repository_id):
+def has_artifact(artifacts, name, run, repository_id, *, batch=False):
     matches = [artifact for artifact in artifacts if artifact["name"] == name]
     if len(matches) != 1 or matches[0]["expired"] is not False:
         return False
     # The list is scoped to this run. When GitHub also returns attachment
     # metadata, require it to agree with the scope and the selected run.
     attachment = matches[0].get("workflow_run")
+    if batch:
+        expires = datetime.strptime(matches[0]["expires_at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+        if (not identifier(matches[0]["size_in_bytes"]) or expires <= datetime.now(timezone.utc)
+                or not attachment or attachment["head_branch"] != run["head_branch"]):
+            return False
     return "workflow_run" not in matches[0] or (
         attachment["id"] == run["id"]
         and attachment["repository_id"] == repository_id
@@ -426,9 +434,53 @@ def find_proof(env, read):
     return NO_PROOF
 
 
+def batch_reuse_run(env, read):
+    """A direct full push only. The deploy gate's Mac waiver and rerun carry never apply."""
+    source = env.get("GITHUB_SHA")
+    if (env.get("GITHUB_EVENT_NAME") != "push" or env.get("GITHUB_REF") != "refs/heads/develop"
+            or env.get("GITHUB_RUN_ATTEMPT") != "1" or not env.get("GH_TOKEN")
+            or env.get("GITHUB_REPOSITORY", "").lower() != CANONICAL_REPOSITORY.lower()
+            or env.get("GITHUB_REPOSITORY_ID") != str(CANONICAL_REPOSITORY_ID)
+            or not sha(source) or env.get("GITHUB_WORKFLOW_SHA") != source):
+        return None
+    run = newest_batch_run(source, read)
+    if (not run or run["run_attempt"] != 1 or run["status"] != "completed" or run["conclusion"] != "success"
+            or run["path"] not in (WORKFLOW, f"{WORKFLOW}@refs/heads/{run['head_branch']}")
+            or run["id"] >= int(env["GITHUB_RUN_ID"]) or run["run_number"] >= int(env["GITHUB_RUN_NUMBER"])):
+        return None
+
+    run_id = run["id"]
+    endpoint = f"repos/{CANONICAL_REPOSITORY}/actions/runs/{run_id}"
+    artifacts = complete_items(read(f"{endpoint}/artifacts?per_page=100"), "artifacts")
+    if not has_artifact(artifacts, f"fc-full-ci-{source}-1", run, CANONICAL_REPOSITORY_ID, batch=True):
+        return None
+    jobs = exact_job_inventory(read(f"{endpoint}/attempts/1/jobs?per_page=100"), run_id, source, 1)
+    # Publication runs only on develop and main. No other job may be skipped.
+    publish = jobs.pop("Publish tested container", None)
+    if publish and (publish["status"] != "completed" or publish["conclusion"] != "skipped"):
+        return None
+    if (jobs.keys() != BATCH_JOBS | {MACOS, "validate"}
+            or any(job["status"] != "completed" or job["conclusion"] != "success" for job in jobs.values())
+            or not successful_job(jobs.values(), "validate", run_id, FULL_PROOF_STEP)):
+        return None
+    confirmed = newest_batch_run(source, read)
+    if not confirmed or not same_push_run(run, confirmed) or confirmed["path"] != run["path"]:
+        return None
+    direct = read(endpoint)
+    if not same_push_run(run, direct) or direct["path"] != run["path"]:
+        return None
+    return run_id
+
+
 def main():
     try:
-        heavy, macos = find_proof(os.environ, github_reader())
+        read = github_reader()
+        batch = batch_reuse_run(os.environ, read)
+        if batch:
+            print(f"batch_run={batch}")
+            heavy, macos = True, False
+        else:
+            heavy, macos = find_proof(os.environ, read)
     except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError) as error:
         # Exception text can contain provider output or PR metadata.
         print(f"Exact CI proof lookup failed: {type(error).__name__}; running normal checks.", file=sys.stderr)

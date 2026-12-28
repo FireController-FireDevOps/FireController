@@ -305,6 +305,22 @@ class SchedulingTests(unittest.TestCase):
         self.assertIn('- develop', self.text)
         self.assertIn("- 'claude/batch-test-*'", self.text)
 
+    def test_batch_reuse_keeps_its_own_container_and_direct_proof(self):
+        jobs = dict(re.findall(r"(?ms)^  ([\w-]+):\n(.*?)(?=^  [\w-]+:\n|\Z)", self.text))
+        self.assertIn("batch_run: ${{ steps.reuse.outputs.batch_run }}", jobs["changes"])
+        self.assertIn("github.ref == 'refs/heads/develop'", jobs["changes"])
+        self.assertIn("BATCH_RUN: ${{ needs.changes.outputs.batch_run }}", jobs["validate"])
+        self.assertIn("startsWith(github.ref, 'refs/heads/claude/batch-test-')", jobs["validate"])
+        self.assertIn("github.workflow_sha == github.sha", jobs["validate"])
+        self.assertIn("if: steps.full-proof.outcome == 'success'", jobs["validate"])
+        self.assertIn("name: fc-full-ci-${{ github.sha }}-${{ github.run_attempt }}", jobs["validate"])
+        for name in ("qualification", "linux", "native-smoke"):
+            self.assertIn("needs.changes.outputs.heavy_reuse != 'true'", jobs[name])
+        self.assertIn("github.event_name == 'push' || needs.changes.outputs.heavy_reuse != 'true'", jobs["container"])
+        self.assertIn("github.event_name == 'push'", jobs["container"])
+        self.assertNotIn("heavy_reuse", jobs["static"])
+        self.assertIn("name: container-${{ github.sha }}", jobs["publish"])
+
     def test_batch_gate_expects_every_job_of_a_full_push(self):
         spec = importlib.util.spec_from_file_location('proof', ROOT / 'tools/ci/exact-ci-proof.py')
         proof = importlib.util.module_from_spec(spec)
