@@ -179,6 +179,12 @@ func backgroundErrorOnly(err error, leaf func(error) bool) bool {
 		}
 		return true
 	}
+	// The caller has already handled unanimous recorded stops. Never
+	// reinterpret an individual record's sanitized underlying error
+	// when a join did not establish that consensus.
+	if backupphase.RecordedStop(err) != backupphase.NoStop {
+		return false
+	}
 	if leaf(err) && IsClassifiedStorageCancellation(err) {
 		return true
 	}
