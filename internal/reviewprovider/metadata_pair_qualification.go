@@ -136,12 +136,13 @@ func (g *GitHub) QualifyMetadataPair(ctx context.Context, id int64, repository s
 	// REST supplies only Pull and Repository. Compare both in full, excluding
 	// viewer-specific evidence available only on the paired read.
 	for i, row := range paired {
-		// Develop's Pull also retains auto-merge display evidence for
-		// existing consumers. Its GraphQL timestamp is not a REST field;
-		// it cannot establish or refute equivalence of core Pull facts.
-		restPull, pairPull := before[i].Pull, row.Pull
-		restPull.AutoMerge, pairPull.AutoMerge = nil, nil
-		if !reflect.DeepEqual(restPull, pairPull) || !reflect.DeepEqual(before[i].Repository, row.Repository) ||
+		// REST reports the actor and method but has no enable timestamp.
+		if row.Pull.AutoMerge != nil {
+			request := *row.Pull.AutoMerge
+			request.EnabledAt = ""
+			row.Pull.AutoMerge = &request
+		}
+		if !reflect.DeepEqual(before[i].Pull, row.Pull) || !reflect.DeepEqual(before[i].Repository, row.Repository) ||
 			!reflect.DeepEqual(before[i], after[i]) {
 			return result, nil
 		}
