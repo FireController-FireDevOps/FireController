@@ -207,3 +207,41 @@ func TestCompactFindingDetailKeepsHTMLListParagraphs(t *testing.T) {
 		}
 	}
 }
+
+func TestCompactFindingDetailPreservesBlockQuoteFences(t *testing.T) {
+	for _, tc := range []string{
+		"> ~~~html\n> <!-- keep -->\n> ~~~",
+		"> ````html\n> <!-- keep -->\n> ```\n> `````",
+		"> > ~~~\n> > <picture>keep</picture>\n> > ~~~",
+		"> - ~~~\n>   <!-- keep -->\n>   ~~~",
+		"> ~~~\n> <!-- keep -->", // The unclosed fence ends with the quote.
+	} {
+		if got := CompactFindingDetail(tc + "\n<!-- metadata -->"); got != tc {
+			t.Fatalf("quote fence = %q, want %q", got, tc)
+		}
+	}
+	want := "> ~~~\n> <!-- keep -->\n> ~~~\n> "
+	got := CompactFindingDetail(want + "<!-- decoration -->\n\nEnd")
+	if strings.Contains(got, "decoration") || !strings.Contains(got, "<!-- keep -->") || !strings.HasSuffix(got, "End") {
+		t.Fatalf("decoration outside quote fence = %q", got)
+	}
+	if got := CompactFindingDetail("> Prose ~~~\n> <!-- metadata -->\nEnd"); strings.Contains(got, "metadata") {
+		t.Fatalf("ordinary quote = %q", got)
+	}
+}
+
+func TestCompactFindingDetailEscapesHTMLLinks(t *testing.T) {
+	for _, tc := range []struct{ input, want string }{
+		{"<a href=\"/docs/a)b\">guide</a>", "[guide](/docs/a\\)b)"},
+		{"<a href=\"https://example.test/a(b)?x=1&amp;y=2\">[guide &amp; more]</a>", "[\\[guide \\& more\\]](https://example.test/a\\(b\\)?x=1\\&y=2)"},
+		{"<a href=\"/docs/a&#32;b\">guide</a>", "[guide](/docs/a%20b)"},
+		{"<a href=\"/docs/a?x=a&#32;b\">guide</a>", "[guide](/docs/a?x=a%20b)"},
+		{"<a href=\"/docs/a\">a &#91; &#42; &lt;script&gt;</a>", "[a \\[ \\* \\<script\\>](/docs/a)"},
+		{"<a href=\"javascript&#58;alert(1)\">guide</a>", "guide (javascript:alert(1))"},
+		{"<a href=\"/docs/a\">guide</a>", "[guide](/docs/a)"},
+	} {
+		if got := CompactFindingDetail("<li><div>" + tc.input + "</div></li>"); got != tc.want {
+			t.Fatalf("converted link = %q, want %q", got, tc.want)
+		}
+	}
+}

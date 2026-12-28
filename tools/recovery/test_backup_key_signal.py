@@ -1,3 +1,4 @@
+import json
 import os
 import shutil
 import signal
@@ -43,10 +44,21 @@ else:
         wrappers = [("direct", [])]
         if shutil.which("timeout"):
             wrappers.append(("timeout", ["timeout", "--kill-after=30s", "45m"]))
-        for name, wrapper in wrappers:
-            with self.subTest(name=name):
+        cases = [(name, wrapper, state) for name, wrapper in wrappers
+                 for state in ("missing", "success", "failing", "only")]
+        for name, wrapper, state in cases:
+            with self.subTest(name=name, prior=state):
                 ready.unlink(missing_ok=True)
-                with subprocess.Popen(wrapper + tool, env={**os.environ, "TMPDIR": str(scratch)},
+                previous = {"version": 1, "observed_at": "2026-01-02T00:00:00Z"}
+                if state == "failing":
+                    previous.update(failing_since="2026-01-01T00:00:00Z", problem="earlier failure")
+                if state == "missing":
+                    fixture.result.unlink(missing_ok=True)
+                else:
+                    fixture.result.write_text(json.dumps(previous) + "\n")
+                    previous_bytes = fixture.result.read_bytes()
+                scoped_tool = tool + (["--only", str(fixture.root / "offsite.json")] if state == "only" else [])
+                with subprocess.Popen(wrapper + scoped_tool, env={**os.environ, "TMPDIR": str(scratch)},
                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                       text=True, start_new_session=True) as process:
                     communicated = False
@@ -66,10 +78,23 @@ else:
                         out, err = process.communicate(timeout=10)
                         communicated = True
                         self.assertNotEqual(process.returncode, 0)
+                        if not wrapper:
+                            self.assertEqual(process.returncode, 128 + signal.SIGTERM)
                         self.assertFalse(copied.parent.exists(), "private login/key directory survived SIGTERM")
                         self.assertEqual(list(scratch.iterdir()), [])
                         self.assertEqual(fixture.conf.read_bytes(), before)
-                        self.assertFalse(fixture.result.exists(), "interrupted run reported completion")
+                        if state == "only":
+                            self.assertEqual(fixture.result.read_bytes(), previous_bytes,
+                                             "--only changed the batch result")
+                        else:
+                            result = json.loads(fixture.result.read_text())
+                            self.assertEqual(result["version"], 1)
+                            self.assertEqual(result["problem"], "interrupted")
+                            self.assertNotEqual(result["observed_at"], previous["observed_at"])
+                            self.assertEqual(result["failing_since"],
+                                             previous["failing_since"] if state == "failing" else result["observed_at"])
+                            self.assertEqual(fixture.result.stat().st_mode & 0o777, 0o600)
+                            self.assertEqual(list(fixture.result.parent.iterdir()), [fixture.result])
                         for secret in ("secret-", "first-key", test_backup_key.TOKEN):
                             self.assertNotIn(secret, out + err)
                     finally:
