@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { QuestionConversation } from './question-conversation';
 import { useWorkspace } from './workspace';
 import { JobBar } from './question-zones';
@@ -13,6 +13,7 @@ export type Answered<Q extends JobQuestion> = {
   at: string;
   /** Where the question stood in its list, so nothing on the page moves. */
   index: number;
+  previousTop?: number;
 };
 
 /** The questions waiting for the user, with each answered one still where it stood. */
@@ -42,7 +43,9 @@ export function useAnswered<Q extends JobQuestion>(waiting: Q[], current: JobQue
     has: (id: string) => rows.some((row) => isAnswered(row) && row.question.id === id),
     answered: (receipt: QuestionReceipt, question: Q, answer: string) => {
       const index = rows.findIndex((row) => (isAnswered(row) ? row.question.id : row.id) === question.id);
-      const item = { question, receipt, answer, at: new Date().toISOString(), index: Math.max(0, index) };
+      const box = document.getElementById(question.id)?.getBoundingClientRect();
+      const previousTop = box && box.bottom > 0 && box.top < window.innerHeight ? box.top : undefined;
+      const item = { question, receipt, answer, previousTop, at: new Date().toISOString(), index: Math.max(0, index) };
       setSent((items) => [...items.filter((old) => old.question.id !== question.id), item]);
     },
   };
@@ -51,7 +54,7 @@ export const isAnswered = <Q extends JobQuestion>(row: Q | Answered<Q>): row is 
 
 /** What was asked, what the user answered and who got it. */
 export function AnswerSent<Q extends JobQuestion>({
-  item: { question, receipt, answer, at },
+  item: { question, receipt, answer, at, previousTop },
   project,
   job,
   later,
@@ -69,7 +72,19 @@ export function AnswerSent<Q extends JobQuestion>({
 }) {
   const card = useRef<HTMLElement>(null);
   // The button that was pressed is gone, so keyboard and screen readers carry on here.
-  useEffect(() => card.current?.focus({ preventScroll: true }), []);
+  useLayoutEffect(() => {
+    const node = card.current;
+    if (!node) return;
+    node.focus({ preventScroll: true });
+    if (previousTop === undefined) return;
+    // When previews fold, the browser can anchor to the next question instead.
+    // Keep this card in place unless the new reply would hide under the mast.
+    const reply = node.querySelector('.question-thread > :last-child');
+    if (!reply) return;
+    const edge = (document.querySelector('.mast')?.getBoundingClientRect().bottom ?? 0) + 12;
+    const delta = Math.min(node.getBoundingClientRect().top - previousTop, reply.getBoundingClientRect().top - edge);
+    if (Math.abs(delta) > 1) window.scrollBy({ top: delta, behavior: 'instant' });
+  }, [previousTop]);
   const { session } = useWorkspace();
   const picked = receipt.state === 'answered';
   const turn = picked ? 'Answered' : 'Waiting for the agent';
