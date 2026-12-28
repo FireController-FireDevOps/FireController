@@ -212,7 +212,6 @@ var websiteOnlyRoutes = map[string]string{
 	"GET question-devices":                     "by design: only the signed-in user has these; agents read questions on the job (docs/job-questions.md)",
 	"POST question-devices":                    "by design: only the signed-in user has these; agents read questions on the job (docs/job-questions.md)",
 	"POST question-devices/{device_id}/remove": "by design: only the signed-in user has these; agents read questions on the job (docs/job-questions.md)",
-	"GET ":                                   "by design: one project's name and repository, which agents read with project_list",
 	"GET delivery":                           "by design: one-page board of workers, jobs and pause, which agents read separately",
 	"GET jobs/{job_id}/checkpoints/latest":   "by design: superseded by job progress",
 	"GET reviews/queue-sorting":              "by design: agents read the review.queue_sort setting",
