@@ -519,7 +519,11 @@ func (i Installation) move(ctx context.Context, revision string, binding *Bindin
 	if err := i.linkFctl(); err != nil {
 		log.Printf("client update: fctl not linked: %v", err)
 	}
-	if !deferPrune {
+	// Automatic checks have no authoritative census of launcher directories:
+	// deployment configuration can name additional directories independently of
+	// this update binding. Retain all releases rather than remove a custom
+	// pinned launcher target. Explicit/manual pruning keeps its separate policy.
+	if !deferPrune && !automatic {
 		if _, err := i.prune(ctx); err != nil {
 			log.Printf("client update: old releases not removed: %v", err)
 		}
