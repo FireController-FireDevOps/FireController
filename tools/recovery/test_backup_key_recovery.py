@@ -1,6 +1,8 @@
 """Synthetic recovery-note sizing and literal argument screening."""
+import io
 import json
 import unittest
+import zipfile
 from unittest.mock import patch
 
 import backup_key
@@ -22,7 +24,10 @@ class BackupKeyRecovery(unittest.TestCase):
                 self.assertEqual(len(rejected), 1)
                 self.assertIn("Kubernetes resource #1", rejected[0])
                 self.assertNotIn(test_backup_key.TOKEN, rejected[0])
-                self.assertNotIn(test_backup_key.TOKEN.encode(), archive)
+                with zipfile.ZipFile(io.BytesIO(archive)) as contents:
+                    for member in contents.infolist():
+                        self.assertNotIn(test_backup_key.TOKEN, member.filename)
+                        self.assertNotIn(test_backup_key.TOKEN.encode(), contents.read(member))
 
     def test_setup_without_a_merge_gate_or_hosted_service(self):
         f = self.fixture
