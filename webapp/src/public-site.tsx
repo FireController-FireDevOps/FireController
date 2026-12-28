@@ -1,3 +1,4 @@
+import { TryAgain } from './recovery-notice';
 import { useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import { Link, Route, Routes, useParams, useSearchParams } from 'react-router';
 import {
@@ -333,9 +334,7 @@ export function PublicProjectLoadState({
   return (
     <Layout className="public-unavailable">
       <p role="alert">{notice}</p>
-      <button type="button" onClick={retry}>
-        Try again
-      </button>
+      <TryAgain onClick={retry} />
       {signIn && <Link to={signIn}>Sign in</Link>}
     </Layout>
   );

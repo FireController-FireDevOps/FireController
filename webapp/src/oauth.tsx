@@ -1,3 +1,4 @@
+import { TryAgain } from './recovery-notice';
 import { useCallback, useEffect, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import flameEmber from './flame-ember.svg?no-inline';
@@ -119,9 +120,7 @@ function SignInFirst({ retry }: { retry(): void }) {
         <a className="oauth-button-link" href="/" target="_blank" rel="noopener">
           Open sign-in
         </a>{' '}
-        <button type="button" className="primary" onClick={retry}>
-          Try again
-        </button>
+        <TryAgain className="primary" onClick={retry} />
       </p>
     </section>
   );

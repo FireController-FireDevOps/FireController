@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter } from 'react-router';
 import type { ReactNode } from 'react';
 import { describe, expect, it } from 'vitest';
+import { expectEnabledRetry } from './retry-button.test-support';
 import { BrowserActionMemory } from './browser-actions';
 import { newPublicManifest, publicTextDue, validPublication, type Publication } from './publication-model';
 import { JobVisitors, PublicationSettings, PublicTextNotice } from './publication-settings';
@@ -96,15 +97,18 @@ describe('public page settings', () => {
       publish,
     );
     expect(html).toContain('value="Lantern"');
-    expect(html).toContain('Try publishing again');
+    expectEnabledRetry(html);
     expect(html).not.toContain('value="Changed"');
     const remove = await uncertain('publication-remove', { worker: 'original', revision: 3 });
-    expect(draw(<PublicationSettings />, none, true, remove)).toContain('Try taking down again');
+    expectEnabledRetry(draw(<PublicationSettings />, none, true, remove));
     for (const show of [true, false]) {
       const save = await uncertain('job-visitors-job_one', { show });
       const job = <JobVisitors jobId="job_one" shown={show} />;
-      expect(draw(job, none, true, save)).toContain(show ? 'Retry showing to visitors' : 'Retry hiding from visitors');
-      expect(draw(job, none, false, save)).not.toContain('Retry');
+      expect(draw(job, none, true, save)).toContain(show ? 'Show to visitors' : 'Hide from visitors');
+      expectEnabledRetry(draw(job, none, true, save));
+      const visitor = draw(job, none, false, save);
+      expect(visitor).not.toContain('Retry');
+      expect(visitor).not.toContain('Try again');
     }
   });
   it('reminds only people who manage the project, and only after a month', () => {

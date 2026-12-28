@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { expectEnabledRetry } from './retry-button.test-support';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { ApiError } from './api';
@@ -198,7 +199,7 @@ describe('explicit browser actions', () => {
     expect(actions.get(slot)).toMatchObject({ running: false, uncertain: true, key: 'original_key', input });
     workspace(true, 'worker_one', actions);
     const html = render(<MessageComposer worker={composing} />);
-    expect(html).toContain('Retry exact send');
+    expectEnabledRetry(html);
     expect(html).not.toContain('Sending…');
     expect(html).toContain('Original pending message');
     const retry = vi.fn(async (value: typeof input, key: string) => ({ value, key }));
@@ -322,7 +323,7 @@ describe('explicit browser actions', () => {
     expect(show('worker_one')).not.toContain('Codex is out of usage');
     const html = show('worker_two');
     expect(html).toContain('Codex is out of usage');
-    expect(html).toContain('Retry exact send');
+    expectEnabledRetry(html);
     expect(html).toContain('Exact &lt;script&gt;literal&lt;/script&gt;');
     expect(html).toContain('disabled=""');
     expect(html).not.toContain('PRIVATE_ERROR');

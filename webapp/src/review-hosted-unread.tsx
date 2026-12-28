@@ -85,10 +85,10 @@ export function ReleaseUnread({ review }: { review: HostedUnreadComments }) {
           }}
         />
       </label>
-      <button className="primary" type="submit" disabled={action.busy || (!action.locked && !reason.trim())}>
+      <button className="primary" type="submit" disabled={action.locked || !reason.trim()}>
         {action.busy ? 'Saving…' : 'Let the PR carry on'}
       </button>
-      <ActionNotice error={action.error} done={action.done}>
+      <ActionNotice action={action} error={action.error} done={action.done}>
         The PR can carry on.
       </ActionNotice>
     </form>

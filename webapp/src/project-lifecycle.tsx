@@ -28,6 +28,7 @@ export function WorkerCreatePanel() {
       <h3>Add a worker</h3>
       <p>A worker is an agent identity with its own inbox and jobs. Give its agent a credential separately.</p>
       <form
+        onChangeCapture={action.clearNotice}
         className="worker-create"
         onSubmit={(event) => {
           event.preventDefault();
@@ -40,17 +41,14 @@ export function WorkerCreatePanel() {
             value={shownName}
             disabled={action.locked}
             maxLength={200}
-            onChange={(event) => {
-              action.clearNotice();
-              setName(event.target.value);
-            }}
+            onChange={(event) => setName(event.target.value)}
           />
         </label>
-        <button type="submit" disabled={action.busy || !trimmed}>
-          {action.busy ? 'Adding…' : action.locked ? 'Retry save' : 'Add worker'}
+        <button type="submit" disabled={action.locked || !trimmed}>
+          {action.busy ? 'Adding…' : 'Add worker'}
         </button>
       </form>
-      <ActionNotice error={action.error} done={action.done}>
+      <ActionNotice action={action} error={action.error} done={action.done}>
         Worker added.
       </ActionNotice>
     </section>
@@ -74,7 +72,7 @@ export function CredentialsPanel() {
           Logins and connectors that can reach this project. Revoking removes access here only; their other projects
           keep working. Last use covers all projects and updates about once an hour.
         </p>
-        <ReadState error={query.error} loading={query.isPending} empty={query.data?.length === 0}>
+        <ReadState read={query} error={query.error} loading={query.isPending} empty={query.data?.length === 0}>
           <ul className="credential-list">
             {query.data?.map((item) => (
               <CredentialRow key={item.id} item={item} names={names} />
@@ -162,12 +160,19 @@ function CredentialRow({ item, names }: { item: ProjectCredential; names: Map<st
               <button
                 type="button"
                 className="credential-revoke"
-                disabled={action.busy}
+                disabled={action.locked}
                 onClick={() => void action.run({ actor: session.worker?.id ?? '' })}
               >
                 {action.busy ? 'Revoking…' : 'Confirm revoke'}
               </button>
-              <button type="button" disabled={action.locked} onClick={() => setConfirming(false)}>
+              <button
+                type="button"
+                disabled={action.locked}
+                onClick={() => {
+                  action.clearNotice();
+                  setConfirming(false);
+                }}
+              >
                 Cancel
               </button>
             </>
@@ -177,7 +182,7 @@ function CredentialRow({ item, names }: { item: ProjectCredential; names: Map<st
             </button>
           ))}
       </div>
-      <ActionNotice error={action.error} done={action.done}>
+      <ActionNotice action={action} error={action.error} done={action.done}>
         Access revoked.
       </ActionNotice>
     </li>
@@ -254,6 +259,7 @@ export function CredentialAccessEditor({ item }: { item: ProjectCredential }) {
   const chosen = accessLevels.find((option) => option.value === level) ?? accessLevels[0];
   return (
     <form
+      onChangeCapture={action.clearNotice}
       className="inline-form"
       onSubmit={(event) => {
         event.preventDefault();
@@ -279,13 +285,23 @@ export function CredentialAccessEditor({ item }: { item: ProjectCredential }) {
       </select>
       {level === 'manage' && <small>Manage also lets it give others access, and archive or delete this project.</small>}
       {choosing && <ActsAsChoice item={item} disabled={action.locked} value={actsAs} onChange={setActsAs} />}
-      <button type="submit" disabled={action.busy || (!action.locked && (level === current || (choosing && !actsAs)))}>
-        {action.busy ? 'Saving…' : action.locked ? 'Retry save' : 'Save'}
+      <button
+        type="submit"
+        disabled={action.locked || (!action.locked && (level === current || (choosing && !actsAs)))}
+      >
+        {action.busy ? 'Saving…' : 'Save'}
       </button>
-      <button type="button" disabled={action.locked} onClick={() => setOriginal(undefined)}>
+      <button
+        type="button"
+        disabled={action.locked}
+        onClick={() => {
+          action.clearNotice();
+          setOriginal(undefined);
+        }}
+      >
         Cancel
       </button>
-      <ActionNotice error={action.error} done={action.done}>
+      <ActionNotice action={action} error={action.error} done={action.done}>
         Access changed.
       </ActionNotice>
     </form>
@@ -386,6 +402,7 @@ function CredentialLabelEditor({ item }: { item: ProjectCredential }) {
     );
   return (
     <form
+      onChangeCapture={action.clearNotice}
       className="inline-form"
       onSubmit={(event) => {
         event.preventDefault();
@@ -399,13 +416,20 @@ function CredentialLabelEditor({ item }: { item: ProjectCredential }) {
         value={action.retained?.input.label ?? label}
         onChange={(event) => setLabel(event.target.value)}
       />
-      <button type="submit" disabled={action.busy}>
-        {action.busy ? 'Saving…' : action.locked ? 'Retry save' : 'Save'}
+      <button type="submit" disabled={action.locked}>
+        {action.busy ? 'Saving…' : 'Save'}
       </button>
-      <button type="button" disabled={action.locked} onClick={() => setEditing(false)}>
+      <button
+        type="button"
+        disabled={action.locked}
+        onClick={() => {
+          action.clearNotice();
+          setEditing(false);
+        }}
+      >
         Cancel
       </button>
-      <ActionNotice error={action.error} done={action.done}>
+      <ActionNotice action={action} error={action.error} done={action.done}>
         Label saved.
       </ActionNotice>
     </form>
@@ -444,6 +468,7 @@ function AddCredentialForm() {
     .filter(Boolean);
   return (
     <form
+      onChangeCapture={action.clearNotice}
       className="credential-add"
       onSubmit={(event) => {
         event.preventDefault();
@@ -486,10 +511,10 @@ function AddCredentialForm() {
           onChange={(event) => setWorkers(event.target.value)}
         />
       </label>
-      <button type="submit" disabled={action.busy || (!action.locked && !credential.trim())}>
-        {action.busy ? 'Adding…' : action.locked ? 'Retry save' : 'Add access'}
+      <button type="submit" disabled={action.locked || (!action.locked && !credential.trim())}>
+        {action.busy ? 'Adding…' : 'Add access'}
       </button>
-      <ActionNotice error={action.error} done={action.done}>
+      <ActionNotice action={action} error={action.error} done={action.done}>
         Access added. A browser sign-in sees the project after signing in again.
       </ActionNotice>
     </form>
@@ -522,7 +547,7 @@ export function ProjectLifecyclePanel() {
   return (
     <section className="panel panel-padded danger-zone" aria-label="Archive or delete this project">
       <h3>Archive or delete</h3>
-      <ReadState error={project.error} loading={project.isPending} empty={false}>
+      <ReadState read={project} error={project.error} loading={project.isPending} empty={false}>
         {project.data && !remove.done && (
           <>
             <p>
@@ -537,12 +562,12 @@ export function ProjectLifecyclePanel() {
             </p>
             <button
               type="button"
-              disabled={archive.busy}
+              disabled={archive.locked}
               onClick={() => void archive.run({ archive: willArchive, actor: session.worker?.id ?? '' })}
             >
               {archive.busy ? 'Saving…' : willArchive ? 'Archive project' : 'Restore project'}
             </button>
-            <ActionNotice error={archive.error} done={archive.done}>
+            <ActionNotice action={archive} error={archive.error} done={archive.done}>
               {archived ? 'Project archived.' : 'Project restored.'}
             </ActionNotice>
             <h4>Delete permanently</h4>
@@ -554,12 +579,15 @@ export function ProjectLifecyclePanel() {
               aria-label="Project handle"
               disabled={remove.locked}
               value={remove.retained?.input.handle ?? confirm}
-              onChange={(event) => setConfirm(event.target.value)}
+              onChange={(event) => {
+                remove.clearNotice();
+                setConfirm(event.target.value);
+              }}
             />
             <button
               type="button"
               className="danger"
-              disabled={remove.busy || (!remove.locked && confirm !== project.data.handle)}
+              disabled={remove.locked || confirm !== project.data.handle}
               onClick={() => void remove.run({ handle: confirm, actor: session.worker?.id ?? '' })}
             >
               {remove.busy ? 'Deleting…' : 'Delete project'}
@@ -567,7 +595,7 @@ export function ProjectLifecyclePanel() {
           </>
         )}
       </ReadState>
-      <ActionNotice error={remove.error} done={remove.done}>
+      <ActionNotice action={remove} error={remove.error} done={remove.done}>
         Project deleted. Its snapshot is kept on the server under project-deletions.
       </ActionNotice>
     </section>

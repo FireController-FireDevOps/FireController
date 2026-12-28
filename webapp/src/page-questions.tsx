@@ -110,7 +110,13 @@ function Compose({
   };
   const nobody = to?.kind === 'nobody';
   return (
-    <form className="question-answer" data-browser-draft data-browser-dirty={Boolean(text)} onSubmit={submit}>
+    <form
+      onChangeCapture={action.clearNotice}
+      className="question-answer"
+      data-browser-draft
+      data-browser-dirty={Boolean(text)}
+      onSubmit={submit}
+    >
       <label>
         Message
         <textarea
@@ -124,10 +130,14 @@ function Compose({
         />
       </label>
       {to && <p className="question-recommended">{goesTo(to, target.page)}</p>}
-      <button className="primary" type="submit" disabled={action.busy || (!action.locked && (nobody || !text.trim()))}>
-        {action.busy ? 'Sending…' : action.locked ? 'Retry exact send' : 'Send'}
+      <button
+        className="primary"
+        type="submit"
+        disabled={action.locked || (!action.locked && (nobody || !text.trim()))}
+      >
+        {action.busy ? 'Sending…' : 'Send'}
       </button>
-      <ActionNotice error={action.error} />
+      <ActionNotice action={action} error={action.error} />
     </form>
   );
 }
@@ -142,10 +152,10 @@ function MarkRead({ target, input }: { target: QuestionPage; input: ReadRepliesI
   );
   return (
     <>
-      <button type="button" disabled={action.busy} onClick={() => void action.run(action.retained?.input ?? input)}>
+      <button type="button" disabled={action.locked} onClick={() => void action.run(action.retained?.input ?? input)}>
         Mark as read
       </button>
-      <ActionNotice error={action.error} />
+      <ActionNotice action={action} error={action.error} />
     </>
   );
 }
@@ -254,7 +264,7 @@ export function AskAboutThis({
           Message sent. {notice}
         </ActionNotice>
       )}
-      <ReadState error={read.error} loading={false} empty={false} retained>
+      <ReadState read={read} error={read.error} loading={false} empty={false}>
         {(own || composing) && (
           <ConversationCard value={own}>
             {own && canAsk && unread.length > 0 && (

@@ -351,7 +351,7 @@ export function DeliveryHero({ children }: { children: ReactNode }) {
           {query.isPending && !queue && !query.error ? (
             <MergeHeadSkeleton />
           ) : (
-            <ReadState error={query.error} loading={false} empty={false} retained={!!queue}>
+            <ReadState read={query} error={query.error} loading={false} empty={false} retained={!!queue}>
               {queue && (
                 <MergeHeadContent
                   queue={queue}
@@ -449,7 +449,7 @@ export function Delivery() {
           Manage jobs ↗
         </Link>
       </div>
-      <ReadState error={query.error} loading={query.isPending} empty={false} retained={!!value}>
+      <ReadState read={query} error={query.error} loading={query.isPending} empty={false} retained={!!value}>
         {value && (
           <>
             <DeliveryLanes value={value} home={home} presence={contact.error ? undefined : contact.data} />

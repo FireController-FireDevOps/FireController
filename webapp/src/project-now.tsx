@@ -37,7 +37,7 @@ function LatestChanges() {
         <h3 id="project-changes">What changed</h3>
         <Link to={`${home}/changes`}>All changes</Link>
       </header>
-      <ReadState error={read.error} loading={read.isPending} empty={false} retained={!!changes}>
+      <ReadState read={read} error={read.error} loading={read.isPending} empty={false} retained={!!changes}>
         {items.length ? (
           <ul>
             {items.map((item) => (
@@ -90,7 +90,7 @@ function ActiveJobs() {
   return (
     <>
       <h4>Jobs</h4>
-      <ReadState error={query.error} loading={query.isPending} empty={false} retained={!!query.data}>
+      <ReadState read={query} error={query.error} loading={query.isPending} empty={false} retained={!!query.data}>
         {jobs.length ? (
           <ul>
             {jobs.map((job) => (
@@ -171,7 +171,7 @@ function OpenPulls() {
   return (
     <>
       <h4>Pull requests</h4>
-      <ReadState error={query.error} loading={query.isPending} empty={false} retained={!!query.data}>
+      <ReadState read={query} error={query.error} loading={query.isPending} empty={false} retained={!!query.data}>
         {open.length || more ? (
           <ul>
             {open.slice(0, shownWork).map((pull) => (

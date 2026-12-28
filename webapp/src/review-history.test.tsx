@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { expectEnabledRetry } from './retry-button.test-support';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter, Route, Routes } from 'react-router';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -604,7 +605,7 @@ describe('per-PR inline retained review history', () => {
     const denied = markup(node, { value: detail(value), error: new ApiError('forbidden', 'Denied', 403) });
     expect(denied).toContain('Access ended.');
     expect(denied).not.toContain('Private');
-    expect(denied).not.toContain('Retry findings');
+    expect(denied).not.toContain('Try again');
     expect(
       markup(node, {
         value: detail(value),
@@ -615,7 +616,7 @@ describe('per-PR inline retained review history', () => {
       markup(<InlineReviewFindings number={27} run={value} snapshot="another-snapshot" />, { value: detail(value) }),
     ).not.toContain('Private');
     const failed = markup(node, { value: detail(value), error: new ApiError('connection_failed', 'Offline') });
-    expect(failed).toContain('Retry findings');
+    expectEnabledRetry(failed);
     expect(failed).not.toContain('Private');
   });
   it.each(['failed', 'cancelled', 'rate_limited'] as const)(

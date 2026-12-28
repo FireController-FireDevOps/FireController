@@ -96,7 +96,7 @@ export function WorkerRetirementPanel({ worker, current = true }: { worker: Work
   const canWrite = current && session.api.browserCapabilities.allow_writes && !session.worker?.retired;
   return (
     <section className="retirement-panel" aria-label={`Retirement for ${worker.name}`}>
-      <ReadState error={preview.error} loading={preview.isPending} empty={false}>
+      <ReadState read={preview} error={preview.error} loading={preview.isPending} empty={false}>
         {preview.data && (
           <>
             <RetirementBlockers value={preview.data} home={home} />
@@ -112,10 +112,10 @@ export function WorkerRetirementPanel({ worker, current = true }: { worker: Work
               {canWrite && (action.locked || !preview.data.retired) && (
                 <button
                   type="button"
-                  disabled={action.busy || (!action.locked && !preview.data.can_retire)}
+                  disabled={action.locked || !preview.data.can_retire}
                   onClick={() => void action.run({ worker: worker.id, actor: session.worker?.id ?? '' })}
                 >
-                  {action.busy ? 'Retiring…' : action.locked ? 'Retry exact retirement' : `Retire ${worker.name}`}
+                  {action.busy ? 'Retiring…' : `Retire ${worker.name}`}
                 </button>
               )}
               {!preview.data.retired && !preview.data.can_retire && (
@@ -128,8 +128,9 @@ export function WorkerRetirementPanel({ worker, current = true }: { worker: Work
         )}
       </ReadState>
       <ActionNotice
+        action={action}
         error={
-          action.error instanceof ApiError && action.error.code === 'worker_retirement_blocked'
+          !action.locked && action.error instanceof ApiError && action.error.code === 'worker_retirement_blocked'
             ? undefined
             : action.error
         }
@@ -137,14 +138,9 @@ export function WorkerRetirementPanel({ worker, current = true }: { worker: Work
       >
         Worker retired. History is retained.
       </ActionNotice>
-      {action.error instanceof ApiError && action.error.code === 'worker_retirement_blocked' && (
+      {!action.locked && action.error instanceof ApiError && action.error.code === 'worker_retirement_blocked' && (
         <p className="notice" role="alert">
           Retirement is blocked. Resolve the work listed in the current checks, then try again.
-        </p>
-      )}
-      {action.retained?.uncertain && (
-        <p>
-          Retirement recovery key: <code>{action.retained.key}</code>
         </p>
       )}
     </section>
@@ -162,10 +158,14 @@ function WorkerRestoreButton({ worker }: { worker: Worker }) {
   );
   return (
     <div>
-      <button type="button" disabled={action.busy} onClick={() => void action.run({ actor: session.worker?.id ?? '' })}>
+      <button
+        type="button"
+        disabled={action.locked}
+        onClick={() => void action.run({ actor: session.worker?.id ?? '' })}
+      >
         {action.busy ? 'Restoring…' : `Restore ${worker.name}`}
       </button>
-      <ActionNotice error={action.error} done={action.done}>
+      <ActionNotice action={action} error={action.error} done={action.done}>
         Worker restored.
       </ActionNotice>
     </div>

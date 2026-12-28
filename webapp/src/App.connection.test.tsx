@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { expectEnabledRetry } from './retry-button.test-support';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryRouter, RouterProvider } from 'react-router';
@@ -125,7 +126,7 @@ describe('private connection first paint', () => {
     expect(html).toContain('role="alert"');
     expect(html).toContain('The service could not be reached in time. Try again when the connection is available.');
     expect(html).not.toContain('loading-spinner');
-    expect(html).toContain('Retry connection');
+    expectEnabledRetry(html);
     expect(html).toContain('Cancel connection');
     expect(html).not.toContain('Project credential');
     expect(html).not.toContain('<form');

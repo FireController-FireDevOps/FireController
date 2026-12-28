@@ -44,9 +44,9 @@ it('explains a refused retry of a rename whose first result is unknown', async (
     code: 'worker_name_changed',
   });
   const html = render(<WorkerNameEditor worker={{ id: 'worker_two', name: 'Changed' } as Worker} />);
-  expect(html).toContain('Retry rename');
+  expect(html).toContain('Try again');
   expect(html).toContain('latest retry was refused because the worker name changed');
-  expect(html).toContain('earlier rename result is unknown');
+  expect(html).toContain('We can’t tell if this saved.');
   expect(html).toContain('rename-original');
   expect(html).not.toContain('Reload current name');
 });

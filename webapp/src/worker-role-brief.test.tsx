@@ -1,3 +1,4 @@
+import { TryAgain } from './recovery-notice';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { isValidElement, type ReactElement, type ReactNode } from 'react';
 import { ApiError } from './api';
@@ -56,7 +57,7 @@ function find(node: ReactNode, match: (element: ReactElement<Props>) => boolean)
     }
   } else if (isValidElement<Props>(node)) return match(node) ? node.props : find(node.props.children, match);
 }
-const part = (type: string, text?: string) =>
+const part = (type: string | typeof TryAgain, text?: string) =>
   find(
     WorkerRoleBriefPanel({ workerId: 'worker_two', editable: true }),
     (element) => element.type === type && (text === undefined || element.props.children === text),
@@ -91,15 +92,15 @@ it('saves a refused draft over the newer text only after that text was shown and
 });
 
 it('offers to load the current text again when that read failed, and keeps the draft', () => {
-  expect(part('button', 'Load the current text')).toBeUndefined();
+  expect(part(TryAgain)).toBeUndefined();
   view.readError = new ApiError('connection_failed', 'offline', 0);
-  part('button', 'Load the current text')?.onClick?.();
+  part(TryAgain)?.onClick?.();
   expect(view.refetch).toHaveBeenCalledOnce();
   expect(part('textarea')?.value).toBe('My draft');
 
   view.readError = null;
   view.revision = 2;
-  expect(part('button', 'Load the current text')).toBeUndefined();
+  expect(part(TryAgain)).toBeUndefined();
   part('button', 'Keep my draft instead')?.onClick?.();
   submit();
   expect(view.run).toHaveBeenCalledExactlyOnceWith({ actor: 'worker_one', expectedRevision: 2, body: 'My draft' });

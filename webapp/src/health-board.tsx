@@ -92,6 +92,7 @@ export interface OwnIssues {
   status: 'open' | 'all' | 'resolved';
   loading: boolean;
   error: unknown;
+  read?: { data?: unknown; isFetching: boolean; refetch(): unknown };
   picker: ReactNode;
   row(issue: HealthIssue): ReactNode;
   href(issue: HealthIssue): string;
@@ -216,6 +217,7 @@ export function HealthBoard({ own }: { own?: OwnIssues }) {
             </div>
             <div className="panel">
               <ReadState
+                read={own.read}
                 error={own.error}
                 loading={own.loading}
                 empty={groups.length === 0}

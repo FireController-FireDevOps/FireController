@@ -135,12 +135,12 @@ function FixForm({ hold }: { hold: ReviewRecordHold }) {
         />
       </label>
       <div className="action-buttons">
-        <button className="primary" type="submit" disabled={action.busy || (!action.locked && !valid)}>
+        <button className="primary" type="submit" disabled={action.locked || (!action.locked && !valid)}>
           {action.busy ? 'Saving…' : option.label}
         </button>
         <button
           type="button"
-          disabled={action.busy}
+          disabled={action.locked}
           onClick={(event) => {
             const box = event.currentTarget.closest('details');
             setReason('');
@@ -152,7 +152,7 @@ function FixForm({ hold }: { hold: ReviewRecordHold }) {
           Cancel
         </button>
       </div>
-      <ActionNotice error={action.error} done={action.done}>
+      <ActionNotice action={action} error={action.error} done={action.done}>
         {check.length ? check.join(' ') : 'Saved.'}
       </ActionNotice>
     </form>

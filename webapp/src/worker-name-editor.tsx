@@ -4,7 +4,7 @@ import type { FormEvent } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import type { QueryClient, QueryKey } from '@tanstack/react-query';
 import { ApiError } from './api';
-import { ActionNotice, useBrowserAction } from './browser-actions';
+import { ActionNotice, useRefreshOnConflict, useBrowserAction } from './browser-actions';
 import { useWorkspace } from './workspace';
 import type { Worker } from './types';
 
@@ -68,12 +68,22 @@ export function WorkerNameEditor({ worker, editable = true }: { worker: Worker; 
     !worker.retired &&
     !session.worker?.retired;
   const refusal = action.error instanceof ApiError && !action.error.outcomeUnknown ? action.error.code : '';
-  const stale = refusal === 'worker_name_changed' || Boolean(draft && draft.expectedName !== worker.name);
+  const stale = Boolean(draft && draft.expectedName !== worker.name);
   function submit(event: FormEvent) {
     event.preventDefault();
-    if (!input || !allowed) return;
-    void action.run(action.retained?.input ?? { ...input, name: input.name.trim(), actor: session.worker?.id ?? '' });
+    if (!input || !allowed || action.locked) return;
+    void action.run(
+      action.retained?.input ?? {
+        ...input,
+        expectedName: input.expectedName,
+        name: input.name.trim(),
+        actor: session.worker?.id ?? '',
+      },
+    );
   }
+  useRefreshOnConflict(action, () => {
+    if (refusal === 'worker_name_changed') void useCurrentName();
+  });
   async function useCurrentName() {
     if (!allowed || !draft || action.locked) return;
     await reloadWorkerNameDraft(
@@ -82,7 +92,6 @@ export function WorkerNameEditor({ worker, editable = true }: { worker: Worker; 
       () => currentDraft.current,
       (next) => {
         setDraft(next);
-        action.clearNotice();
       },
     );
   }
@@ -118,13 +127,13 @@ export function WorkerNameEditor({ worker, editable = true }: { worker: Worker; 
               maxLength={200}
               onChange={(event) => {
                 action.clearNotice();
-                setDraft({ expectedName: input.expectedName, name: event.target.value });
+                setDraft({ expectedName: worker.name, name: event.target.value });
               }}
             />
           </label>
-          {stale && !action.locked && (
+          {(stale || refusal === 'worker_name_changed') && !action.locked && (
             <p className="notice" role="alert">
-              The worker name changed. Reload the current name before saving your edit.
+              The worker name changed to {worker.name}. Your edit is still here.
             </p>
           )}
           {refusal === 'worker_already_configured' && !action.locked && (
@@ -143,29 +152,24 @@ export function WorkerNameEditor({ worker, editable = true }: { worker: Worker; 
             </p>
           )}
           {action.retained?.uncertain && (
-            <p className="notice" role="alert">
-              The earlier rename result is unknown. Retry only this name and recovery key:{' '}
-              <code>{action.retained.key}</code>.
-            </p>
+            <details>
+              <summary>Recovery details</summary>
+              <code>{action.retained.key}</code>
+            </details>
           )}
           <div className="action-buttons">
-            {stale && !action.locked ? (
-              <button type="button" disabled={!allowed} onClick={() => void useCurrentName()}>
-                Reload current name
-              </button>
-            ) : (
-              <button
-                className="primary"
-                type="submit"
-                disabled={
-                  !allowed ||
-                  action.busy ||
-                  (!action.locked && (!input.name.trim() || input.name.trim() === input.expectedName))
-                }
-              >
-                {action.busy ? 'Saving…' : action.locked ? 'Retry rename' : 'Save name'}
-              </button>
-            )}
+            <button
+              className="primary"
+              type="submit"
+              disabled={
+                stale ||
+                !allowed ||
+                action.locked ||
+                (!action.locked && (!input.name.trim() || input.name.trim() === input.expectedName))
+              }
+            >
+              {action.busy ? 'Saving…' : 'Save name'}
+            </button>
             {!action.locked && (
               <button
                 type="button"
@@ -181,8 +185,9 @@ export function WorkerNameEditor({ worker, editable = true }: { worker: Worker; 
         </form>
       )}
       <ActionNotice
+        action={action}
         error={
-          (stale && !action.locked) || refusal === 'worker_name_changed' || refusal === 'worker_already_configured'
+          !action.locked && (stale || refusal === 'worker_name_changed' || refusal === 'worker_already_configured')
             ? undefined
             : action.error
         }

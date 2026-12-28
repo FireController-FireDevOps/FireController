@@ -172,7 +172,7 @@ try {
   need(editorialReads >= 2 && compactReads === 0 && individualReads === 0 && external === 0);
   checkpoint = 'mounted-editorial-overlap';
   const loadMore = page.getByRole('button',{name:'Load more Project content',exact:true});
-  const retryRefresh = page.getByRole('button',{name:'Retry refreshing Project content',exact:true});
+  const retryRefresh = page.getByRole('button',{name:'Try again',exact:true});
   await loadMore.click();
   await expect.poll(() => [...cursors],{timeout:5000}).toEqual([null,'overlap-page',null]);
   await expect(loadMore).toBeEnabled();

@@ -12,7 +12,9 @@ vi.mock('react', async (load) => ({
   ...(await load<typeof import('react')>()),
   // Carry the draft across reads of the same setting.
   useState: (initial: unknown) =>
-    initial === undefined ? [editor.draft, (next: unknown) => (editor.draft = next)] : [initial, vi.fn()],
+    initial === undefined
+      ? [editor.draft, (next: unknown) => (editor.draft = typeof next === 'function' ? next(editor.draft) : next)]
+      : [initial, vi.fn()],
 }));
 vi.mock('@tanstack/react-query', () => ({ useQueryClient: () => ({}) }));
 vi.mock('./workspace', () => ({
@@ -22,7 +24,13 @@ vi.mock('./workspace', () => ({
   }),
 }));
 vi.mock('./review-scheduling', () => ({ useReviewScheduling: () => ({}) }));
-vi.mock('./browser-actions', () => ({ useBrowserAction: () => editor, ActionNotice: () => null }));
+vi.mock('./browser-actions', () => ({
+  useBrowserAction: () => editor,
+  ActionNotice: () => null,
+  useRefreshOnConflict: (action: typeof editor, refresh: () => void) => {
+    if (action.error instanceof ApiError && action.error.status === 409) refresh();
+  },
+}));
 
 it.each(['text', 'integer', 'enum'] as const)(
   'keeps the first %s edit revision until a conflict is reloaded',
@@ -30,7 +38,7 @@ it.each(['text', 'integer', 'enum'] as const)(
     editor.draft = undefined;
     editor.error = undefined;
     editor.run.mockClear();
-    const reload = vi.fn(async () => {});
+    const reload = vi.fn<() => Promise<SettingDetail | undefined>>();
     const render = (revision: number) => {
       const value = String(revision);
       const detail: SettingDetail = {
@@ -50,6 +58,7 @@ it.each(['text', 'integer', 'enum'] as const)(
         vetoed: false,
         instance: { revision: 0 },
       };
+      reload.mockResolvedValue(detail);
       const controls = SettingControls({ detail, title: 'Example', open: true, reload });
       const actions = controls.props.children[1].props.children[2].props.children;
       const input = type === 'integer' ? actions[0] : actions[0].props.children[1];
@@ -57,7 +66,7 @@ it.each(['text', 'integer', 'enum'] as const)(
         change: (next: string) => input.props.onChange(type === 'integer' ? next : { target: { value: next } }),
         save: actions[2].props.onClick,
         reset: actions[3].props.onClick,
-        reload: actions[5]?.props?.onClick,
+        value: input.props.value,
       };
     };
     render(1).change('3');
@@ -68,9 +77,11 @@ it.each(['text', 'integer', 'enum'] as const)(
     expect(editor.run).toHaveBeenLastCalledWith({ worker: '', value: null, revision: 1 });
 
     editor.error = new ApiError('setting_revision_conflict', 'Changed', 409);
-    render(2).reload();
+    render(2);
     await Promise.resolve();
     expect(reload).toHaveBeenCalledOnce();
+    editor.error = undefined;
+    expect(render(2).value).toBe('4');
     render(2).change('3');
     render(2).save();
     expect(editor.run).toHaveBeenLastCalledWith({ worker: '', value: '3', revision: 2 });

@@ -4,6 +4,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter } from 'react-router';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { expectEnabledRetry } from './retry-button.test-support';
 import { Api, ApiError } from './api';
 import { refreshProjectMetadata } from './project-metadata';
 import { WorkspaceContext, type Session } from './workspace';
@@ -304,7 +305,8 @@ describe('current routed findings', () => {
       expect(html).toContain('role="alert"');
       expect(html).toContain('Routed findings could not be checked.');
       expect(html).not.toMatch(/PRIVATE|Preserve original evidence|Open:|No routes/);
-      expect(html.includes('Retry routed findings')).toBe(error.status !== 403);
+      if (error.status === 403) expect(html).not.toContain('Try again');
+      else expectEnabledRetry(html);
     }
   });
 

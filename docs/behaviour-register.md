@@ -126,6 +126,7 @@ Don't build or suggest these again unless the user raises them or important new 
 - [B112 Show Claude usage without spending it](behaviour-website.md#b112-show-claude-usage-without-spending-it)
 - [B115 Reading position and review updates](behaviour-website.md#b115-reading-position-and-review-updates)
 - [B116 The demo distinguishes FireController from Lantern](behaviour-website.md#b116-the-demo-distinguishes-firecontroller-from-lantern)
+- [B117 Failed reads and saves share one way to try again](behaviour-website.md#b117-failed-reads-and-saves-share-one-way-to-try-again)
 
 ## Deploys and backups
 

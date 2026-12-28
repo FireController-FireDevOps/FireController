@@ -174,7 +174,7 @@ export function WorkerPage({ render }: { render?: (worker: WorkerInbox, wide: bo
         />
       )}
       <div className="worker-page-main">
-        <ReadState error={query.error} loading={query.isPending} empty={false} retained>
+        <ReadState read={query} error={query.error} loading={query.isPending} empty={false}>
           {worker ? (
             (render?.(worker, wide) ?? <Page key={JSON.stringify([key, workerId])} worker={worker} wide={wide} />)
           ) : (

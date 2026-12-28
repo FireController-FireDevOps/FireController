@@ -6,7 +6,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError } from './api';
 import type { BrowserPresentationConfig, BrowserPresentationReceipt } from './api';
 import { Pager, ReadState, signalFor, usePaging, useWorkspace } from './workspace';
-import { ActionNotice, useBrowserAction } from './browser-actions';
+import { ActionNotice, useRefreshOnConflict, useBrowserAction } from './browser-actions';
 import { QueueSortingSettings } from './queue-sorting-settings';
 import { SettingGroup, settingGroup, settingGroups, useSettingsCatalog } from './review-operator-settings';
 import { WorkStylePanel } from './work-style';
@@ -208,21 +208,21 @@ export function ProjectSettings() {
 
 function AppearanceSettings() {
   const { session, key } = useWorkspace();
-  const [reload, setReload] = useState(0);
+
   const query = useQuery({
     queryKey: [...key, 'settings', 'presentation'],
     queryFn: ({ signal }) => session.api.presentation(signalFor(session, signal)),
     staleTime: Infinity,
   });
   return (
-    <ReadState error={query.error} loading={query.isPending} empty={false}>
+    <ReadState read={query} error={query.error} loading={query.isPending} empty={false}>
       {query.data && (
         <PresentationEditor
-          key={`${session.nonce}:${reload}`}
+          key={session.nonce}
           initial={query.data.presentation}
           reload={async () => {
             const fresh = await query.refetch();
-            if (!fresh.error && !session.controller.signal.aborted) setReload((value) => value + 1);
+            return fresh.error ? undefined : fresh.data?.presentation;
           }}
         />
       )}
@@ -330,13 +330,28 @@ function WorkerOrderEditor({
   );
 }
 
-function PresentationEditor({ initial, reload }: { initial: Presentation; reload(): Promise<void> }) {
+// A settings conflict must not roll back fields that someone else changed.
+export function mergePresentationDraft(base: PresentationDraft, edited: PresentationDraft, fresh: PresentationDraft) {
+  const result = { ...fresh };
+  for (const key of Object.keys(edited) as (keyof PresentationDraft)[]) {
+    if (JSON.stringify(edited[key]) !== JSON.stringify(base[key])) Object.assign(result, { [key]: edited[key] });
+  }
+  return result;
+}
+
+function PresentationEditor({
+  initial,
+  reload,
+}: {
+  initial: Presentation;
+  reload(): Promise<Presentation | undefined>;
+}) {
   const { session, key } = useWorkspace();
   const queryClient = useQueryClient();
   const slot = 'presentation';
   const previous = session.actions.get<PresentationAction>(slot)?.input;
   const [draft, setDraft] = useState(() => presentationDraft(previous?.config ?? initial));
-  const [savedDraft, setSavedDraft] = useState(() => JSON.stringify(presentationDraft(previous?.config ?? initial)));
+  const [savedDraft, setSavedDraft] = useState(draft);
   const [revision, setRevision] = useState(previous?.revision ?? initial.revision);
   const [localError, setLocalError] = useState<unknown>();
   const [reloading, setReloading] = useState(false);
@@ -344,11 +359,24 @@ function PresentationEditor({ initial, reload }: { initial: Presentation; reload
     slot,
     (input, actionKey, signal) => session.api.replacePresentation(input.config, input.revision, actionKey, signal),
     async (receipt) => {
-      setSavedDraft(JSON.stringify(draft));
+      setSavedDraft(draft);
       setRevision(receipt.revision);
       await queryClient.invalidateQueries({ queryKey: [...key, 'settings', 'presentation'] });
     },
   );
+  useRefreshOnConflict(action, () => {
+    setReloading(true);
+    void reload()
+      .then((fresh) => {
+        if (fresh) {
+          setRevision(fresh.revision);
+          const next = presentationDraft(fresh);
+          setDraft((current) => mergePresentationDraft(savedDraft, current, next));
+          setSavedDraft(next);
+        }
+      })
+      .finally(() => setReloading(false));
+  });
   const change = <K extends Exclude<keyof PresentationDraft, 'review_groups'>>(
     field: K,
     value: PresentationDraft[K],
@@ -372,7 +400,7 @@ function PresentationEditor({ initial, reload }: { initial: Presentation; reload
       <form
         className="browser-action-form appearance-editor"
         data-browser-draft
-        data-browser-dirty={JSON.stringify(draft) !== savedDraft}
+        data-browser-dirty={JSON.stringify(draft) !== JSON.stringify(savedDraft)}
         onSubmit={submit}
       >
         <p className="field-note">Observed revision {revision}. Saving replaces the complete appearance record.</p>
@@ -456,29 +484,13 @@ function PresentationEditor({ initial, reload }: { initial: Presentation; reload
           saving.
         </p>
         <div className="action-buttons">
-          <button className="primary" type="submit" disabled={action.busy || reloading}>
-            {action.busy ? 'Saving…' : action.locked ? 'Retry exact appearance save' : 'Save appearance'}
-          </button>
-          <button
-            type="button"
-            disabled={action.locked || reloading}
-            onClick={() => {
-              setReloading(true);
-              void reload().finally(() => setReloading(false));
-            }}
-          >
-            {reloading ? 'Reloading…' : 'Reload current settings'}
+          <button className="primary" type="submit" disabled={action.locked || reloading}>
+            {action.busy ? 'Saving…' : 'Save appearance'}
           </button>
         </div>
-        <ActionNotice error={localError ?? action.error} done={action.done}>
+        <ActionNotice action={localError ? undefined : action} error={localError ?? action.error} done={action.done}>
           Appearance saved.
         </ActionNotice>
-        {action.retained?.uncertain && (
-          <p className="field-note">
-            Recovery key: <code>{action.retained.key}</code>. The displayed complete configuration and revision are
-            retained for exact retry. Keep this connection open until resolved.
-          </p>
-        )}
       </form>
     </section>
   );

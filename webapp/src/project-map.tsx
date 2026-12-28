@@ -1,3 +1,4 @@
+import { TryAgain } from './recovery-notice';
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { historyPages, useHistoryPage, records, useRecord } from './project-reads';
 import { Link, useParams } from 'react-router';
@@ -224,8 +225,7 @@ export function ProjectEditorial({ optional = false }: { optional?: boolean }) {
               {refreshFailed ? 'Project content could not be refreshed.' : 'Showing previously loaded Project content.'}
             </p>
           )}
-          <button
-            type="button"
+          <TryAgain
             disabled={query.isFetching}
             onClick={() => {
               if (client.getQueryState(queryKey)?.fetchStatus !== 'idle') return;
@@ -234,9 +234,7 @@ export function ProjectEditorial({ optional = false }: { optional?: boolean }) {
                 if (!signal.aborted) fail(error);
               });
             }}
-          >
-            Retry refreshing Project content
-          </button>
+          />
         </div>
       )}
       {!stale && !terminalCachedQueryError && query.hasNextPage && (
@@ -396,7 +394,7 @@ function MapList({ kind, archived }: { kind: ProjectMapKind | ''; archived: bool
   });
   return (
     <section className="panel">
-      <ReadState error={query.error} loading={query.isPending} empty={!query.data?.items.length}>
+      <ReadState read={query} error={query.error} loading={query.isPending} empty={!query.data?.items.length}>
         <MapSummaryRows rows={query.data?.items ?? []} home={home} />
       </ReadState>
       <Pager paging={paging} page={query.data} label="map entries" busy={query.isFetching} />
@@ -508,7 +506,7 @@ export function ProjectMapEntryView() {
       <Link className="back-link" to={`${home}/project`}>
         ← Project
       </Link>
-      <ReadState error={query.error} loading={query.isPending} empty={false}>
+      <ReadState read={query} error={query.error} loading={query.isPending} empty={false}>
         {query.data && (
           <>
             <MapEntryContent entry={query.data} />
@@ -530,7 +528,7 @@ function MapHistory({ entryId }: { entryId: string }) {
   return (
     <div className="brief">
       <h3>Map revision history</h3>
-      <ReadState error={query.error} loading={query.isPending} empty={!query.data?.items.length}>
+      <ReadState read={query} error={query.error} loading={query.isPending} empty={!query.data?.items.length}>
         <MapHistoryRows rows={query.data?.items ?? []} home={home} entryId={entryId} />
       </ReadState>
       <Pager paging={paging} page={query.data} label="map history" busy={query.isFetching} />
@@ -593,7 +591,7 @@ export function ProjectMapRevisionView() {
       <Link className="back-link" to={entryPath(home, entryId)}>
         ← Current map entry
       </Link>
-      <ReadState error={query.error} loading={query.isPending} empty={false}>
+      <ReadState read={query} error={query.error} loading={query.isPending} empty={false}>
         {query.data && <MapRevisionContent value={query.data} />}
       </ReadState>
     </>
@@ -632,7 +630,7 @@ function JobWorkstreamRead({ jobId }: { jobId: string }) {
   const { home } = useWorkspace();
   const query = useRecord(records.workstream, jobId, { gcTime: 0, refetchOnMount: 'always' });
   return (
-    <ReadState error={query.error} loading={query.isPending} empty={false}>
+    <ReadState read={query} error={query.error} loading={query.isPending} empty={false}>
       {query.data && <WorkstreamReferenceContent value={query.data} home={home} />}
     </ReadState>
   );

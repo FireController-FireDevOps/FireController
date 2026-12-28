@@ -14,7 +14,13 @@ import {
 } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { AuthorizingWorker } from './authorizing-worker';
-import { ActionNotice, actionEndsAccess, useBrowserAction } from './browser-actions';
+import {
+  ActionNotice,
+  canRetryAction,
+  useRefreshOnConflict,
+  actionEndsAccess,
+  useBrowserAction,
+} from './browser-actions';
 import { signalFor, useWorkspace } from './workspace';
 import type { PullScheduling, ReviewScheduling, SchedulingReceipt, ReviewQueuePrioritySettings } from './types';
 import { ApiError, type PullMergeInput, type ReviewRoundChange, type ReviewRoundReceipt } from './api';
@@ -30,7 +36,7 @@ import {
   type ReviewRoundProgress,
 } from './review-progress';
 import { refreshEvery, retryOverloaded } from './read-retry';
-import { ReadFailure, SaveFailure } from './recovery-notice';
+import { ReadFailure, SaveFailure, TryAgain } from './recovery-notice';
 import { DetailGap } from './detail-separator';
 import { NumberField } from './number-field';
 import { exactTime } from './relative-time';
@@ -155,7 +161,7 @@ function useReviewPriority() {
     queryFn: ({ signal }) => session.api.reviewQueuePriority(signalFor(session, signal)),
     enabled: session.api.browserCapabilities?.allow_writes === true,
     staleTime: 30_000,
-    refetchInterval: (query) => (query.state.status === 'error' ? 15_000 : 60_000),
+    refetchInterval: refreshEvery(60_000),
     retry: retryOverloaded,
   });
 }
@@ -175,11 +181,7 @@ export function ReviewSchedulingBar() {
     return (
       <>
         {priorityNotice}
-        {query.error ? (
-          <span className="review-scheduling-status" title="Refresh to retry loading scheduling settings.">
-            Scheduling unavailable
-          </span>
-        ) : null}
+        {query.error ? <ReadFailure query={query} name="review settings" /> : null}
       </>
     );
   const blocked =
@@ -205,7 +207,7 @@ export function ReviewSchedulingBar() {
           value={value}
           reload={async () => {
             const result = await query.refetch();
-            return result.data;
+            return result.error ? undefined : result.data;
           }}
         />
       )}
@@ -238,6 +240,14 @@ function ProjectSchedulingEditor({
     },
   );
   useCloseOnSuccess(form, action.done);
+  useRefreshOnConflict(action, () => {
+    void reload().then((updated) => {
+      if (updated) {
+        setObservedRevision(updated.revision);
+        setSavedDraft({ automatic: updated.automatic_hosted, worker });
+      }
+    });
+  });
   const automatic = action.retained?.input.automatic ?? desired;
   const needsAuthorizer = automatic || Boolean(value.automatic_cli);
   const authorizer = action.retained?.input.worker ?? (selected || worker);
@@ -262,6 +272,7 @@ function ProjectSchedulingEditor({
       }}
     >
       <form
+        onChangeCapture={action.clearNotice}
         ref={form}
         data-browser-draft
         data-browser-dirty={desired !== savedDraft.automatic || worker !== savedDraft.worker}
@@ -291,43 +302,25 @@ function ProjectSchedulingEditor({
         )}
         {needsAuthorizer && selected && <p>Authorizing worker: {session.worker?.name}</p>}
         <div className="popup-buttons">
-          {Boolean(action.error) && !action.locked && (
-            <button
-              type="button"
-              onClick={() =>
-                void reload().then((updated) => {
-                  if (updated) {
-                    setObservedRevision(updated.revision);
-                    setDesired(updated.automatic_hosted);
-                    setSavedDraft({ automatic: updated.automatic_hosted, worker });
-                  }
-                })
-              }
-            >
-              Reload Current Settings
-            </button>
-          )}
           <button
             className="primary"
             type="submit"
             disabled={
-              action.busy ||
+              action.locked ||
               (needsAuthorizer && !authorizer) ||
               (!action.locked && !automatic && !value.automatic_hosted)
             }
           >
             {action.busy
               ? 'Saving…'
-              : action.locked
-                ? 'Retry Exact Scheduling Change'
-                : automatic === value.automatic_hosted
-                  ? automatic
-                    ? 'Save Authorization'
-                    : 'Save Scheduling'
-                  : `${automatic ? 'Enable' : 'Disable'} Automatic Hosted`}
+              : automatic === value.automatic_hosted
+                ? automatic
+                  ? 'Save Authorization'
+                  : 'Save Scheduling'
+                : `${automatic ? 'Enable' : 'Disable'} Automatic Hosted`}
           </button>
         </div>
-        <ActionNotice error={action.error} done={action.done} />
+        <ActionNotice action={action} error={action.error} done={action.done} />
       </form>
     </SchedulingDetails>
   );
@@ -405,7 +398,7 @@ export function ReviewPullSchedulingControl({ number }: { number: number }) {
             error={exact.error}
             reload={async () => {
               const result = await exact.refetch();
-              return result.data;
+              return result.error ? undefined : result.data;
             }}
             changed={async () => {
               await queryClient.invalidateQueries({ queryKey: reviewSchedulingKey(key) });
@@ -451,17 +444,40 @@ function PullSchedulingEditor({
   );
   useCloseOnSuccess(form, action.done);
   const input = action.retained?.input;
+  useRefreshOnConflict(action, () => {
+    void reload().then((updated) => {
+      if (updated) setObserved(updated);
+    });
+  });
   const paused = input?.paused ?? !observed?.paused;
   const submit = (event: FormEvent) => {
     event.preventDefault();
     if (observed) void action.run({ paused, reason: paused ? reason : '', revision: observed.revision });
   };
   return (
-    <form ref={form} data-browser-draft data-browser-dirty={Boolean(reason)} onSubmit={submit}>
+    <form
+      onChangeCapture={action.clearNotice}
+      ref={form}
+      data-browser-draft
+      data-browser-dirty={Boolean(reason)}
+      onSubmit={submit}
+    >
       <strong>{paused ? 'Pause New Reviews' : 'Resume Reviews'}</strong>
       <p>Applies to Hosted and CLI. Issued reviews keep collecting.</p>
       {loading && !value && <small>Loading current settings…</small>}
-      {Boolean(error) && <p role="alert">PR scheduling could not be loaded.</p>}
+      {Boolean(error) && !value && (
+        <p role="alert">
+          Couldn’t load review settings.{' '}
+          <TryAgain
+            disabled={loading}
+            onClick={() =>
+              void reload().then((updated) => {
+                if (updated) setObserved(updated);
+              })
+            }
+          />
+        </p>
+      )}
       {paused && (
         <label>
           Reason (optional)
@@ -474,33 +490,15 @@ function PullSchedulingEditor({
         </label>
       )}
       <div className="popup-buttons">
-        {(Boolean(error) || (Boolean(action.error) && !action.locked)) && (
-          <button
-            type="button"
-            onClick={() =>
-              void reload().then((updated) => {
-                if (updated) setObserved(updated);
-              })
-            }
-          >
-            Reload Current Settings
-          </button>
-        )}
         <button
           className="primary"
           type="submit"
-          disabled={action.busy || !observed || new TextEncoder().encode(input?.reason ?? reason).byteLength > 256}
+          disabled={action.locked || !observed || new TextEncoder().encode(input?.reason ?? reason).byteLength > 256}
         >
-          {action.busy
-            ? 'Saving…'
-            : action.locked
-              ? 'Retry Exact Pause Change'
-              : paused
-                ? 'Pause Reviews'
-                : 'Resume Reviews'}
+          {action.busy ? 'Saving…' : paused ? 'Pause Reviews' : 'Resume Reviews'}
         </button>
       </div>
-      <ActionNotice error={action.error} done={action.done} />
+      <ActionNotice action={action} error={action.error} done={action.done} />
     </form>
   );
 }
@@ -726,6 +724,7 @@ export function ReviewRoundsControl({
     // A redrawn queue must not cancel a save that is on its way.
     { outlivesView: true },
   );
+  useRefreshOnConflict(action, () => void client.invalidateQueries({ queryKey: [...key, 'reviews'] }));
   const retained = action.retained?.input;
   const revision = progress?.revision;
   const run = (changes: ReviewRoundChange[]) => {
@@ -784,17 +783,11 @@ export function ReviewRoundsControl({
           </div>
           {retained ? (
             <div className="popup-buttons">
-              <button
-                className="primary"
-                type="button"
-                disabled={action.busy}
-                onClick={() => void action.run(retained)}
-              >
-                {action.busy ? 'Saving…' : 'Try Again'}
-              </button>
+              <TryAgain className="primary" disabled={action.busy} onClick={action.retry} />
             </div>
           ) : (
             <form
+              onChangeCapture={action.clearNotice}
               onSubmit={(event) => {
                 event.preventDefault();
                 if (savable) run(changes);
@@ -865,7 +858,7 @@ export function ReviewRoundsControl({
             </form>
           )}
           {Boolean(refused) && <p>The number of reviews was saved. The early stop wasn’t.</p>}
-          <ActionNotice error={error} />
+          <ActionNotice action={retained || refused ? undefined : action} error={error} />
         </div>
       </SchedulingDetails>
       <RoundSaveStatus
@@ -893,12 +886,19 @@ function CloseReviewRounds({ number, progress }: { number: number; progress?: Re
     refresh,
   );
   const cli = useBrowserAction<number, ReviewRoundReceipt>(`review-close-both-${number}-cli`, close('cli'), refresh);
+  useRefreshOnConflict(hosted, refresh);
+  useRefreshOnConflict(cli, refresh);
   const states = [
     progress?.find((item) => item.channel === 'hosted'),
     progress?.find((item) => item.channel === 'cli'),
   ];
   const actions = [hosted, cli];
   const retries = actions.some((action) => action.locked);
+  // A lane can already have closed while the other failed. Never send the
+  // successful half again. Unknown replies still need their original receipts.
+  const failed = actions.filter((action, i) => action.error && (action.locked || !states[i]?.closed));
+  const retryable = failed.filter(canRetryAction);
+  const first = retryable[0] ?? failed[0];
   const busy = actions.some((action) => action.busy);
   const closed = states.every((state, i) => state?.closed || actions[i].done);
   const unavailable = states.some((state) => state?.revision === undefined);
@@ -918,27 +918,35 @@ function CloseReviewRounds({ number, progress }: { number: number; progress?: Re
         ref={form}
         onSubmit={(event) => {
           event.preventDefault();
-          if (busy || (!retries && (closed || unavailable))) return;
+          if (busy || retries || closed || unavailable) return;
           actions.forEach((action, i) => {
             const state = states[i];
-            if (action.retained) void action.run(action.retained.input);
-            else if (!retries && !action.done && !state?.closed && state?.revision !== undefined)
-              void action.run(state.revision);
+            if (!action.done && !state?.closed && state?.revision !== undefined) void action.run(state.revision);
           });
         }}
       >
         <strong>Close reviews for PR #{number}?</strong>
         <p>No new Hosted or CLI reviews will start. Reviews already running can finish.</p>
         <div className="popup-buttons">
-          <button className="primary" type="submit" disabled={busy || (!retries && (closed || unavailable))}>
-            {busy ? 'Closing…' : retries ? 'Retry Exact Close' : closed ? 'Reviews Closed' : 'Close Both Lanes'}
+          <button className="primary" type="submit" disabled={busy || retries || closed || unavailable}>
+            {busy ? 'Closing…' : closed ? 'Reviews Closed' : 'Close Both Lanes'}
           </button>
         </div>
       </form>
-      {Boolean(hosted.error) && <strong>Hosted</strong>}
-      <ActionNotice error={hosted.error} />
-      {Boolean(cli.error) && <strong>CLI</strong>}
-      <ActionNotice error={cli.error} />
+      {first && (
+        <>
+          <strong>{failed.length === 2 ? 'Hosted and CLI' : first === hosted ? 'Hosted' : 'CLI'}</strong>
+          <ActionNotice
+            action={{
+              error: first.error,
+              busy,
+              locked: retries,
+              retry: () => retryable.forEach((action) => action.retry()),
+            }}
+            error={first.error}
+          />
+        </>
+      )}
     </SchedulingDetails>
   );
 }
@@ -1024,12 +1032,12 @@ function ReviewPullMergeControl({ pull, reviewClosed }: PullMergeControl) {
       aria-pressed={intent === 'enable' || intent === 'disable' ? armed : undefined}
       aria-describedby={reason ? helpID : undefined}
       title={reason ? undefined : help}
-      disabled={Boolean(reason) || action.busy}
+      disabled={Boolean(reason) || action.locked}
       onClick={() =>
         void action.run(action.retained?.input ?? { action: intent, head_sha: pull.head_sha, base_ref: pull.base_ref })
       }
     >
-      {action.busy ? 'Saving…' : action.locked ? 'Retry Action' : label}
+      {action.busy ? 'Saving…' : label}
     </button>
   );
   return (
@@ -1068,7 +1076,7 @@ function ReviewPullMergeControl({ pull, reviewClosed }: PullMergeControl) {
           {action.error.message}
         </p>
       ) : (
-        <ActionNotice error={action.error} />
+        <ActionNotice action={action} error={action.error} />
       )}
     </>
   );

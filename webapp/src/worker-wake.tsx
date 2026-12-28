@@ -34,7 +34,7 @@ export function WorkerWake({ workerId }: { workerId: string }) {
     queryFn: ({ signal }) => session.api.workerWakeLocation(workerId, signalFor(session, signal)),
   });
   return (
-    <ReadState error={query.error} loading={query.isPending} empty={false}>
+    <ReadState read={query} error={query.error} loading={query.isPending} empty={false}>
       {query.data && <WorkerWakeContent value={query.data} />}
     </ReadState>
   );

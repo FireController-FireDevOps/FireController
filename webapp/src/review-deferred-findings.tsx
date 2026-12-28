@@ -1,3 +1,4 @@
+import { TryAgain } from './recovery-notice';
 import { useEffect } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router';
@@ -123,7 +124,7 @@ function DeferredList({ number }: { number?: number }) {
   }, [query.error, fail]);
   const page = query.data;
   const terminal = query.error instanceof ApiError && terminalBrowserSession(query.error);
-  const notice = query.error && (
+  const notice = query.error && (!page || terminal) && (
     <p
       className="notice"
       role="status"
@@ -140,15 +141,12 @@ function DeferredList({ number }: { number?: number }) {
         review workflow. To revisit an imported decision, update its source observation instead.
       </p>
       {notice}
-      {query.error ? (
-        <button
-          type="button"
-          aria-label="Retry loading deferred findings"
+      {query.error && !page ? (
+        <TryAgain
+          aria-label="Try again to load deferred findings"
           disabled={query.isFetching}
           onClick={() => void query.refetch({ cancelRefetch: false })}
-        >
-          Retry
-        </button>
+        />
       ) : page ? (
         page.items.length ? (
           <ul className="review-routed-list">

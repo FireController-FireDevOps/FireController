@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router';
-import { actionErrorText, useBrowserAction } from './browser-actions';
+import { ActionNotice, useBrowserAction } from './browser-actions';
 import { records } from './project-reads';
 import { publicTextDue, validPublication } from './publication-model';
 import { signalFor, useWorkspace, type Session } from './workspace';
@@ -31,18 +31,10 @@ export function JobVisitors({ jobId, shown }: { jobId: string; shown: boolean })
       <dt>Visitors</dt>
       <dd className="job-visitors">
         {shown ? 'Can see its title' : 'Can’t see this job'}
-        <button type="button" disabled={save.busy} onClick={() => void save.run({ show })}>
-          {save.busy
-            ? 'Saving…'
-            : save.locked
-              ? show
-                ? 'Retry showing to visitors'
-                : 'Retry hiding from visitors'
-              : show
-                ? 'Show to visitors'
-                : 'Hide from visitors'}
+        <button type="button" disabled={save.locked} onClick={() => void save.run({ show })}>
+          {save.busy ? 'Saving…' : show ? 'Show to visitors' : 'Hide from visitors'}
         </button>
-        {save.error !== undefined && <span role="alert">{actionErrorText(save.error)}</span>}
+        <ActionNotice action={save} error={save.error} />
       </dd>
     </div>
   );

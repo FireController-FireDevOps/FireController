@@ -1,14 +1,14 @@
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { QueueSorting, QueueSortingReceipt } from './api';
-import { ActionNotice, useBrowserAction } from './browser-actions';
+import { ActionNotice, useRefreshOnConflict, useBrowserAction } from './browser-actions';
 import { readOnlyRefusal } from './review-operator-settings';
 import { ReadState, signalFor, useWorkspace } from './workspace';
 
 type Input = { revision: number; mode: 'auto' | 'manual' };
 export function QueueSortingSettings() {
   const { session, key } = useWorkspace();
-  const [reload, setReload] = useState(0);
+
   const query = useQuery({
     queryKey: [...key, 'queue-sorting'],
     queryFn: ({ signal }) => session.api.queueSorting(signalFor(session, signal)),
@@ -17,17 +17,16 @@ export function QueueSortingSettings() {
   return (
     <section className="panel panel-padded">
       <h3>Queue sorting</h3>
-      <ReadState error={query.error} loading={query.isPending} empty={false}>
+      <ReadState read={query} error={query.error} loading={query.isPending} empty={false}>
         {query.data?.reason === 'reviews_unconfigured' ? (
           <p className="notice">Queue sorting is unavailable until review execution is configured.</p>
         ) : (
           query.data && (
             <QueueSortingEditor
-              key={reload}
               initial={query.data}
               reload={async () => {
                 const result = await query.refetch();
-                if (!result.error) setReload((value) => value + 1);
+                return result.error ? undefined : result.data;
               }}
             />
           )
@@ -36,7 +35,13 @@ export function QueueSortingSettings() {
     </section>
   );
 }
-function QueueSortingEditor({ initial, reload }: { initial: QueueSorting; reload(): Promise<void> }) {
+function QueueSortingEditor({
+  initial,
+  reload,
+}: {
+  initial: QueueSorting;
+  reload(): Promise<QueueSorting | undefined>;
+}) {
   const { session, key } = useWorkspace();
   const client = useQueryClient();
   const writer = session.api.browserCapabilities.allow_writes;
@@ -44,6 +49,7 @@ function QueueSortingEditor({ initial, reload }: { initial: QueueSorting; reload
   const prior = session.actions.get<Input>(slot)?.input;
   const [mode, setMode] = useState<'auto' | 'manual'>(prior?.mode ?? initial.mode);
   const [revision, setRevision] = useState(prior?.revision ?? initial.revision);
+  const [refreshing, setRefreshing] = useState(false);
   const action = useBrowserAction<Input, QueueSortingReceipt>(
     slot,
     (input, key, signal) => session.api.setQueueSorting(input.revision, input.mode, key, signal),
@@ -52,6 +58,17 @@ function QueueSortingEditor({ initial, reload }: { initial: QueueSorting; reload
       await client.invalidateQueries({ queryKey: key });
     },
   );
+  useRefreshOnConflict(action, () => {
+    setRefreshing(true);
+    void reload()
+      .then((fresh) => {
+        if (fresh) {
+          setRevision(fresh.revision);
+          setMode(fresh.mode);
+        }
+      })
+      .finally(() => setRefreshing(false));
+  });
   return (
     <form
       className="browser-action-form"
@@ -65,7 +82,7 @@ function QueueSortingEditor({ initial, reload }: { initial: QueueSorting; reload
         <select
           aria-label="Project queue order"
           value={mode}
-          disabled={action.locked || !initial.writable || !writer}
+          disabled={refreshing || action.locked || !initial.writable || !writer}
           onChange={(event) => {
             setMode(event.target.value as 'auto' | 'manual');
             action.clearNotice();
@@ -90,22 +107,13 @@ function QueueSortingEditor({ initial, reload }: { initial: QueueSorting; reload
         dependency checks.
       </p>
       {writer ? (
-        <button type="submit" disabled={action.busy || !initial.writable}>
-          {action.busy ? 'Saving…' : action.locked ? 'Retry exact sorting save' : 'Save queue sorting'}
+        <button type="submit" disabled={refreshing || action.locked || !initial.writable}>
+          {action.busy ? 'Saving…' : 'Save queue sorting'}
         </button>
       ) : (
         <p className="field-note">{readOnlyRefusal}</p>
       )}
-      <button
-        type="button"
-        disabled={action.locked}
-        onClick={() => {
-          void reload();
-        }}
-      >
-        Reload current sorting
-      </button>
-      <ActionNotice error={action.error} done={action.done}>
+      <ActionNotice action={action} error={action.error} done={action.done}>
         Queue sorting saved.
       </ActionNotice>
     </form>

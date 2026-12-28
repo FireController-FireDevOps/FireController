@@ -122,8 +122,9 @@ it('preserves the unknown role brief outcome and exact recovery details when a r
     ),
   ).rejects.toMatchObject({ code: 'role_brief_revision_conflict' });
   const html = render(<WorkerRoleBriefPanel workerId={worker.id} editable />, false, actions);
-  expect(html).toContain('Retry save');
-  expect(html).toContain('whether the earlier save worked');
+  expect(html).toContain('disabled="">Save instructions');
+  expect(html.match(/>Try again<\/button>/g)).toHaveLength(1);
+  expect(html).toContain('We can’t tell if this saved.');
   expect(html).toContain('brief-original');
   expect(html).toContain('Original role brief');
   expect(html).toContain('latest retry was refused because the instructions changed.');
@@ -134,18 +135,26 @@ it('preserves the unknown role brief outcome and exact recovery details when a r
 });
 
 it('keeps ordinary role brief conflict guidance unlocked', () => {
+  const actions = new BrowserActionMemory();
   draft.next.push(
     [undefined, { expectedRevision: 1, body: 'Unsent role brief' }],
-    [undefined, new ApiError('role_brief_revision_conflict', 'Private', 409)],
+    [
+      undefined,
+      {
+        slot: JSON.stringify(['worker-role-brief', worker.id]),
+        actions,
+        error: new ApiError('role_brief_revision_conflict', 'Private', 409),
+      },
+    ],
   );
   try {
-    const html = render(<WorkerRoleBriefPanel workerId={worker.id} editable />);
+    const html = render(<WorkerRoleBriefPanel workerId={worker.id} editable />, false, actions);
     expect(html).toContain('Loading the current text…');
     expect(html).toContain('>Cancel</button>');
     expect(html).toContain('disabled="">Save instructions');
     // Offered only once the newer text is on screen.
     expect(html).not.toContain('Keep my draft instead');
-    expect(html).not.toContain('whether the earlier save worked');
+    expect(html).not.toContain('We can’t tell if this saved.');
   } finally {
     draft.next = [];
   }
@@ -172,7 +181,10 @@ it('reads the current role brief after a refused save and keeps the draft', asyn
   const view = () => {
     draft.next = [
       [undefined, { expectedRevision: 1, body: 'Unsent role brief' }],
-      [undefined, conflict],
+      [
+        undefined,
+        { slot: JSON.stringify(['worker-role-brief', worker.id]), actions: value.session.actions, error: conflict },
+      ],
     ];
     draft.effects = [];
     try {
@@ -224,7 +236,10 @@ it('reads the current roles after a refused role change', async () => {
   draft.next = [
     ['', ''],
     ['', ''],
-    [undefined, conflict],
+    [
+      undefined,
+      { slot: JSON.stringify(['project-roles', worker.id]), actions: value.session.actions, error: conflict },
+    ],
   ];
   try {
     renderToStaticMarkup(

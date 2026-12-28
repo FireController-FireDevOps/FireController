@@ -1,3 +1,4 @@
+import { TryAgain } from './recovery-notice';
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { retryOverloaded } from './read-retry';
@@ -51,12 +52,9 @@ export function AuthorizingWorker({
         </select>
       </label>
       {workers.isFetching && <small>Loading workers…</small>}
-      {workers.error && (
+      {workers.error && !workers.data && (
         <p role="alert">
-          Active workers could not be loaded.{' '}
-          <button type="button" onClick={() => void workers.refetch()}>
-            Retry workers
-          </button>
+          Active workers could not be loaded. <TryAgain onClick={() => void workers.refetch()} />
         </p>
       )}
       {workers.data?.has_more && (

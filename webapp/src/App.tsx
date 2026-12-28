@@ -1,3 +1,5 @@
+import { TryAgain } from './recovery-notice';
+import { StaleReadNotice } from './read-recovery';
 import { clearBrowserDrafts } from './browser-drafts';
 import { RelativeTime, exactTime } from './relative-time';
 import { historyPages, useHistoryPage, records, useRecord } from './project-reads';
@@ -91,7 +93,6 @@ import { useSessionLookup } from './session-lookup';
 import { BrowserSessionRenewal, listenForSessionActivity } from './session-renewal';
 import { applyPresentationRoot } from './presentation';
 import { ChangesPage } from './changes-page';
-import { SearchPage } from './search-page';
 import { PresentationContext, usePresentation, useProjectHeading } from './presentation-context';
 import { isCurrentProjectView, refreshOwnedMetadataView, refreshSessionProjectQueries } from './project-metadata';
 import { refreshRepositoryName, startMetadataAttempt } from './metadata-recovery';
@@ -214,6 +215,9 @@ const WorkersList = lazy(() =>
   import('./worker-management')
     .then((page) => ({ default: page.WorkersList }))
     .catch(() => ({ default: PageUnavailable })),
+);
+const SearchPage = lazy(() =>
+  import('./search-page').then((page) => ({ default: page.SearchPage })).catch(() => ({ default: PageUnavailable })),
 );
 const HealthPage = lazy(() =>
   import('./health-page').then((page) => ({ default: page.HealthPage })).catch(() => ({ default: PageUnavailable })),
@@ -1348,7 +1352,7 @@ export function JobSummaryPanel({ jobId, jobRevision }: { jobId: string; jobRevi
     staleTime: Infinity,
   });
   return (
-    <ReadState error={query.error} loading={query.isPending} empty={false}>
+    <ReadState read={query} error={query.error} loading={query.isPending} empty={false}>
       {query.data && query.data.revision > 0 && query.data.title !== '' && (
         <section className="panel brief" aria-label="Job summary">
           <h3>{query.data.title || 'Job summary'}</h3>
@@ -1400,9 +1404,7 @@ export function OpeningProject({
           {notice || 'The project could not be reached. Try again when the connection is available.'}
         </p>
         <div className="opening-project-actions">
-          <button type="button" className="primary" onClick={retry}>
-            Retry connection
-          </button>
+          <TryAgain className="primary" onClick={retry} />
           {signIn && (
             <button type="button" onClick={signIn}>
               Sign in again
@@ -1745,14 +1747,15 @@ export function Workspace({
               hero
             ))}
           <ProjectTabs home={home} pathname={pathname} reviewsSelected={reviewsSelected} health={health.data} />
+          <StaleReadNotice scope={key} />
           <ProjectUpdateNotice status={metadataStatus} reconnect={reconnectProjectUpdates} />
           {pathname === home && <PublicTextNotice />}
           {(pathname === home || reviewsSelected) && <DispatchHoldNotice />}
           {unresolved > 0 && (
             <section className="notice" role="status">
               <p>
-                {unresolved} pending or uncertain action{unresolved === 1 ? '' : 's'} retained in this connection.
-                Return to the original worker and view to retry before reloading or disconnecting.
+                {unresolved} change{unresolved === 1 ? ' is' : 's are'} still waiting for confirmation. Return to the
+                original page before leaving or reloading.
               </p>
               <ActionRecoveryDetails
                 actions={session.actions}
@@ -1778,7 +1781,14 @@ export function Workspace({
                 <Route path="/projects/:projectId/published/history/:revision" element={<ProjectPublishedHistory />} />
                 <Route path="/projects/:projectId/jobs" element={<Jobs />} />
                 <Route path="/projects/:projectId/changes" element={<ChangesPage />} />
-                <Route path="/projects/:projectId/search" element={<SearchPage />} />
+                <Route
+                  path="/projects/:projectId/search"
+                  element={
+                    <Suspense fallback={<PageSkeleton />}>
+                      <SearchPage />
+                    </Suspense>
+                  }
+                />
                 <Route
                   path="/projects/:projectId/health/:issueId?"
                   element={
@@ -1966,7 +1976,7 @@ export function JobDetail() {
       <Link className="back-link" to={`${home}/jobs${returnSearch}`}>
         ← Back to jobs
       </Link>
-      <ReadState error={query.error} loading={query.isPending} empty={false}>
+      <ReadState read={query} error={query.error} loading={query.isPending} empty={false}>
         {job && (
           <>
             <div className="page-heading job-page-heading">
@@ -2095,7 +2105,7 @@ function JobFullChecklist({ jobId, jobRevision }: { jobId: string; jobRevision: 
   const query = useRecord(records.checklist, jobId);
   const checklist = query.data;
   return (
-    <ReadState error={query.error} loading={query.isPending} empty={false}>
+    <ReadState read={query} error={query.error} loading={query.isPending} empty={false}>
       {checklist && (
         <div className="brief">
           {checklist.job_revision !== jobRevision && (
@@ -2128,7 +2138,7 @@ function JobChecklistHistory({
   return (
     <div className="brief" aria-label="Checklist revision history">
       <h4>Checklist history</h4>
-      <ReadState error={query.error} loading={query.isPending} empty={!query.data?.items.length}>
+      <ReadState read={query} error={query.error} loading={query.isPending} empty={!query.data?.items.length}>
         {query.data?.items.map((entry) => (
           <article className="brief" key={entry.revision}>
             <p className="item-meta">
@@ -2307,7 +2317,7 @@ function JobHistory({ jobId }: { jobId: string }) {
   });
   return (
     <>
-      <ReadState error={query.error} loading={query.isPending} empty={!query.data?.items.length}>
+      <ReadState read={query} error={query.error} loading={query.isPending} empty={!query.data?.items.length}>
         <ol className="question-replies job-history">
           {query.data?.items.map((entry) => (
             <JobHistoryEntry key={entry.id} entry={entry} />

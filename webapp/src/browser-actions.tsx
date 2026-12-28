@@ -1,6 +1,7 @@
+import { SaveFailure } from './recovery-notice';
 import { type DraftOwner, draftConfirmation, readDraft, saveDraft, useBrowserDraft } from './browser-drafts';
 import { CodexWait } from './computers';
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffectEvent, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { ApiError } from './api';
@@ -281,8 +282,7 @@ export function actionEndsAccess(error: unknown): boolean {
 }
 export function actionErrorText(error: unknown): string {
   if (error instanceof ApiError) {
-    if (error.outcomeUnknown)
-      return 'The result is unknown. Retry this exact action using the retained key and content.';
+    if (error.outcomeUnknown) return 'We can’t tell if this saved.';
     if (error.status === 403)
       return 'This login isn’t allowed to do that, so nothing changed. Sign in with one that is, or ask someone who manages the project.';
     if (error.code === 'no_role_holder')
@@ -294,15 +294,14 @@ export function actionErrorText(error: unknown): string {
       return 'An active worker already uses this name. Choose a different name.';
     if (error.code === 'worker_retired')
       return 'This worker is retired. Select an active worker for new coordination work.';
-    if (error.status === 409)
-      return 'The record changed. Reload the current settings and reconcile your edit before saving again.';
-    if (error.code === 'invalid_request') return 'Check the selected worker and entered values before trying again.';
+    if (error.status === 409) return 'The record changed. Your change wasn’t saved.';
+    if (error.code === 'invalid_request') return 'Your change wasn’t saved. Check the values you entered.';
     if (error.code === 'login_worker_required')
       return 'Say which worker this login acts as, or choose every worker, then try again.';
     if (error.code === 'action_capacity') return 'Retry an unresolved action before starting another.';
     if (actionEndsAccess(error)) return 'Access ended. Connect again to verify this project.';
   }
-  return 'The action could not be confirmed. Retry the retained action before starting another.';
+  return 'Your change wasn’t saved.';
 }
 
 export function useBrowserAction<T, R>(
@@ -320,7 +319,9 @@ export function useBrowserAction<T, R>(
     () => session.actions.revision,
     () => session.actions.revision,
   );
-  const [error, setError] = useState<unknown>();
+  // Known refusals can be tried again only from this view and until the next edit.
+  const [failure, setFailure] = useState<{ error: unknown; slot: string; actions: BrowserActionMemory; input: T }>();
+  const attempted = failure?.slot === slot && failure.actions === session.actions ? failure : undefined;
   const [done, setDone] = useState(false);
   useEffect(() => {
     active.current = true;
@@ -334,7 +335,7 @@ export function useBrowserAction<T, R>(
   const run = async (input: T) => {
     if (session.actions.get<T>(slot)?.running) return;
     setDone(false);
-    setError(undefined);
+    setFailure(undefined);
     const pending = session.actions.run(
       slot,
       input,
@@ -342,33 +343,80 @@ export function useBrowserAction<T, R>(
       outlivesView ? session.controller.signal : signalFor(session, controller.current.signal),
       session.binding,
     );
+    let result: R;
     try {
-      const result = await pending;
-      if (outlivesView && !active.current && !session.controller.signal.aborted) await success(result);
-      if (!active.current || controller.current.signal.aborted || session.controller.signal.aborted) return;
-      setDone(true);
-      await success(result);
+      result = await pending;
     } catch (error) {
       if (!active.current || controller.current.signal.aborted || session.controller.signal.aborted) return;
-      setError(error);
+      // The retained action owns its own error, including after a remount.
+      if (!session.actions.get(slot)) setFailure({ error, slot, actions: session.actions, input });
       if (actionEndsAccess(error)) fail(error);
+      return;
+    }
+    // A failed refresh after a confirmed write must never offer to send it again.
+    if (session.controller.signal.aborted || (!outlivesView && (!active.current || controller.current.signal.aborted)))
+      return;
+    if (active.current) setDone(true);
+    try {
+      await success(result);
+    } catch (error) {
+      if (active.current && actionEndsAccess(error)) fail(error);
     }
   };
   return {
     run,
     retained,
-    error: error ?? retained?.error,
+    retry: () => {
+      // Unknown writes always use the original input and key, including after remount.
+      const previous = session.actions.get<T>(slot) ?? attempted;
+      if (previous) void run(previous.input);
+    },
+    error: retained ? retained.error : attempted?.error,
     done,
     busy: retained?.running ?? false,
     locked: Boolean(retained),
     clearNotice: () => {
-      setError(undefined);
+      setFailure(undefined);
       setDone(false);
     },
   };
 }
 
-export function ActionNotice({ error, done, children }: { error: unknown; done?: boolean; children?: ReactNode }) {
+export type ActionRecovery = { error: unknown; busy: boolean; locked: boolean; retry: () => void };
+
+export function useRefreshOnConflict(action: ActionRecovery, refresh: () => void) {
+  const reload = useEffectEvent(refresh);
+  const conflict = !action.locked && action.error instanceof ApiError && action.error.status === 409;
+  useEffect(() => {
+    if (conflict) reload();
+  }, [action.error, conflict]);
+  return conflict;
+}
+
+export function canRetryAction({ error, locked }: ActionRecovery) {
+  return (
+    Boolean(error) &&
+    (locked ||
+      !(error instanceof ApiError && (error.status === 403 || error.status === 409 || actionEndsAccess(error))))
+  );
+}
+
+export function ActionNotice({
+  error,
+  done,
+  children,
+  action,
+}: {
+  error: unknown;
+  done?: boolean;
+  children?: ReactNode;
+  action?: ActionRecovery;
+}) {
+  if (error && action && canRetryAction(action))
+    return (
+      <SaveFailure name="This" uncertain={action.locked} changed={false} retry={action.retry} disabled={action.busy} />
+    );
+
   if (error)
     return (
       <p className="notice" role="alert">
@@ -447,7 +495,7 @@ export function MessageComposer({
         </button>
       )}
       {(expanded || open || action.locked) && (
-        <form className="browser-action-form" data-browser-draft onSubmit={submit}>
+        <form onChangeCapture={action.clearNotice} className="browser-action-form" data-browser-draft onSubmit={submit}>
           {destination && <CodexWait worker={destination} />}
           <p className="field-note">The worker who gets this sees it as {sender.name}’s own words.</p>
           {!reply && (
@@ -485,24 +533,12 @@ export function MessageComposer({
               rows={4}
             />
           </label>
-          <button className="primary" type="submit" disabled={action.busy}>
-            {action.busy ? 'Sending…' : action.locked ? 'Retry exact send' : reply ? 'Send reply' : 'Send message'}
+          <button className="primary" type="submit" disabled={action.locked}>
+            {action.busy ? 'Sending…' : reply ? 'Send reply' : 'Send message'}
           </button>
-          <ActionNotice error={action.error} done={action.done}>
+          <ActionNotice action={action} error={action.error} done={action.done}>
             Message sent.{workerNotice && ` ${workerNotice}`}
           </ActionNotice>
-          {action.retained?.uncertain && (
-            <p className="field-note">
-              Recovery key: <code>{action.retained.key}</code>. Keep the displayed recipient and message with this key
-              if you need manual recovery.
-            </p>
-          )}
-          {action.retained?.uncertain && (
-            <p className="field-note">
-              Keep this connection open to retain the original key and content for retry. Switching workers does not
-              move this action.
-            </p>
-          )}
         </form>
       )}
     </section>

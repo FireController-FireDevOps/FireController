@@ -61,7 +61,7 @@ async function page(error: ApiError) {
 describe('a PR page whose summary cannot be read', () => {
   it('still shows the rounds', async () => {
     const html = await page(new ApiError('invalid_response', 'The service returned an invalid review pull request.'));
-    expect(html).toContain('This information could not be loaded.');
+    expect(html).toContain('Couldn’t load this information.');
     expect(html).toContain('Its rounds are still here.');
     expect(html).toContain(`data-run-id="${rounds.items[0].id}"`);
     expect(html).toContain('CLI #1');

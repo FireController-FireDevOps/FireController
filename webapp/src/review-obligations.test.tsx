@@ -121,14 +121,14 @@ describe('private carried review work', () => {
       const query = f.client.getQueryCache().find({ queryKey: laterKey })!;
       query.setState({ status: 'error', error: new ApiError('connection_failed', 'upstream unavailable', 0) });
       const recoverable = f.render();
-      expect(recoverable).toContain('Retry carried work');
+      expect(recoverable).toContain('Try again');
       expect(recoverable).toContain('aria-label="Previous carried obligations"');
       expect(recoverable).not.toContain('aria-label="Previous carried obligations" disabled');
       expect(recoverable).toContain('aria-label="Next carried obligations" disabled');
       query.setState({ status: 'error', error: new ApiError('forbidden', 'access denied', 403) });
       const terminal = f.render();
       expect(terminal).toContain('Carried review work could not be checked.');
-      expect(terminal).not.toMatch(/Retry carried work|Previous carried obligations|Next carried obligations/u);
+      expect(terminal).not.toMatch(/Try again|Previous carried obligations|Next carried obligations/u);
     } finally {
       paging.mockRestore();
       f.client.clear();
@@ -472,7 +472,7 @@ describe('private carried review work', () => {
       const error = failed.render();
       expect(error).toContain('role="alert"');
       expect(error).toContain('Carried review work could not be checked.');
-      expect(error).toContain('Retry carried work');
+      expect(error).toContain('Try again');
       expect(error).not.toMatch(/No open carried|0 open|finding-1|PRIVATE_REMOTE_FAILURE/);
     } finally {
       empty.client.clear();

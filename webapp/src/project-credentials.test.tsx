@@ -86,7 +86,7 @@ it('reopens unknown writes with the exact saved values, even after a grant refre
     expect(html).toMatch(/aria-label="Acts as" disabled=""[^>]*>.*?value="worker_one" selected=""/su);
     expect(html).toContain('type="checkbox" disabled=""');
     expect(html).not.toContain('checked=""');
-    expect(html.match(/<button type="submit">Retry save/g)).toHaveLength(4);
+    expect(html.match(/<button type="button" class="text-button">Try again/g)).toHaveLength(4);
   } finally {
     client.clear();
   }

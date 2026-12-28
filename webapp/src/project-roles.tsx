@@ -66,7 +66,7 @@ export function ProjectRolesPanel({
       ]);
     },
   );
-  const conflict = action.error instanceof ApiError && action.error.code === 'role_revision_conflict';
+  const conflict = !action.locked && action.error instanceof ApiError && action.error.code === 'role_revision_conflict';
   const refetch = roles.refetch;
   // The change was refused because the role changed, so read it again: the event feed may have missed it.
   useEffect(() => {
@@ -74,7 +74,7 @@ export function ProjectRolesPanel({
   }, [conflict, action.error, refetch]);
   const actor = session.worker?.id ?? '';
   const move = (role: ProjectRole | undefined, roleName: string, target: string) => {
-    if (!editable) return;
+    if (!editable || action.locked) return;
     action.clearNotice();
     void action.run({ actor, role: roleName, expectedRevision: role?.revision ?? 0, workerId: target });
   };
@@ -113,7 +113,7 @@ export function ProjectRolesPanel({
         </div>
         <div className="project-role-actions">
           {editable && (
-            <button type="button" disabled={action.busy} onClick={() => move(role, role.role, mine ? '' : workerId)}>
+            <button type="button" disabled={action.locked} onClick={() => move(role, role.role, mine ? '' : workerId)}>
               {mine ? 'Remove' : 'Move here'}
               <span className="visually-hidden"> {roleWords(role.role)}</span>
             </button>
@@ -137,7 +137,7 @@ export function ProjectRolesPanel({
   return (
     <section className="panel project-roles">
       <h3>Roles</h3>
-      <ReadState error={roles.error} loading={roles.isPending} empty={false}>
+      <ReadState read={roles} error={roles.error} loading={roles.isPending} empty={false}>
         {roles.data && (
           <>
             {held.length ? (
@@ -163,7 +163,7 @@ export function ProjectRolesPanel({
                         placeholder="review-queue-owner"
                         pattern="[a-z][a-z0-9\-]{0,62}"
                         aria-invalid={name.trim() !== '' && !roleNamePattern.test(name.trim())}
-                        disabled={action.busy}
+                        disabled={action.locked}
                         onChange={(event) => {
                           action.clearNotice();
                           setName(event.target.value);
@@ -178,7 +178,7 @@ export function ProjectRolesPanel({
                     <button
                       className="primary"
                       type="submit"
-                      disabled={!editable || action.busy || !roleNamePattern.test(name.trim())}
+                      disabled={!editable || action.locked || !roleNamePattern.test(name.trim())}
                     >
                       {action.busy ? 'Saving…' : 'Add role'}
                     </button>
@@ -191,10 +191,10 @@ export function ProjectRolesPanel({
       </ReadState>
       {conflict && (
         <p className="notice" role="alert">
-          That role changed since this page loaded. Refresh and try again.
+          That role changed. Your change wasn’t saved.
         </p>
       )}
-      <ActionNotice error={conflict ? undefined : action.error} done={action.done}>
+      <ActionNotice action={action} error={conflict ? undefined : action.error} done={action.done}>
         Role updated.
       </ActionNotice>
     </section>
@@ -206,7 +206,7 @@ function RoleHistory({ role }: { role: string }) {
   return (
     <div className="project-role-history">
       <h4>History of {roleWords(role)}</h4>
-      <ReadState error={query.error} loading={query.isPending} empty={!query.data?.items.length}>
+      <ReadState read={query} error={query.error} loading={query.isPending} empty={!query.data?.items.length}>
         <ul>
           {query.data?.items.map((row) => (
             <li key={row.revision}>

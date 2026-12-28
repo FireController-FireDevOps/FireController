@@ -159,7 +159,7 @@ export function PhoneNotifications({ user }: { user: MyQuestions['user'] }) {
   };
   return (
     <section className="panel question-setup" aria-label="Notifications on this icon">
-      <ReadState error={query.error} loading={false} empty={false} retained>
+      <ReadState read={query} error={query.error} loading={false} empty={false}>
         {query.data && endpoint !== undefined && (
           <>
             <fieldset disabled={action.locked}>
@@ -182,17 +182,13 @@ export function PhoneNotifications({ user }: { user: MyQuestions['user'] }) {
               on this phone.
             </p>
             {device?.failed_at && <p>The last notification couldn’t be sent here.</p>}
-            {retained && !action.busy && (
-              <button type="button" className="primary" onClick={() => void action.run(retained)}>
-                Try again
-              </button>
-            )}
+
             {problem && (
               <p className="notice" role="alert">
                 {problem}
               </p>
             )}
-            <QuestionNotice error={action.error} texts={refusals} />
+            <QuestionNotice action={action} texts={refusals} />
           </>
         )}
       </ReadState>

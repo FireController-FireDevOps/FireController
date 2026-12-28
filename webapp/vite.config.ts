@@ -9,7 +9,15 @@ export default defineConfig({
     license: { fileName: 'third-party-licenses.txt' },
     // Libraries rarely change, so a browser keeps their file across releases and downloads only our own code again.
     rolldownOptions: {
-      output: { codeSplitting: { groups: [{ name: 'vendor', test: /[\\/]node_modules[\\/]/ }] } },
+      output: {
+        codeSplitting: {
+          groups: [
+            { name: 'vendor', test: /[\\/]node_modules[\\/]/ },
+            // Compress the workspace together even when several lazy pages share its imports.
+            { name: 'app', tags: ['$initial'] },
+          ],
+        },
+      },
     },
   },
   // Keep the browser's Host header so fcd's same-origin check accepts sign-in through the proxy.

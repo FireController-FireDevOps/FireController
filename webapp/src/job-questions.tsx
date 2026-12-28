@@ -179,12 +179,8 @@ function AnswerForm({
   const outcome = (
     <>
       {action.busy && <p role="status">Sending…</p>}
-      {retained && !action.busy && (
-        <button type="button" className="primary" onClick={() => void action.run(retained)}>
-          Try again
-        </button>
-      )}
-      <QuestionNotice error={action.error} texts={refusals} />
+
+      <QuestionNotice action={action} texts={refusals} />
     </>
   );
   if (!unsettled(question)) return <div className="question-answer">{outcome}</div>;
@@ -217,7 +213,10 @@ function AnswerForm({
               : 'Your answer'}
           <textarea
             value={retained?.reply ?? reply}
-            onChange={(event) => setReply(event.target.value)}
+            onChange={(event) => {
+              action.clearNotice();
+              setReply(event.target.value);
+            }}
             disabled={action.locked}
             maxLength={4000}
             rows={2}
@@ -361,7 +360,7 @@ export function JobQuestions({ job }: { job: Pick<Job, 'id' | 'questions' | 'fil
   const settled = questions.filter((question) => !unsettled(question) && !waiting.has(question.id));
   return (
     <section className="job-questions" aria-label="Questions for the user">
-      <ReadState error={mine.error} loading={false} empty={false} retained>
+      <ReadState read={mine} error={mine.error} loading={false} empty={false}>
         {waiting.rows.map((row) =>
           isAnswered(row) ? <AnswerSent key={row.question.id} item={row} later="settled questions" /> : card(row),
         )}
@@ -423,11 +422,7 @@ function OwnName({ user, ask }: { user: QuestionUser | null; ask: boolean }) {
           )}
         </p>
       )}
-      {retained && !action.busy && (
-        <button type="button" className="primary" onClick={() => void action.run(retained)}>
-          Try again
-        </button>
-      )}
+
       {editing && (
         <form
           className="browser-action-form"
@@ -439,7 +434,10 @@ function OwnName({ user, ask }: { user: QuestionUser | null; ask: boolean }) {
             What should agents call you?
             <input
               value={name ?? ''}
-              onChange={(event) => setName(event.target.value)}
+              onChange={(event) => {
+                action.clearNotice();
+                setName(event.target.value);
+              }}
               onFocus={(event) => selectAll(event.currentTarget)}
               autoFocus={!asking}
               autoComplete="name"
@@ -459,7 +457,7 @@ function OwnName({ user, ask }: { user: QuestionUser | null; ask: boolean }) {
           </div>
         </form>
       )}
-      <QuestionNotice error={action.error} texts={refusals} />
+      <QuestionNotice action={action} texts={refusals} />
     </section>
   );
 }
@@ -573,7 +571,7 @@ export function UserInbox() {
   });
   const nothing = !value?.needs_answer.some((question) => !needs.has(question.id));
   return (
-    <ReadState error={query.error} loading={query.isPending} empty={false} retained>
+    <ReadState read={query} error={query.error} loading={query.isPending} empty={false}>
       {value && (
         <div className="user-inbox">
           <OwnName user={value.user} ask={value.needs_name} />

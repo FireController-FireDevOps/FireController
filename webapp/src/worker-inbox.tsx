@@ -161,11 +161,11 @@ function MessageList({
 }) {
   return (
     <ReadState
+      read={query}
       error={query.error}
       loading={query.isPending}
       empty={!query.data?.items.length}
       emptyText={empty}
-      retained
     >
       <ul className="worker-messages">
         {query.data?.items.map((item) => (
@@ -254,7 +254,7 @@ export function WorkerConversation({
     message.recipient_worker_id === people ? 'Someone on the website' : <WorkerLink id={message.recipient_worker_id} />;
   return (
     <section aria-label="Conversation">
-      <ReadState error={query.error} loading={query.isPending} empty={!query.data?.items.length}>
+      <ReadState read={query} error={query.error} loading={query.isPending} empty={!query.data?.items.length}>
         <ol className="worker-messages">
           {query.data?.items.map((message) => (
             <li key={message.id} className="question-card">

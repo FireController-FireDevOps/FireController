@@ -58,7 +58,7 @@ describe('Routed findings continuation error', () => {
     expect(html).toContain('Page 2');
     expect(html).toContain('aria-label="Previous routed findings">Previous');
     expect(html).toContain('aria-label="Next routed findings" disabled=""');
-    expect(html).toContain('>Retry routed findings</button>');
+    expect(html).toContain('>Try again</button>');
   });
 
   it('retries a failed continuation without evicting cached pages', () => {
@@ -77,14 +77,14 @@ describe('Routed findings continuation error', () => {
     fixture.query.isFetching = true;
     const html = renderToStaticMarkup(<ReviewRoutedFindings />);
     expect(html).toContain('aria-label="Previous routed findings" disabled=""');
-    expect(html).toContain('aria-disabled="true">Retry routed findings');
+    expect(html).toContain('aria-disabled="true">Try again');
   });
 
   it('offers only retry when loading the first page fails', () => {
     fixture.paging.number = 1;
     fixture.query.error = new ApiError('store_unavailable', 'later', 503);
     const html = renderToStaticMarkup(<ReviewRoutedFindings number={42} />);
-    expect(html).toContain('Retry routed findings');
+    expect(html).toContain('Try again');
     expect(html).not.toContain('Previous routed findings');
   });
 
@@ -97,6 +97,6 @@ describe('Routed findings continuation error', () => {
     const html = renderToStaticMarkup(<ReviewRoutedFindings />);
     expect(fixture.fail).toHaveBeenCalledExactlyOnceWith(error);
     expect(html).not.toContain('Previous routed findings');
-    expect(html).not.toContain('Retry routed findings');
+    expect(html).not.toContain('Try again');
   });
 });

@@ -216,7 +216,7 @@ describe('search page', () => {
       fixture.paging = { trail: ['', 'next'], index: 1 };
       fixture.query.error = new ApiError('search_unavailable', 'later', 503);
       const failed = page(path);
-      expect(failed).toContain('>Retry</button>');
+      expect(failed).toContain('>Try again</button>');
       expect(failed).toContain('Page 2');
       expect(failed).toContain('data-browser-window-unsafe="true"');
       expect(button(failed, 'Previous matches')).toBeDefined();
@@ -229,11 +229,11 @@ describe('search page', () => {
       fixture.query.error = new ApiError('unauthorized', 'expired', 401);
       const terminal = page(path);
       expect(terminal).not.toContain('Previous matches');
-      expect(terminal).not.toContain('>Retry</button>');
+      expect(terminal).not.toContain('>Try again</button>');
       fixture.paging = { trail: [''], index: 0 };
       fixture.query.error = new ApiError('search_unavailable', 'later', 503);
       const first = page(path);
-      expect(first).toContain('>Retry</button>');
+      expect(first).toContain('>Try again</button>');
       expect(first).not.toContain('Previous matches');
     } finally {
       fixture.paging = undefined;
@@ -245,7 +245,7 @@ describe('search page', () => {
     const html = page('/projects/project_one/search?q=backup&kind=job');
     expect(html).toContain('Search results changed. Restart the search from the first page.');
     expect(html).toContain('Restart search');
-    expect(html).not.toContain('>Retry</button>');
+    expect(html).not.toContain('>Try again</button>');
     expect(html).not.toContain('Previous matches');
     expect(html).not.toContain('private upstream location');
     const client = new QueryClient();
@@ -264,7 +264,7 @@ describe('search page', () => {
     fixture.query.error = new ApiError('search_too_broad', 'private upstream location', 400);
     const html = page('/projects/project_one/search?q=backup');
     expect(html).toContain('Too many matching documents. Narrow the query.');
-    expect(html).not.toContain('>Retry</button>');
+    expect(html).not.toContain('>Try again</button>');
     expect(html).not.toContain('private upstream location');
   });
 
@@ -272,7 +272,7 @@ describe('search page', () => {
     fixture.query.error = new ApiError('search_unavailable', 'later', 503);
     const html = page('/projects/project_one/search?q=backup');
     expect(html).toContain('Search is starting up.');
-    expect(html).toContain('>Retry</button>');
+    expect(html).toContain('>Try again</button>');
   });
 });
 

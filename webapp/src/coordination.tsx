@@ -111,7 +111,7 @@ export function WorkerDetails({ workerId }: { workerId: string }) {
   return (
     <div className="coordination">
       {!worker.data && (
-        <ReadState error={worker.error} loading={worker.isPending} empty={false}>
+        <ReadState read={worker} error={worker.error} loading={worker.isPending} empty={false}>
           {null}
         </ReadState>
       )}
@@ -155,7 +155,7 @@ export function WorkerDetails({ workerId }: { workerId: string }) {
             <div>
               <dt>Primary job</dt>
               <dd>
-                <ReadState error={primary.error} loading={false} empty={false}>
+                <ReadState read={primary} error={primary.error} loading={false} empty={false}>
                   {primary.data && <PrimaryContent value={primary.data} home={home} />}
                 </ReadState>
               </dd>
@@ -163,7 +163,7 @@ export function WorkerDetails({ workerId }: { workerId: string }) {
             <div>
               <dt>Pause</dt>
               <dd>
-                <ReadState error={pause.error} loading={false} empty={false}>
+                <ReadState read={pause} error={pause.error} loading={false} empty={false}>
                   {pause.data && <PauseContent value={pause.data} />}
                 </ReadState>
                 <WorkerWake workerId={workerId} />
@@ -223,7 +223,7 @@ function PauseHistory({ workerId }: { workerId: string }) {
   return (
     <div className="coordination-history">
       <h4>Pause history</h4>
-      <ReadState error={query.error} loading={query.isPending} empty={false}>
+      <ReadState read={query} error={query.error} loading={query.isPending} empty={false}>
         {!query.data?.items.length && <p className="empty-line">None</p>}
         <ol>
           {query.data?.items.map((row) => (
@@ -246,7 +246,7 @@ function PrimaryHistory({ workerId }: { workerId: string }) {
   return (
     <div className="coordination-history">
       <h4>Primary job history</h4>
-      <ReadState error={query.error} loading={query.isPending} empty={false}>
+      <ReadState read={query} error={query.error} loading={query.isPending} empty={false}>
         {!query.data?.items.length && <p className="empty-line">None</p>}
         <ol>
           {query.data?.items.map((row) => (
@@ -436,7 +436,7 @@ function NotesList({ options }: { options: NoteOptions }) {
   });
   return (
     <section className="panel">
-      <ReadState error={query.error} loading={query.isPending} empty={!query.data?.items.length}>
+      <ReadState read={query} error={query.error} loading={query.isPending} empty={!query.data?.items.length}>
         <NoteSummaryRows rows={query.data?.items ?? []} home={home} />
       </ReadState>
       <Pager paging={paging} page={query.data} label="notes" busy={query.isFetching} />
@@ -554,7 +554,7 @@ function CurrentNote({ noteId }: { noteId: string }) {
   const query = useRecord(records.note, noteId);
   return (
     <div className="coordination">
-      <ReadState error={query.error} loading={query.isPending} empty={false}>
+      <ReadState read={query} error={query.error} loading={query.isPending} empty={false}>
         {query.data && <NoteContent value={query.data} home={home} />}
       </ReadState>
       <section className="panel">
@@ -600,7 +600,7 @@ function NoteHistory({ noteId }: { noteId: string }) {
   return (
     <div className="coordination-history">
       <h3>Note history</h3>
-      <ReadState error={query.error} loading={query.isPending} empty={!query.data?.items.length}>
+      <ReadState read={query} error={query.error} loading={query.isPending} empty={!query.data?.items.length}>
         <NoteHistoryRows rows={query.data?.items ?? []} home={home} noteId={noteId} />
       </ReadState>
       <Pager paging={paging} page={query.data} label="note history" busy={query.isFetching} />
@@ -639,7 +639,7 @@ export function NoteRevisionView() {
   });
   return (
     <div className="coordination">
-      <ReadState error={query.error} loading={query.isPending} empty={false}>
+      <ReadState read={query} error={query.error} loading={query.isPending} empty={false}>
         {query.data && <NoteRevisionContent value={query.data} home={home} />}
       </ReadState>
     </div>

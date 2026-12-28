@@ -307,7 +307,7 @@ export function ProjectLanding({ plain, rest }: { plain: ReactNode; rest?: React
   if (overview && !placed(overview)) return plain;
   return (
     <>
-      <ReadState error={query.error} loading={false} empty={false} retained={!!overview}>
+      <ReadState read={query} error={query.error} loading={false} empty={false} retained={!!overview}>
         {overview && (
           <div className="landing">
             {overview.goal && <Goal goal={overview.goal} overview={overview} />}

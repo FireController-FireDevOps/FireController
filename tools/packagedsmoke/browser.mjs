@@ -153,7 +153,7 @@ try {
     return retainBrowserFailure({ directory:config.diagnostic_directory, filename:'failure.json', screenshot,
       snapshot:{phase,checkpoint,...counters()},
       collect:async snapshot => {
-        snapshot.retry_buttons=await page.getByRole('button',{name:'Retry exact send',exact:true}).count();
+        snapshot.retry_buttons=await page.getByRole('region',{name:'New message composer',exact:true}).getByRole('button',{name:'Try again',exact:true}).count();
         snapshot.send_buttons=await page.getByRole('button',{name:'Send message',exact:true}).count();
         snapshot.composer_forms=await page.locator('.browser-composer form').count();
         snapshot.message_matches=await page.getByText('Uncertain browser message',{exact:true}).count();
@@ -1933,7 +1933,7 @@ try {
   await openBuilder();
   await openBuilderSection('About');
   releaseSend(); checkpoint = 'retry-ready';
-  const retry = page.getByRole('button',{name:'Retry exact send',exact:true});
+  const retry = page.getByRole('region',{name:'New message composer',exact:true}).getByRole('button',{name:'Try again',exact:true});
   // The retained action must expose retry after remount without a manual
   // composer-open click that could mask disappearing success feedback.
   await expect(retry).toBeEnabled();

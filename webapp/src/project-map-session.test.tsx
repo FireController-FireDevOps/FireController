@@ -117,7 +117,7 @@ it('drops the offending cursor suffix without replacing the retained prefix', ()
 it('retains the prefix and offers first-page retry instead of continuing the suspect chain', () => {
   const { html } = cachedEditorialError('next', false, false, false, true);
   expect(html).toContain('Cached overview');
-  expect(html).toContain('Retry refreshing Project content');
+  expect(html).toContain('Try again');
   expect(html).not.toContain('Load more Project content');
 });
 
@@ -144,7 +144,7 @@ describe('cached editorial read errors', () => {
   it('preserves cached content on a nonterminal refresh error', () => {
     const { html, fail } = cachedEditorialError('refresh', false);
     expect(html).toContain('Cached overview');
-    expect(html).toContain('Retry refreshing Project content');
+    expect(html).toContain('Try again');
     expect(html).toContain('Project content could not be refreshed.');
     expect(html).not.toContain('Load more Project content');
     expect(fail).not.toHaveBeenCalled();
@@ -154,14 +154,14 @@ describe('cached editorial read errors', () => {
 describe('initial editorial read errors', () => {
   it('offers a first-page retry for a nonterminal read error', () => {
     const { html } = cachedEditorialError('initial', false);
-    expect(html).toContain('Retry refreshing Project content');
+    expect(html).toContain('Try again');
     expect(html).not.toContain('Project content may be out of date.');
     expect(html).not.toContain('Load more Project content');
   });
 
   it('forwards a terminal first-page error without offering a retry', () => {
     const { html, error, fail } = cachedEditorialError('initial', true);
-    expect(html).not.toContain('Retry refreshing Project content');
+    expect(html).not.toContain('Try again');
     expect(fail).toHaveBeenCalledExactlyOnceWith(error);
   });
 });

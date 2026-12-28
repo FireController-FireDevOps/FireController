@@ -232,12 +232,12 @@ describe('bounded channel review history', () => {
     if (terminal) {
       expect(html.match(/role="alert"/gu)).toHaveLength(1);
       expect(html).not.toContain('review-timeline');
-      expect(html).not.toContain('Retry round history');
+      expect(html).not.toContain('Try again');
     } else {
       expect(html.match(/role="status"/gu)).toHaveLength(1);
       expect(html).toContain('<p role="status" class="empty-line">Round history could not be loaded.');
       expect(html).not.toContain('role="alert"');
-      expect(html).toContain('<button type="button">Retry round history</button>');
+      expect(html).toContain('<button type="button">Try again</button>');
     }
   });
 
@@ -258,16 +258,16 @@ describe('bounded channel review history', () => {
         channelTotals={{ hosted: 0, cli: 1, subagent: 0, manual: 0 }}
       />
     );
-    expect(render(history)).not.toContain('Retry round history');
+    expect(render(history)).not.toContain('Try again');
     expect(fetch).not.toHaveBeenCalled();
     const [query] = client.getQueryCache().getAll();
     const options = { ...query.options, queryKey: query.queryKey };
     await expect(client.fetchQuery(options)).rejects.toThrow();
-    expect(render(history)).toContain('<button type="button">Retry round history</button>');
+    expect(render(history)).toContain('<button type="button">Try again</button>');
     const retried = await new QueryObserver(client, options).refetch({ cancelRefetch: false });
     expect(retried.isSuccess).toBe(true);
     expect((retried.data as ReviewRuns | undefined)?.items).toEqual([row]);
-    expect(render(history)).not.toContain('Retry round history');
+    expect(render(history)).not.toContain('Try again');
     expect(client.getQueryCache().getAll()).toHaveLength(1);
     expect(fetch).toHaveBeenCalledTimes(2);
     for (const [input] of fetch.mock.calls) {

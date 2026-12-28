@@ -36,7 +36,7 @@ describe('Deferred findings continuation error', () => {
     expect(html).toContain('Page 2');
     expect(html).toContain('aria-label="Previous deferred findings">Previous');
     expect(html).toContain('aria-label="Next deferred findings" disabled=""');
-    expect(html).toContain('aria-label="Retry loading deferred findings">Retry');
+    expect(html).toContain('aria-label="Try again to load deferred findings">Try again');
   });
 
   it.each([false, true])('offers initial-page retry without a pager (fetching: %s)', (fetching) => {
@@ -45,7 +45,9 @@ describe('Deferred findings continuation error', () => {
     fixture.query.isFetching = fetching;
     const html = renderToStaticMarkup(<ReviewDeferredFindings />);
     expect(html).toContain('Deferred findings could not be loaded');
-    expect(html).toContain(`aria-label="Retry loading deferred findings"${fetching ? ' disabled=""' : ''}>Retry`);
+    expect(html).toContain(
+      `aria-label="Try again to load deferred findings"${fetching ? ' disabled=""' : ''}>Try again`,
+    );
     expect(html).not.toContain('Previous deferred findings');
   });
 
@@ -54,7 +56,7 @@ describe('Deferred findings continuation error', () => {
     fixture.query.isFetching = true;
     const html = renderToStaticMarkup(<ReviewDeferredFindings />);
     expect(html).toContain('aria-label="Previous deferred findings" disabled=""');
-    expect(html).toContain('aria-label="Retry loading deferred findings" disabled=""');
+    expect(html).toContain('aria-label="Try again to load deferred findings" disabled=""');
   });
 
   it.each([
@@ -67,6 +69,6 @@ describe('Deferred findings continuation error', () => {
     expect(fixture.fail).toHaveBeenCalledExactlyOnceWith(error);
     expect(html).toContain('Connect again');
     expect(html).not.toContain('Previous deferred findings');
-    expect(html).not.toContain('Retry loading deferred findings');
+    expect(html).not.toContain('Try again to load deferred findings');
   });
 });

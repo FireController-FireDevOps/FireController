@@ -1,8 +1,9 @@
+import { staleRead } from './read-recovery';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { Api } from './api';
+import { Api, ApiError } from './api';
 import { BrowserActionMemory } from './browser-actions';
 import { WorkspaceContext, type Session } from './workspace';
 import {
@@ -205,34 +206,42 @@ describe('compact priority presentation', () => {
 
   it.each([
     [true, 60_000, ''],
-    [true, 120_000, 'Priority may be out of date.'],
+    [true, 120_000, ''],
     [false, 0, 'Couldn’t load Priority.'],
-  ] as const)('shows one failure notice only when needed (cached %s, age %s)', (loaded, age, message) => {
-    const f = fixture(true, true, loaded);
-    try {
-      const query = f.client.getQueryCache().build(f.client, { queryKey: reviewQueuePriorityKey(f.key) });
-      query.setState({ status: 'error', error: new Error('lost'), errorUpdatedAt: query.state.dataUpdatedAt + age });
-      const html = f.render(
-        <>
-          <ReviewPriorityStatus />
-          <ReviewPullPriorityControl number={7} />
-          <ReviewPullPriorityControl number={8} />
-        </>,
-      );
-      expect(html).not.toContain('Reload');
-      expect(html.match(/role="status"/g) ?? []).toHaveLength(message ? 1 : 0);
-      if (message) expect(html).toContain(message);
-      if (loaded) {
-        expect(html).toContain('aria-pressed="true"');
-        expect(html).not.toMatch(/disabled|Try again/);
-      } else {
-        expect(html.match(/Try again/g)).toHaveLength(1);
-        expect(html.match(/disabled="" title="Waiting for current Priority settings./g)).toHaveLength(2);
+  ] as const)(
+    'keeps cached refresh notices out of the queue and offers one retry without data (cached %s, age %s)',
+    (loaded, age, message) => {
+      const f = fixture(true, true, loaded);
+      try {
+        const query = f.client.getQueryCache().build(f.client, { queryKey: reviewQueuePriorityKey(f.key) });
+        query.setState({
+          status: 'error',
+          error: new ApiError('connection_failed', 'lost'),
+          errorUpdatedAt: query.state.dataUpdatedAt + age,
+        });
+        expect(staleRead(query, query.state.errorUpdatedAt)).toBe(loaded && age >= 120_000);
+        const html = f.render(
+          <>
+            <ReviewPriorityStatus />
+            <ReviewPullPriorityControl number={7} />
+            <ReviewPullPriorityControl number={8} />
+          </>,
+        );
+        expect(html).not.toContain('Reload');
+        expect(html.match(/role="status"/g) ?? []).toHaveLength(message ? 1 : 0);
+        if (message) expect(html).toContain(message);
+        if (loaded) {
+          expect(html).toContain('aria-pressed="true"');
+          expect(html).not.toMatch(/disabled|Try again/);
+        } else {
+          expect(html.match(/Try again/g)).toHaveLength(1);
+          expect(html.match(/disabled="" title="Waiting for current Priority settings./g)).toHaveLength(2);
+        }
+      } finally {
+        f.client.clear();
       }
-    } finally {
-      f.client.clear();
-    }
-  });
+    },
+  );
 
   it('keeps Priority labelled and offers just one explicit retry of the uncertain action', async () => {
     const f = fixture();

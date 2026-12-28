@@ -1,5 +1,14 @@
+import type { ComponentProps } from 'react';
 import type { UseQueryResult } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
+
+export function TryAgain(props: Omit<ComponentProps<'button'>, 'children' | 'type'>) {
+  return (
+    <button type="button" {...props}>
+      Try again
+    </button>
+  );
+}
 
 function RecoveryNotice({
   children,
@@ -16,9 +25,7 @@ function RecoveryNotice({
       {retry && (
         <>
           {' '}
-          <button type="button" className="text-button" disabled={disabled} onClick={retry}>
-            Try again
-          </button>
+          <TryAgain className="text-button" disabled={disabled} onClick={retry} />
         </>
       )}
     </span>
@@ -30,14 +37,10 @@ export function ReadFailure({
   query,
   name,
 }: {
-  query: Pick<UseQueryResult, 'error' | 'data' | 'dataUpdatedAt' | 'errorUpdatedAt' | 'isFetching' | 'refetch'>;
+  query: Pick<UseQueryResult, 'error' | 'data' | 'isFetching' | 'refetch'>;
   name: string;
 }) {
-  if (!query.error) return null;
-  if (query.data !== undefined)
-    return query.errorUpdatedAt - query.dataUpdatedAt >= 120_000 ? (
-      <RecoveryNotice>{name} may be out of date.</RecoveryNotice>
-    ) : null;
+  if (!query.error || query.data !== undefined) return null;
   return (
     <RecoveryNotice retry={() => void query.refetch()} disabled={query.isFetching}>
       Couldn’t load {name}.

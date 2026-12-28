@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter } from 'react-router';
 import { expect, it, vi } from 'vitest';
+import { expectEnabledRetry } from './retry-button.test-support';
 import { ApiError } from './api';
 import { BrowserActionMemory } from './browser-actions';
 import { AskAboutThis } from './page-questions';
@@ -126,5 +127,5 @@ it('keeps an unconfirmed message on screen for an exact retry', async () => {
     .catch(() => {});
   const html = render([], { actions });
   expect(html).toContain('Did this arrive?');
-  expect(html).toContain('Retry exact send');
+  expectEnabledRetry(html);
 });

@@ -4,7 +4,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError, validSettingValue } from './api';
 import type { SettingDescriptor, WorkStyleSave } from './api';
 import { AuthorizingWorker } from './authorizing-worker';
-import { ActionNotice, useBrowserAction } from './browser-actions';
+import { ActionNotice, useRefreshOnConflict, useBrowserAction } from './browser-actions';
 import { readOnlyRefusal, settingLabels, settingText, useSettingsCatalog } from './review-operator-settings';
 import type { WorkStyleReceipt, WorkStyleView } from './types';
 import {
@@ -122,6 +122,9 @@ function WorkStyleForm({
       setOpen('');
     },
   );
+  useRefreshOnConflict(action, () => {
+    void cache.invalidateQueries({ queryKey: [...key, 'operator-settings', 'work-style'] });
+  });
   const update = (next: Partial<WorkDraft>) => {
     action.clearNotice();
     change({ style, amount, edits, ...next });
@@ -274,7 +277,10 @@ function WorkStyleForm({
         <div className="work-block browser-action-form">
           <AuthorizingWorker
             value={action.retained?.input.worker ?? worker}
-            change={(id) => setWorker(id)}
+            change={(id) => {
+              action.clearNotice();
+              setWorker(id);
+            }}
             disabled={locked}
           />
           <p className="field-note">Automatic reviews start in this worker's name.</p>
@@ -285,10 +291,10 @@ function WorkStyleForm({
           <button
             type="button"
             className="primary"
-            disabled={action.busy || (!locked && (same || !valid || !settled || (needsWorker && !selected && !worker)))}
+            disabled={locked || same || !valid || !settled || (needsWorker && !selected && !worker)}
             onClick={() => (action.retained ? void action.run(action.retained.input) : save())}
           >
-            {action.busy ? 'Saving…' : locked ? 'Try again' : same ? 'Saved' : setUp ? 'Use this' : 'Save changes'}
+            {action.busy ? 'Saving…' : same ? 'Saved' : setUp ? 'Use this' : 'Save changes'}
           </button>
           <span className="work-note" role="status">
             {same
@@ -305,22 +311,12 @@ function WorkStyleForm({
             : readOnlyRefusal}
         </p>
       )}
-      {code === 'work_style_changed' ? (
+      {!locked && code === 'work_style_changed' ? (
         <p className="notice" role="alert">
-          This project's settings changed since you looked.{' '}
-          <button
-            type="button"
-            onClick={() =>
-              void cache
-                .invalidateQueries({ queryKey: [...key, 'operator-settings', 'work-style'] })
-                .then(action.clearNotice)
-            }
-          >
-            Show the new values
-          </button>
+          This project's settings changed. Your change wasn’t saved.
         </p>
       ) : (
-        <ActionNotice error={action.error} />
+        <ActionNotice action={action} error={action.error} />
       )}
     </div>
   );

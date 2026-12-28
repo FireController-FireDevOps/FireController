@@ -1,3 +1,4 @@
+import { TryAgain } from './recovery-notice';
 import { finishedAt, recentMergedDisplayOrder, recentMergedDisplayDistances } from './review-merged-order';
 import { validSubmissionEvidence } from './review-progress';
 import {
@@ -1330,21 +1331,18 @@ export function reviewQueueQuery(
   };
 }
 function ReviewProgressReadback({ progress }: { progress: ReturnType<typeof useReviewProgress> }) {
-  if (progress.error) {
+  if (progress.error && !progress.data) {
     if (terminal(progress.error) || (progress.error instanceof ApiError && progress.error.code === 'cancelled'))
       return null;
     return (
       <div className="notice">
         <p role="status">Current round limits could not be loaded. Retained review history remains available.</p>
-        <button
-          type="button"
+        <TryAgain
           disabled={progress.isFetching}
           onClick={() => {
             void progress.refetch();
           }}
-        >
-          Retry current progress
-        </button>
+        />
       </div>
     );
   }
@@ -1580,7 +1578,7 @@ function ReviewQueueWindow({
               />
             </>
           )}
-          <ReadState error={query.error} loading={query.isPending} empty={false} retained={!!page}>
+          <ReadState read={query} error={query.error} loading={query.isPending} empty={false} retained={!!page}>
             {page &&
               (page.configured ? (
                 <>
@@ -2039,7 +2037,7 @@ export function ReviewPullView() {
           <ReviewObligations number={number} excludeRoutes />
         </Fragment>
       )}
-      <ReadState error={query.error} loading={query.isPending} empty={false}>
+      <ReadState read={query} error={query.error} loading={query.isPending} empty={false}>
         {value && (
           <>
             {!visitor && value.pull.state === 'open' && <ReviewPriorityStatus />}
@@ -3579,7 +3577,8 @@ export function InlineReviewFindings({
   const value = query.data;
   return (
     <div className="review-history-findings">
-      <ReadState error={query.error} loading={query.isPending} empty={false}>
+      {/* Keep private evidence hidden when its current snapshot cannot be verified. */}
+      <ReadState retained={false} read={query} error={query.error} loading={query.isPending} empty={false}>
         {value && (
           <>
             <ReviewCoverageLimits limits={value.run.coverage_limits} />
@@ -3600,17 +3599,6 @@ export function InlineReviewFindings({
           </>
         )}
       </ReadState>
-      {!!query.error && !terminal(query.error) && (
-        <button
-          type="button"
-          onClick={() => {
-            void query.refetch();
-          }}
-          disabled={query.isFetching}
-        >
-          Retry findings
-        </button>
-      )}
     </div>
   );
 }
@@ -4012,11 +4000,7 @@ export function ReviewRoundHistory({
         initialFailure={initialError ? errorText(initialError) : undefined}
         channelTotals={channelTotals}
       />
-      {archive.retryFirst && (
-        <button type="button" disabled={archive.busy} onClick={archive.retryFirst}>
-          Retry round history
-        </button>
-      )}
+      {archive.retryFirst && <TryAgain disabled={archive.busy} onClick={archive.retryFirst} />}
     </section>
   );
 }
@@ -4091,7 +4075,7 @@ export function CapturedComparisonResult({ evidenceId }: { evidenceId: string })
     return <CapturedComparisonRefusal code={query.error.code} />;
   const value = query.data;
   return (
-    <ReadState error={query.error} loading={query.isPending} empty={false}>
+    <ReadState read={query} error={query.error} loading={query.isPending} empty={false}>
       {value && (
         <div className="review-assessment-result">
           {query.isFetching && <p role="status">Refreshing assessment…</p>}
@@ -4381,7 +4365,7 @@ export function ReviewRunView() {
       >
         ← {value ? `PR #${value.pull_number} history` : 'Review queue'}
       </Link>
-      <ReadState error={query.error} loading={query.isPending} empty={false}>
+      <ReadState read={query} error={query.error} loading={query.isPending} empty={false}>
         {value && (
           <>
             <section className="panel review-findings">
@@ -4391,7 +4375,7 @@ export function ReviewRunView() {
                 headUnknown={!pull.isPending && !pull.error && (!value.run.head_sha || !pull.data?.pull.head_sha)}
               />
               <h3 className="visually-hidden">Findings</h3>
-              <ReadState error={pull.error} loading={false} empty={false}>
+              <ReadState read={pull} error={pull.error} loading={false} empty={false}>
                 {null}
               </ReadState>
               {findingLink?.missing && (

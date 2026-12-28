@@ -1,3 +1,4 @@
+import { TryAgain } from './recovery-notice';
 import { records, useRecord } from './project-reads';
 import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
@@ -42,7 +43,7 @@ export function WorkerRoleBriefPanel({ workerId, editable }: { workerId: string;
   return (
     <section className="panel worker-role-brief">
       <h3>Standing instructions</h3>
-      <ReadState error={brief.error} loading={brief.isPending} empty={false}>
+      <ReadState read={brief} error={brief.error} loading={brief.isPending} empty={false}>
         {brief.data &&
           !input &&
           (brief.data.body ? (
@@ -97,11 +98,7 @@ export function WorkerRoleBriefPanel({ workerId, editable }: { workerId: string;
                     : 'The instructions changed since you opened them. Loading the current text…'}
             </p>
           )}
-          {conflict && !action.locked && unread && (
-            <button type="button" onClick={() => void refetch()}>
-              Load the current text
-            </button>
-          )}
+          {conflict && !action.locked && unread && <TryAgain onClick={() => void refetch()} />}
           {conflict && newer && (
             <>
               <p className="field-note">Current text (revision {newer.revision})</p>
@@ -120,18 +117,18 @@ export function WorkerRoleBriefPanel({ workerId, editable }: { workerId: string;
             </>
           )}
           {action.retained?.uncertain && (
-            <p className="notice" role="alert">
-              It isn’t known whether the earlier save worked. Retry only the retained text and recovery key:{' '}
-              <code>{action.retained.key}</code>.
-            </p>
+            <details>
+              <summary>Recovery details</summary>
+              <code>{action.retained.key}</code>
+            </details>
           )}
           <div className="action-buttons">
             <button
               className="primary"
               type="submit"
-              disabled={!editable || action.busy || (!action.locked && (conflict || input.body === brief.data?.body))}
+              disabled={!editable || action.locked || (!action.locked && (conflict || input.body === brief.data?.body))}
             >
-              {action.busy ? 'Saving…' : action.locked ? 'Retry save' : 'Save instructions'}
+              {action.busy ? 'Saving…' : 'Save instructions'}
             </button>
             {!action.locked && (
               <button
@@ -147,7 +144,7 @@ export function WorkerRoleBriefPanel({ workerId, editable }: { workerId: string;
           </div>
         </form>
       )}
-      <ActionNotice error={conflict ? undefined : action.error} done={action.done}>
+      <ActionNotice action={action} error={conflict && !action.locked ? undefined : action.error} done={action.done}>
         Instructions saved.
       </ActionNotice>
     </section>

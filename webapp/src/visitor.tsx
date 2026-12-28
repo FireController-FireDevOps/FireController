@@ -248,6 +248,7 @@ function OpenJobs({ worker }: { worker?: string }) {
   if (worker && query.isSuccess && groups.length === 0) return null;
   return (
     <ReadState
+      read={query}
       error={query.error}
       loading={query.isPending}
       empty={!groups.length}

@@ -122,20 +122,23 @@ function Resolve({ issue }: { issue: HealthIssue }) {
           rows={2}
           placeholder="What fixed it"
           value={action.retained?.input ?? note}
-          onChange={(event) => setNote(event.target.value)}
+          onChange={(event) => {
+            action.clearNotice();
+            setNote(event.target.value);
+          }}
           disabled={action.locked || action.done}
         />
       </label>
       <button
         type="button"
         className="primary"
-        disabled={action.busy || action.done || (!action.locked && (!trimmedNote || invalidNote))}
+        disabled={action.locked || action.done || !trimmedNote || invalidNote}
         onClick={() => void action.run(trimmedNote)}
       >
-        {action.busy ? 'Resolving…' : action.locked ? 'Retry exact resolution' : 'Resolve issue'}
+        {action.busy ? 'Resolving…' : 'Resolve issue'}
       </button>
       {invalidNote && <p role="alert">Use one line of up to 300 bytes.</p>}
-      <ActionNotice error={action.error} done={action.done} />
+      <ActionNotice action={action} error={action.error} done={action.done} />
     </details>
   );
 }
@@ -311,7 +314,7 @@ export function HealthBrowsePanel({ related, detailSearch }: { related: Set<stri
           <option value="all">All issues</option>
         </select>
       </label>
-      <ReadState error={query.error} loading={query.isPending} empty={false}>
+      <ReadState read={query} error={query.error} loading={query.isPending} empty={false}>
         {list ? (
           issues.length === 0 ? (
             <p className="empty">No issues to display on this page.</p>
@@ -334,11 +337,7 @@ export function HealthBrowsePanel({ related, detailSearch }: { related: Set<stri
           <p className="empty">Paged browsing is unavailable for this connection. The regular list is unchanged.</p>
         )}
       </ReadState>
-      {query.isError && !(query.error instanceof ApiError && terminalBrowserSession(query.error)) && (
-        <button type="button" disabled={query.isFetching} onClick={() => void query.refetch()}>
-          Retry this page
-        </button>
-      )}
+
       <Pager paging={paging} page={query.isError ? undefined : page} label="health issues" busy={query.isFetching} />
     </section>
   );
@@ -371,6 +370,7 @@ function HealthList({ open, related }: { open: HealthIssue[]; related: Set<strin
           status,
           loading: status !== 'open' && query.isPending,
           error: status === 'open' ? null : query.error,
+          read: query,
           href,
           row: (issue) => <IssueRow key={issue.id} issue={issue} href={href(issue)} />,
           picker: (

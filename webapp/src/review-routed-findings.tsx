@@ -1,3 +1,4 @@
+import { TryAgain } from './recovery-notice';
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router';
@@ -156,16 +157,14 @@ function ReadFailure({
         {errorText(error)}
       </p>
       {!terminal && (
-        <button
+        <TryAgain
           ref={controlRef}
-          type="button"
+
           aria-disabled={busy}
           onClick={() => {
             if (!busy) retry();
           }}
-        >
-          {detail ? 'Retry routed detail' : 'Retry routed findings'}
-        </button>
+        />
       )}
     </div>
   );

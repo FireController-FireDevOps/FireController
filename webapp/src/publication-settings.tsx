@@ -1,10 +1,11 @@
+import { ApiError } from './api';
 import { publicationQuery } from './publication-notices';
 export { JobVisitors, PublicTextNotice } from './publication-notices';
 import { useState } from 'react';
 import type { FormEvent } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router';
-import { ActionNotice, actionErrorText, useBrowserAction } from './browser-actions';
+import { ActionNotice, actionErrorText, useRefreshOnConflict, useBrowserAction } from './browser-actions';
 import {
   newPublicManifest,
   publicTextDue,
@@ -21,8 +22,8 @@ export function PublicationSettings() {
   const { session, key } = useWorkspace();
   const query = useQuery(publicationQuery(session, key));
   return (
-    <ReadState error={query.error} loading={query.isPending} empty={false} retained={Boolean(query.data)}>
-      {query.data && <PublicationEditor key={query.data.revision} current={query.data} />}
+    <ReadState read={query} error={query.error} loading={query.isPending} empty={false} retained={Boolean(query.data)}>
+      {query.data && <PublicationEditor current={query.data} />}
     </ReadState>
   );
 }
@@ -34,21 +35,28 @@ function PublicationEditor({ current }: { current: Publication }) {
   const cache = useQueryClient();
   const worker = session.worker && !session.worker.retired ? session.worker.id : '';
   const start = newPublicManifest(current.manifest, session.project);
-  const [draft, setText] = useState<PublicText>(start.text);
-  const [preview, setPreview] = useState<PublicationPreview>();
+  // Keep only edited fields. A refresh can update the rest, but a preview
+  // and a take-down confirmation belong to the revision that was shown.
+  const [edits, setEdits] = useState<Partial<PublicText>>({});
+  const [checked, setPreview] = useState<PublicationPreview>();
+  const preview = checked?.expected_revision === current.revision ? checked : undefined;
   const [checking, setChecking] = useState(false);
   const [refused, setRefused] = useState<unknown>();
-  const [confirming, setConfirming] = useState(false);
+  const [confirmRevision, setConfirmRevision] = useState<number>();
+  const confirming = confirmRevision === current.revision;
   const refresh = async () => {
     setPreview(undefined);
-    setConfirming(false);
+    setConfirmRevision(undefined);
     await cache.invalidateQueries({ queryKey: [...key, 'publication'] });
   };
   const publish = useBrowserAction<Publish, unknown>(
     'publication',
     ({ worker, input, sha }, actionKey, signal) =>
       session.api.applyPublication(worker, input, sha, actionKey, validPublicationReceipt, signal),
-    refresh,
+    async () => {
+      setEdits({});
+      await refresh();
+    },
   );
   const remove = useBrowserAction<{ worker: string; revision: number }, unknown>(
     'publication-remove',
@@ -56,12 +64,17 @@ function PublicationEditor({ current }: { current: Publication }) {
       session.api.unpublish(worker, revision, actionKey, validPublicationReceipt, signal),
     refresh,
   );
+  useRefreshOnConflict(publish, refresh);
+  useRefreshOnConflict(remove, refresh);
   const locked = publish.locked || remove.locked || checking;
   const retry = publish.retained?.input;
-  const text = retry ? newPublicManifest(retry.input.manifest, session.project).text : draft;
-  const dirty = JSON.stringify(draft) !== JSON.stringify(start.text);
+  const text = retry ? newPublicManifest(retry.input.manifest, session.project).text : { ...start.text, ...edits };
+  const dirty = JSON.stringify(text) !== JSON.stringify(start.text);
   const change = (next: Partial<PublicText>) => {
-    setText({ ...text, ...next });
+    const updated = { ...edits, ...next };
+    for (const key of Object.keys(updated) as (keyof PublicText)[])
+      if (JSON.stringify(updated[key]) === JSON.stringify(start.text[key])) delete updated[key];
+    setEdits(updated);
     setPreview(undefined);
     setRefused(undefined);
     publish.clearNotice();
@@ -79,6 +92,7 @@ function PublicationEditor({ current }: { current: Publication }) {
       );
     } catch (error) {
       setRefused(error);
+      if (error instanceof ApiError && error.status === 409) await refresh();
       return undefined;
     } finally {
       setChecking(false);
@@ -230,27 +244,29 @@ function PublicationEditor({ current }: { current: Publication }) {
             <button type="submit" className={preview ? undefined : 'primary'} disabled={locked}>
               {checking ? 'Loading…' : 'Preview'}
             </button>
-            {retry && !preview && (
-              <button type="button" className="primary" disabled={publish.busy} onClick={() => void publish.run(retry)}>
-                {publish.busy ? 'Publishing…' : 'Try publishing again'}
-              </button>
-            )}
             {(current.enabled || remove.locked) &&
               (confirming || remove.locked ? (
                 <>
                   <button
                     type="button"
-                    disabled={remove.busy || publish.locked || checking}
+                    disabled={remove.locked || publish.locked || checking}
                     onClick={() => void remove.run(remove.retained?.input ?? { worker, revision: current.revision })}
                   >
-                    {remove.busy ? 'Taking it down…' : remove.locked ? 'Try taking down again' : 'Confirm take down'}
+                    {remove.busy ? 'Taking it down…' : 'Confirm take down'}
                   </button>
-                  <button type="button" disabled={locked} onClick={() => setConfirming(false)}>
+                  <button
+                    type="button"
+                    disabled={locked}
+                    onClick={() => {
+                      remove.clearNotice();
+                      setConfirmRevision(undefined);
+                    }}
+                  >
                     Cancel
                   </button>
                 </>
               ) : (
-                <button type="button" disabled={locked} onClick={() => setConfirming(true)}>
+                <button type="button" disabled={locked} onClick={() => setConfirmRevision(current.revision)}>
                   Take down
                 </button>
               ))}
@@ -260,7 +276,11 @@ function PublicationEditor({ current }: { current: Publication }) {
               {actionErrorText(refused)}
             </p>
           )}
-          <ActionNotice error={publish.error ?? remove.error} done={publish.done || remove.done}>
+          <ActionNotice
+            action={publish.error ? publish : remove}
+            error={publish.error ?? remove.error}
+            done={publish.done || remove.done}
+          >
             {remove.done ? 'The public page is down.' : 'Published.'}
           </ActionNotice>
         </form>
@@ -286,7 +306,7 @@ function PublicationEditor({ current }: { current: Publication }) {
           <button
             type="button"
             className="primary"
-            disabled={publish.busy || remove.locked || checking}
+            disabled={publish.locked || remove.locked || checking}
             onClick={() =>
               void publish.run(
                 retry ?? {
@@ -297,7 +317,7 @@ function PublicationEditor({ current }: { current: Publication }) {
               )
             }
           >
-            {publish.busy ? 'Publishing…' : publish.locked ? 'Try publishing again' : 'Publish'}
+            {publish.busy ? 'Publishing…' : 'Publish'}
           </button>
         </section>
       )}

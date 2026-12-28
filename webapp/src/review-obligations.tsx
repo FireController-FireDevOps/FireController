@@ -1,3 +1,4 @@
+import { TryAgain } from './recovery-notice';
 import { DetailGap } from './detail-separator';
 import { useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -226,19 +227,19 @@ export function CarriedObligationDetail({
   useEffect(() => {
     if (query.error) fail(query.error);
   }, [query.error, fail]);
-  if (query.error)
+  const terminal = query.error instanceof ApiError && terminalBrowserSession(query.error);
+  if (query.error && (!query.data || terminal))
     return (
       <div role="alert" className="notice">
         <p>Carried review work could not be loaded. {errorText(query.error)}</p>
-        <button
-          type="button"
-          disabled={query.isFetching}
-          onClick={() => {
-            void query.refetch();
-          }}
-        >
-          Retry carried detail
-        </button>
+        {!terminal && (
+          <TryAgain
+            disabled={query.isFetching}
+            onClick={() => {
+              void query.refetch();
+            }}
+          />
+        )}
       </div>
     );
   if (!query.data) return <PageSkeleton rows={2} label="Loading carried review work" />;
@@ -337,15 +338,12 @@ function ReviewObligationList({ number, excludeRoutes }: { number: number; exclu
           <div role="alert" className="notice">
             <p>Carried review work could not be checked. {errorText(query.error)}</p>
             {!terminal && (
-              <button
-                type="button"
+              <TryAgain
                 disabled={query.isFetching}
                 onClick={() => {
                   void query.refetch();
                 }}
-              >
-                Retry carried work
-              </button>
+              />
             )}
           </div>
           {paging.number > 1 && !terminal && (

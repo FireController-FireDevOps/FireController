@@ -1,3 +1,5 @@
+import { isRecoverableRead } from './read-retry';
+import { TryAgain } from './recovery-notice';
 import { createContext, useContext, useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import { ApiError } from './api';
@@ -61,9 +63,9 @@ export function errorText(error: unknown): string {
     if (error.code === 'service_restarting')
       return 'FireController isn’t answering, probably because it is restarting. This loads by itself once it is back.';
     if (error.code === 'connection_failed' || error.code === 'deadline_exceeded')
-      return 'The service could not be reached in time. Try again when the connection is available.';
+      return 'The service could not be reached in time.';
   }
-  return 'This information could not be loaded. Try refreshing this view.';
+  return 'Couldn’t load this information.';
 }
 
 export function usePaging(scope = '') {
@@ -130,31 +132,35 @@ export function ReadState({
   empty,
   emptyText = 'Nothing here yet.',
   children,
-  retained = false,
+  read,
+  retained = read?.data !== undefined,
 }: {
   error: unknown;
   loading: boolean;
   empty: boolean;
   emptyText?: string;
   children: ReactNode;
+  read?: { data?: unknown; isFetching?: boolean; refetch?: () => unknown };
   retained?: boolean;
 }) {
   const { fail } = useWorkspace();
   useEffect(() => {
     if (error) fail(error);
   }, [error, fail]);
-  const failure = error ? (
-    <div className="notice" role="alert">
-      {errorText(error)}
-    </div>
-  ) : null;
-  if (error && (!retained || (error instanceof ApiError && terminalBrowserSession(error)))) return failure;
+  const terminal = error instanceof ApiError && terminalBrowserSession(error);
+  if (error && (!retained || !isRecoverableRead(error)))
+    return (
+      <div className="notice" role="alert">
+        {errorText(error)}
+        {!terminal && read?.refetch && (
+          <>
+            {' '}
+            <TryAgain className="text-button" disabled={read.isFetching} onClick={() => void read.refetch?.()} />
+          </>
+        )}
+      </div>
+    );
   if (loading) return <PageSkeleton />;
   if (empty) return <p className="empty">{emptyText}</p>;
-  return (
-    <>
-      {children}
-      {failure}
-    </>
-  );
+  return <>{children}</>;
 }

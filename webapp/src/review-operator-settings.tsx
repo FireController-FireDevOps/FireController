@@ -5,7 +5,7 @@ import { cliDispatch, collision, hostedDispatch, useReviewSetting } from './disp
 import { ApiError, validSettingValue } from './api';
 import type { BrowserCapabilities, SettingDescriptor, SettingDetail, SettingScope } from './api';
 import { AuthorizingWorker } from './authorizing-worker';
-import { ActionNotice, useBrowserAction } from './browser-actions';
+import { ActionNotice, useRefreshOnConflict, useBrowserAction } from './browser-actions';
 import { NumberField } from './number-field';
 import { reviewSchedulingKey, useReviewScheduling } from './review-scheduling';
 import type { ReviewScheduling } from './types';
@@ -151,7 +151,7 @@ export function SettingGroup({ slug, title }: { slug: string; title: string }) {
   return (
     <div className="setting-cards">
       {!session.api.browserCapabilities.allow_writes && <p className="setting-read-only">{readOnlyRefusal}</p>}
-      <ReadState error={catalog.error} loading={catalog.isPending} empty={cards.length === 0}>
+      <ReadState read={catalog} error={catalog.error} loading={catalog.isPending} empty={cards.length === 0}>
         {cards.map((card) => (
           <section key={card.title} className="panel setting-card" aria-label={card.title}>
             <h3>{card.title}</h3>
@@ -235,14 +235,15 @@ export function SettingRow({ descriptor }: { descriptor: SettingDescriptor }) {
           A legacy operator variable uses this key. Resolve the collision before editing the setting.
         </p>
       ) : (
-        <ReadState error={query.error} loading={query.isPending} empty={false} retained={Boolean(detail)}>
+        <ReadState read={query} error={query.error} loading={query.isPending} empty={false} retained={Boolean(detail)}>
           {detail && (
             <SettingControls
               detail={detail}
               title={title}
               open={open}
               reload={async () => {
-                await query.refetch();
+                const updated = await query.refetch();
+                return updated.error ? undefined : updated.data;
               }}
             />
           )}
@@ -299,7 +300,7 @@ export function SettingControls({
   detail: SettingDetail;
   title: string;
   open: boolean;
-  reload(): Promise<void>;
+  reload(): Promise<SettingDetail | undefined>;
 }) {
   const { session, key } = useWorkspace();
   const cache = useQueryClient();
@@ -331,9 +332,17 @@ export function SettingControls({
       ]);
     },
   );
+  useRefreshOnConflict(action, () => {
+    void reload().then((fresh) => {
+      if (fresh) setDraft((previous) => previous && { ...previous, revision: fresh.project.revision });
+    });
+  });
   const proposed = draft ?? { value: detail.project.value ?? detail.value, revision: detail.project.revision };
   // A background refresh must not move an unfinished edit onto somebody else's revision.
-  const change = (value: string) => setDraft({ value, revision: proposed.revision });
+  const change = (value: string) => {
+    action.clearNotice();
+    setDraft({ value, revision: proposed.revision });
+  };
   const instance = detail.descriptor.scopes.includes('instance') ? detail.instance.value : undefined;
   const needsWorker = (value: string) => needsAuthorizingWorker(detail.descriptor.key, value, scheduling.data);
   const fallback = instance ?? detail.descriptor.default;
@@ -396,7 +405,10 @@ export function SettingControls({
             {(needsWorker(proposed.value) || (detail.project.value && needsWorker(fallback))) && (
               <AuthorizingWorker
                 value={action.retained?.input.worker || chosen}
-                change={setChosen}
+                change={(id) => {
+                  action.clearNotice();
+                  setChosen(id);
+                }}
                 disabled={action.locked}
                 load={open}
               />
@@ -422,24 +434,6 @@ export function SettingControls({
                 ? `Use the instance value (${settingText(detail.descriptor, instance)})`
                 : `Use the default (${settingText(detail.descriptor, detail.descriptor.default)})`}
             </button>
-            {action.retained && !action.busy && (
-              <button type="button" onClick={() => action.retained && void action.run(action.retained.input)}>
-                Retry retained action
-              </button>
-            )}
-            {action.error instanceof ApiError && action.error.status === 409 && !action.locked && (
-              <button
-                type="button"
-                onClick={() =>
-                  void reload().then(() => {
-                    setDraft(undefined);
-                    action.clearNotice();
-                  })
-                }
-              >
-                Reload current value
-              </button>
-            )}
             {historyButton}
           </div>
         )}
@@ -448,7 +442,7 @@ export function SettingControls({
           <SettingHistory name={detail.descriptor.key} title={title} scopes={detail.descriptor.scopes} />
         )}
       </div>
-      <ActionNotice error={action.error} done={action.done}>
+      <ActionNotice action={action} error={action.error} done={action.done}>
         Setting updated.
       </ActionNotice>
     </>
@@ -483,7 +477,12 @@ function SettingHistory({ name, title, scopes }: { name: string; title: string; 
           ))}
         </select>
       </label>
-      <ReadState error={history.error} loading={history.isPending} empty={history.data?.items.length === 0}>
+      <ReadState
+        read={history}
+        error={history.error}
+        loading={history.isPending}
+        empty={history.data?.items.length === 0}
+      >
         <ul>
           {history.data?.items.map((entry) => (
             <li key={entry.revision}>

@@ -2,6 +2,7 @@ import { Children, isValidElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter } from 'react-router';
 import { describe, expect, it, vi } from 'vitest';
+import { TryAgain } from './recovery-notice';
 import { PublicHistorySkeleton } from './loading';
 import { PublicProjectAddress, PublicProjectBinding, PublicProjectLoadState } from './public-site';
 
@@ -55,7 +56,7 @@ describe('public project loading states', () => {
     expect(html).toContain('href="/projects/selected?signin=1"');
     expect(html).not.toMatch(/public-project-skeleton|<h1|<img/gu);
     Children.forEach(view.props.children, (child) => {
-      if (isValidElement<{ onClick?: () => void }>(child) && child.type === 'button') child.props.onClick?.();
+      if (isValidElement<{ onClick?: () => void }>(child) && child.type === TryAgain) child.props.onClick?.();
     });
     expect(retry).toHaveBeenCalledOnce();
   });

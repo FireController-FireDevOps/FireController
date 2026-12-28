@@ -1,3 +1,4 @@
+import { TryAgain } from './recovery-notice';
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { Link, useSearchParams } from 'react-router';
@@ -9,7 +10,7 @@ import { findingSourceAnchor, severityLabels } from './review-finding-display';
 import { highlightParts, searchTerms } from './search-words';
 import type { SearchItem, SearchResults } from './types';
 import { errorText, Pager, ReadState, signalFor, usePaging, useWorkspace } from './workspace';
-import { retryOverloaded } from './read-retry';
+import { isRecoverableRead, retryOverloaded } from './read-retry';
 import './search-page.css';
 
 export type SearchKind = SearchItem['kind'];
@@ -178,7 +179,11 @@ function SearchResultsView({ query, kind }: { query: string; kind?: SearchKind }
         </button>
       </div>
     );
-  if (read.error && !(read.error instanceof ApiError && terminalBrowserSession(read.error)))
+  if (
+    read.error &&
+    (!results || !isRecoverableRead(read.error)) &&
+    !(read.error instanceof ApiError && terminalBrowserSession(read.error))
+  )
     return (
       <>
         <div className="notice" role="alert">
@@ -190,13 +195,7 @@ function SearchResultsView({ query, kind }: { query: string; kind?: SearchKind }
                 : errorText(read.error)}
           </p>
           {!(read.error instanceof ApiError && read.error.code === 'search_too_broad') && (
-            <button
-              type="button"
-              disabled={read.isFetching}
-              onClick={() => void read.refetch({ cancelRefetch: false })}
-            >
-              Retry
-            </button>
+            <TryAgain disabled={read.isFetching} onClick={() => void read.refetch({ cancelRefetch: false })} />
           )}
         </div>
         {kind && paging.number > 1 && <Pager paging={paging} label="matches" busy={read.isFetching} />}
@@ -204,7 +203,7 @@ function SearchResultsView({ query, kind }: { query: string; kind?: SearchKind }
     );
   const found = results ? results.counts.job + results.counts.note + results.counts.finding : 0;
   return (
-    <ReadState error={read.error} loading={read.isPending} empty={false}>
+    <ReadState read={read} error={read.error} loading={read.isPending} empty={false}>
       {results && (
         <>
           {results.indexing && (

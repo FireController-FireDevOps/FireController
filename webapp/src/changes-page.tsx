@@ -94,7 +94,7 @@ export function ChangesPage() {
       <div className="page-heading tab-heading">
         <h2>What changed</h2>
       </div>
-      <ReadState error={read.error} loading={read.isPending} empty={false}>
+      <ReadState read={read} error={read.error} loading={read.isPending} empty={false}>
         {changes && !changes.items.length && (
           <section className="panel">
             <p className="empty">Nothing in the last {changes.days} days.</p>
