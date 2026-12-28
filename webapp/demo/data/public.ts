@@ -40,7 +40,7 @@ export function publicSnapshot(revision: number): PublicSnapshot {
         name: lantern.project.name,
         brand_name: 'FireController',
         tagline: lantern.tagline,
-        headings: {},
+        headings: lantern.headings ?? {},
         theme: {},
       },
       description: lantern.description,

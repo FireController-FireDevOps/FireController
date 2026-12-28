@@ -352,8 +352,12 @@ func TestWakeTextIsShort(t *testing.T) {
 		Oldest:   &client.WakeDigestEntry{CreatedAt: now.Add(-14 * time.Hour).Format(time.RFC3339Nano), Sender: "CI Scout", Preview: "#3554 ready to queue"},
 		Repeated: []client.WakeDigestEntry{{Sender: "Controller", Preview: "Job blocked", Notices: 3}},
 	}
-	want := "[FireController wake] Dispatch. Check inbox and active jobs, ack what you handle.\n1 ready job\n" +
-		"5 pending, 2 over 1h, oldest 14h from CI Scout: \"#3554 ready to queue\"\nController (3 notices): \"Job blocked\""
+	const summary = "5 pending, 2 over 1h, oldest 14h from CI Scout: \"#3554 ready to queue\"\nController (3 notices): \"Job blocked\""
+	want := "[FireController wake] Dispatch. Check your inbox, ack what you handle.\n" + summary
+	if got := wakeText(worker, digest, 0, now); got != want {
+		t.Fatalf("inbox wake text = %q, want %q", got, want)
+	}
+	want = "[FireController wake] Dispatch. Check inbox and active jobs, ack what you handle.\n1 ready job\n" + summary
 	if got := wakeText(worker, digest, 1, now); got != want {
 		t.Fatalf("wake text = %q, want %q", got, want)
 	}

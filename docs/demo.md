@@ -9,9 +9,9 @@ npm --prefix webapp ci --ignore-scripts --no-audit --no-fund   # once
 make demo
 ```
 
-Then open <http://127.0.0.1:4173>. The line at the top of every page links to a list of all pages and states. It needs no service, sign-in or database. `npm --prefix webapp run demo:edit` does the same and reloads as you edit.
+Then open <http://127.0.0.1:4173>. The bar identifies [FireController](https://firedevops.net/firecontroller), names the current sample project and links to all pages and states. It needs no service, sign-in or database. `npm --prefix webapp run demo:edit` does the same and reloads as you edit.
 
-- **Lantern** is a made-up project that looks like a busy one.
+- **Lantern** is a sample reading app. Its header explains what readers can do with it.
 - **State gallery** has one item for each state, named after what it shows.
 - Smaller projects cover what only one PR can show at a time (the front of the queue), a project with nothing in it, and reads that fail.
 

@@ -3635,20 +3635,24 @@ export class Api {
     const value = await this.finiteGet(
       withQuery(
         this.projectRoute('reviews/rounds/progress'),
-        new URLSearchParams({
-          pull_numbers: selected.join(','),
-          view: 'stages',
-          include_activity_evidence: 'true',
-          include_source_retry: 'true',
-          include_reply_wait: 'true',
-          include_queued_since: 'true',
-          include_deployment_draining: 'true',
-          include_hosted_cooldown: 'true',
-          include_chat_limit: 'true',
-          include_unreadable: 'true',
-          include_confirmed_start: 'true',
-          include_queue_place: 'true',
-        }),
+        new URLSearchParams(
+          this.browserSessionID
+            ? { pull_numbers: selected.join(','), view: 'browser-v1' }
+            : {
+                pull_numbers: selected.join(','),
+                view: 'stages',
+                include_activity_evidence: 'true',
+                include_source_retry: 'true',
+                include_reply_wait: 'true',
+                include_queued_since: 'true',
+                include_deployment_draining: 'true',
+                include_hosted_cooldown: 'true',
+                include_chat_limit: 'true',
+                include_unreadable: 'true',
+                include_confirmed_start: 'true',
+                include_queue_place: 'true',
+              },
+        ),
       ),
       signal,
       undefined,
@@ -4466,7 +4470,7 @@ export class Api {
       headers.set('X-FC-Review-Queue-Details', 'v3');
     }
     const viewKey =
-      this.browserSessionID && instanceId && !operationWait && !answered
+      this.browserSessionID && instanceId && !answered
         ? JSON.stringify([this.browserSessionID, instanceId, worker, path, responseMaxBytes])
         : undefined;
     const prior = viewKey && this.views.get(viewKey);
@@ -4479,6 +4483,16 @@ export class Api {
       cache: 'no-store',
       signal,
     });
+    // Restore the time of this evaluation even on a 304. A missing or
+    // malformed timestamp still fails the usual progress validation.
+    if (operationWait && this.browserSessionID) {
+      const parse = decode;
+      decode = (body) => {
+        const value = parse(body);
+        if (record(value) && value.evaluated_at === '') value.evaluated_at = response.headers.get('X-FC-Evaluated-At');
+        return value;
+      };
+    }
     const tag = response.headers.get('etag');
     if (response.status === 304 && prior && tag === prior.tag) {
       signal.throwIfAborted();

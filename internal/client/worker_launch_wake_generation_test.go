@@ -17,12 +17,15 @@ func TestWorkerLaunchWakeGenerationValidWhenProvided(t *testing.T) {
 	}
 	assignment := workerspawn.Assignment{WorkerID: "worker_fixture", JobID: "job_fixture", Revision: 2}
 	for _, tc := range []struct {
-		name       string
-		generation int64
-		omit       bool
-		null       bool
+		name        string
+		generation  any
+		omit, valid bool
+		want        int64
 	}{
-		{"missing", 0, true, false}, {"null", 0, false, true}, {"zero", 0, false, false}, {"negative", -1, false, false}, {"positive", 17, false, false},
+		{"legacy-missing", nil, true, true, 0},
+		{"zero", 0, false, false, 0}, {"negative", -1, false, false, 0},
+		{"explicit-null", nil, false, false, 0}, {"invalid-string", "17", false, false, 0},
+		{"positive", 17, false, true, 17},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var posts atomic.Int32
@@ -32,16 +35,15 @@ func TestWorkerLaunchWakeGenerationValidWhenProvided(t *testing.T) {
 					return
 				}
 				posts.Add(1)
-				if r.Header.Get(workerspawn.WakeClaimGenerationHeader) != "1" {
-					t.Error("generation capability missing")
+				if r.Method != http.MethodPost || r.Header.Get("Idempotency-Key") != "key" ||
+					r.Header.Get(workerspawn.WakeClaimGenerationHeader) != "1" {
+					t.Error("registration must opt into generation and retain its original key")
 				}
 				body := map[string]any{
 					"worker_id": assignment.WorkerID, "revision": 1,
 					"kind": "codex", "host": req.Host, "target": req.ChatID, "host_wake": true,
 				}
-				if tc.null {
-					body["claim_generation"] = nil
-				} else if !tc.omit {
+				if !tc.omit {
 					body["claim_generation"] = tc.generation
 				}
 				write(w, http.StatusOK, body)
@@ -51,9 +53,9 @@ func TestWorkerLaunchWakeGenerationValidWhenProvided(t *testing.T) {
 			if posts.Load() != 1 {
 				t.Fatalf("expected one POST, got %d", posts.Load())
 			}
-			if tc.generation > 0 || tc.omit {
-				if err != nil || got.ClaimGeneration != tc.generation || got.Target != req.ChatID || !got.HostWake {
-					t.Fatal("valid positive claim generation refused")
+			if tc.valid {
+				if err != nil || got.ClaimGeneration != tc.want || got.Target != req.ChatID || !got.HostWake {
+					t.Fatal("valid current or legacy receipt refused")
 				}
 				return
 			}

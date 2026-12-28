@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/computers"
 )
 
 // When Codex is out of usage, a wake queued in a Codex chat starts a turn that
@@ -23,7 +24,7 @@ const (
 	usageFresh       = time.Minute
 	usageHeldRecheck = 15 * time.Minute
 	usageAfterReset  = 2 * time.Minute
-	usageWarnLeft    = 15
+	usageWarnLeft    = computers.WeeklyWarning
 	releaseFirst     = 3
 	releaseEvery     = 2 * time.Minute
 	releaseStale     = 20 * time.Minute
@@ -460,6 +461,11 @@ func (g *usageGate) coordinators(ctx context.Context) []outageChat {
 }
 
 func (g *usageGate) tell(ctx context.Context, chat outageChat, text string) bool {
+	// The Controller message itself wakes a login-backed routine. Calling
+	// /run here would wake it a second time without the reason.
+	if chat.Kind == "routine" && len(g.config.hostWakeSources) > 0 && g.config.storedPrompt(chat.Target) {
+		return true
+	}
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	err := g.send(ctx, g.config, client.WakeLocation{Kind: chat.Kind, Host: chat.Host, Target: chat.Target}, text)

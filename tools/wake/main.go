@@ -107,6 +107,9 @@ func main() {
 	defer stop()
 	var wg sync.WaitGroup
 	go updates.run(ctx)
+	if config.ClaudeUsage {
+		wg.Go(func() { watchClaudeUsage(ctx, home) })
+	}
 	wg.Go(func() {
 		codexUsageGate.watchUsage(ctx, filepath.Join(home, ".local", "state", "fc-wake", "usage.json"))
 	})

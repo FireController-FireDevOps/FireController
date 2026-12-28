@@ -51,6 +51,10 @@ func TestGuardedRevisionConflictsExplainRecovery(t *testing.T) {
 				if strings.Contains(failure.Action, "current access") {
 					t.Fatal("guarded conflict suggests authentication repair")
 				}
+			} else if code == "idempotency_conflict" {
+				if !strings.Contains(failure.Message, "already used for a different request") || !strings.Contains(failure.Action, "new key only for a new message") || !strings.Contains(failure.Action, "original key and binding") {
+					t.Fatal("lost key reuse or recovery guidance")
+				}
 			} else if !strings.Contains(failure.Action, "current access") {
 				t.Fatal("unrelated or unknown refusal acquired guarded-write recovery")
 			}

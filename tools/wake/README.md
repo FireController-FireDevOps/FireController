@@ -18,6 +18,8 @@ With a [manager login](../../docs/worker-wake.md#host-enrollment-without-a-worke
 
 ## Configuration
 
+On Linux or WSL, `claude_usage` enables [scheduled Claude usage readings](../../docs/computer-health.md#scheduled-readings-on-linux-or-wsl). Leave it off unless the computer owner agrees.
+
 `~/.config/firecontroller/wake/config.json` is optional and holds only local settings:
 
 ```json

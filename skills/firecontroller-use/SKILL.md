@@ -67,7 +67,7 @@ Supply current revision guards and explicit idempotency keys. Retain the exact r
 
 ## If you run the project
 
-When several PRs in a stack look ready to merge, offer the user a roll-up: merge each PR into the one below it, from the top down, then merge the bottom one once. Each PR's own reviews and findings must be finished first, because the merge gate only checks the bottom one, and the bottom one's auto-merge stays off until the rest are in. Finished reviews still count, even if the combined PR goes over the file limit. Wait for the user's yes, because closed reviews alone don't make a PR ready.
+Offer to **roll up** stacked PRs that look ready. Wait for the user’s yes. Include only the PRs they named or showed. If the scope is unclear, ask. Finish each PR’s reviews and findings first because the merge gate checks only the bottom PR. Closed reviews alone don’t mean it’s ready. Before merging, have the user turn off auto-merge on the bottom PR if it’s on. That’s a website control with no agent tool. From the top down, merge each upper PR into the one below with a merge commit. Never close, squash or rebase it. Keep any branch another open PR targets until that PR points elsewhere. Finished reviews still count if the combined PR exceeds the file limit. After the roll-up, cancel unfinished CI runs only for the exact head SHAs of the upper PRs just merged, never for the bottom PR or any head another open PR still uses. Once the rest are in, merge the bottom PR once when ready, or have the user turn auto-merge back on if they want it.
 
 ## Load details only when needed
 
