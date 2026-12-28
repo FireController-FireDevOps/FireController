@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
+import { QuestionConversation } from './question-conversation';
+import { useWorkspace } from './workspace';
 import { JobBar } from './question-zones';
 import { WorkerLink } from './record-names';
 import { RelativeTime } from './relative-time';
-import type { JobQuestion, QuestionReceipt } from './types';
+import type { JobFile, JobQuestion, QuestionReceipt } from './types';
 
 export type Answered<Q extends JobQuestion> = {
   question: Q;
@@ -28,9 +30,13 @@ export function withAnswered<Q extends JobQuestion>(waiting: Q[], sent: Answered
 }
 
 /** Keeps each answered question where it was, as a confirmation, until the page is left. */
-export function useAnswered<Q extends JobQuestion>(waiting: Q[]) {
+export function useAnswered<Q extends JobQuestion>(waiting: Q[], current: JobQuestion[] = waiting) {
   const [sent, setSent] = useState<Answered<Q>[]>([]);
-  const rows = withAnswered(waiting, sent);
+  // A later revision can be in a different section (for example, an accepted typed reply).
+  const rows = withAnswered(
+    waiting,
+    sent.filter((item) => !current.some((q) => q.id === item.question.id && q.revision > item.receipt.revision)),
+  );
   return {
     rows,
     has: (id: string) => rows.some((row) => isAnswered(row) && row.question.id === id),
@@ -49,6 +55,8 @@ export function AnswerSent<Q extends JobQuestion>({
   project,
   job,
   later,
+  files,
+  me,
 }: {
   item: Answered<Q>;
   /** The question's project when it isn't the open one. */
@@ -56,18 +64,42 @@ export function AnswerSent<Q extends JobQuestion>({
   job?: { title: string; href: string; project: string };
   /** Where the question is once this confirmation has gone. */
   later: string;
+  files?: JobFile[];
+  me?: string;
 }) {
   const card = useRef<HTMLElement>(null);
   // The button that was pressed is gone, so keyboard and screen readers carry on here.
   useEffect(() => card.current?.focus({ preventScroll: true }), []);
+  const { session } = useWorkspace();
+  const picked = receipt.state === 'answered';
+  const turn = picked ? 'Answered' : 'Waiting for the agent';
   const delivered = receipt.outcome === 'delivered';
   const holder = receipt.sent_to ?? question.worker_name;
   const label = delivered ? `Sent to ${holder}` : 'Saved for whoever takes this job next';
   return (
-    <article ref={card} id={question.id} className="question-card question-sent" tabIndex={-1} aria-label={label}>
-      <p className="question-strip question-done">
+    <article
+      ref={card}
+      id={question.id}
+      className="question-card question-sent"
+      tabIndex={-1}
+      aria-label={`${turn}. ${picked ? 'You answered' : 'You wrote'}: ${answer}. ${label}`}
+    >
+      <p className="question-strip question-confirmed">
+        <span>{turn}</span>
+        <span className="question-when">
+          <RelativeTime value={at} />
+        </span>
+      </p>
+      {job && <JobBar {...job} />}
+      <QuestionConversation
+        question={question}
+        me={me}
+        files={files}
+        projectId={project ?? session.project.id}
+        sent={{ answer, picked, at }}
+      />
+      <p className="question-meta question-foot">
         <span>
-          <span aria-hidden="true">✓ </span>
           {delivered ? (
             <>
               Sent to{' '}
@@ -76,23 +108,9 @@ export function AnswerSent<Q extends JobQuestion>({
           ) : (
             label
           )}
-        </span>{' '}
-        <span className="question-when">
-          <RelativeTime value={at} />
         </span>
+        <span>You’ll find it again under “{later}”.</span>
       </p>
-      {job && <JobBar {...job} />}
-      <div className="question-message">
-        <p className="question-meta">
-          <WorkerLink id={question.worker_id} name={question.worker_name} project={project} /> asked
-        </p>
-        <p className="question-text">{question.question}</p>
-      </div>
-      <div className="question-message question-own">
-        <p className="question-meta">You answered</p>
-        <p className="question-text">{answer}</p>
-      </div>
-      <p className="question-meta question-foot">You’ll find it again under “{later}”.</p>
     </article>
   );
 }

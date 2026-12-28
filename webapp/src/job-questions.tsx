@@ -8,8 +8,7 @@ import { queryOptions, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError } from './api';
 import { AnswerSent, isAnswered, useAnswered, type Answered } from './answered-questions';
 import { useBrowserAction } from './browser-actions';
-import { EditorialMarkdown } from './editorial-markdown';
-import { FileList } from './job-files';
+import { QuestionConversation } from './question-conversation';
 import { useLinkedQuestion } from './linked-question';
 import { ReplyCard } from './page-questions';
 import {
@@ -18,7 +17,7 @@ import {
   PhoneNotifications,
   showIconNumber,
 } from './phone-notifications';
-import { JobBar, Message, QuestionNotice } from './question-zones';
+import { JobBar, QuestionNotice } from './question-zones';
 import { WorkerLink } from './record-names';
 import { RelativeTime } from './relative-time';
 import type {
@@ -274,6 +273,7 @@ export function QuestionCard({
   return (
     <article id={question.id} className="question-card" aria-label={question.question}>
       <p className={`question-strip question-${tone}`}>
+        {open && mine && session.api.browserCapabilities.allow_writes && <strong>Your turn</strong>}
         <span>{label}</span>{' '}
         <span className="question-when">
           {open && 'asked '}
@@ -282,36 +282,7 @@ export function QuestionCard({
       </p>
       {job && <JobBar {...job} />}
       {unsettled(question) && usage}
-      {open ? (
-        <div className="question-ask">
-          <p className="question-text">{question.question}</p>
-          {question.detail && <EditorialMarkdown>{question.detail}</EditorialMarkdown>}
-        </div>
-      ) : (
-        <Message name={worker} at={question.created_at}>
-          <p className="question-text">{question.question}</p>
-          {question.detail && <EditorialMarkdown>{question.detail}</EditorialMarkdown>}
-        </Message>
-      )}
-      <FileList files={files.filter((file) => file.question_id === question.id)} projectId={projectId} />
-      {question.earlier_replies > 0 && (
-        <p className="question-meta question-earlier">
-          {question.earlier_replies === 1 ? '1 earlier reply' : `${question.earlier_replies} earlier replies`} not shown
-        </p>
-      )}
-      {question.replies.map((reply, index) => {
-        const user = reply.writer === 'user';
-        return (
-          <Message
-            key={`${reply.created_at}-${index}`}
-            name={!user ? worker : me && reply.user_id === me ? 'You' : reply.name}
-            at={reply.created_at}
-            own={user}
-          >
-            <EditorialMarkdown>{reply.body}</EditorialMarkdown>
-          </Message>
-        );
-      })}
+      <QuestionConversation question={question} files={files} projectId={projectId} me={me} />
       {question.withdraw_reason && <p className="question-message question-withdrawn">{question.withdraw_reason}</p>}
       {/* Nothing needs doing while the agent has the answer, so the form stays folded. */}
       {form && question.state === 'replied' ? (
@@ -322,11 +293,9 @@ export function QuestionCard({
       ) : (
         form
       )}
-      {unsettled(question) && (open || !mine) && (
-        <p className="question-meta question-foot">
-          <span>{worker}</span> {mine !== undefined && <strong>{addressee}</strong>}
-        </p>
-      )}
+      <p className="question-meta question-foot">
+        <span>{worker}</span> {unsettled(question) && mine !== undefined && <strong>{addressee}</strong>}
+      </p>
     </article>
   );
 }
@@ -339,7 +308,7 @@ export function JobQuestions({ job }: { job: Pick<Job, 'id' | 'questions' | 'fil
   const workspace = useWorkspace();
   const mine = useQuery(myQuestionsQuery(workspace));
   const questions = job.questions ?? [];
-  const waiting = useAnswered(questions.filter(unsettled));
+  const waiting = useAnswered(questions.filter(unsettled), questions);
   if (!questions.length) return null;
   const own = new Set(
     [...(mine.data?.needs_answer ?? []), ...(mine.data?.waiting_for_agent ?? []), ...(mine.data?.closed ?? [])].map(
@@ -362,7 +331,17 @@ export function JobQuestions({ job }: { job: Pick<Job, 'id' | 'questions' | 'fil
     <section className="job-questions" aria-label="Questions for the user">
       <ReadState read={mine} error={mine.error} loading={false} empty={false}>
         {waiting.rows.map((row) =>
-          isAnswered(row) ? <AnswerSent key={row.question.id} item={row} later="settled questions" /> : card(row),
+          isAnswered(row) ? (
+            <AnswerSent
+              key={row.question.id}
+              item={row}
+              files={job.files}
+              me={mine.data?.user?.id}
+              later={row.receipt.state === 'answered' ? 'settled questions' : 'questions on this job'}
+            />
+          ) : (
+            card(row)
+          ),
         )}
       </ReadState>
       {settled.length > 0 && (
@@ -469,10 +448,12 @@ const earlier = 'Earlier questions';
 function QuestionSection({
   title,
   items,
+  me,
   files,
   answered,
 }: {
   title: string;
+  me?: string;
   items: (MyQuestion | Answered<MyQuestion>)[];
   files?: JobFile[];
   answered: Answer;
@@ -492,6 +473,8 @@ function QuestionSection({
           <AnswerSent
             key={item.question.id}
             item={item}
+            files={files}
+            me={me}
             project={item.question.project_id === session.project.id ? undefined : item.question.project_id}
             job={job(item.question)}
             later={
@@ -555,21 +538,22 @@ export function UserInbox() {
   const query = useQuery(myQuestionsQuery(workspace));
   const [sent, setSent] = useState('');
   const value = query.data;
-  const needs = useAnswered(value?.needs_answer ?? []);
-  const rest = (items: MyQuestion[]) => items.filter((question) => !needs.has(question.id));
-  const waiting = rest(value?.waiting_for_agent ?? []),
-    closed = rest(value?.closed ?? []);
+  const current = [...(value?.needs_answer ?? []), ...(value?.waiting_for_agent ?? []), ...(value?.closed ?? [])];
+  const needs = useAnswered(value?.needs_answer ?? [], current);
+  const waiting = useAnswered(
+    (value?.waiting_for_agent ?? []).filter((q) => !needs.has(q.id)),
+    current,
+  );
+  const closed = (value?.closed ?? []).filter((q) => !needs.has(q.id) && !waiting.has(q.id));
   const linked = useLinkedQuestion({
     ids: [
-      ...[...needs.rows.map((row) => (isAnswered(row) ? row.question : row)), ...waiting, ...closed].map(
-        (item) => item.id,
-      ),
+      ...[...needs.rows, ...waiting.rows, ...closed].map((item) => (isAnswered(item) ? item.question.id : item.id)),
       ...(value?.replies ?? []).map((reply) => reply.conversation_id),
     ],
     updatedAt: query.dataUpdatedAt,
     refetch: query.refetch,
   });
-  const nothing = !value?.needs_answer.some((question) => !needs.has(question.id));
+
   return (
     <ReadState read={query} error={query.error} loading={query.isPending} empty={false}>
       {value && (
@@ -585,8 +569,14 @@ export function UserInbox() {
                 : 'That question isn’t in your inbox any more.'}
             </p>
           )}
-          <QuestionSection title="Needs your answer" items={needs.rows} files={value.files} answered={needs.answered} />
-          {nothing && <p className="empty">{needs.rows.length ? 'Nothing else needs' : 'Nothing needs'} your answer</p>}
+          <QuestionSection
+            me={value.user?.id}
+            title={needs.rows.some(isAnswered) ? 'Questions' : 'Needs your answer'}
+            items={needs.rows}
+            files={value.files}
+            answered={needs.answered}
+          />
+          {!needs.rows.length && <p className="empty">Nothing needs your answer</p>}
           {value.needs_answer_count > value.needs_answer.length && (
             <p className="notice">Showing the oldest {value.needs_answer.length}. Answer some to see the rest.</p>
           )}
@@ -615,10 +605,15 @@ export function UserInbox() {
             </section>
           )}
           <QuestionSection
-            title="Waiting for the agent"
-            items={waiting}
+            title={
+              waiting.rows.some((row) => isAnswered(row) && row.receipt.state === 'answered')
+                ? 'Recent replies'
+                : 'Waiting for the agent'
+            }
+            items={waiting.rows}
+            me={value.user?.id}
             files={value.files}
-            answered={needs.answered}
+            answered={waiting.answered}
           />
           <PhoneNotifications user={value.user} />
           {closed.length > 0 && (
