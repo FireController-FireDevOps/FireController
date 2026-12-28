@@ -279,6 +279,7 @@ type messageWaitReader struct {
 	total, frame          int
 	optionalLF            bool
 	reconnectAtWireBudget bool
+	onKeepalive           func()
 }
 
 func (r *messageWaitReader) byte() (byte, error) {
@@ -331,7 +332,7 @@ func (r *messageWaitReader) line() (string, error) {
 func (r *messageWaitReader) next() (messageWaitFrame, error) {
 	var frame messageWaitFrame
 	var payload strings.Builder
-	var event, id, data bool
+	var event, id, data, keepalive bool
 	for {
 		line, err := r.line()
 		if err != nil {
@@ -340,6 +341,10 @@ func (r *messageWaitReader) next() (messageWaitFrame, error) {
 		if line == "" {
 			r.frame = 0
 			if !event && !id && !data {
+				if keepalive && r.onKeepalive != nil {
+					r.onKeepalive()
+				}
+				keepalive = false
 				continue
 			}
 			if !event || !data {
@@ -349,6 +354,9 @@ func (r *messageWaitReader) next() (messageWaitFrame, error) {
 			return frame, nil
 		}
 		if strings.HasPrefix(line, ":") {
+			if line == ": keepalive" {
+				keepalive = true
+			}
 			continue
 		}
 		field, value, _ := strings.Cut(line, ":")

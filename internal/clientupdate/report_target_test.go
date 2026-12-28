@@ -63,6 +63,56 @@ func TestHealthReportResolvesOriginalServiceAfterProfileSwitch(t *testing.T) {
 	}
 }
 
+func TestHealthReportResolvesOriginalWhileFollowedServiceUnavailable(t *testing.T) {
+	for _, mode := range []string{"unreachable", "deleted"} {
+		t.Run(mode, func(t *testing.T) {
+			a, b := setup(t), setup(t)
+			a.openUpdateFailure(t)
+			// A manual install remedies the failed revision but leaves the
+			// original report pending until an authenticated resolution.
+			if _, err := a.Install(t.Context(), a.local(newRelease(revisionB)), false); err != nil {
+				t.Fatal(err)
+			}
+			pending := a.readState().Failure
+			if pending == nil || !pending.Reported || pending.Attempts != 0 || pending.ReportTarget == nil {
+				t.Fatal("manual recovery did not retain original report", pending)
+			}
+			if err := a.SetAutoUpdate(&b.binding); err != nil {
+				t.Fatal(err)
+			}
+			if mode == "unreachable" {
+				b.service.Close()
+			} else if err := os.Remove(b.binding.ProfilesFile); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := a.checkNow(); err == nil {
+				t.Fatal("expected followed service failure")
+			}
+			if a.issues("open") != 0 || a.issues("resolved") != 1 || a.readState().Failure != nil ||
+				b.issues("open") != 0 || b.issues("resolved") != 0 {
+				t.Fatal("unavailable followed service blocked original resolution")
+			}
+		})
+	}
+}
+
+func TestHealthReportUnavailableFollowedServiceCannotCreateTarget(t *testing.T) {
+	f := setup(t)
+	state := f.readState()
+	state.Failure = &Failure{Revision: revisionB, Attempts: maxAttempts, Reason: "fixture failure"}
+	if err := f.writeState(state); err != nil {
+		t.Fatal(err)
+	}
+	f.service.Close()
+	if _, err := f.checkNow(); err == nil {
+		t.Fatal("expected followed service failure")
+	}
+	retained := f.readState().Failure
+	if retained == nil || retained.ReportTarget != nil || retained.Reported || retained.Attempts != maxAttempts {
+		t.Fatal("unavailable followed service changed unreported failure", retained)
+	}
+}
+
 func TestHealthReportRetainsUnreachableOrReboundOriginalAndLegacy(t *testing.T) {
 	for _, mode := range []string{"deleted", "rebound", "legacy"} {
 		t.Run(mode, func(t *testing.T) {
