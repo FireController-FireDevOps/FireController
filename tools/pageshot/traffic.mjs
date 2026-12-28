@@ -3,9 +3,11 @@
 import { readFile } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
 import { installFont, launch } from './capture.mjs';
+import { measurePopup, slowPhone, warmPreviousBuild } from './first-visit.mjs';
 import { loadProfile, signIn } from './pageshot.mjs';
 
 const local = process.argv[2] === '--fixture';
+const phone = local && !!process.env.FC_TRAFFIC_PRIOR;
 let phase = 'setup';
 const need = (ok) => {
   if (!ok) throw new Error();
@@ -86,9 +88,10 @@ async function live() {
 
 // Navigation/resource timing gives compressed body bytes, independent of
 // HTTP version. A cache hit has a decoded size but transfers no response body.
-async function meter(page) {
+async function meter(page, pageName) {
   const cdp = await page.context().newCDPSession(page);
   await cdp.send('Network.enable');
+  if (phone) await slowPhone(page, cdp, pageName);
   const streams = new Set();
   let streamBytes = 0,
     starts = 0;
@@ -195,11 +198,15 @@ async function meter(page) {
               x.transferSize ? x.decodedBodySize : 0,
               x.responseStatus,
               x.transferSize > 0,
+              Math.round(x.startTime),
+              Math.round(x.responseStart),
+              Math.round(x.responseEnd),
             ];
           });
       },
       visit === 'first' ||
         visit === 'return' ||
+        visit === 'after-deploy' ||
         visit === 'navigation-base' ||
         (name !== 'rounds' && visit === 'replay-base'),
     );
@@ -220,9 +227,28 @@ async function meter(page) {
     }
     if (starts || streamBytes) count(groups, 'stream', starts, streamBytes, streamBytes);
     starts = streamBytes = 0;
-    if (visit === 'first' || visit === 'return') need(groups.document && groups.data);
+    if (visit === 'first' || visit === 'return' || visit === 'after-deploy') need(groups.document && groups.data);
+    let timing;
+    if (phone) {
+      const [usefulMS, offset] = await page.evaluate(
+        (popup) =>
+          popup ? [Math.round(window.popupMS), Math.round(window.popupStart)] : [Math.round(window.usefulAt), 0],
+        name === 'rounds',
+      );
+      need(usefulMS > 0);
+      const timeline = entries
+        .filter((entry) => entry[5])
+        .map(([, route, bytes, , , , start, response, end]) => [
+          route,
+          bytes,
+          start - offset,
+          response - offset,
+          end - offset,
+        ]);
+      timing = { usefulMS, timeline };
+    }
     await Promise.all(analyses.splice(0));
-    console.log(JSON.stringify({ name, visit, groups, routes, fields, errors }));
+    console.log(JSON.stringify({ name, visit, groups, routes, fields, errors, timing }));
     for (const field of Object.keys(fields)) delete fields[field];
     if (local && process.env.FC_TRAFFIC_PICTURES && (visit === 'first' || visit === 'open')) {
       await page.screenshot({ path: process.env.FC_TRAFFIC_PICTURES + '/' + name + '.png' });
@@ -296,7 +322,7 @@ async function replay(page, name, record, observe) {
   page.off('requestfailed', finish);
 }
 
-async function measure(browser, { origin, project, cookie, observe }) {
+async function measure(browser, { origin, project, cookie, observe }, afterDeploy = false) {
   const simulate = local && process.env.FC_TRAFFIC_REPLAY === '1';
   const pull = local ? 123 : Number(process.argv[3]);
   need(Number.isSafeInteger(pull) && pull > 0);
@@ -314,18 +340,25 @@ async function measure(browser, { origin, project, cookie, observe }) {
   };
   const dwell = Number(process.env.FC_TRAFFIC_SECONDS || 0);
   need(Number.isInteger(dwell) && dwell >= 0 && dwell <= 600);
-  const open = async () => {
-    const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'block' });
+  const open = async (name, url) => {
+    const context = await browser.newContext({
+      viewport: phone ? { width: 390, height: 844 } : { width: 1440, height: 900 },
+      isMobile: phone,
+      hasTouch: phone,
+      serviceWorkers: 'block',
+    });
     await installFont(context, Date.now() + 10000);
     await context.addCookies([
       { ...cookie, url: origin, secure: origin.startsWith('https:'), httpOnly: true, sameSite: 'Strict' },
     ]);
+    if (afterDeploy) await warmPreviousBuild(context, url);
     const page = await context.newPage();
     page.setDefaultTimeout(15000);
-    return { page, record: await meter(page) };
+    return { page, record: await meter(page, name) };
   };
   const rounds = async (page, record, visit) => {
     phase = 'rounds popup ' + visit;
+    if (phone) await measurePopup(page);
     await page
       .locator('summary[aria-label="CLI rounds"]:visible, summary[aria-label="Hosted rounds"]:visible')
       .first()
@@ -350,13 +383,18 @@ async function measure(browser, { origin, project, cookie, observe }) {
   for (const name of visits.slice(from)) {
     phase = name + ' first';
     if (paths[name] === null) continue;
-    const { page, record } = await open();
+    const { page, record } = await open(name, base + paths[name]);
     await page.goto(base + paths[name]);
+    if (phone) {
+      phase = name + ' useful content';
+      await page.waitForFunction(() => window.usefulAt > 0);
+    }
     await settled(page);
     if (local) {
       // The empty personal inbox on this fixture is larger than its badge.
       const questions = await page.evaluate(() =>
-        performance.getEntriesByType('resource')
+        performance
+          .getEntriesByType('resource')
           .filter((entry) => new URL(entry.name).pathname.endsWith('/my-questions'))
           .map((entry) => new URL(entry.name).search),
       );
@@ -368,8 +406,8 @@ async function measure(browser, { origin, project, cookie, observe }) {
       await board.waitFor();
       need(await board.evaluate((element) => getComputedStyle(element).display === 'grid'));
     }
-    await record(name, 'first');
-    if (local && name === 'queue') await rounds(page, record, 'open');
+    await record(name, afterDeploy ? 'after-deploy' : 'first');
+    if (local && name === 'queue') await rounds(page, record, afterDeploy ? 'open-after-deploy' : 'open');
     if (name === 'pull' || name === 'jobs') {
       const target = name === 'pull' ? 'reviews/runs' : 'jobs';
       const href = await page
@@ -380,6 +418,10 @@ async function measure(browser, { origin, project, cookie, observe }) {
       need(link.origin === origin && link.pathname.includes('/' + target + '/'));
       paths[name === 'pull' ? 'review' : 'job'] =
         link.pathname.slice(link.pathname.indexOf('/' + target + '/')) + link.search;
+    }
+    if (phone) {
+      await page.context().close();
+      continue;
     }
     phase = name + ' return';
     await page.reload();
@@ -401,6 +443,7 @@ async function measure(browser, { origin, project, cookie, observe }) {
     }
     await page.context().close();
   }
+  if (phone) return;
   const { page, record } = await open();
   await page.goto(base);
   await settled(page);
@@ -436,6 +479,7 @@ try {
   phase = 'launch';
   browser = await launch();
   await measure(browser, source);
+  if (phone) await measure(browser, source, true);
 } catch (error) {
   console.error('Traffic measurement failed during ' + phase + (error.name === 'TimeoutError' ? ' (timeout)' : ''));
   process.exitCode = 1;

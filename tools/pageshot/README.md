@@ -61,7 +61,7 @@ the disposable fixture and compare server time and allocations.
 
 ```sh
 FC_TRAFFIC_FCD="$PWD/bin/fcd" FC_TRAFFIC_REPLAY=1 heavy --small go test -tags=packaged_smoke -run '^TestWebsiteTraffic$' -count=1 -timeout=16m -v ./tools/packagedsmoke
-FC_TRAFFIC_COST=1 heavy --small go test -run '^TestWebsiteTraffic.*Cost$|^TestProjectLatestActive$' -count=1 -v ./internal/jobs ./internal/reviews
+FC_TRAFFIC_COST=1 heavy --small go test -run '^TestWebsiteTraffic.*Cost$|^TestProjectLatestActive$' -count=1 -v ./internal/jobs ./internal/reviews ./internal/reviewexec
 heavy --small go test -run '^$' -bench BenchmarkViewRevalidation -benchmem ./internal/core
 ```
 
@@ -98,3 +98,28 @@ from a particular page, set `FC_TRAFFIC_FROM=queue` or another page name.
 Detail pages need their corresponding list visit to discover a link. For a real-time dwell on a
 particular page, set `FC_TRAFFIC_SECONDS=600` and `FC_TRAFFIC_PAGE=queue`
 (or another page name), without replay. Keep raw results outside Git.
+
+### First visit on a slow phone
+
+Build the current and previous daemons with their respective web assets. Point
+`FC_TRAFFIC_PRIOR` at the previous binary. For example, from the new checkout run
+
+```sh
+FC_TRAFFIC_FCD="$PWD/bin/fcd" FC_TRAFFIC_PRIOR="/absolute/path/to/previous/bin/fcd" heavy go test -tags=packaged_smoke -run '^TestWebsiteTraffic$' -count=1 -timeout=16m -v ./tools/packagedsmoke
+```
+
+This mode uses only the disposable fixture. Each page gets a new browser
+context with a login cookie. For the second pass a separate tab loads the
+same page with the previous build first. Both builds use the same loopback
+address and the current fixture API. Chromium decides which files it can
+reuse. A 390px viewport, fourfold CPU slowdown, 150ms network latency,
+1.6 Mbps down and 750 kbps up approximate a slow phone. This excludes real
+DNS and TLS setup. The rounds editor opens from the loaded queue.
+
+`timing.usefulMS` measures from navigation to the frame after the page first
+renders its own data, such as a populated job list or an empty Inbox message.
+The selectors are in `first-visit.mjs`. The rounds editor measures from the
+click. `timing.timeline` lists completed network reads by category or API
+route, encoded bytes, start, first byte and finish in milliseconds from
+navigation or the rounds click. Overlapping reads can share a round trip. Streams are counted
+separately.

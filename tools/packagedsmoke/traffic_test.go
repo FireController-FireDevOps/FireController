@@ -5,6 +5,8 @@ package packagedsmoke
 import (
 	"context"
 	"encoding/json"
+	"net/http/httptest"
+	"net/http/httputil"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -37,8 +39,28 @@ func TestWebsiteTraffic(t *testing.T) {
 	project, worker, _, credential := seedAccess(t, ctx, data, initial.instance, admin, private)
 	_, _, _, observation := seedPackagedReviewArchive(t, ctx, data, project, worker, initial.instance, admin)
 	daemon := startDaemon(t, ctx, binary, data, env)
+	origin := "http://" + daemon.address
+	if prior := os.Getenv("FC_TRAFFIC_PRIOR"); prior != "" {
+		if !filepath.IsAbs(prior) {
+			t.Fatal("absolute prior daemon path required")
+		}
+		// Keep one browser origin across the simulated deploy. Only the
+		// static website switches. API requests always use the same fixture.
+		old := startDaemon(t, ctx, prior, filepath.Join(private, "prior"), env)
+		gateway := httptest.NewServer(&httputil.ReverseProxy{
+			Rewrite: func(r *httputil.ProxyRequest) {
+				r.Out.URL.Scheme, r.Out.URL.Host = "http", daemon.address
+				if _, err := r.In.Cookie("traffic_prior"); err == nil && !strings.HasPrefix(r.In.URL.Path, "/api/") {
+					r.Out.URL.Host = old.address
+					r.Out.Header.Del("Cookie")
+				}
+			},
+		})
+		t.Cleanup(gateway.Close)
+		origin = gateway.URL
+	}
 	config, err := json.Marshal(map[string]any{
-		"origin": "http://" + daemon.address, "instance": daemon.instance, "project": project, "worker": worker,
+		"origin": origin, "instance": daemon.instance, "project": project, "worker": worker,
 		"credential": credential, "adminFile": filepath.Join(data, "bootstrap-admin.token"), "observation": json.RawMessage(observation),
 	})
 	if err != nil {
