@@ -6,7 +6,7 @@ A release only inspects and restores a backup with its own database layout, and 
 
 Run `fcd backup-fetch` ([offsite](offsite-backups.md#operator-commands)) or `fcd backup-inspect` with any release. If the layouts differ it refuses the backup and names the commit that wrote the backup, for example `Restore it with the release that wrote it, 24047d769….`
 
-Backups made before releases recorded their commit are refused with the differing layout versions only. Match those here. Any commit with the same versions works, not only the one listed.
+Backups made before releases recorded their commit are refused with the differing layout versions only. Use the listed release for the matching row. Version numbers alone cannot establish compatibility. Two builds can expect different table definitions under the same stamp. Keep the original archive untouched. Before using any other build, run its `fcd backup-inspect` on a private copy and confirm that both the versions and the [physical catalog](backups.md) pass validation.
 
 | Backup taken (UTC, 2026)         | `inbox` | `instance_health` | `managed_backup_publications` | `review_execution_indexes` | Release     |
 | -------------------------------- | ------- | ----------------- | ----------------------------- | -------------------------- | ----------- |

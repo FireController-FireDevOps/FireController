@@ -84,7 +84,12 @@ The website, jobs, messages and review history work at once. Nothing contacts Gi
 
 ## 6. Put the set-up back
 
-From the kit, restore `files/` to the same paths with their owners (the controller runs as UID 65532) and apply the objects in `kubernetes/` after removing server-made fields such as `status`, `uid` and `resourceVersion`. Certificates are left out on purpose: they are issued again. Without a kit, use `set-up-files.zip` from the cloud folder the same way, with the server-made fields already removed, and make the logins again as the note there says. Its files don't keep their owners. Use these references to check each part.
+Stop the step 5 daemon cleanly. Keep the old server fenced, the replacement Deployment at zero replicas and public traffic disabled. The kit and cloud setup archive exclude the restored data.
+
+1. Inspect the saved Deployment's `/data` volume mount and trace it to the host path or persistent volume. Install the **entire** stopped `/private/data` directory in a fresh, empty volume there, or point the mount at the restored directory. Include the database, any SQLite sidecar files and the review captures. Never overlay a previous installation. Keep an untouched copy until the checks pass.
+2. Set the restored directory and contents to the controller's UID and GID (`65532:65532` in the supplied image). Preserve private permissions. Check that the controller can read and write the mounted directory.
+3. Restore the kit's `files/` with their owners. Remove server-generated fields such as `status`, `uid` and `resourceVersion` from the objects in `kubernetes/` before applying them. Keep replicas at zero and leave ingress disabled. Certificates will be issued again. Without a kit, use `set-up-files.zip` from the cloud folder. Its objects already omit server-generated fields. Restore file ownership and recreate the logins as the cloud note describes.
+4. Start one isolated replica with the provider hold in place. Confirm that [`GET /api/v1/instance`](local-api.md#project-and-worker-setup) returns the new instance ID from step 3 and that the job checked in step 5 is present. If either check fails, stop the replica and check the mount before continuing.
 
 | Part | Where to start |
 | --- | --- |
@@ -100,7 +105,7 @@ From the kit, restore `files/` to the same paths with their owners (the controll
 
 ## 7. Let it act again
 
-Check on GitHub what the old server did after the backup was taken, then stop the daemon and [release the provider hold](provider-resumption.md#release-record-and-startup). The release gives up reviews that were under way and pauses every project's reviews. Start the daemon with its catalog and tokens, then unpause each project.
+Check on GitHub what the old server did after the backup was taken, then stop the isolated replica and [release the provider hold](provider-resumption.md#release-record-and-startup). The release gives up reviews that were under way and pauses every project's reviews. Start the deployment with its catalog and tokens. Recheck the instance ID before enabling public traffic, then unpause each project.
 
 ## 8. Reconnect everyone
 
