@@ -14,6 +14,17 @@ import (
 // owner and the owner of each child are trusted; the journal directory itself
 // must be private and owned by the helper account.
 func preparePrivateWakeDirectory(base string) (string, error) {
+	return inspectPrivateWakeDirectory(base, true)
+}
+
+// A candidate trial uses the same path safety checks without creating any
+// missing components. The real helper repeats those checks when it starts.
+func verifyPrivateWakeDirectory(base string) error {
+	_, err := inspectPrivateWakeDirectory(base, false)
+	return err
+}
+
+func inspectPrivateWakeDirectory(base string, create bool) (string, error) {
 	if !filepath.IsAbs(base) {
 		return "", errors.New("host wake state base must be absolute")
 	}
@@ -33,6 +44,9 @@ func preparePrivateWakeDirectory(base string) (string, error) {
 		path := chain[i]
 		info, err := os.Lstat(path)
 		if errors.Is(err, os.ErrNotExist) {
+			if !create {
+				continue // A missing component is not an existing unsafe component.
+			}
 			if err = os.Mkdir(path, 0700); err != nil && !errors.Is(err, os.ErrExist) {
 				return "", err
 			}

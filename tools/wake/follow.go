@@ -221,6 +221,12 @@ func drain(ctx context.Context, fc wakeService, host, path string, state *wakeSt
 }
 
 func drainWithStateWriter(ctx context.Context, fc wakeService, host, path string, state *wakeState, queue func(context.Context, string) error, write func(string, wakeState) error) error {
+	// Preserve consumption, enqueue and any synchronous restoration as one
+	// activity relative to the helper's in-place replacement.
+	if err := activity.Lock(ctx); err != nil {
+		return err
+	}
+	defer activity.Unlock()
 	for worker := range state.Pending {
 		for {
 			item, pending := state.Pending[worker]
@@ -331,6 +337,15 @@ func follow(ctx context.Context, fc wakeService, host, path string, state *wakeS
 }
 
 func followWithReconnectTimer(ctx context.Context, fc wakeService, host, path string, state *wakeState, queue func(context.Context, string) error, newTimer wakeReconnectTimer) error {
+	return followWithConnection(ctx, fc, host, path, state, queue, newTimer, nil)
+}
+
+type observedWakeService interface {
+	StreamHostWakeObserved(context.Context, string, string, func(client.HostWakeAttentionPage) error, func()) error
+}
+
+func followWithConnection(ctx context.Context, fc wakeService, host, path string, state *wakeState, queue func(context.Context, string) error, newTimer wakeReconnectTimer, connection *wakeConnection) error {
+	defer connection.disconnected(false)
 	for ctx.Err() == nil {
 		if state.Cursor == "" {
 			read, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -340,6 +355,7 @@ func followWithReconnectTimer(ctx context.Context, fc wakeService, host, path st
 				return ctxErr
 			}
 			if err != nil {
+				connection.disconnected(false)
 				var retry *retryableWakeFollowFailure
 				if !errors.As(classifyWakeFollowRead(err), &retry) {
 					return err
@@ -354,6 +370,7 @@ func followWithReconnectTimer(ctx context.Context, fc wakeService, host, path st
 			}
 		}
 		if err := drain(ctx, fc, host, path, state, queue); err != nil {
+			connection.disconnected(false)
 			var retry *retryableWakeFollowFailure
 			if !errors.As(err, &retry) {
 				return err
@@ -364,7 +381,8 @@ func followWithReconnectTimer(ctx context.Context, fc wakeService, host, path st
 			continue
 		}
 		var callbackErr error
-		err := fc.StreamHostWake(ctx, host, state.Cursor, func(page client.HostWakeAttentionPage) error {
+		streamCtx, stopStream := context.WithCancel(ctx)
+		deliver := func(page client.HostWakeAttentionPage) error {
 			// Bound the replay batch even when pages for one binding retain
 			// multiple fallback candidates. Drain only the durable batch;
 			// do not advance past this page until that drain succeeds.
@@ -385,7 +403,24 @@ func followWithReconnectTimer(ctx context.Context, fc wakeService, host, path st
 			} // coalesce within the bounded replay batch
 			callbackErr = drain(ctx, fc, host, path, state, queue)
 			return callbackErr
-		})
+		}
+		var err error
+		observed := false
+		if watcher, ok := fc.(observedWakeService); ok && connection != nil {
+			err = watcher.StreamHostWakeObserved(streamCtx, host, state.Cursor, deliver, func() {
+				observed = true
+				connection.observe(streamCtx, time.Now())
+			})
+		} else {
+			err = fc.StreamHostWake(streamCtx, host, state.Cursor, deliver)
+		}
+		stopStream()
+		// The client returns its own stream deadline as ctx.Err(). A
+		// typed deadline_exceeded describes an HTTP refusal or service
+		// failure, not a planned rotation of an authenticated stream.
+		var rotation *client.Error
+		normalRotation := observed && callbackErr == nil && ctx.Err() == nil && (errors.Is(err, context.DeadlineExceeded) || errors.As(err, &rotation) && rotation.Code == "host_wake_stream_budget_spent")
+		connection.disconnected(normalRotation)
 		if callbackErr != nil {
 			var retry *retryableWakeFollowFailure
 			if !errors.As(callbackErr, &retry) {
