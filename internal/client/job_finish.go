@@ -108,10 +108,14 @@ func validJobFinish(f *JobFinish) bool {
 	if !validClosedAs(f.ClosedAs, reason) {
 		return false
 	}
-	worker := func(id string) bool { return id == "" || validID(id) }
+	// These authors are retained attribution, not request path selectors.
+	// They were recorded from the same bounded worker scope as job summaries.
+	// An agent check must still identify a nonempty worker; a result or "Done
+	// when" edit may have been made without worker attribution.
+	worker := validSummaryWorkerAttribution
 	if !validDoneWhen(f.DoneWhen) || !checkpointText(f.CheckOffReason, 2000, false) || f.Versions == nil ||
 		f.Result != nil && (!(JobResultInput{f.Result.Delivered, f.Result.HowChecked}).valid() || !worker(f.Result.WorkerID) || !validJobProgressTime(f.Result.CreatedAt)) ||
-		f.Check != nil && (f.Result == nil || !(JobCheckInput{Note: f.Check.Note}).valid() || !validID(f.Check.WorkerID) || !validJobProgressTime(f.Check.CreatedAt)) {
+		f.Check != nil && (f.Result == nil || !(JobCheckInput{Note: f.Check.Note}).valid() || f.Check.WorkerID == "" || !worker(f.Check.WorkerID) || !validJobProgressTime(f.Check.CreatedAt)) {
 		return false
 	}
 	for _, version := range f.Versions {

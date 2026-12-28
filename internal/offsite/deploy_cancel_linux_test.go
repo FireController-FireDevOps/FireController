@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"log"
 	"log/slog"
 	"math/rand/v2"
 	"os"
@@ -75,9 +77,7 @@ func TestDeployCancelsOffsiteAtSafePoint(t *testing.T) {
 			var largeCaptureDir string
 			var phases bytes.Buffer
 			if phase == "pack" {
-				logger := slog.Default()
-				slog.SetDefault(slog.New(slog.NewJSONHandler(&phases, nil)))
-				defer slog.SetDefault(logger)
+				defer captureDeployLogs(slog.NewJSONHandler(&phases, nil))()
 				// Compressible random captures give the compressor enough work
 				// to observe real writes before the cancellation poll fires.
 				largeCaptureDir = filepath.Join(f.dir, "review-captures")
@@ -273,5 +273,185 @@ func TestDeployBeforeLeaseAllowsOneStarvedRetry(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// Cancel at a synchronous batch phase log, not after a timing guess. For the
+// destination outcome, pushPrepared has returned and saved the terminal
+// destination ledger before the batch checks cancellation.
+type cancelAtBatchPhase struct {
+	slog.Handler
+	message string
+	index   int64
+	cancel  func()
+}
+
+func (h cancelAtBatchPhase) Handle(ctx context.Context, r slog.Record) error {
+	if r.Message == h.message {
+		var phase string
+		index := int64(-1)
+		r.Attrs(func(a slog.Attr) bool {
+			switch a.Key {
+			case "phase":
+				phase = a.Value.String()
+			case "destination":
+				index = a.Value.Int64()
+			}
+			return true
+		})
+		if phase == "destination" && index == h.index {
+			h.cancel()
+		}
+	}
+	return h.Handler.Handle(ctx, r)
+}
+
+func captureDeployLogs(handler slog.Handler) func() {
+	old, writer, flags := slog.Default(), log.Writer(), log.Flags()
+	slog.SetDefault(slog.New(handler))
+	return func() {
+		slog.SetDefault(old)
+		log.SetOutput(writer)
+		log.SetFlags(flags)
+	}
+}
+
+func cancelBatchAtPhase(t *testing.T, b BatchConfig, configs []Config, providers []transport, message string, index int, cause error) (BatchResult, error) {
+	t.Helper()
+	ctx, cancel := context.WithCancelCause(t.Context())
+	defer cancel(nil)
+	defer captureDeployLogs(cancelAtBatchPhase{
+		Handler: slog.NewTextHandler(io.Discard, nil),
+		message: message, index: int64(index), cancel: func() { cancel(cause) },
+	})()
+	result, err := pushBatch(ctx, b, configs, providers)
+	if !errors.Is(context.Cause(ctx), cause) {
+		t.Fatal("fixture did not reach cancellation boundary", context.Cause(ctx))
+	}
+	return result, err
+}
+
+func TestDeployBetweenDestinationsRetainsEarliestInterruption(t *testing.T) {
+	for _, existing := range []bool{false, true} {
+		t.Run(fmt.Sprintf("existing_%v", existing), func(t *testing.T) {
+			f, b, configs, providers := batchFixture(t)
+			b.PhaseLease = batchTestLeasePath(t)
+			lease, err := os.OpenFile(b.PhaseLease, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer lease.Close()
+			if _, err := pushBatch(t.Context(), b, configs, providers); err != nil {
+				t.Fatal(err)
+			}
+			beforeB := state(t, configs[1])
+			next := f.bundle(t)
+			marker := canonicalBatchWorkspaceOwner(b, configs)
+			now := time.Now().UTC()
+			first := now
+			originalNow := batchNow
+			batchNow = func() time.Time { return now }
+			defer func() { batchNow = originalNow }()
+			if existing {
+				if err := rememberInterruption(marker); err != nil {
+					t.Fatal(err)
+				}
+				now = now.Add(10 * time.Minute)
+			}
+			for _, outcome := range []string{"complete", "unchanged"} {
+				got, err := cancelBatchAtPhase(t, b, configs, providers, "Offsite batch phase outcome", 0, backupphase.ErrCancelledByDeploy)
+				if err != nil || got.State != backupphase.CancelledByDeploy || len(got.Destinations) != 1 || got.Destinations[0].Result.State != outcome {
+					t.Fatalf("partial cancellation masked completed A: %+v %v", got, err)
+				}
+				if a := state(t, configs[0]); a.LastSuccess.ID != next.ID || a.LastAttempt.State != outcome {
+					t.Fatal("A did not durably settle", a)
+				}
+				if after := state(t, configs[1]); *after.LastSuccess != *beforeB.LastSuccess || *after.LastAttempt != *beforeB.LastAttempt {
+					t.Fatal("unvisited B ledger changed", after)
+				}
+				if stopped, err := interruptedBatch(marker); err != nil || !stopped.Equal(first) {
+					t.Fatalf("earliest batch interruption lost: %v %v, want %v", stopped, err, first)
+				}
+				now = now.Add(20 * time.Minute)
+			}
+			// An old unvisited copy must eventually hold one uninterrupted
+			// retry even when a real deployment request is already waiting.
+			now = first.Add(offsiteStarvationBound + time.Minute)
+			request := unix.Flock_t{Type: unix.F_WRLCK, Len: 1}
+			if err := unix.FcntlFlock(lease.Fd(), unix.F_OFD_SETLK, &request); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := pushBatch(t.Context(), b, configs, providers); err != nil || got.State == backupphase.CancelledByDeploy || len(got.Destinations) != len(configs) {
+				t.Fatalf("waiting deploy prevented starved destination: %+v %v", got, err)
+			}
+			for _, c := range configs {
+				if after := state(t, c); after.LastSuccess == nil || after.LastSuccess.ID != next.ID {
+					t.Fatal("unvisited destination did not advance", after)
+				}
+			}
+			if stopped, err := interruptedBatch(marker); err != nil || !stopped.IsZero() {
+				t.Fatal("fully settled retry did not clear marker", stopped, err)
+			}
+			if got, err := pushBatch(t.Context(), b, configs, providers); err != nil || got.State != backupphase.CancelledByDeploy || len(got.Destinations) != 0 {
+				t.Fatalf("normal deploy cancellation did not resume: %+v %v", got, err)
+			}
+		})
+	}
+}
+
+func TestDeployBetweenDestinationsRecordsMarkerWithoutMaskingFailure(t *testing.T) {
+	for _, deploy := range []bool{true, false} {
+		t.Run(fmt.Sprintf("deploy_%v", deploy), func(t *testing.T) {
+			f, b, configs, providers := batchFixture(t)
+			b.PhaseLease = batchTestLeasePath(t)
+			if err := os.WriteFile(b.PhaseLease, nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := pushBatch(t.Context(), b, configs, providers); err != nil {
+				t.Fatal(err)
+			}
+			f.bundle(t)
+			providers[0].(*memoryTransport).corruptDownload = true
+			cause := context.Canceled
+			if deploy {
+				cause = backupphase.ErrCancelledByDeploy
+			}
+			got, err := cancelBatchAtPhase(t, b, configs, providers, "Offsite batch phase outcome", 0, cause)
+			if deploy {
+				wantCode(t, err, "offsite_batch_failed")
+			} else {
+				wantCode(t, err, "offsite_cancelled")
+			}
+			if got.State == backupphase.CancelledByDeploy || len(got.Destinations) != 1 || got.Destinations[0].Reason == "" {
+				t.Fatal("earlier failure was lost or normalized", got, err)
+			}
+			if stopped, err := interruptedBatch(canonicalBatchWorkspaceOwner(b, configs)); err != nil || stopped.IsZero() == deploy {
+				t.Fatalf("wrong interruption marker for deploy=%v: %v %v", deploy, stopped, err)
+			}
+		})
+	}
+}
+
+func TestDeployBeforeLastDestinationLedgerRetainsInterruption(t *testing.T) {
+	_, b, configs, providers := batchFixture(t)
+	b.PhaseLease = batchTestLeasePath(t)
+	if err := os.WriteFile(b.PhaseLease, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pushBatch(t.Context(), b, configs, providers); err != nil {
+		t.Fatal(err)
+	}
+	last := len(configs) - 1
+	before := state(t, configs[last])
+	got, err := cancelBatchAtPhase(t, b, configs, providers, "Offsite batch phase started", last, backupphase.ErrCancelledByDeploy)
+	if err != nil || got.State != backupphase.CancelledByDeploy || len(got.Destinations) != len(configs) ||
+		got.Destinations[last].Result.State != backupphase.CancelledByDeploy {
+		t.Fatalf("fixture did not produce an undurable last cancellation row: %+v %v", got, err)
+	}
+	if after := state(t, configs[last]); *after.LastAttempt != *before.LastAttempt {
+		t.Fatal("last destination unexpectedly persisted an attempt", after)
+	}
+	if stopped, err := interruptedBatch(canonicalBatchWorkspaceOwner(b, configs)); err != nil || stopped.IsZero() {
+		t.Fatal("response row without durable destination attempt lost marker", stopped, err)
 	}
 }
