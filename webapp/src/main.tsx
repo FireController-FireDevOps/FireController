@@ -4,7 +4,7 @@ import { createBrowserRouter, RouterProvider } from 'react-router';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import App from './App';
 import { watchHeaderEdge } from './header-edge';
-import { recoverOverloaded, retryDelay, retryOverloaded } from './read-retry';
+import { recoverOverloaded, retryDelay, retryOnReconnect, retryOverloaded } from './read-retry';
 import './shared.css';
 import './styles.css';
 import './review-states.css';
@@ -17,7 +17,7 @@ const queryClient = new QueryClient({
       retryDelay,
       refetchInterval: recoverOverloaded,
       refetchOnWindowFocus: false,
-      refetchOnReconnect: false,
+      refetchOnReconnect: retryOnReconnect,
     },
   },
 });

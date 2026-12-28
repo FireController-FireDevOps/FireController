@@ -630,3 +630,69 @@ it('reads current canonical repository metadata without rebinding the authentica
     api.close();
   }
 });
+
+it('groups review hold reads across event pages while other review views keep updating', async () => {
+  vi.useFakeTimers();
+  const lifetime = new AbortController();
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } });
+  const view = { key: ['fc', 'session'], signal: lifetime.signal };
+  const watch = (name: string) => {
+    const read = vi.fn(async () => 1);
+    const observer = new QueryObserver(client, {
+      queryKey: [...view.key, 'reviews', 'current', name],
+      initialData: 0,
+      queryFn: read,
+    });
+    return { read, stop: observer.subscribe(() => {}) };
+  };
+  const holds = watch('record-holds'),
+    progress = watch('round-progress');
+  let feed!: EventWatchCallbacks<PresentationSnapshot, ProjectMetadataPage>;
+  const failed = vi.fn();
+  const attempt = startMetadataAttempt(
+    {
+      presentation: vi.fn(),
+      watchProjectMetadata: async (_, callbacks) => {
+        feed = callbacks;
+      },
+    },
+    initial,
+    {
+      lifetime: lifetime.signal,
+      current: () => true,
+      retry: false,
+      refresh: (page, signal, mode) => refreshOwnedMetadataView(client, () => view, page, signal, mode),
+      appearance: vi.fn(),
+      status: vi.fn(),
+      failure: failed,
+    },
+  );
+  try {
+    const send = () =>
+      feed.events({
+        items: [{ event_type: 'review.merge_updated', resource_id: 'one', revision: 1, event_cursor: 'one' }],
+        has_more: false,
+        event_cursor: 'one',
+      });
+    for (let i = 0; i < 3; i++) {
+      send();
+      await vi.advanceTimersByTimeAsync(3500);
+    }
+    expect(progress.read).toHaveBeenCalledTimes(3);
+    expect(holds.read).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(holds.read).toHaveBeenCalledTimes(2);
+    send();
+    await vi.advanceTimersByTimeAsync(500);
+    lifetime.abort();
+    await vi.advanceTimersByTimeAsync(20000);
+    expect(holds.read).toHaveBeenCalledTimes(2);
+    expect(failed).not.toHaveBeenCalled();
+  } finally {
+    attempt.cancel();
+    holds.stop();
+    progress.stop();
+    client.clear();
+    vi.useRealTimers();
+  }
+});

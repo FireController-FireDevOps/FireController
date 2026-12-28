@@ -10,13 +10,14 @@ import type {
 import { CoalescedRefresh } from './live-refresh';
 
 type MetadataSource = Pick<Api, 'presentation' | 'watchProjectMetadata'>;
+export type HoldRefresh = 'only' | (() => void);
 type MetadataOwner = {
   lifetime: AbortSignal;
   current(): boolean;
   retry: boolean;
   appearance(value: Presentation): void;
   refreshProject?(signal: AbortSignal, current: () => boolean): Promise<void>;
-  refresh(page: ProjectMetadataPage | undefined, signal: AbortSignal): Promise<void>;
+  refresh(page: ProjectMetadataPage | undefined, signal: AbortSignal, holds?: HoldRefresh): Promise<void>;
   status(value: LiveStatus): void;
   failure(error: unknown): void;
 };
@@ -75,6 +76,18 @@ export function startMetadataAttempt(
   const report = (error: unknown) => {
     if (current()) owner.failure(error);
   };
+  // Hold notices need the final state of a review burst, but the rest of
+  // the queue should keep updating while this project-wide read runs.
+  const holds = new CoalescedRefresh<true>(
+    () => true,
+    async (_, selected) => {
+      if (current()) await owner.refresh(undefined, selected, 'only');
+    },
+    report,
+    signal,
+    0,
+    15_000,
+  );
   const refreshes = new CoalescedRefresh<PendingRefresh>(
     mergeRefresh,
     async (value, selected) => {
@@ -82,6 +95,7 @@ export function startMetadataAttempt(
       await owner.refresh(
         value.all ? undefined : { items: [...value.items.values()], event_cursor: '', has_more: false },
         selected,
+        () => holds.request(true),
       );
     },
     report,
@@ -145,5 +159,5 @@ export function startMetadataAttempt(
     controller.abort();
     owner.failure(error);
   });
-  return { cancel: () => controller.abort(), done, idle: () => refreshes.idle() };
+  return { cancel: () => controller.abort(), done, idle: () => refreshes.idle().then(() => holds.idle()) };
 }

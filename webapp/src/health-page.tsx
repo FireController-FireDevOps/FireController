@@ -296,7 +296,6 @@ export function HealthBrowsePanel({ related, detailSearch }: { related: Set<stri
       ),
     staleTime: Infinity,
     refetchOnWindowFocus: false,
-    refetchOnReconnect: false,
     retry: retryOverloaded,
   });
   const list = healthVisible(query.data) ? query.data : undefined;
