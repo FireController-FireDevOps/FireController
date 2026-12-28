@@ -28,6 +28,10 @@ from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 KEY, NOTE, SETUP = "backup-key.conf", "HOW-TO-RESTORE.txt", "set-up-files.zip"
+NOTE_SINGLE_FETCH = "4. Save this as /PRIVATE/offsite.json:\n\n"
+NOTE_SHARED_FETCH = "4. Choose exactly one backup selector below and save that object as /PRIVATE/offsite.json:\n\n"
+NOTE_FETCH_END = "   Then fetch the newest backup and restore it (make the configuration private first):\n"
+MAX_NOTE_BYTES, MAX_NOTE_SELECTORS = 1 << 20, 64
 # A folder of its own: rclone puts a new file meant for the top of a OneDrive
 # connection's chosen folder at the top of the whole drive instead.
 FOLDER = "how-to-restore"
@@ -683,6 +687,17 @@ def setup_files(root, kubectl, namespace):
     return out.getvalue(), left_out
 
 
+def recovery_fetch(config):
+    # Preserve the actual transfer/recovery bound. Older minimal key-helper
+    # metadata did not carry this field; keep its previous default only then.
+    limit = config.get("max_bundle_bytes", 16 << 30)
+    if type(limit) is not int or not 1024 <= limit <= 1 << 40:
+        raise Failed("invalid recovery size limit")
+    return {"version": 1, "source_root": "/PRIVATE/none", "instance_id": config["instance_id"], "state_dir": "/PRIVATE/state",
+            "rclone_binary": "/PRIVATE/rclone", "rclone_config": "/PRIVATE/rclone.conf", "remote": config["remote"],
+            "keep": 1, "timeout": "60m", "max_bundle_bytes": limit}
+
+
 def documents(config, settings):
     """The folder the backups are in, the key file and the note, for one destination."""
     # Preserve the alias paths on either side of crypt so the original
@@ -709,14 +724,7 @@ def documents(config, settings):
         return None
     key = "# Opens the FireController backups beside this folder. HOW-TO-RESTORE.txt says how.\n" + "\n".join(sections_to_keep)
     where = section_text(cloud, {k: v for k, v in settings[cloud].items() if k in PUBLIC})
-    # Preserve the actual transfer/recovery bound. Older minimal key-helper
-    # metadata did not carry this field; keep its previous default only then.
-    limit = config.get("max_bundle_bytes", 16 << 30)
-    if type(limit) is not int or not 1024 <= limit <= 1 << 40:
-        raise Failed("invalid recovery size limit")
-    fetch = json.dumps({"version": 1, "source_root": "/PRIVATE/none", "instance_id": config["instance_id"], "state_dir": "/PRIVATE/state",
-                        "rclone_binary": "/PRIVATE/rclone", "rclone_config": "/PRIVATE/rclone.conf", "remote": config["remote"],
-                        "keep": 1, "timeout": "60m", "max_bundle_bytes": limit}, indent=2)
+    fetch = json.dumps(recovery_fetch(config), indent=2)
     note = f"""How to restore FireController from these backups
 ===============================================
 
@@ -778,6 +786,76 @@ def indent(text):
     return "".join("       " + line + "\n" for line in text.splitlines())
 
 
+def valid_note_selector(remote):
+    return (isinstance(remote, str) and len(remote) <= 16 << 10
+            and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*:[A-Za-z0-9][A-Za-z0-9/_-]*", remote)
+            and "//" not in remote and not remote.endswith("/"))
+
+
+def shared_note(previous, note, config, settings, base, key):
+    """Keep generated selector records, never previous remote prose or commands."""
+    current = recovery_fetch(config)
+    if previous is None or previous == note.encode():
+        return note
+    invalid = "existing recovery note selectors could not be validated; previous note retained"
+    try:
+        if len(previous) > MAX_NOTE_BYTES or not valid_note_selector(current["remote"]):
+            raise ValueError()
+        old = previous.decode("utf-8")
+        if not old.startswith("How to restore FireController from these backups\n"):
+            raise ValueError()
+        headings = [marker for marker in (NOTE_SINGLE_FETCH, NOTE_SHARED_FETCH) if marker in old]
+        if len(headings) != 1 or old.count(headings[0]) != 1:
+            raise ValueError()
+        heading = headings[0]
+        body, separator, _ = old.split(heading, 1)[1].partition(NOTE_FETCH_END)
+        if not separator:
+            raise ValueError()
+        parsed = json.loads(body, object_pairs_hook=unique_json_object)
+        if body != indent(json.dumps(parsed, indent=2)) + "\n":
+            raise ValueError()
+        records = parsed if heading == NOTE_SHARED_FETCH else [parsed]
+        if not isinstance(records, list) or not 1 <= len(records) <= MAX_NOTE_SELECTORS:
+            raise ValueError()
+        if heading == NOTE_SHARED_FETCH and len(records) < 2:
+            raise ValueError()
+        retained = {}
+        for record in records:
+            if not isinstance(record, dict) or record.get("instance_id") != config["instance_id"]:
+                raise ValueError()
+            remote = record.get("remote")
+            if not valid_note_selector(remote) or remote in retained:
+                raise ValueError()
+            canonical = recovery_fetch(record)
+            if record.keys() != canonical.keys() or any(
+                    type(record[name]) is not type(value) or record[name] != value
+                    for name, value in canonical.items()):
+                raise ValueError()
+            # Resolve a retained selector exclusively using the current local
+            # configuration. Do not let a remote note introduce a different
+            # cloud folder or a key/alias chain this note cannot restore.
+            derived = documents(record, settings)
+            if derived is None or derived[0] != base or derived[1] != key:
+                raise ValueError()
+            retained[remote] = canonical
+        retained[current["remote"]] = current
+        if len(retained) == 1:
+            return note
+        if len(retained) > MAX_NOTE_SELECTORS:
+            raise ValueError()
+        choices = [retained[remote] for remote in sorted(retained)]
+        prefix, separator, suffix = note.partition(NOTE_SINGLE_FETCH)
+        _, end, after = suffix.partition(NOTE_FETCH_END)
+        if not separator or not end:
+            raise ValueError()
+        combined = prefix + NOTE_SHARED_FETCH + indent(json.dumps(choices, indent=2)) + "\n" + end + after
+        if len(combined.encode()) > MAX_NOTE_BYTES:
+            raise ValueError()
+        return combined
+    except (Failed, ValueError, KeyError, TypeError, RecursionError, configparser.Error):
+        raise Failed(invalid) from None
+
+
 class Folder:
     """The cloud folder, reached with a private copy of the login so the server's own file is never written."""
 
@@ -818,7 +896,8 @@ def keep(config_path, now, setup=None, *, lock_fd=None):
             for name in ("rclone_config", "rclone_binary", "remote", "instance_id"))):
         raise Failed("invalid destination settings")
     text = Path(config["rclone_config"]).read_text()
-    found = documents(config, sections(text))
+    settings = sections(text)
+    found = documents(config, settings)
     if found is None:
         return "not encrypted, so there is no key to store"
     base, key, note = found
@@ -828,6 +907,10 @@ def keep(config_path, now, setup=None, *, lock_fd=None):
         conf.write_text(text)
         folder = Folder(config["rclone_binary"], conf, base, Path(work), lock_fd)
         names, done = folder.names(), []
+        previous_note = folder.read(NOTE) if NOTE in names else None
+        # Validate retained selectors before changing the shared recovery key
+        # or note. The invocation lock also covers manual --only and retries.
+        note = shared_note(previous_note, note, config, settings, base, key)
         old = folder.read(KEY) if KEY in names else None
         current = key.encode()
         if old != current:
@@ -847,7 +930,7 @@ def keep(config_path, now, setup=None, *, lock_fd=None):
             folder.write(KEY, current)
             done.append("key written")
         for name, body, what in ((NOTE, note.encode(), "note"), (SETUP, setup, "set-up files")):
-            if body is not None and (name not in names or folder.read(name) != body):
+            if body is not None and (name not in names or (previous_note if name == NOTE else folder.read(name)) != body):
                 folder.write(name, body)
                 done.append(what + " written")
     return "; ".join(done) or "up to date"
