@@ -61,7 +61,7 @@ Reviews schema fifteen stores each repeated pull summary once ([why](review-hist
 
 **The service must be stopped the whole time.** Hold the [deploy lock](hosting.md#one-command-deploy-and-its-settings) and make sure no backup is running. Then, on the server as root, with the server's own `sqlite3` (3.45; 3.37 is too old for step 3):
 
-1. Copy `undo_pull_texts.sql` from the schema fifteen commit to `/root/undo_pull_texts.sql`, and note the older release's image.
+1. Copy `undo_pull_texts.sql` from this release to `/root/undo_pull_texts.sql`, and note the older release's image.
 2. Stop the service: `kubectl -n firecontroller scale deployment/firecontroller --replicas=0`, then wait until `kubectl -n firecontroller get pods` no longer lists a `firecontroller` pod. The page pictures pod is separate and can stay.
 3. In the same `bash` session, define a command that runs `sqlite3` as the service's own user, so that no file changes owner. That user can't enter `/var/lib/firecontroller`, so the command shows it the data folder as `/mnt`, for itself only:
 
@@ -73,7 +73,7 @@ Reviews schema fifteen stores each repeated pull summary once ([why](review-hist
    as_service /mnt/firecontroller.sqlite "SELECT value FROM metadata WHERE key='schema:reviews'"
    ```
 
-   If it answers `14`, the upgrade never finished and there is nothing to undo: go to step 6. If it answers `15`, keep a copy: `as_service /mnt/firecontroller.sqlite "VACUUM INTO '/mnt/before-undo.sqlite'"`.
+   If it answers `14`, skip to step 6. Stop on any value other than `14` or `15`. The script requires version `15` and cannot skip the [version 16 rollback](#going-back-from-reviews-schema-sixteen). For `15`, keep a copy with `as_service /mnt/firecontroller.sqlite "VACUUM INTO '/mnt/before-undo.sqlite'"`.
 4. Run the undo. `flock` refuses if a daemon still has the database, and `-bail` leaves the database unchanged if any statement fails: `(flock -n 9 && as_service -bail /mnt/firecontroller.sqlite < /root/undo_pull_texts.sql) 9< /var/lib/firecontroller/data/daemon.lock`. It must exit with 0. When `flock` refuses, it prints nothing and exits with 1, and nothing has changed.
 5. Check it with `as_service`, as in step 3: `SELECT value FROM metadata WHERE key='schema:reviews'` must answer `14`, and `PRAGMA quick_check` must answer `ok`.
 6. Start the older release: `kubectl -n firecontroller set image deployment/firecontroller controller=OLDER_IMAGE`, then `kubectl -n firecontroller scale deployment/firecontroller --replicas=1`. Once `/readyz` answers 200, select its helper with `select-previous`. Delete `before-undo.sqlite` when the older release works.

@@ -162,3 +162,27 @@ func TestPullVersionCursorFollowsPrimaryKeyOrder(t *testing.T) {
 		t.Fatal("cursor order differs from the primary key", cursors)
 	}
 }
+
+func TestPullTextsUndoRefusesSeveritySchema(t *testing.T) {
+	f := newAPIFixture(t)
+	undo, err := os.ReadFile("testdata/undo_pull_texts.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := f.store.DB().Conn(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err = conn.ExecContext(t.Context(), string(undo)); err == nil {
+		t.Fatal("schema 15 undo skipped the severity rollback")
+	}
+	// sqlite3 -bail closes the connection on error, rolling back its transaction.
+	if _, err = conn.ExecContext(t.Context(), "ROLLBACK"); err != nil {
+		t.Fatal(err)
+	}
+	var version string
+	if err = conn.QueryRowContext(t.Context(), "SELECT value FROM metadata WHERE key='schema:reviews'").Scan(&version); err != nil || version != "16" {
+		t.Fatalf("reviews version after refusal %q: %v", version, err)
+	}
+}

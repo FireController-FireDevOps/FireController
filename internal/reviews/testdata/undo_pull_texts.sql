@@ -3,6 +3,9 @@
 -- Run it with sqlite3 -bail: without that, sqlite3 carries on after an error and
 -- could commit half of this. Steps: docs/releases.md. Remove with the upgrade step.
 BEGIN EXCLUSIVE;
+CREATE TEMP TABLE downgrade_check(version TEXT NOT NULL CHECK(version='15'));
+INSERT INTO downgrade_check VALUES ((SELECT value FROM metadata WHERE key='schema:reviews'));
+DROP TABLE downgrade_check;
 UPDATE review_pull_versions SET
  recent_runs_json=COALESCE((SELECT t.body FROM review_pull_texts t WHERE t.id=recent_runs_text),recent_runs_json),
  latest_attempts_json=COALESCE((SELECT t.body FROM review_pull_texts t WHERE t.id=latest_attempts_text),latest_attempts_json)
