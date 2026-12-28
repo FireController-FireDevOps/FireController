@@ -223,8 +223,10 @@ func drain(ctx context.Context, fc wakeService, host, path string, state *wakeSt
 func drainWithStateWriter(ctx context.Context, fc wakeService, host, path string, state *wakeState, queue func(context.Context, string) error, write func(string, wakeState) error) error {
 	// Preserve consumption, enqueue and any synchronous restoration as one
 	// activity relative to the helper's in-place replacement.
-	activity.RLock()
-	defer activity.RUnlock()
+	if err := activity.Lock(ctx); err != nil {
+		return err
+	}
+	defer activity.Unlock()
 	for worker := range state.Pending {
 		for {
 			item, pending := state.Pending[worker]
@@ -413,6 +415,9 @@ func followWithConnection(ctx context.Context, fc wakeService, host, path string
 			err = fc.StreamHostWake(streamCtx, host, state.Cursor, deliver)
 		}
 		stopStream()
+		// The client returns its own stream deadline as ctx.Err(). A
+		// typed deadline_exceeded describes an HTTP refusal or service
+		// failure, not a planned rotation of an authenticated stream.
 		var rotation *client.Error
 		normalRotation := observed && callbackErr == nil && ctx.Err() == nil && (errors.Is(err, context.DeadlineExceeded) || errors.As(err, &rotation) && rotation.Code == "host_wake_stream_budget_spent")
 		connection.disconnected(normalRotation)
