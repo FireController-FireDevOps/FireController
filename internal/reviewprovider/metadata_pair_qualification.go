@@ -110,10 +110,14 @@ func (g *GitHub) QualifyMetadataPair(ctx context.Context, id int64, repository s
 		return result, providerTransportError(ctx, ctx.Err(), false)
 	}
 	result.State = "inconclusive"
-	// Compare complete normalized structs, including presence/absence of optional
-	// values, so adding a future field cannot silently remove it from this proof.
-	if reflect.DeepEqual(before, paired) && reflect.DeepEqual(before, after) {
-		result.State = "matched"
+	// REST supplies only Pull and Repository. Compare both in full, excluding
+	// viewer-specific evidence available only on the paired read.
+	for i, row := range paired {
+		if !reflect.DeepEqual(before[i].Pull, row.Pull) || !reflect.DeepEqual(before[i].Repository, row.Repository) ||
+			!reflect.DeepEqual(before[i], after[i]) {
+			return result, nil
+		}
 	}
+	result.State = "matched"
 	return result, nil
 }

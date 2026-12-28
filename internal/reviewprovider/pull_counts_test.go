@@ -6,12 +6,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
 
 func TestPullCounts(t *testing.T) {
-	broken := ""
+	var broken atomic.Value
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var request struct{ Query string }
 		if json.NewDecoder(r.Body).Decode(&request) != nil || strings.Contains(request.Query, "mutation") {
@@ -34,7 +35,29 @@ func TestPullCounts(t *testing.T) {
 		for i := range 12 {
 			data[fmt.Sprintf("week%d", i)] = map[string]int{"issueCount": i}
 		}
-		delete(data, broken)
+		repo := data["repository"].(map[string]any)
+		switch broken.Load() {
+		case "missing week":
+			delete(data, "week3")
+		case "null week":
+			data["week3"] = nil
+		case "empty week":
+			data["week3"] = map[string]int{}
+		case "empty month":
+			data["month"] = map[string]int{}
+		case "missing open":
+			delete(repo, "open")
+		case "missing merged":
+			delete(repo, "merged")
+		case "open total":
+			repo["open"] = map[string]int{}
+		case "merged total":
+			delete(repo["merged"].(map[string]any), "totalCount")
+		case "zeros":
+			repo["open"] = map[string]int{"totalCount": 0}
+			repo["merged"] = map[string]any{"totalCount": 0, "nodes": []any{}}
+			data["month"] = map[string]int{"issueCount": 0}
+		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"data": data})
 	}))
 	defer s.Close()
@@ -48,9 +71,15 @@ func TestPullCounts(t *testing.T) {
 		len(got.Weeks) != 12 || got.Weeks[11].Merged != 11 || got.Weeks[11].Monday.Format(time.DateOnly) != "2026-12-21" {
 		t.Fatalf("counts %+v", got)
 	}
-	broken = "week3"
-	if _, err := g.PullCounts(t.Context(), "owner/repo", now); err == nil {
-		t.Fatal("a missing week was counted as none")
+	for _, name := range []string{"missing week", "null week", "empty week", "empty month", "missing open", "missing merged", "open total", "merged total"} {
+		broken.Store(name)
+		if _, err := g.PullCounts(t.Context(), "owner/repo", now); err == nil {
+			t.Fatal(name, "was counted as none")
+		}
+	}
+	broken.Store("zeros")
+	if got, err := g.PullCounts(t.Context(), "owner/repo", now); err != nil || got.Open != 0 || got.Merged != 0 || got.Month != 0 {
+		t.Fatal("explicit zeros", got, err)
 	}
 	if _, err := g.PullCounts(t.Context(), `owner/repo" is:open`, now); err == nil {
 		t.Fatal("the search accepted a second term")
