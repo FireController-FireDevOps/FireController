@@ -1,5 +1,8 @@
 import { useQuery } from '@tanstack/react-query';
 import { Link, useSearchParams } from 'react-router';
+import { refreshEvery } from './read-retry';
+import { RelativeTime } from './relative-time';
+import { roleWords } from './worker-inboxes';
 import { workerPath } from './worker-path';
 import type { Worker, WorkerManagement } from './types';
 import { Pager, ReadState, signalFor, usePaging, useVisitor, useWorkspace } from './workspace';
@@ -56,6 +59,44 @@ function WorkLinks({ id, work }: { id: string; work: WorkerManagement }) {
   );
 }
 
+function WorkDetails({ work, name }: { work: WorkerManagement; name: string }) {
+  const { home } = useWorkspace();
+  return (
+    <details>
+      <summary aria-label={`Details for ${name}`}>Details</summary>
+      <div>
+        {work.last_job_change && (
+          <div>
+            Last job change <RelativeTime value={work.last_job_change} />
+          </div>
+        )}
+        <div>Last contact {work.last_contact ? <RelativeTime value={work.last_contact} /> : 'unknown'}</div>
+        {work.roles?.length ? <div>{work.roles.map(roleWords).join(', ')}</div> : null}
+        {work.messages_to_forward > 0 && <div>{count(work.messages_to_forward, 'message')} to forward</div>}
+        {work.chat_archive === 'wake_helper' && (
+          <div>The wake helper checks whether it can archive the chat on retirement.</div>
+        )}
+        {work.chat_archive === 'coordinator_notice' && (
+          <div>The coordinator gets a notice to archive the chat on retirement.</div>
+        )}
+        {work.chat_archive === 'none' && <div>No chat archive action on retirement.</div>}
+        <div className="worker-records">
+          {work.job_ids?.map((id, index) => (
+            <Link key={id} to={`${home}/jobs/${encodeURIComponent(id)}`}>
+              Job {index + 1}
+            </Link>
+          ))}
+          {work.note_ids?.map((id, index) => (
+            <Link key={id} to={`${home}/notes/${encodeURIComponent(id)}`}>
+              Note {index + 1}
+            </Link>
+          ))}
+        </div>
+      </div>
+    </details>
+  );
+}
+
 function WorkGroups({ workers }: { workers: Worker[] }) {
   const { home } = useWorkspace();
   return (
@@ -69,10 +110,13 @@ function WorkGroups({ workers }: { workers: Worker[] }) {
             <ul>
               {members.map((worker) => (
                 <li key={worker.id}>
-                  <Link to={workerPath(home, worker.id)}>
-                    <strong>{worker.name}</strong>
-                  </Link>
-                  <WorkLinks id={worker.id} work={worker.management!} />
+                  <div className="worker-work">
+                    <Link to={workerPath(home, worker.id)}>
+                      <strong>{worker.name}</strong>
+                    </Link>
+                    <WorkLinks id={worker.id} work={worker.management!} />
+                  </div>
+                  <WorkDetails work={worker.management!} name={worker.name} />
                 </li>
               ))}
             </ul>
@@ -93,11 +137,12 @@ function ManagedWorkers({ view }: { view: string }) {
         { view, limit: 100, ...(paging.cursor ? { cursor: paging.cursor } : {}) },
         signalFor(session, signal),
       ),
-    refetchInterval: 60000,
+    refetchInterval: refreshEvery(60_000),
   });
   return (
     <div className="worker-chooser worker-chooser-page">
       <ReadState
+        read={query}
         loading={query.isPending}
         empty={query.data?.items.length === 0}
         error={query.error}

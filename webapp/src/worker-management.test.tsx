@@ -24,9 +24,29 @@ function render(visitor: boolean) {
     can_retire: false,
     retirement_blockers: ['notes'],
     chat_archive: 'wake_helper',
+    last_contact: '2026-12-12T14:00:00Z',
+    last_job_change: '2026-12-12T13:00:00Z',
   };
   const items: Worker[] = [
-    { id: 'worker_one', project_id: 'project_one', name: 'Job helper', management },
+    {
+      id: 'worker_four',
+      project_id: 'project_one',
+      name: 'Active helper',
+      management: {
+        ...management,
+        group: 'working',
+        active: 1,
+        job_ids: ['job_one'],
+        pending_notes: 0,
+        retirement_blockers: ['jobs'],
+      },
+    },
+    {
+      id: 'worker_one',
+      project_id: 'project_one',
+      name: 'Job helper',
+      management: { ...management, note_ids: ['note_one', 'note_two', 'note_three'] },
+    },
     {
       id: 'worker_two',
       project_id: 'project_one',
@@ -69,10 +89,21 @@ it('links every pending note including notes on assigned jobs, and only offers a
   expect(html).not.toContain('worker_two?section=about');
   expect(html).not.toContain('worker_one?section=about');
 });
+it('shows contact, job activity, follow-up links and who handles the chat in private details', () => {
+  const html = render(false);
+  expect(html).toContain('Details for Job helper');
+  expect(html).toContain('Last contact');
+  expect(html).toContain('Last job change');
+  expect(html).toContain('/jobs/job_one');
+  expect(html).toContain('/notes/note_three');
+  expect(html).toContain('wake helper checks');
+});
 it('keeps the existing visitor list even for a private view link', () => {
   const html = render(true);
   expect(html).toContain('Public name');
   expect(html).not.toContain('Job helper');
   expect(html).not.toContain('Finished');
   expect(html).not.toContain('notes');
+  expect(html).not.toContain('Last contact');
+  expect(html).not.toContain('/jobs/job_one');
 });

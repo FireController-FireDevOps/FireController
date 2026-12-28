@@ -26,6 +26,8 @@ A finished candidate started through a successful [job launch](worker-wake.md#sp
 
 Each management row includes open job counts by state, quiet jobs, the last job change, [observed client contact](worker-presence.md), pause, roles, pending notes and how many messages would move. Contact can be unknown after restart. Up to five open job IDs and five pending note IDs help with follow-up. The note link includes notes on completed jobs. `can_retire` checks work, notes, the last operator and message forwarding for the caller. It does not grant permission or imply that a worker should be retired. `chat_archive` identifies the responsible wake helper, a coordinator notice or neither. The PC still has to check that the chat is unshared.
 
+In the private Workers list, open **Details** to see recent contact, the last job change, who handles the chat on retirement and direct links to up to five open jobs and five pending notes. Use the counts in the row to reach the full lists.
+
 ## Clear unfinished work
 
 Assigned jobs in active, blocked or parked state and pending notes attached to the worker or its assigned jobs block retirement. Complete or reassign the jobs, and resolve or reassign the notes. Open [mistakes log](notes.md#mistakes-log) entries don't block it. The preview returns exact counts and up to twenty IDs in each blocker group, plus the same information in `messages_to_forward` for pending messages. Retirement checks the current work again in its write transaction. The last active [operator](instance-health.md) cannot retire (`409 last_operator`), because instance health alerts would then reach nobody; set another operator first. New assignments, reopened jobs, pending-note targets and message delivery require an active worker.

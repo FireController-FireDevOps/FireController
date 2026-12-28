@@ -13,19 +13,32 @@
   font-size: 1rem;
   margin: 6px 0 8px;
 }
-.worker-group li {
+.worker-work,
+.worker-records {
   display: flex;
   align-items: center;
+}
+.worker-records {
+  flex-wrap: wrap;
+}
+.worker-group summary {
+  padding: 10px;
+  min-height: 44px;
+  box-sizing: border-box;
+}
+.worker-group details > div {
+  padding: 0 10px 10px;
+  overflow-wrap: anywhere;
 }
 .worker-chooser .worker-group a {
   padding-inline: 10px;
   overflow-wrap: anywhere;
 }
-.worker-group a:first-child {
+.worker-work a:first-child {
   flex: 1;
   min-width: 0;
 }
-.worker-group a + a {
+.worker-work a + a {
   font-size: 0.9rem;
   max-width: 42%;
   text-decoration: underline;
