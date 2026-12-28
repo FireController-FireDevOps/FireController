@@ -3,6 +3,9 @@
 package main
 
 import (
+	"context"
+	"errors"
+	"github.com/FireController-FireDevOps/FireController/internal/clientupdate"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -18,13 +21,13 @@ func TestRunningHelperIdentityDoesNotCreditReplacementAtStartup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	started, err := runningHelperFile(path, "different-revision")
+	running, started, err := helperFileIdentity(clientupdate.RunningHelperIdentity, func() (os.FileInfo, error) { return installedHelperBaseline(path, "different-revision") })
 	if err != nil {
 		t.Fatal(err)
 	}
 	if runtime.GOOS == "linux" {
 		if actual, err := os.Stat("/proc/self/exe"); err == nil &&
-			(started == nil || !os.SameFile(actual, started) || os.SameFile(installed, started)) {
+			(running == nil || !os.SameFile(actual, running) || !os.SameFile(actual, started) || os.SameFile(installed, started)) {
 			t.Fatal("did not identify the currently running inode")
 		}
 	}
@@ -68,5 +71,34 @@ func TestWakeTrialKeysFollowStableProjectConsumer(t *testing.T) {
 	}
 	if key != wakeHelperKey("instance", "project", host) || len(key) != 64 {
 		t.Fatal("stable consumer key changed")
+	}
+}
+
+func TestObservedSameRevisionInodeCannotCreditRunningTrial(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "fc-wake")
+	if err := os.WriteFile(path, []byte("same revision replacement"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	installed, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	running, observed, err := helperFileIdentity(func() (os.FileInfo, error) { return nil, errors.New("kernel proof unavailable") }, func() (os.FileInfo, error) { return installed, nil })
+	if err != nil || running != nil || !os.SameFile(installed, observed) {
+		t.Fatalf("observation falsely credited running identity: %v %v %v", running, observed, err)
+	}
+	u := &selfUpdate{managed: true, executable: path, revision: "same-revision", running: running, started: observed}
+	if u.replaced() {
+		t.Fatal("observed same file would cause an endless re-exec")
+	}
+	called := false
+	if err := u.startTrial(t.Context(), "key", func(_ context.Context, _ string, _ string, identity os.FileInfo) (bool, string, error) {
+		called = true
+		if identity != nil {
+			t.Fatal("observed replacement passed to actual trial start")
+		}
+		return false, "", nil
+	}); err != nil || !called || u.trialID != "" {
+		t.Fatalf("unproven startup received trial receipt: %v", err)
 	}
 }
