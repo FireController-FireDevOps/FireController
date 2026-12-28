@@ -76,6 +76,13 @@ func unwrapHTMLItem(detail string) string {
 		}
 		return "- "
 	}
+	itemIndent := func() string {
+		columns := 0
+		for _, list := range lists {
+			columns += len(marker(list))
+		}
+		return strings.Repeat(" ", columns)
+	}
 	for _, m := range htmlItemParts.FindAllStringSubmatchIndex(detail, -1) {
 		out.WriteString(detail[from:m[0]])
 		from = m[1]
@@ -88,7 +95,14 @@ func unwrapHTMLItem(detail string) string {
 				language = detail[m[2]:m[3]]
 			}
 			fence := codeDelimiter(body, 3)
-			out.WriteString("\n\n" + fence + language + "\n" + body + "\n" + fence + "\n\n")
+			indent := ""
+			if len(lists) > 0 && lists[len(lists)-1].itemStart >= 0 {
+				indent = itemIndent()
+			}
+			if len(lists) == 0 || lists[len(lists)-1].itemStart != out.Len() {
+				out.WriteString("\n\n" + indent)
+			}
+			out.WriteString(fence + language + "\n" + indent + strings.ReplaceAll(body, "\n", "\n"+indent) + "\n" + indent + fence + "\n\n")
 		case strings.HasPrefix(part, "<code>") && strings.HasSuffix(part, "</code>"):
 			body := html.UnescapeString(part[len("<code>") : len(part)-len("</code>")])
 			fence := codeDelimiter(body, 1)
@@ -143,9 +157,7 @@ func unwrapHTMLItem(detail string) string {
 						// paragraphs continue under the item's content.
 						if out.Len() != item.itemStart {
 							out.WriteString("\n\n")
-							for _, list := range lists {
-								out.WriteString(strings.Repeat(" ", len(marker(list))))
-							}
+							out.WriteString(itemIndent())
 						}
 						continue
 					}
@@ -279,7 +291,7 @@ func markdownQuotePrefix(line string, limit int) (int, int) {
 	return from, depth
 }
 
-var markdownListPrefix = regexp.MustCompile(`^ {0,3}(?:[-+*]|[0-9]{1,9}[.)])[ \t]+`)
+var markdownListPrefix = regexp.MustCompile(`^(?:[-+*]|[0-9]{1,9}[.)])[ \t]+`)
 
 func markdownColumns(prefix string) int {
 	columns := 0
@@ -354,6 +366,7 @@ func protectQuotedCode(s string) (string, *strings.Replacer, *strings.Replacer) 
 		i = end
 	}
 	from, listIndent := 0, 0
+	var listIndents []int
 	paragraph := false
 	fenceStart, fenceBase, quoteDepth := -1, 0, 0
 	rawItem := strings.HasPrefix(strings.TrimSpace(s), "<li><div>")
@@ -367,25 +380,37 @@ func protectQuotedCode(s string) (string, *strings.Replacer, *strings.Replacer) 
 			quoteBytes, depth := markdownQuotePrefix(line, -1)
 			if depth != quoteDepth {
 				listIndent, paragraph = 0, false
+				listIndents = listIndents[:0]
 			}
 			quoteDepth = depth
 			line = line[quoteBytes:]
 			indent := markdownIndent(line)
 			content := len(line) - len(strings.TrimLeft(line, " \t"))
 			if !rawItem {
-				if marker := markdownListPrefix.FindString(line); marker != "" {
+				// Nonblank outdents close only the list containers they leave.
+				// A marker may start up to three columns beyond its parent.
+				if strings.Trim(line, " \t\r") != "" {
+					for len(listIndents) > 0 && indent < listIndents[len(listIndents)-1] {
+						listIndents = listIndents[:len(listIndents)-1]
+						paragraph = false
+					}
+					listIndent = 0
+					if len(listIndents) > 0 {
+						listIndent = listIndents[len(listIndents)-1]
+					}
+				}
+				if marker := markdownListPrefix.FindString(line[content:]); indent <= listIndent+3 && marker != "" {
 					paragraph = false
-					content = len(marker)
-					indent = markdownColumns(marker)
+					content += len(marker)
+					indent = markdownColumns(line[:content])
 					listIndent = indent
 					// With five or more columns after the marker only the
 					// first is list padding. The rest belong to the code.
-					width := len(strings.TrimRight(marker, " \t"))
+					width := markdownColumns(strings.TrimRight(line[:content], " \t"))
 					if indent-width >= 5 {
 						listIndent = width + 1
 					}
-				} else if indent < listIndent && strings.Trim(line, " \t\r") != "" {
-					listIndent, paragraph = 0, false
+					listIndents = append(listIndents, listIndent)
 				}
 				body := strings.TrimRight(line[content:], " \t\r")
 				if !paragraph && body != "" && indent >= listIndent+4 {

@@ -303,3 +303,42 @@ func TestCompactFindingDetailIndentedBlockBoundaries(t *testing.T) {
 		}
 	}
 }
+
+func TestCompactFindingDetailPreservesDeepListFences(t *testing.T) {
+	for _, want := range []string{
+		"- Parent\n  - Child\n    - ~~~html\n      <!-- keep -->\n      ~~~",
+		"1. Parent\n   2. Child\n      - ```\n        <!-- keep -->\n        ```",
+		"- Parent\n  - Child\n    - Deep\n      - More\n    - ~~~\n      <!-- keep -->\n      ~~~",
+		"> - Parent\n>   - Child\n>     - ~~~\n>       <!-- keep -->\n>       ~~~",
+		"- Parent\n  - Child\n    - ~~~\n      <!-- keep -->",
+	} {
+		if got := CompactFindingDetail(want + "\n<!-- metadata -->"); got != want {
+			t.Errorf("deep list fence = %q, want %q", got, want)
+		}
+	}
+	want := "- Parent\n  - Child\n    - ~~~\n      <!-- keep -->\n      ~~~\n  - Sibling"
+	if got := CompactFindingDetail(want + "\n<!-- decoration -->"); got != want {
+		t.Errorf("ancestor sibling = %q, want %q", got, want)
+	}
+	for _, input := range []string{
+		"Prose\n    - ~~~\n    <!-- decoration -->",
+		"- Parent\n  - Child\n    - Leaf\n  - Sibling\n\n    <!-- decoration -->\nEnd",
+	} {
+		if got := CompactFindingDetail(input); strings.Contains(got, "decoration") {
+			t.Errorf("ordinary decoration retained = %q", got)
+		}
+	}
+}
+
+func TestCompactFindingDetailKeepsHTMLListCode(t *testing.T) {
+	for _, tc := range []struct{ input, want string }{
+		{"<li><div>Steps</div><ol><li><div>Run:</div><pre><code>example</code></pre><div>Continue.</div></li></ol></li>", "Steps\n\n1. Run:\n\n   ```\n   example\n   ```\n\n   Continue."},
+		{"<li><div>Steps</div><ul><li>Parent<ol><li><div>Run:</div><pre><code class=\"language-html\">&lt;!-- keep --&gt;\n\n&lt;picture&gt;literal&lt;/picture&gt;</code></pre><div>Continue.</div></li></ol></li></ul></li>", "Steps\n\n- Parent\n  1. Run:\n\n     ```html\n     <!-- keep -->\n     \n     <picture>literal</picture>\n     ```\n\n     Continue."},
+		{"<li><div>Steps</div><ul><li><pre><code>example</code></pre></li></ul></li>", "Steps\n\n- ```\n  example\n  ```"},
+		{"<li><div>Steps</div><pre><code>example</code></pre></li>", "Steps\n\n```\nexample\n```"},
+	} {
+		if got := CompactFindingDetail(tc.input); got != tc.want {
+			t.Errorf("HTML list code = %q, want %q", got, tc.want)
+		}
+	}
+}
