@@ -47,6 +47,7 @@ class InstalledGuidanceTests(unittest.TestCase):
             "skills/firecontroller-reviews/references/operations.md": ("[current](" + clients.REPOSITORY + "/blob/main/docs/review-scheduling.md#control) [old](" + historical + ")\n").encode(),
             "docs/review-scheduling.md": b"# Control\n[details](more.md) [worker](../skills/firecontroller-use/SKILL.md) [source](../internal/example.go)\n",
             "docs/plugin.md": b"# Plugin\n",
+            "docs/computer-health.md": b"## Expected resets\n",
             "docs/more.md": b"# Details\n[json](source-inventory.json)\n",
             "docs/source-inventory.json": b"{}\n",
         }
@@ -59,6 +60,8 @@ class InstalledGuidanceTests(unittest.TestCase):
         self.assertIn(b"../firecontroller-reviews/SKILL.md", installed)
         self.assertIn(b"references/docs/plugin.md", installed)
         self.assertEqual(generated["skills/firecontroller-use/references/docs/plugin.md"], b"# Plugin\n")
+        self.assertIn(b"references/docs/computer-health.md#expected-resets", installed)
+        self.assertEqual(generated["skills/firecontroller-use/references/docs/computer-health.md"], b"## Expected resets\n")
         self.assertIn(b"references/docs/review-scheduling.md#control", generated["skills/firecontroller-reviews/SKILL.md"])
         operations = generated["skills/firecontroller-reviews/references/operations.md"].decode()
         self.assertIn("docs/review-scheduling.md#control", operations)
