@@ -72,6 +72,17 @@ func retentionErrorOnly(err error, cause func(error) bool) bool {
 	return cause(err)
 }
 
+// Keep an independently failed create/admission from being reported as a
+// context interruption. Explicit backup context markers retain safe errors.
+func managedContextInterruptionOnly(err, cause error) bool {
+	if cause == context.Canceled {
+		return retentionDeployCancellationOnly(err)
+	}
+	return retentionErrorOnly(err, func(leaf error) bool {
+		return errors.Is(leaf, cause) || errors.Is(leaf, errManagedRetentionInterrupted)
+	})
+}
+
 func retentionDeployCancellationOnly(err error) bool {
 	return retentionErrorOnly(err, func(cause error) bool {
 		return errors.Is(cause, context.Canceled) || errors.Is(cause, backupphase.ErrCancelledByDeploy) ||
@@ -82,11 +93,18 @@ func retentionDeployCancellationOnly(err error) bool {
 
 // Preserve explicit SQL cancellation, not a concurrent ctx.Err observed
 // after an unrelated storage failure. Do not expose raw driver diagnostics.
-func retentionReadError(err error) error {
+func observedReadInterruption(err error) error {
 	for _, interrupted := range []error{context.Canceled, context.DeadlineExceeded} {
 		if retentionErrorOnly(err, func(cause error) bool { return errors.Is(cause, interrupted) }) {
 			return errors.Join(errManagedRetentionInterrupted, interrupted)
 		}
+	}
+	return nil
+}
+
+func retentionReadError(err error) error {
+	if stopped := observedReadInterruption(err); stopped != nil {
+		return stopped
 	}
 	return unavailable()
 }

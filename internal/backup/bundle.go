@@ -141,8 +141,11 @@ func hashPrivate(ctx context.Context, path string, limit int64) (Artifact, error
 
 // A buffer belongs to one sequential inspection; it is never shared by workers.
 func hashPrivateBuffer(ctx context.Context, path string, limit int64, buffer []byte) (Artifact, error) {
-	if checkContext(ctx) != nil || limit < 1 {
+	if limit < 1 {
 		return Artifact{}, unavailable()
+	}
+	if err := checkContext(ctx); err != nil {
+		return Artifact{}, err
 	}
 	before, err := privateFile(path)
 	if err != nil || before.Size() < 0 || before.Size() > limit {
@@ -160,11 +163,20 @@ func hashPrivateBuffer(ctx context.Context, path string, limit int64, buffer []b
 	h := sha256.New()
 	n, err := io.CopyBuffer(h, contextReader{ctx, io.LimitReader(f, before.Size())}, buffer)
 	if err != nil {
+		if stopped := observedReadInterruption(err); stopped != nil {
+			return Artifact{}, stopped
+		}
+		if ctx.Err() != nil && managedContextInterruptionOnly(err, ctx.Err()) {
+			return Artifact{}, err
+		}
 		return Artifact{}, unavailable()
 	}
 	after, err := privateFile(path)
-	if err != nil || !os.SameFile(before, after) || after.Size() != before.Size() || n != before.Size() || checkContext(ctx) != nil {
+	if err != nil || !os.SameFile(before, after) || after.Size() != before.Size() || n != before.Size() {
 		return Artifact{}, invalid()
+	}
+	if err := checkContext(ctx); err != nil {
+		return Artifact{}, err
 	}
 	return Artifact{Path: filepath.Base(path), SHA256: hex.EncodeToString(h.Sum(nil)), Bytes: n}, nil
 }
@@ -172,8 +184,8 @@ func hashPrivateBuffer(ctx context.Context, path string, limit int64, buffer []b
 // copyPrivate creates a new 0600 file, never replacing a destination. Path in
 // the result is its basename; inventory callers set the manifest-relative path.
 func copyPrivate(ctx context.Context, source, destination string, limit int64) (Artifact, error) {
-	if checkContext(ctx) != nil {
-		return Artifact{}, unavailable()
+	if err := checkContext(ctx); err != nil {
+		return Artifact{}, err
 	}
 	if limit < 1 {
 		return Artifact{}, invalid()
@@ -210,12 +222,21 @@ func copyPrivate(ctx context.Context, source, destination string, limit int64) (
 	}()
 	h := sha256.New()
 	n, err := io.CopyBuffer(io.MultiWriter(out, h), contextReader{ctx, io.LimitReader(in, before.Size())}, make([]byte, 64<<10))
-	if err != nil || n != before.Size() {
+	if err != nil {
+		if ctx.Err() != nil && managedContextInterruptionOnly(err, ctx.Err()) {
+			return Artifact{}, err
+		}
+		return Artifact{}, unavailable()
+	}
+	if n != before.Size() {
 		return Artifact{}, unavailable()
 	}
 	after, err := privateFile(source)
-	if err != nil || !os.SameFile(before, after) || after.Size() != before.Size() || checkContext(ctx) != nil {
+	if err != nil || !os.SameFile(before, after) || after.Size() != before.Size() {
 		return Artifact{}, invalid()
+	}
+	if err := checkContext(ctx); err != nil {
+		return Artifact{}, err
 	}
 	if out.Sync() != nil || out.Close() != nil {
 		return Artifact{}, unavailable()
@@ -240,8 +261,8 @@ func writePrivate(path string, data []byte) error {
 	return nil
 }
 func openDatabase(ctx context.Context, path string, immutable bool) (*sql.DB, error) {
-	if checkContext(ctx) != nil {
-		return nil, unavailable()
+	if err := checkContext(ctx); err != nil {
+		return nil, err
 	}
 	info, err := privateFile(path)
 	if err != nil || info.Size() <= 0 {
@@ -267,6 +288,9 @@ func openDatabase(ctx context.Context, path string, immutable bool) (*sql.DB, er
 	db.SetMaxOpenConns(1)
 	if err = db.PingContext(ctx); err != nil {
 		db.Close()
+		if stopped := observedReadInterruption(err); stopped != nil {
+			return nil, stopped
+		}
 		return nil, invalid()
 	}
 	return db, nil
@@ -488,8 +512,11 @@ type createdBundle struct {
 type managedDestinationWitnessKey struct{}
 
 func createManaged(ctx context.Context, store *core.Store, dataDir, destinationRoot string) (createdBundle, error) {
-	if checkContext(ctx) != nil || store == nil {
+	if store == nil {
 		return createdBundle{}, unavailable()
+	}
+	if err := checkContext(ctx); err != nil {
+		return createdBundle{}, err
 	}
 	return createBundleWithClock(ctx, store.DB(), store.InstanceID(), dataDir, destinationRoot, time.Now, time.Since)
 }
@@ -525,8 +552,11 @@ func createWithClock(ctx context.Context, sourceDB *sql.DB, identity, dataDir, d
 func createBundleWithClock(ctx context.Context, sourceDB *sql.DB, identity, dataDir, destinationRoot string, now func() time.Time, since func(time.Time) time.Duration) (out createdBundle, err error) {
 	diagnostics := beginCreateDiagnostics(ctx, "preflight")
 	defer func() { diagnostics.finish(err) }()
-	if checkContext(ctx) != nil || sourceDB == nil {
+	if sourceDB == nil {
 		return out, unavailable()
+	}
+	if err := checkContext(ctx); err != nil {
+		return out, err
 	}
 	if strings.TrimSpace(dataDir) == "" || strings.TrimSpace(destinationRoot) == "" {
 		return out, invalid()
@@ -549,14 +579,14 @@ func createBundleWithClock(ctx context.Context, sourceDB *sql.DB, identity, data
 	var livePath string
 	rows, err := sourceDB.QueryContext(ctx, `PRAGMA database_list`)
 	if err != nil {
-		return out, unavailable()
+		return out, retentionReadError(err)
 	}
 	for rows.Next() {
 		var sequence int
 		var name, path string
 		if err = rows.Scan(&sequence, &name, &path); err != nil {
 			rows.Close()
-			return out, unavailable()
+			return out, retentionReadError(err)
 		}
 		if name == "main" {
 			livePath = path
@@ -565,7 +595,7 @@ func createBundleWithClock(ctx context.Context, sourceDB *sql.DB, identity, data
 	rowErr := rows.Err()
 	rows.Close()
 	if rowErr != nil {
-		return out, unavailable()
+		return out, retentionReadError(rowErr)
 	}
 	selected, err := privateFile(filepath.Join(source, "firecontroller.sqlite"))
 	if err != nil {
@@ -642,6 +672,9 @@ func createBundleWithClock(ctx context.Context, sourceDB *sql.DB, identity, data
 	m := Manifest{Version: 1, ID: id, SourceInstanceID: identity, SnapshotStartedAt: started.UTC().Format(time.RFC3339Nano), Artifacts: []Artifact{}}
 	diagnostics.next("snapshot_vacuum")
 	if err = core.SnapshotDatabase(ctx, sourceDB, filepath.Join(stage, "firecontroller.sqlite")); err != nil {
+		if cause := core.SnapshotInterruptionCause(err); cause != nil {
+			return out, errors.Join(errManagedRetentionInterrupted, cause)
+		}
 		return out, unavailable()
 	}
 	m.SnapshotFinishedAt = started.Add(since(started)).UTC().Format(time.RFC3339Nano)
@@ -706,8 +739,8 @@ func createBundleWithClock(ctx context.Context, sourceDB *sql.DB, identity, data
 	if err = syncDirectory(stage); err != nil {
 		return out, err
 	}
-	if checkContext(ctx) != nil {
-		return out, unavailable()
+	if err := checkContext(ctx); err != nil {
+		return out, err
 	}
 	completed, err := summary(m, final, "complete")
 	if err != nil {
