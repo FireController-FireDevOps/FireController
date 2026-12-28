@@ -932,7 +932,7 @@ function PrivateApp() {
               : { lifetime: projectLifetime, repository },
           ),
         ),
-      refresh: (page, signal) => refreshOwnedMetadataView(queryClient, view, page, signal),
+      refresh: (page, signal, holds) => refreshOwnedMetadataView(queryClient, view, page, signal, holds),
       appearance: acceptAppearance,
       status: setMetadataStatus,
       failure: (error) => {

@@ -2,6 +2,7 @@ import type { QueryClient, QueryFunction, QueryKey } from '@tanstack/react-query
 import { historyPages, records } from './project-reads';
 import type { ProjectMetadataPage } from './types';
 import { refreshEventQueries, throwEventQueryFailures } from './queries';
+import type { HoldRefresh } from './metadata-recovery';
 import { retryOverloaded } from './read-retry';
 
 export function isCurrentProjectView(
@@ -110,13 +111,16 @@ export async function refreshOwnedMetadataView(
   owner: () => MetadataView | undefined,
   page: ProjectMetadataPage | undefined,
   lifetime: AbortSignal,
+  holds?: HoldRefresh,
 ) {
   while (!lifetime.aborted) {
     const view = owner();
     if (!view || view.signal.aborted) return;
     const signal = AbortSignal.any([lifetime, view.signal]);
     try {
-      await refreshProjectMetadata(client, view.key, page, signal);
+      if (holds === 'only')
+        await refreshEventQueries(client, [...view.key, 'reviews', 'current', 'record-holds'], signal);
+      else await refreshProjectMetadata(client, view.key, page, signal, holds);
     } catch (error) {
       if (!signal.aborted) throw error;
     }
@@ -131,6 +135,7 @@ export async function refreshProjectMetadata(
   key: QueryKey,
   page: ProjectMetadataPage | undefined,
   signal: AbortSignal,
+  scheduleHolds?: () => void,
 ): Promise<void> {
   const all = page === undefined;
   // On a replay, apply every event rule once at domain scope. A normal
@@ -301,7 +306,19 @@ export async function refreshProjectMetadata(
         continue;
       }
       const domain = prefix[key.length];
-      await refreshEventQueries(client, prefix, signal, false, domain === 'delivery' || domain === 'job-summary');
+      if (scheduleHolds && domain === 'reviews' && prefix.at(-1) === 'current') {
+        scheduleHolds();
+        await refreshEventQueries(
+          client,
+          prefix,
+          signal,
+          false,
+          false,
+          (candidate) => candidate[prefix.length] !== 'record-holds',
+        );
+      } else {
+        await refreshEventQueries(client, prefix, signal, false, domain === 'delivery' || domain === 'job-summary');
+      }
     } catch (error) {
       failures.push(error);
     }

@@ -150,6 +150,10 @@ func damagedRecord(ctx context.Context, err error) (bool, error) {
 
 // recordHolds lists the holds of one PR, or of a whole project when pull is 0.
 func (e *Engine) recordHolds(ctx context.Context, tx *sql.Tx, project string, pull int64) ([]RecordHold, error) {
+	return e.collectRecordHolds(ctx, tx, project, pull, false)
+}
+
+func (e *Engine) collectRecordHolds(ctx context.Context, tx *sql.Tx, project string, pull int64, batch bool) ([]RecordHold, error) {
 	holds, queue, err := e.settingsHolds(ctx, tx, project)
 	if err != nil {
 		return nil, err
@@ -157,27 +161,44 @@ func (e *Engine) recordHolds(ctx context.Context, tx *sql.Tx, project string, pu
 	if pull != 0 {
 		queue = []int64{pull}
 	}
-	for _, number := range queue {
-		hold, err := pauseHold(ctx, tx, project, number)
+	var candidates map[int64]holdCandidates
+	if batch && len(queue) > 1 {
+		candidates, err = listHoldCandidates(ctx, tx, project, queue)
 		if err != nil {
 			return nil, err
 		}
-		if hold != nil {
-			holds = append(holds, *hold)
-		}
-		for _, channel := range []string{"cli", "hosted"} {
-			hold, err := roundsHold(ctx, tx, project, number, channel)
+	}
+	for _, number := range queue {
+		c, checked := candidates[number]
+		if !checked || c.pause {
+			hold, err := pauseHold(ctx, tx, project, number)
 			if err != nil {
 				return nil, err
 			}
-			if hold == nil {
-				if hold, err = resultHold(ctx, tx, project, number, channel); err != nil {
+			if hold != nil {
+				holds = append(holds, *hold)
+			}
+		}
+		for i, channel := range holdChannels {
+			var hold *RecordHold
+			if !checked || c.rounds[i] {
+				hold, err = roundsHold(ctx, tx, project, number, channel)
+				if err != nil {
+					return nil, err
+				}
+			}
+			if hold == nil && (!checked || c.result[i]) {
+				hold, err = resultHold(ctx, tx, project, number, channel)
+				if err != nil {
 					return nil, err
 				}
 			}
 			if hold != nil {
 				holds = append(holds, *hold)
 			}
+		}
+		if checked && !c.findings {
+			continue
 		}
 		found, err := readSentFindings(ctx, tx, project, number)
 		if err != nil {

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
+	"sync/atomic"
 	"time"
 )
 
@@ -39,6 +40,11 @@ func (s *Store) read(ctx context.Context, scope Scope, permission string, fn fun
 	parent := ctx
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
+	admission, _ := ctx.Value(browserAdmissionKey{}).(*atomic.Int64)
+	var started time.Time
+	if admission != nil {
+		started = time.Now()
+	}
 	var tx *sql.Tx
 	var err error
 	if permission == "write" {
@@ -57,7 +63,11 @@ func (s *Store) read(ctx context.Context, scope Scope, permission string, fn fun
 	} else {
 		tx, err = s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	}
-	s.readerPool.observe(s.db, time.Now())
+	now := time.Now()
+	if admission != nil {
+		admission.Add(int64(now.Sub(started)))
+	}
+	s.readerPool.observe(s.db, now)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) && parent.Err() == nil {
 			return &readAdmissionOverload{storageError(err)}

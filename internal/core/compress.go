@@ -20,7 +20,13 @@ var gzipWriters = sync.Pool{New: func() any {
 // responses vary by Accept-Encoding even when sent without compression.
 func CompressJSON(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		writer := &jsonGzipWriter{ResponseWriter: w, request: r, started: time.Now(), head: r.Method == http.MethodHead, wantsGzip: AcceptsGzip(r.Header.Values("Accept-Encoding"))}
+		started := time.Now()
+		if r.Method == http.MethodGet && r.Header.Get("X-FC-Browser-Session") != "" {
+			var finish func()
+			r, finish = withBrowserTiming(r, started)
+			defer finish()
+		}
+		writer := &jsonGzipWriter{ResponseWriter: w, request: r, started: started, head: r.Method == http.MethodHead, wantsGzip: AcceptsGzip(r.Header.Values("Accept-Encoding"))}
 		defer writer.close()
 		next.ServeHTTP(writer, r)
 		if !writer.decided {

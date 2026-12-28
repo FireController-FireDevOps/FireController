@@ -111,7 +111,7 @@ func (e *Engine) readRecordHoldsHTTP(w http.ResponseWriter, r *http.Request) {
 		CanFix bool `json:"can_fix"`
 	}{}
 	if err = e.store.Read(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
-		holds, err := e.recordHolds(ctx, tx, scope.ProjectID, pull)
+		holds, err := e.collectRecordHolds(ctx, tx, scope.ProjectID, pull, true)
 		if page.Items = append([]RecordHold{}, holds...); err != nil || len(holds) == 0 {
 			return err
 		}

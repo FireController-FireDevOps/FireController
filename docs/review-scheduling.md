@@ -57,6 +57,8 @@ FireController puts these right by itself, records what it did in `review_record
 
 What it cannot settle waits for someone. `GET .../reviews/record-holds` (`review_record_holds`, `fc reviews record-holds`) lists each hold with its choices, and what each does and may cost; `POST .../reviews/record-holds/fix` (`review_record_fix`, `fc reviews record-fix`) takes one. The PR's row on the Reviews page has the same buttons.
 
+The project list checks for possible holds across the queue in one database snapshot, then validates each candidate. The website groups repeated event updates to those notices into one read per 15 seconds while the rest of the queue keeps refreshing. A fix still rechecks the saved records and the choice token. Merge checks use their own full validation.
+
 | What is lost | Choice | What it does |
 | --- | --- | --- |
 | Whether the last review still runs | `treat_as_ended` | Ends it here without a result, uncounted. A Hosted result that still comes in is kept as a review from outside FireController, to be [settled](hosted-settlement.md) |
