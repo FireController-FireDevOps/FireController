@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -333,6 +334,8 @@ func (i Installation) prune(ctx context.Context) (int, error) {
 	for _, r := range releases {
 		candidates[r.name] = true
 	}
+	directories := i.launcherDirectories()
+	log.Printf("client update: checking only launcher folders %q and %q before pruning; custom launcher folders are not available to this command. Ensure any launchers outside these folders no longer pin older releases before manual pruning.", directories[0], directories[1])
 	references, err := i.launcherReferences(ctx, candidates)
 	if err != nil {
 		return 0, err // No deletion is safe with an incomplete reference census.
@@ -353,6 +356,10 @@ func (i Installation) prune(ctx context.Context) (int, error) {
 		}
 	}
 	return removed, ctx.Err()
+}
+
+func (i Installation) launcherDirectories() []string {
+	return []string{filepath.Join(i.Home, ".local", "bin"), filepath.Join(i.Home, ".config", "firecontroller")}
 }
 
 const launcherReadBufferBytes = 16 << 10
@@ -402,7 +409,7 @@ func (i Installation) launcherReferences(ctx context.Context, candidates map[str
 			found[revision] = true
 		}
 	}
-	for _, directory := range []string{filepath.Join(i.Home, ".local", "bin"), filepath.Join(i.Home, ".config", "firecontroller")} {
+	for _, directory := range i.launcherDirectories() {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
