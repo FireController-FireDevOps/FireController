@@ -140,6 +140,11 @@ func executeClients(ctx context.Context, call invocation, env map[string]string,
 	}
 	status, err := installation.StatusContext(ctx)
 	if err != nil {
+		if in.operation == "auto-update" {
+			// SetAutoUpdate has already returned success. The full status read
+			// can fail independently and must not erase that saved setting.
+			return reportClientsAutoUpdateStatus(ctx, stderr, in.enable, err)
+		}
 		return reportClients(ctx, stderr, err)
 	}
 	return emit(stdout, stderr, status)
@@ -179,6 +184,18 @@ func reportClientsUpdate(ctx context.Context, stderr io.Writer, result clientupd
 		code, diagnosticCode = ExitCancelled, "cancelled"
 	}
 	return report(stderr, code, diagnosticCode, "Client revision "+result.SourceRevision+" was selected, but the update did not finish: "+err.Error()+".", "Run clients status to inspect the selected release and wake helper before retrying.")
+}
+
+func reportClientsAutoUpdateStatus(ctx context.Context, stderr io.Writer, enabled bool, err error) int {
+	code, diagnosticCode := ExitConfig, "client_update_failed"
+	if ctx.Err() != nil {
+		code, diagnosticCode = ExitCancelled, "cancelled"
+	}
+	setting := "off"
+	if enabled {
+		setting = "on"
+	}
+	return report(stderr, code, diagnosticCode, "The automatic-update setting was saved as "+setting+", but client status could not be read: "+err.Error()+".", "Run clients status after the status-read problem is resolved.")
 }
 
 func reportClients(ctx context.Context, stderr io.Writer, err error) int {
