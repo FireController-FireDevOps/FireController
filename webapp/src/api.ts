@@ -2768,8 +2768,24 @@ export class Api {
       throw new ApiError('invalid_request', 'The worker filter is invalid.');
     const query = pageOptions(options);
     if (options.include_retired) query.set('include_retired', 'true');
+    if (options.view !== undefined) {
+      if (!options.view || options.include_retired)
+        throw new ApiError('invalid_request', 'Choose an active worker view.');
+      query.set('view', options.view);
+    }
     const value = await this.finiteGet(withQuery(this.projectRoute('workers'), query), signal);
-    if (!validPage(value) || !value.items.every((item) => validWorker(item, this.projectId)))
+    if (
+      !validPage(value) ||
+      !value.items.every(
+        (item) =>
+          validWorker(item, this.projectId) &&
+          (options.view
+            ? !item.retired &&
+              item.management &&
+              (options.view === 'management' || item.management.group === options.view)
+            : !item.management),
+      )
+    )
       throw new ApiError('invalid_response', 'The service returned an invalid worker page.');
     return value as Page<Worker>;
   }

@@ -18,6 +18,7 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/client"
 	"github.com/FireController-FireDevOps/FireController/internal/profile"
 	"github.com/FireController-FireDevOps/FireController/internal/removed"
+	"github.com/FireController-FireDevOps/FireController/internal/workerview"
 )
 
 const (
@@ -67,6 +68,7 @@ type invocation struct {
 	worker                string
 	status                string
 	includeRetired        bool
+	workerView            string
 	unread                bool
 	unack                 bool
 	newest                bool
@@ -419,7 +421,7 @@ func RunContext(ctx context.Context, args []string, env map[string]string, stdou
 	case call.command == "workers" && call.subcommand == "pause-history":
 		value, err = service.WorkerPauseHistory(requestCtx, client.PageOptions{Limit: call.limit, Cursor: call.cursor}, call.worker)
 	case call.command == "workers":
-		value, err = service.WorkersWithRetired(requestCtx, client.PageOptions{Limit: call.limit, Cursor: call.cursor}, call.includeRetired)
+		value, err = service.WorkersView(requestCtx, client.PageOptions{Limit: call.limit, Cursor: call.cursor}, call.includeRetired, call.workerView)
 	case call.command == "jobs" && call.subcommand == "primary":
 		value, err = service.PrimaryJob(requestCtx, call.worker)
 	case call.command == "jobs" && call.subcommand == "primary-history":
@@ -817,6 +819,7 @@ func parseInvocation(args []string) (invocation, bool) {
 	}
 	if call.command == "workers" && call.subcommand == "list" {
 		allowed["--include-retired"] = true
+		allowed["--view"] = true
 	}
 	seen := make(map[string]bool)
 	for i := 0; i < len(operationArgs); i++ {
@@ -872,6 +875,11 @@ func parseInvocation(args []string) (invocation, bool) {
 				return call, false
 			}
 			switch flag {
+			case "--view":
+				if !workerview.Valid(value) {
+					return call, false
+				}
+				call.workerView = value
 			case "--limit":
 				limit, err := strconv.Atoi(value)
 				if err != nil || limit < 1 || limit > 100 {
@@ -914,6 +922,9 @@ func parseInvocation(args []string) (invocation, bool) {
 	expected := 0
 	if call.command == "jobs" && (call.subcommand == "status" || call.subcommand == "read" || call.subcommand == "history" || call.subcommand == "log" || call.subcommand == "progress-history" || call.subcommand == "checklist" || call.subcommand == "checklist-history" || call.subcommand == "summary") || call.command == "inbox" && (call.subcommand == "thread" || call.subcommand == "read" || call.subcommand == "delivery") {
 		expected = 1
+	}
+	if call.workerView != "" && call.includeRetired {
+		return call, false
 	}
 	if len(call.position) != expected {
 		return call, false

@@ -29,6 +29,7 @@ export interface SchedulingReceipt {
   revision: number;
 }
 export interface WorkerOptions extends PageOptions {
+  view?: string;
   include_retired?: boolean;
 }
 export interface WorkerRetirementReceipt {

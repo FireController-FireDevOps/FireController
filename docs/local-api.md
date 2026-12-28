@@ -72,7 +72,7 @@ Keep startup under exclusive operator custody of the data directory: stop other 
 | `POST /api/v1/projects/{project_id}/workers` | Scoped write sends `{name}`; returns compact worker receipt. |
 | `POST /api/v1/projects/{project_id}/workers/spawn` | A project writer creates a worker, sets its role, assigns one active job and queues a host launch. See [worker spawn](worker-wake.md#spawn-a-worker). |
 | `POST /api/v1/projects/{project_id}/workers/launches/{launch_id}/startup-receipt` | The spawned worker confirms startup after claiming wakes. Use an empty JSON object and an explicit idempotency key. |
-| `GET /api/v1/projects/{project_id}/workers` | Scoped bounded worker page, configured pins first then alphabetical name/ID order; see [worker ordering](project-presentation.md#worker-ordering). |
+| `GET /api/v1/projects/{project_id}/workers` | Optional [management view](worker-retirement.md#find-workers-by-work-and-availability) with `view=management` or a group. Scoped bounded worker page, configured pins first then alphabetical name/ID order; see [worker ordering](project-presentation.md#worker-ordering). |
 | `GET /api/v1/projects/{project_id}/workers/{worker_id}` | Scoped worker detail. |
 | `GET/PUT /api/v1/projects/{project_id}/settings...` | [Typed operator settings](settings.md): discovery, effective values, guarded scope overrides and history. |
 | `POST /api/v1/projects/{project_id}/workers/{worker_id}/rename` | Project write permission, like worker creation. Send `{expected_name,name}` with an idempotency key. Worker creation and rename require a unique display name among active workers in the project. Returns `{id,name}`. A stale name, active duplicate or retired target returns a conflict. The worker ID and its references are preserved. |

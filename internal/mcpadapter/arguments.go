@@ -9,12 +9,19 @@ import (
 
 	"github.com/FireController-FireDevOps/FireController/internal/client"
 	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
+	"github.com/FireController-FireDevOps/FireController/internal/workerview"
 )
 
 type pageInput struct {
 	IncludeRetired bool   `json:"include_retired,omitempty"`
 	Limit          *int   `json:"limit,omitempty"`
 	Cursor         string `json:"cursor,omitempty"`
+}
+type workersInput struct {
+	View           *string `json:"view,omitempty"`
+	IncludeRetired bool    `json:"include_retired,omitempty"`
+	Limit          *int    `json:"limit,omitempty"`
+	Cursor         string  `json:"cursor,omitempty"`
 }
 type jobsInput struct {
 	Limit    *int   `json:"limit,omitempty"`
@@ -232,7 +239,7 @@ func parseArguments(name string, data json.RawMessage) (arguments, error) {
 	case "context", "doctor", "presentation_read":
 		dst = &struct{}{}
 	case "workers_list":
-		dst = new(pageInput)
+		dst = new(workersInput)
 	case "jobs_list":
 		dst = new(jobsInput)
 	case "jobs_assigned":
@@ -258,7 +265,13 @@ func parseArguments(name string, data json.RawMessage) (arguments, error) {
 		return args, invalidArguments()
 	}
 	switch v := dst.(type) {
-	case *pageInput:
+	case *workersInput:
+		if v.View != nil {
+			if !workerview.Valid(*v.View) || v.IncludeRetired {
+				return args, invalidArguments()
+			}
+			args.workerView = *v.View
+		}
 		args.includeRetired = v.IncludeRetired
 		limit, args.cursor = v.Limit, v.Cursor
 	case *jobsInput:
@@ -489,7 +502,7 @@ func toolDefinitions() []definition {
 		{"presentation_read", "Read the bound project appearance and metadata watermark explicitly. No ordinary job or inbox call includes settings; no provider work or mutation.", schema(map[string]any{})},
 		{"context", "Inspect the fixed local binding and running client source revision/state. No service verification or credential read.", schema(map[string]any{})},
 		{"doctor", "Verify the bound identity and check its pause state. Returns instance/project/worker, worker_pause (revision, paused and private reason), the worker's role_brief (who it is and how it works), and running client source revision/state. No provider work or pause changes.", schema(map[string]any{})},
-		{"workers_list", "Read one compact active-worker page in the bound project. include_retired=true explicitly includes active and retired workers; reuse cursors only within that view.", schema(map[string]any{"limit": limit, "cursor": cursor, "include_retired": map[string]any{"type": "boolean", "default": false}})},
+		{"workers_list", "Compact active page by default. Use view=management for jobs, waits, contact and retirement blockers, or filter by group. Confirm finished workers were one-offs before retiring. include_retired=true only without view. Keep cursors within the same view.", schema(map[string]any{"limit": limit, "cursor": cursor, "include_retired": map[string]any{"type": "boolean", "default": false}, "view": map[string]any{"type": "string", "enum": workerview.Views()}})},
 		{"jobs_list", "Read one compact job page with explicit optional worker/status filters. status:completed lists the latest closed first.", schema(map[string]any{"limit": limit, "cursor": cursor, "worker_id": id, "status": statusFilter})},
 		{"jobs_assigned", "List jobs assigned to the acting worker. Returns one compact page, defaulting to open (active, blocked, parked). Explicit status:all includes completed history; no primary/resume-context claim.", schema(map[string]any{"limit": limit, "cursor": cursor, "status": map[string]any{"type": "string", "enum": []string{"open", "active", "blocked", "parked", "completed", "all"}, "default": "open", "description": "Defaults to open; all explicitly includes completed jobs."}})},
 		{"job_read", "Read the working context for one job. Returns the full private brief and progress, remaining checklist, and exact-job pending-note previews. created_by and instructions_by (who last changed the brief) say whether that worker is the project's coordinator, another worker or unknown. finish holds done_when with its earlier versions, the result and any check. work says whether anyone is working on it, from FireController's own records. No worker inbox. Continue pending job notes with note_list(job_id,all_workers:true,cursor); discover worker reminders separately with note_list().", schema(map[string]any{"job_id": id}, "job_id")},

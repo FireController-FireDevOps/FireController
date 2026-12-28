@@ -66,7 +66,7 @@ The combined `job_update` body supports the API's 384 KiB encoded JSON limit, in
 | `health_issue_report` | `kind` (`controller_fault`, `wake_failed` or `wake_stuck`), `state` (`open` or `resolved`), optional `detail`, optional `reference` (one FireController ID, `controller_fault` only), `idempotency_key`; opens or resolves the bound worker's one issue of that kind and reference. `controller_fault` is how an agent in any project tells whoever runs FireController that FireController misbehaved or that the agent needs access it lacks. |
 | `health_test_push` | `idempotency_key`; sends one test phone push, at most once a minute. |
 | `worker_inboxes_list` | No input; every worker with its roles, active jobs and what waits in its inbox, as on the [Workers page](browser-guide.md#a-workers-page). Read-only. |
-| `workers_list` | Optional limit/cursor; one compact worker page. |
+| `workers_list` | One compact worker page with optional limit and cursor. Set `view` to `management` or a [work group](worker-retirement.md#find-workers-by-work-and-availability) for active workers with retirement checks. |
 | `worker_pause_read` | Optional worker_id in the bound project; defaults to the acting worker. Reads explicit pause, reason and independent revision without switching identity. |
 | `worker_pause_history` | Optional same-project worker_id/limit/cursor; one explicit newest-first pause-history page. Worker selection does not change the actor. |
 | `worker_role_read` | Optional same-project worker_id; the worker's role brief, revision 0 when none. |

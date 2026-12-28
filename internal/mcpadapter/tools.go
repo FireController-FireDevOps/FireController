@@ -88,6 +88,7 @@ type arguments struct {
 	actionsJobLog              client.ActionsJobLogOptions
 	following                  client.ConfigureReviewFollowingRequest
 	includeRetired             bool
+	workerView                 string
 	ownerManagement            *ownerManagementInvocation
 	existingManagement         *existingManagementArgs
 	subagentRecord             client.SubagentRecordRequest
@@ -572,7 +573,7 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 				case "project_role_history":
 					value, err = service.ProjectRoleHistory(ctx, args.role, options)
 				case "workers_list":
-					value, err = service.WorkersWithRetired(ctx, options, args.includeRetired)
+					value, err = service.WorkersView(ctx, options, args.includeRetired, args.workerView)
 				case "jobs_list":
 					value, err = service.Jobs(ctx, options, client.JobFilter{WorkerID: args.worker, Status: args.status})
 				case "jobs_assigned":

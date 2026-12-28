@@ -57,7 +57,7 @@ Read [job writing](references/jobs.md) when creating, substantially rewriting or
 
 ## Retire finished workers and archive chats
 
-Use `workers_list` and `project_roles_list` to find one-off workers whose work is done. Keep role holders and standing workers even when idle. Preview each candidate with `worker_retirement_read`. Complete or reassign unfinished jobs and resolve or reassign pending worker or job notes (except the mistakes log). Report blockers before suggesting retirement.
+Call `workers_list` with `view: "management"` and `limit: 100` for work, contact and retirement checks. Follow every cursor. `finished` and `blocked` are hints for helpers launched for a job. Check they were one-offs. Report blocking notes even on completed jobs. Keep role holders and standing workers even when idle. Preview each candidate with `worker_retirement_read`. Complete or reassign unfinished jobs and resolve or reassign pending worker or job notes (except the mistakes log). Report blockers before suggesting retirement.
 
 Use `worker_retire` to recheck and retire. Pending messages move to the acting worker or coordinator. On the PC, the wake helper archives the worker’s unshared local Codex chat in the app when host wakes are enabled. `worker_restore` brings it back with the same claim. For other registered chats the coordinator gets a notice to act. See [coordination details](references/coordination.md).
 

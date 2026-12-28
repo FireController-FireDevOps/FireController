@@ -7,6 +7,7 @@ package main
 // that MCP and the CLI return, or with the shared Go type both use.
 var agentTypes = map[string]string{
 	"Project":                       "ProjectSummary",
+	"WorkerManagement":              "internal/workerview.Management",
 	"Worker":                        "Worker",
 	"WorkerInbox":                   "WorkerInbox",
 	"WorkerInboxes":                 "WorkerInboxes",

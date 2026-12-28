@@ -303,7 +303,7 @@ func (s *Store) ReadWorkerPresence(ctx context.Context, scope Scope, ids []strin
 		if err := rows.Close(); err != nil {
 			return storageError(err)
 		}
-		view, err := s.sampleWorkerPresence(scope.ProjectID, ids)
+		view, err := s.SampleAuthorizedWorkerPresence(scope.ProjectID, ids)
 		result = view
 		return err
 	})
@@ -313,7 +313,9 @@ func (s *Store) ReadWorkerPresence(ctx context.Context, scope Scope, ids []strin
 	return result, nil
 }
 
-func (s *Store) sampleWorkerPresence(projectID string, ids []string) (WorkerPresence, error) {
+// SampleAuthorizedWorkerPresence samples memory only. The caller must have
+// read these worker IDs in an authorized project snapshot.
+func (s *Store) SampleAuthorizedWorkerPresence(projectID string, ids []string) (WorkerPresence, error) {
 	p := &s.workerContact
 	p.mu.Lock()
 	defer p.mu.Unlock()

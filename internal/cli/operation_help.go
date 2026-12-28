@@ -69,8 +69,8 @@ func operationHelp(operation string) (operationHelpResponse, bool) {
 		out.Example = "<bound launcher> workers wake-report --hours 24 --worker WORKER_ID"
 		out.Documentation = "docs/worker-wake.md"
 	case "workers list":
-		out.Usage = "<bound launcher> workers list [--limit N] [--cursor CURSOR] [--include-retired]"
-		out.Optional = []string{"--limit N (1-100, default 20)", "--cursor CURSOR", "--include-retired (include active and retired workers)"}
+		out.Usage = "<bound launcher> workers list [--limit N] [--cursor CURSOR] [--include-retired | --view VIEW]"
+		out.Optional = []string{"--limit N (1-100, default 20)", "--cursor CURSOR", "--include-retired (include active and retired workers)", "--view management (jobs, waits, contact and retirement checks) or a group: finished, blocked, working, waiting, quiet, paused, stopped, assigned, free. Confirm finished workers were one-offs before retiring."}
 		out.Semantics = []string{"Returns one compact active-worker page in the bound project by default; --include-retired includes active and retired workers. Names do not select an authenticated identity or change the current binding.", "Check has_more and continue with the returned cursor. No automatic pagination, pause/history fanout, provider work or writes."}
 		out.Example = "<bound launcher> workers list --limit 20"
 		out.Documentation = "docs/development.md"

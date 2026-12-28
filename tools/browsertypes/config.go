@@ -42,6 +42,7 @@ const (
 var roots = []root{
 	// Projects, workers and coordination.
 	{TS: "Project", Pkg: "internal/server", Go: "projectValue", Fields: map[string]string{"handle": "?"}},
+	{TS: "WorkerManagement", Pkg: "internal/workerview", Go: "Management"},
 	{TS: "Worker", Pkg: "internal/server", Go: "workerValue"},
 	{TS: "WorkerRetirementBlockers", Pkg: "internal/server", Go: "workerRetirementItems"},
 	{TS: "WorkerRetirementBlockerGroups", Pkg: "internal/server", Go: "workerRetirementBlockers"},

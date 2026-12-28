@@ -16,6 +16,7 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/backuphealth"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/presentation"
+	"github.com/FireController-FireDevOps/FireController/internal/workerview"
 )
 
 type RepositoryIdentity struct {
@@ -158,10 +159,11 @@ type projectValue struct {
 const projectPublishedSQL = `EXISTS(SELECT 1 FROM project_publications pub WHERE pub.project_id=p.id AND pub.enabled=1 AND pub.public_revision>=1)`
 
 type workerValue struct {
-	ID        string `json:"id"`
-	ProjectID string `json:"project_id"`
-	Name      string `json:"name"`
-	Retired   bool   `json:"retired,omitempty"`
+	Management *workerview.Management `json:"management,omitempty"`
+	ID         string                 `json:"id"`
+	ProjectID  string                 `json:"project_id"`
+	Name       string                 `json:"name"`
+	Retired    bool                   `json:"retired,omitempty"`
 }
 
 func (a *api) createProject(w http.ResponseWriter, r *http.Request) {
@@ -411,7 +413,7 @@ func (a *api) listWorkers(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, err)
 		return
 	}
-	query, err := core.QueryKeys(r, "validation_failed", "limit", "cursor", "include_retired")
+	query, err := core.QueryKeys(r, "validation_failed", "limit", "cursor", "include_retired", "view")
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -424,6 +426,15 @@ func (a *api) listWorkers(w http.ResponseWriter, r *http.Request) {
 	limit, err := core.PageLimit(r)
 	if err != nil {
 		core.WriteError(w, err)
+		return
+	}
+	if _, ok := query["view"]; ok {
+		view := query.Get("view")
+		if !workerview.Valid(view) || includeRetired {
+			core.WriteError(w, core.Fail("validation_failed", "Use an active worker view without include_retired.", 400))
+			return
+		}
+		a.listManagedWorkers(w, r, scope, view, limit)
 		return
 	}
 	legacyFilter := "workers"

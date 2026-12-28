@@ -603,8 +603,67 @@ function mapAnswer(at: DemoProject, [area, selected, history, revision]: string[
   return ok(paged(changes, query, 25));
 }
 
+function managementNotes(at: DemoProject, key: string) {
+  const jobs = new Set(at.jobs.filter((job) => job.worker === key).map((job) => job.key));
+  return at.notes
+    .filter(
+      (note) =>
+        note.status === 'pending' &&
+        note.phase !== 'friction' &&
+        (note.worker === key || (!!note.job && jobs.has(note.job))),
+    )
+    .map((note) => noteID(at, note.key));
+}
+function managementWorker(at: DemoProject, item: DemoProject['workers'][number]): Worker {
+  const all = at.jobs.filter((job) => job.worker === item.key);
+  const jobs = all.filter((job) => job.status !== 'completed');
+  const notes = managementNotes(at, item.key);
+  const waits = jobs.flatMap((job) => job.blockers?.map((blocker) => blocker.kind) ?? []);
+  const active = jobs.filter((job) => job.status === 'active');
+  const quiet = active.filter((job) => !job.blockers?.length && job.updated >= 4 * hours).length;
+  let group = item.role ? 'assigned' : 'free';
+  if (jobs.length) group = waits.length ? 'waiting' : 'stopped';
+  if (active.length) group = quiet ? 'quiet' : 'working';
+  if (item.paused) group = 'paused';
+  return {
+    ...workerOf(at, item),
+    management: {
+      group,
+      active: active.length,
+      blocked: jobs.filter((job) => job.status === 'blocked').length,
+      parked: jobs.filter((job) => job.status === 'parked').length,
+      quiet,
+      paused: !!item.paused,
+      connection: item.seen === null ? 'unknown' : item.seen === 0 ? 'connected' : 'disconnected',
+      ...(item.seen === null ? {} : { last_contact: ago(item.seen) }),
+      ...(all.length ? { last_job_change: ago(Math.min(...all.map((job) => job.updated))) } : {}),
+      roles: item.role ? [item.role] : [],
+      waiting_on: waits,
+      job_ids: jobs.slice(0, 5).map((job) => jobID(at, job.key)),
+      note_ids: notes.slice(0, 5),
+      pending_notes: notes.length,
+      messages_to_forward: at.messages.filter((message) => message.to === item.key && waitsFor(message)).length,
+      can_retire: !jobs.length && !notes.length,
+      retirement_blockers: [...(jobs.length ? ['jobs'] : []), ...(notes.length ? ['notes'] : [])],
+      chat_archive:
+        item.seen === null || item.role === 'coordinator' ? 'none' : item.role ? 'coordinator_notice' : 'wake_helper',
+    },
+  };
+}
+
 function workerAnswer(at: DemoProject, [selected, ...rest]: string[], query: URLSearchParams): DemoAnswer {
   if (!selected) {
+    const view = query.get('view');
+    if (view)
+      return ok(
+        paged(
+          at.workers
+            .filter((item) => !item.retired)
+            .map((item) => managementWorker(at, item))
+            .filter((item) => view === 'management' || item.management?.group === view),
+          query,
+        ),
+      );
     const retired = query.get('include_retired') === 'true';
     return ok(
       paged(
@@ -700,14 +759,14 @@ function workerAnswer(at: DemoProject, [selected, ...rest]: string[], query: URL
       const jobs = at.jobs
         .filter((job) => job.worker === found.key && job.status !== 'completed')
         .map((job) => jobID(at, job.key));
-      const notes = notesOf(at).filter((note) => note.worker_id === selected && note.status === 'pending');
+      const notes = managementNotes(at, found.key);
       const messages = at.messages.filter((item) => item.to === found.key && !item.acknowledged);
       const list = (ids: string[]) => ({ count: ids.length, ids });
       return ok({
         worker_id: selected,
         retired: !!found.retired,
         can_retire: !found.retired && !jobs.length && !notes.length,
-        blockers: { jobs: list(jobs), notes: list(notes.map((note) => note.id)) },
+        blockers: { jobs: list(jobs), notes: list(notes) },
         messages_to_forward: list(messages.map((item) => messageID(at, item.key))),
       });
     }

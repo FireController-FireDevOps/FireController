@@ -13,7 +13,29 @@ export interface Project {
   published?: boolean;
 }
 
+export interface WorkerManagement {
+  group: string;
+  active: number;
+  blocked: number;
+  parked: number;
+  quiet: number;
+  last_job_change?: string;
+  last_contact?: string;
+  connection: string;
+  paused: boolean;
+  roles?: string[];
+  waiting_on?: string[];
+  job_ids?: string[];
+  pending_notes: number;
+  note_ids?: string[];
+  messages_to_forward: number;
+  can_retire: boolean;
+  retirement_blockers?: string[];
+  chat_archive: string;
+}
+
 export interface Worker {
+  management?: WorkerManagement;
   id: string;
   project_id: string;
   name: string;
@@ -1941,10 +1963,11 @@ export const apiShapes = {
   WorkStyleReceipt: { style: 's', changed: '[]@WorkStyleChange' },
   WorkStyleSuggestion: { style: 's', reason: 's' },
   WorkStyleView: { styles: '[]@WorkStylePreset', amounts: '[]@WorkStyleAmount', current: '@WorkStyleCurrent', reviews: 's', main_branch: 's', branch: 's', suggested: '?@WorkStyleSuggestion', default_rounds: 's', basis: 's' },
-  Worker: { id: 's', project_id: 's', name: 's', retired: '?b' },
+  Worker: { management: '?@WorkerManagement', id: 's', project_id: 's', name: 's', retired: '?b' },
   WorkerContact: { worker_id: 's', attached: 'b', last_seen_at: '~s' },
   WorkerInbox: { worker_id: 's', name: 's', roles: '[]s', retired: '?b', questions: 'i', messages: 'i', notices: 'i', waiting_since: '?s', active_jobs: 'i', jobs_moved_at: '?s' },
   WorkerInboxes: { project_id: 's', people_id: 's', items: '[]@WorkerInbox' },
+  WorkerManagement: { group: 's', active: 'i', blocked: 'i', parked: 'i', quiet: 'i', last_job_change: '?s', last_contact: '?s', connection: 's', paused: 'b', roles: '?[]s', waiting_on: '?[]s', job_ids: '?[]s', pending_notes: 'i', note_ids: '?[]s', messages_to_forward: 'i', can_retire: 'b', retirement_blockers: '?[]s', chat_archive: 's' },
   WorkerPause: { worker_id: 's', revision: 'i', paused: 'b', reason: 's' },
   WorkerPauseHistoryEntry: { worker_id: 's', revision: 'i', paused: 'b', reason: 's', actor_id: 's', actor_worker_id: 's', created_at: 's' },
   WorkerPresence: { project_id: 's', evaluated_at: 's', observed_since: 's', complete: 'b', items: '[]@WorkerContact' },
@@ -2128,6 +2151,7 @@ export interface ApiShapeTypes {
   WorkerContact: WorkerContact;
   WorkerInbox: WorkerInbox;
   WorkerInboxes: WorkerInboxes;
+  WorkerManagement: WorkerManagement;
   WorkerPause: WorkerPause;
   WorkerPauseHistoryEntry: WorkerPauseHistoryEntry;
   WorkerPresence: WorkerPresence;

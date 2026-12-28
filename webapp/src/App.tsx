@@ -60,7 +60,6 @@ import { JobFinish } from './job-finish';
 import { JobQuestions, UserInbox, useProjectQuestions } from './job-questions';
 import { forgetDevice } from './phone-notifications';
 import { JobList, jobStateLabel } from './job-list';
-import { WorkerChooser } from './worker-list';
 import { ConversationLink, WorkerPage } from './worker-page';
 import { workerPath } from './record-names';
 import { AskAboutThis } from './page-questions';
@@ -210,6 +209,11 @@ function holdBrowserSessionCleanup(): () => void {
 const OAuthPage = lazy(() => import('./oauth').catch(() => ({ default: OAuthPageUnavailable })));
 
 // Keep the workspace mounted while these pages load on first use.
+const WorkersList = lazy(() =>
+  import('./worker-management')
+    .then((page) => ({ default: page.WorkersList }))
+    .catch(() => ({ default: PageUnavailable })),
+);
 const HealthPage = lazy(() =>
   import('./health-page').then((page) => ({ default: page.HealthPage })).catch(() => ({ default: PageUnavailable })),
 );
@@ -1836,7 +1840,9 @@ function Workers() {
       <div className="page-heading tab-heading">
         <h2>{label}</h2>
       </div>
-      <WorkerChooser className="worker-chooser-page" />
+      <Suspense fallback={<PageSkeleton />}>
+        <WorkersList />
+      </Suspense>
     </>
   );
 }
