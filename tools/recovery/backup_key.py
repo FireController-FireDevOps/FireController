@@ -82,16 +82,23 @@ class KubernetesQueryFailed(RetryableFailed):
     """A kubectl GET exited unsuccessfully, distinct from invalid returned data."""
 
 
-def sections(text):
-    parser = configparser.RawConfigParser()
+def rclone_parser():
+    # Every INI section names a separate rclone remote, even [DEFAULT].
+    # No remote may supply implicit values (including login credentials)
+    # to another. None cannot match a textual section name.
+    parser = configparser.RawConfigParser(default_section=None)
     parser.optionxform = str
+    return parser
+
+
+def sections(text):
+    parser = rclone_parser()
     parser.read_string(text)
     return parser
 
 
 def section_text(name, values):
-    parser = configparser.RawConfigParser()
-    parser.optionxform = str
+    parser = rclone_parser()
     parser[name] = values
     out = io.StringIO()
     parser.write(out)
