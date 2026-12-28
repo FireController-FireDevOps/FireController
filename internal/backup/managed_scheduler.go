@@ -568,6 +568,10 @@ type maintenanceResult struct {
 }
 
 func (m *Manager) maintain(parent context.Context, budget time.Duration, carryKeeperWarning bool) (maintenanceResult, error) {
+	return m.maintainWithRetention(parent, budget, carryKeeperWarning, m.retainObserved)
+}
+
+func (m *Manager) maintainWithRetention(parent context.Context, budget time.Duration, carryKeeperWarning bool, retain func(context.Context, *managedRetentionOutcome) error) (maintenanceResult, error) {
 	// Persist activity before hashing; retain prior maintenance debt until a
 	// complete pass, including across cancellation, restart or a true error.
 	startCtx, startDone := context.WithTimeout(context.WithoutCancel(parent), managedSettlementTimeout)
@@ -583,8 +587,8 @@ func (m *Manager) maintain(parent context.Context, budget time.Duration, carryKe
 	// parent cancellation rather than detached from shutdown.
 	retentionCtx, cancelRetention := context.WithTimeout(parent, budget)
 	var outcome managedRetentionOutcome
-	err := m.retainObserved(retentionCtx, &outcome)
-	deployCancelled := err != nil && errors.Is(context.Cause(retentionCtx), backupphase.ErrCancelledByDeploy)
+	err := retain(retentionCtx, &outcome)
+	deployCancelled := errors.Is(context.Cause(retentionCtx), backupphase.ErrCancelledByDeploy) && retentionDeployCancellationOnly(err)
 	cancelRetention()
 	if deployCancelled {
 		// Cancellation can race an unlink or its ledger settlement. Only

@@ -155,3 +155,22 @@ func TestActionsRunWaitRechecksRetainedObservation(t *testing.T) {
 		})
 	}
 }
+
+func TestActionsRunWaitRetainsObservationAfterReadDeadline(t *testing.T) {
+	f, scope, r := runDiagnosticSetup(t)
+	r.readRun = func(ctx context.Context, repo string, id, runID, attempt int64) (reviewprovider.ActionsRunObservation, error) {
+		if r.runCalls.Load() == 1 {
+			return diagnosticRunFacts(repo, id, runID, attempt), nil
+		}
+		<-ctx.Done()
+		return reviewprovider.ActionsRunObservation{}, ctx.Err()
+	}
+	stop, finished := refreshStart(t, f, r)
+	defer refreshStop(t, stop, finished)
+	pace := slowPace
+	pace.readBudget = time.Second
+	got, err := f.e.waitActionsRun(t.Context(), scope, 50, 2, 10, time.Second, pace)
+	if err != nil || !got.TimedOut || got.Run.ID != 50 || got.Run.Status != "in_progress" || r.runCalls.Load() != 2 {
+		t.Fatal(got, err, r.runCalls.Load())
+	}
+}

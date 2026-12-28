@@ -20,15 +20,17 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 import zipfile
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 
 KEY, NOTE, SETUP = "backup-key.conf", "HOW-TO-RESTORE.txt", "set-up-files.zip"
 # A folder of its own: rclone puts a new file meant for the top of a OneDrive
 # connection's chosen folder at the top of the whole drive instead.
 FOLDER = "how-to-restore"
 # Settings of a cloud connection that say where it points, not who may use it.
-PUBLIC = ("type", "provider", "region", "endpoint", "drive_type", "root_folder_id")
+PUBLIC = ("type", "provider", "region", "endpoint", "drive_type", "root_folder_id", "team_drive")
 ROOT = "/var/lib/firecontroller"
 # How the last run went, for FireController to read.
 RESULT = "var/lib/firecontroller/operator-health/backup-key.json"
@@ -85,27 +87,128 @@ def values(text):
     return {v for v in re.findall(r"[A-Za-z0-9+/_=.~-]{16,}", text.replace("\\/", "/")) if re.search("[0-9]", v) and re.search("[A-Za-z]", v)}
 
 
+# A literal with a secret name is private regardless of its alphabet or size.
+# File/Ref suffixes name references, not secret values.
+SECRET_NAME = r"[a-z0-9_.-]*(?:password[0-9]*|passwd|secret|token|api[_-]?key|private[_-]?key|access[_-]?key(?:[_-]?id)?)"
+NAMED_SECRET = re.compile(SECRET_NAME, re.IGNORECASE)
+ASSIGNED_SECRET = re.compile(
+    r"(?i)(?<![a-z0-9_.-])" + SECRET_NAME + r"[\"']?[ \t]*[:=][ \t]*(?:\"[^\"\r\n]+\"|'[^'\r\n]+'|[^\s\"'{}\[\],]+)"
+)
+
+
+def named_secret_values(data):
+    """Literal credentials in JSON, including Kubernetes name/value env pairs."""
+    if isinstance(data, dict):
+        for name, value in data.items():
+            if NAMED_SECRET.fullmatch(name) and isinstance(value, (str, int, float)) and not isinstance(value, bool):
+                if str(value).strip():
+                    yield str(value)
+            yield from named_secret_values(value)
+        name, value = data.get("name"), data.get("value")
+        if isinstance(name, str) and NAMED_SECRET.fullmatch(name) and isinstance(value, str) and value.strip():
+            yield value
+    elif isinstance(data, list):
+        for value in data:
+            yield from named_secret_values(value)
+
+
+def secret_file_values(path, text):
+    """Retain private values using the format of each known credential file."""
+    text = text.strip()
+    if not text:
+        return set()
+    if path.suffix == ".url":
+        # The host is public. The private URL contract requires a nonempty
+        # HTTPS path and no query, userinfo or fragment (instancehealth).
+        target = urlsplit(text)
+        if (target.scheme != "https" or not target.hostname or target.username is not None
+                or target.query or target.fragment or not target.path.strip("/")
+                or any(c.isspace() for c in text)):
+            return set()
+        decoded = unquote(target.path).strip("/")
+        if not decoded:
+            return set()
+        return {text, target.path.strip("/"), decoded} | values(target.path) | values(decoded)
+    if path.suffix in (".token", ".secret"):
+        return {text} | values(text)
+    if path.suffix == ".pem":
+        # Private key body lines are base64, not necessarily mixed letters
+        # and digits. Do not treat the generic BEGIN/END labels as secrets.
+        match = re.fullmatch(r"-----BEGIN ([A-Z ]*PRIVATE KEY)-----[ \t]*\r?\n(.+)\r?\n-----END \1-----", text, re.DOTALL)
+        if not match:
+            return set()
+        return {line.strip() for line in match[2].splitlines() if line.strip()} | values(match[2])
+    if path.name == "rclone.conf":
+        found = set()
+        for section in sections(text).values():
+            for name, value in section.items():
+                if not re.search("pass|secret|token|key|client_id", name, re.IGNORECASE) or not value.strip():
+                    continue
+                # OAuth tokens are stored as a JSON object in rclone's INI,
+                # not a single opaque token. Exclude public metadata.
+                if value.lstrip().startswith("{"):
+                    found.update(named_secret_values(json.loads(value)))
+                else:
+                    found.add(value.strip())
+                found.update(values(value))
+        return found
+    if path.name == "auth.json":
+        return set(named_secret_values(json.loads(text))) | values(text)
+    return set()
+
+
 def secrets(root):
-    """Every secret value on this server, to look for in the set-up files."""
+    """Every recognized secret value on this server, to look for in the set-up files."""
     found = set()
     for pattern in SECRET_FILES:
         for path in (root / ROOT[1:]).glob(pattern):
-            text = path.read_text()
-            if path.name == "rclone.conf":  # its other settings are names and folders
-                text = "\n".join(v for s in sections(text).values() for k, v in s.items() if re.search("pass|secret|token|key|client_id", k))
-            # An address counts by its private part, not its public host.
-            here = values(re.sub(r"https?://[^/\s\"]+/", " ", text))
+            here = secret_file_values(path, path.read_text())
             if not here:
                 raise Failed("found nothing to check for in " + path.name)
             found |= here
     return found
 
 
+def json_text_values(data):
+    """Decoded string values, so JSON escaping cannot hide a private value."""
+    if isinstance(data, str):
+        yield data
+    elif isinstance(data, dict):
+        for name, value in data.items():
+            yield name
+            yield from json_text_values(value)
+    elif isinstance(data, list):
+        for value in data:
+            yield from json_text_values(value)
+
+
+def matches_known(value, text):
+    # A one-to-three-character secret can occur by chance inside ordinary
+    # words or file names. Compare such values at identifier boundaries
+    # (including quoted scalars and URI path segments), not arbitrary
+    # substrings. Longer values, including complete URLs, retain the
+    # conservative substring check even when embedded in another string.
+    if len(value) <= 3:
+        return re.search(r"(?<![\w.-])" + re.escape(value) + r"(?![\w.-])", text) is not None
+    return value in text
+
+
 def looks_secret(text, known):
     """What in this text looks secret, in words, or None. Never the value."""
-    if any(value in text for value in known):
+    try:
+        data = json.loads(text)
+    except ValueError:
+        strings = [text]
+    else:
+        if any(named_secret_values(data)):
+            return "a named secret"
+        strings = list(json_text_values(data))
+    if any(matches_known(value, candidate) for candidate in [text, *strings] for value in known):
         return "one of this server's own secrets"
-    return next((what for what, pattern in LOOKS_SECRET if re.search(pattern, text)), None)
+    if any(ASSIGNED_SECRET.search(candidate) for candidate in strings):
+        return "a named secret"
+    return next((what for what, pattern in LOOKS_SECRET
+                 if any(re.search(pattern, candidate) for candidate in [text, *strings])), None)
 
 
 def cluster(kubectl, args):
@@ -212,8 +315,10 @@ You need: this cloud account, the FireController repository, and a Linux machine
                                           each person, worker and connected app
    HTTPS certificate                      issued again by itself once the web address points at the new server
 
-If a backup does not open, the key was changed after it was made. The earlier key is
-here too, as backup-key-until-DATE.conf: use that one for backups from before the date.
+If a backup does not open, the key was changed after it was made. Earlier keys are
+here too, as backup-key-until-DATE.conf or backup-key-until-DATE-ID.conf. The ID
+only distinguishes files. Use a retained key for backups from before its date; if
+several keys have the same date, try the different retained keys.
 """
     return base, key, note
 
@@ -243,10 +348,10 @@ class Folder:
     def read(self, name):
         return self.run("cat", self.base + name)
 
-    def write(self, name, body):
+    def write(self, name, body, *, immutable=False):
         path = self.work / "upload"
         path.write_bytes(body)
-        self.run("copyto", str(path), self.base + name, "--ignore-times")
+        self.run("copyto", str(path), self.base + name, "--immutable" if immutable else "--ignore-times")
         if self.read(name) != body:
             raise RetryableFailed(name + " did not read back as written")
 
@@ -267,8 +372,10 @@ def keep(config_path, now, setup=None):
         old = folder.read(KEY).decode() if KEY in names else None
         if old != key:
             if old is not None and sections(old) != sections(key):
-                earlier = "backup-key-until-%s.conf" % now.strftime("%Y%m%d-%H%M%S")
-                folder.write(earlier, old.encode())  # first, so a key is never lost
+                # Keep names distinct even for same-second rotations or retries;
+                # the suffix is random, not derived from any key material.
+                earlier = "backup-key-until-%s-%s.conf" % (now.strftime("%Y%m%d-%H%M%S"), uuid.uuid4().hex)
+                folder.write(earlier, old.encode(), immutable=True)  # never replace an earlier key
                 done.append("the earlier key kept as " + earlier)
             folder.write(KEY, key.encode())
             done.append("key written")
