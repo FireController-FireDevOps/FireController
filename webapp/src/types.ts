@@ -13,8 +13,8 @@ export type {
   Note,
   NoteHistorySummary,
   NoteRevision,
-} from "./generated/api-types";
-import type { NoteSummary } from "./generated/api-types";
+} from './generated/api-types';
+import type { NoteSummary } from './generated/api-types';
 export type {
   DeliveryWorker,
   DeliveryProgress,
@@ -22,10 +22,10 @@ export type {
   DeliveryJob,
   DeliveryPage,
   DeliverySnapshot,
-} from "./generated/api-types";
+} from './generated/api-types';
 export interface DeliveryOptions {
-  collection?: "workers" | "jobs";
-  view?: "cards";
+  collection?: 'workers' | 'jobs';
+  view?: 'cards';
   worker_limit?: number;
   job_limit?: number;
   worker_cursor?: string;
@@ -44,7 +44,7 @@ export interface JobSummary {
   id: string;
   title: string;
   worker_id: string;
-  status: "active" | "parked" | "blocked" | "completed";
+  status: 'active' | 'parked' | 'blocked' | 'completed';
   revision: number;
   progress_summary?: string;
   blocker?: string;
@@ -82,7 +82,7 @@ export interface JobAuthoredSummary {
 }
 export interface JobWait {
   id: string;
-  kind: "job" | "person" | "text" | "ci" | "pr_merged";
+  kind: 'job' | 'person' | 'text' | 'ci' | 'pr_merged';
   job_id?: string;
   worker_id?: string;
   text?: string;
@@ -97,7 +97,7 @@ export interface JobRevisionState {
   title: string;
   brief: string;
   worker_id: string;
-  status: JobSummary["status"];
+  status: JobSummary['status'];
   revision: number;
   created_at: string;
   updated_at: string;
@@ -159,14 +159,14 @@ export interface ChecklistHistoryEntry {
   items: ChecklistItem[];
   created_at: string;
 }
-export type ProjectMapKind = "workstream" | "return_point" | "section";
+export type ProjectMapKind = 'workstream' | 'return_point' | 'section';
 export interface ProjectMapOptions extends PageOptions {
   kind?: ProjectMapKind;
   archived?: boolean;
 }
 export interface JobOptions extends PageOptions {
   worker_id?: string;
-  status?: JobSummary["status"] | "open";
+  status?: JobSummary['status'] | 'open';
 }
 export interface InboxOptions extends PageOptions {
   unread?: boolean;
@@ -205,7 +205,7 @@ export interface InboxSnapshot {
 export interface MessageEvent {
   sequence: number;
   project_id: string;
-  type: "message.sent" | "message.seen" | "message.acknowledged";
+  type: 'message.sent' | 'message.seen' | 'message.acknowledged';
   resource_id: string;
   revision: number;
   actor_id: string;
@@ -220,25 +220,17 @@ export interface MessageEventPage extends Page<MessageEvent> {
   cursor: string;
   timed_out: boolean;
 }
-export type LiveStatus = "connecting" | "live" | "reconnecting" | "closed";
+export type LiveStatus = 'connecting' | 'live' | 'reconnecting' | 'closed';
 export interface WatchCallbacks {
   snapshot(value: InboxSnapshot): void | Promise<void>;
   events(value: MessageEventPage): void | Promise<void>;
   status(value: LiveStatus): void;
 }
 
-export type ReviewChannel = "cli" | "hosted" | "manual" | "subagent";
+export type ReviewChannel = 'cli' | 'hosted' | 'manual' | 'subagent';
 export type ReviewOutcome =
-  | "completed"
-  | "active"
-  | "prepared"
-  | "posting"
-  | "failed"
-  | "cancelled"
-  | "rate_limited"
-  | "uncertain"
-  | "unknown";
-export type ReviewAttemptState = ReviewOutcome | "preparing" | "held";
+  'completed' | 'active' | 'prepared' | 'posting' | 'failed' | 'cancelled' | 'rate_limited' | 'uncertain' | 'unknown';
+export type ReviewAttemptState = ReviewOutcome | 'preparing' | 'held';
 export type ReviewRunCounts = Record<ReviewChannel, number>;
 export interface ReviewAcceptedSeverity {
   critical: number;
@@ -305,12 +297,12 @@ export interface ReviewSize {
 export interface ReviewPullSummary {
   number: number;
   title: string;
-  state: "open" | "merged" | "closed" | "unknown";
+  state: 'open' | 'merged' | 'closed' | 'unknown';
   head_sha: string;
   base_ref: string;
   base_sha: string;
-  ci_state: "unknown" | "pending" | "success" | "failure" | "not_required";
-  mergeability: "unknown" | "mergeable" | "conflicting";
+  ci_state: 'unknown' | 'pending' | 'success' | 'failure' | 'not_required';
+  mergeability: 'unknown' | 'mergeable' | 'conflicting';
   complete: boolean;
   diff?: { files: number; additions: number; deletions: number };
   is_draft?: boolean;
@@ -331,8 +323,8 @@ export interface ReviewFindingRoute {
   id: string;
   target_pull_number: number;
   revision: number;
-  state: "active" | "superseded";
-  disposition: "unadjudicated" | "accepted" | "rejected" | "deferred";
+  state: 'active' | 'superseded';
+  disposition: 'unadjudicated' | 'accepted' | 'rejected' | 'deferred';
   reason: string;
   actor: string;
   decided_at: string;
@@ -352,9 +344,8 @@ export interface ReviewFinding {
   source_finding_id: string;
   title: string;
   detail: string;
-  severity: "info" | "low" | "medium" | "high" | "critical" | "unknown";
-  disposition:
-    "unadjudicated" | "accepted" | "routed" | "rejected" | "deferred";
+  severity: 'info' | 'low' | 'medium' | 'high' | 'critical' | 'unknown';
+  disposition: 'unadjudicated' | 'accepted' | 'routed' | 'rejected' | 'deferred';
   decision_reason: string;
   actor: string;
   decided_at: string;
@@ -370,7 +361,7 @@ export interface ReviewSnapshot {
   observed_at: string;
   recorded_at: string;
 }
-export type ReviewQueueWindowView = "active" | "finished" | "recent" | "merged";
+export type ReviewQueueWindowView = 'active' | 'finished' | 'recent' | 'merged';
 export interface ReviewQueue extends ReviewSnapshot, Page<ReviewPullSummary> {
   configured: boolean;
   head_position?: number;
@@ -382,23 +373,17 @@ export interface HostedAttemptDiagnostic {
   attempt_id: string;
   pull_number: number;
   head_sha: string;
-  state:
-    | "not_observed"
-    | "check_observed"
-    | "result_unavailable"
-    | "abandoned_locally"
-    | "closed_by_administrator";
-  check_state?: "active_when_observed" | "check_finished";
+  state: 'not_observed' | 'check_observed' | 'result_unavailable' | 'abandoned_locally' | 'closed_by_administrator';
+  check_state?: 'active_when_observed' | 'check_finished';
   check_observed_at?: string;
 }
 export interface ReviewAttemptHistoryItem extends ReviewAttemptSummary {
   source: string;
 }
-export interface ReviewAttempts
-  extends ReviewSnapshot, Page<ReviewAttemptHistoryItem> {}
+export interface ReviewAttempts extends ReviewSnapshot, Page<ReviewAttemptHistoryItem> {}
 export interface ReviewRunOptions extends PageOptions {
   snapshot?: string;
-  view?: "timeline";
+  view?: 'timeline';
 }
 export interface ReviewRuns extends ReviewSnapshot, Page<ReviewRunSummary> {}
 export interface ReviewRunDetail extends ReviewSnapshot {
@@ -423,7 +408,7 @@ export interface ReviewAnchor {
 export interface ReviewPolicyAssessmentChannel {
   rounds_configured?: boolean;
   rounds_complete?: boolean;
-  channel: "cli" | "hosted";
+  channel: 'cli' | 'hosted';
   covered: boolean;
   pending: boolean;
 }
@@ -435,10 +420,10 @@ export interface ReviewPolicyAssessment {
   project_id: string;
   evidence_id: string;
   anchor: ReviewAnchor;
-  source: "captured_comparison";
+  source: 'captured_comparison';
   policy_revision: number;
   evaluated_at: string;
-  state: "sufficient" | "held" | "unconfigured";
+  state: 'sufficient' | 'held' | 'unconfigured';
   channels: ReviewPolicyAssessmentChannel[];
 }
 
@@ -448,8 +433,8 @@ export interface Presentation {
   name: string;
   brand_name: string;
   tagline: string;
-  headings: Partial<Record<import("./presentation").HeadingKey, string>>;
-  theme: Partial<Record<import("./presentation").ThemeToken, string>>;
+  headings: Partial<Record<import('./presentation').HeadingKey, string>>;
+  theme: Partial<Record<import('./presentation').ThemeToken, string>>;
   updated_at: string;
   review_groups?: { title: string; pull_numbers: number[] }[];
   worker_order?: string[];
@@ -466,7 +451,7 @@ export interface PresentationRevision {
   state: Presentation;
 }
 export interface ProjectMetadataEvent {
-  event_type: import("./project-event-types").ProjectEventType;
+  event_type: import('./project-event-types').ProjectEventType;
   resource_id: string;
   revision: number;
   event_cursor: string;
@@ -485,7 +470,7 @@ export interface WorkerPrimary {
 export interface WorkerPrimaryHistoryEntry extends WorkerPrimary {
   actor_id: string;
   actor_worker_id: string;
-  reason: "selected" | "cleared" | "job_reassigned";
+  reason: 'selected' | 'cleared' | 'job_reassigned';
   created_at: string;
 }
 export interface WorkerPause {
@@ -499,20 +484,15 @@ export interface WorkerPauseHistoryEntry extends WorkerPause {
   actor_worker_id: string;
   created_at: string;
 }
-export type NoteKind = "reminder" | "source";
-export type NoteStatus = "pending" | "consumed" | "dismissed";
+export type NoteKind = 'reminder' | 'source';
+export type NoteStatus = 'pending' | 'consumed' | 'dismissed';
 export interface NoteOptions extends PageOptions {
   worker_id?: string;
   job_id?: string;
   phase?: string;
   kind?: NoteKind;
-  status?: NoteStatus | "all";
+  status?: NoteStatus | 'all';
   include_assigned_jobs?: boolean;
 }
-export type SearchKind = "job" | "note" | "finding";
-export type {
-  SearchItem,
-  SearchResults,
-  JobChange,
-  JobChanges,
-} from "./generated/api-types";
+export type SearchKind = 'job' | 'note' | 'finding';
+export type { SearchItem, SearchResults, JobChange, JobChanges } from './generated/api-types';

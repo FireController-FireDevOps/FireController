@@ -1,35 +1,20 @@
-import { EditorialMarkdown } from "./editorial-markdown";
-import {
-  reviewMarkdownNeedsLiteral,
-  reviewProviderText,
-  reviewTextExcerpt,
-} from "./review-provider-text";
-import { useWorkspace } from "./workspace";
-import { githubRepositoryURL } from "./github-links";
-import { RelativeTime } from "./relative-time";
-import type { ReviewFinding } from "./types";
-import "./review-deferred-findings.css";
+import { EditorialMarkdown } from './editorial-markdown';
+import { reviewMarkdownNeedsLiteral, reviewProviderText, reviewTextExcerpt } from './review-provider-text';
+import { useWorkspace } from './workspace';
+import { githubRepositoryURL } from './github-links';
+import { RelativeTime } from './relative-time';
+import type { ReviewFinding } from './types';
+import './review-deferred-findings.css';
 
 function label(value: string): string {
-  const text = value.replaceAll("_", " ");
+  const text = value.replaceAll('_', ' ');
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
-function FindingMarkdown({
-  children,
-  literal,
-  className,
-}: {
-  children: string;
-  literal?: true;
-  className?: string;
-}) {
+function FindingMarkdown({ children, literal, className }: { children: string; literal?: true; className?: string }) {
   if (literal || reviewMarkdownNeedsLiteral(children)) {
     return (
-      <pre
-        className={className}
-        style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}
-      >
+      <pre className={className} style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
         {children}
       </pre>
     );
@@ -42,27 +27,19 @@ function FindingMarkdown({
 }
 
 export const severityLabels = {
-  critical: "Critical",
-  high: "Major",
-  medium: "Minor",
-  low: "Minor",
-  info: "Trivial",
-  unknown: "Severity unknown",
+  critical: 'Critical',
+  high: 'Major',
+  medium: 'Minor',
+  low: 'Minor',
+  info: 'Trivial',
+  unknown: 'Severity unknown',
 } as const;
 export const findingSourceAnchor = (sourceID: string) =>
-  `finding-source-${Array.from(new TextEncoder().encode(sourceID), (byte) => byte.toString(16).padStart(2, "0")).join("")}`;
-export function resolveFindingLink(
-  hash: string,
-  findings: ReviewFinding[],
-): { id?: string; missing: boolean } {
-  if (hash.startsWith("#finding-source-")) {
-    const target = findings.find(
-      (finding) =>
-        `#${findingSourceAnchor(finding.source_finding_id)}` === hash,
-    );
-    return target
-      ? { id: findingSourceAnchor(target.source_finding_id), missing: false }
-      : { missing: true };
+  `finding-source-${Array.from(new TextEncoder().encode(sourceID), (byte) => byte.toString(16).padStart(2, '0')).join('')}`;
+export function resolveFindingLink(hash: string, findings: ReviewFinding[]): { id?: string; missing: boolean } {
+  if (hash.startsWith('#finding-source-')) {
+    const target = findings.find((finding) => `#${findingSourceAnchor(finding.source_finding_id)}` === hash);
+    return target ? { id: findingSourceAnchor(target.source_finding_id), missing: false } : { missing: true };
   }
   return { missing: false };
 }
@@ -73,7 +50,7 @@ export function scrollFindingNavigation(
   state: { navigation: string; scrolled: boolean },
   navigation: string,
   id: string | undefined,
-  lookup: (id: string) => Pick<HTMLElement, "scrollIntoView"> | null,
+  lookup: (id: string) => Pick<HTMLElement, 'scrollIntoView'> | null,
 ): void {
   if (state.navigation !== navigation) {
     state.navigation = navigation;
@@ -86,19 +63,13 @@ export function scrollFindingNavigation(
   target.scrollIntoView();
 }
 
-export function CompactReviewFinding({
-  finding,
-  originalSource,
-}: {
-  finding: ReviewFinding;
-  originalSource?: object;
-}) {
-  const decisionLabel = originalSource ? "Receiving decision" : "Decision";
+export function CompactReviewFinding({ finding, originalSource }: { finding: ReviewFinding; originalSource?: object }) {
+  const decisionLabel = originalSource ? 'Receiving decision' : 'Decision';
   const { session, displayProject = session.project } = useWorkspace();
   const repository = githubRepositoryURL(displayProject.repository);
   const text = reviewProviderText(finding.detail, finding.title);
   const rationale = reviewTextExcerpt(text.rationale, 600);
-  const decisionText = reviewProviderText(finding.decision_reason, "");
+  const decisionText = reviewProviderText(finding.decision_reason, '');
   const decision = reviewTextExcerpt(decisionText.rationale, 320);
   const severity = finding.severity;
   const severityLabel = severityLabels[severity];
@@ -112,21 +83,14 @@ export function CompactReviewFinding({
       <div className="review-finding-compact-header">
         <h4 className="review-finding-compact-title">{finding.title}</h4>
         <span className="review-finding-badges">
-          <span className={`badge review-severity-${severity}`}>
-            {severityLabel}
-          </span>
-          <span
-            className={`badge ${finding.disposition === "deferred" ? "review-disposition-deferred" : "neutral"}`}
-          >
+          <span className={`badge review-severity-${severity}`}>{severityLabel}</span>
+          <span className={`badge ${finding.disposition === 'deferred' ? 'review-disposition-deferred' : 'neutral'}`}>
             {label(finding.disposition)}
           </span>
         </span>
       </div>
       {rationale.text && (
-        <FindingMarkdown
-          literal={text.literal}
-          className="review-finding-compact-rationale"
-        >
+        <FindingMarkdown literal={text.literal} className="review-finding-compact-rationale">
           {rationale.text}
         </FindingMarkdown>
       )}
@@ -134,54 +98,38 @@ export function CompactReviewFinding({
         <strong>{decisionLabel}</strong>
         <FindingMarkdown literal={decisionText.literal}>
           {decision.text ||
-            (finding.decision_reason.trim()
-              ? "Decision details recorded below."
-              : "No decision reason recorded.")}
+            (finding.decision_reason.trim() ? 'Decision details recorded below.' : 'No decision reason recorded.')}
         </FindingMarkdown>
       </div>
       {!!finding.detail && (
         <details className="review-finding-disclosure">
-          <summary>
-            Full finding detail{rationale.truncated ? " · continued" : ""}
-          </summary>
+          <summary>Full finding detail{rationale.truncated ? ' · continued' : ''}</summary>
           <FindingMarkdown literal={text.literal}>
             {text.full ||
-              "No issue prose remains after provider presentation cleanup. Original source is available below."}
+              'No issue prose remains after provider presentation cleanup. Original source is available below.'}
           </FindingMarkdown>
         </details>
       )}
       <details className="review-finding-disclosure review-finding-technical">
         <summary>{decisionLabel} and fix details</summary>
-        <FindingMarkdown>
-          {finding.decision_reason || "No decision reason recorded."}
-        </FindingMarkdown>
+        <FindingMarkdown>{finding.decision_reason || 'No decision reason recorded.'}</FindingMarkdown>
         <dl>
           <div>
             <dt>Decision actor</dt>
-            <dd>{finding.actor || "Unknown"}</dd>
+            <dd>{finding.actor || 'Unknown'}</dd>
           </div>
           <div>
             <dt>Decision time</dt>
-            <dd>
-              {finding.decided_at ? (
-                <RelativeTime value={finding.decided_at} />
-              ) : (
-                "Unknown"
-              )}
-            </dd>
+            <dd>{finding.decided_at ? <RelativeTime value={finding.decided_at} /> : 'Unknown'}</dd>
           </div>
         </dl>
         {route && (
           <section>
             <h5>
               {route.target_pull_number === 0 ? (
-                "Unassigned finding"
+                'Unassigned finding'
               ) : repository ? (
-                <a
-                  href={`${repository}/pull/${route.target_pull_number}`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
+                <a href={`${repository}/pull/${route.target_pull_number}`} target="_blank" rel="noopener noreferrer">
                   Receiving PR #{route.target_pull_number}
                 </a>
               ) : (
@@ -191,23 +139,15 @@ export function CompactReviewFinding({
             <p>
               {label(route.disposition)} · {label(route.state)}
             </p>
-            <FindingMarkdown>
-              {route.reason || "Awaiting receiving decision."}
-            </FindingMarkdown>
+            <FindingMarkdown>{route.reason || 'Awaiting receiving decision.'}</FindingMarkdown>
             <dl>
               <div>
                 <dt>Receiving actor</dt>
-                <dd>{route.actor || "Unknown"}</dd>
+                <dd>{route.actor || 'Unknown'}</dd>
               </div>
               <div>
                 <dt>Receiving decision time</dt>
-                <dd>
-                  {route.decided_at ? (
-                    <RelativeTime value={route.decided_at} />
-                  ) : (
-                    "Unknown"
-                  )}
-                </dd>
+                <dd>{route.decided_at ? <RelativeTime value={route.decided_at} /> : 'Unknown'}</dd>
               </div>
             </dl>
           </section>
@@ -237,14 +177,10 @@ export function CompactReviewFinding({
           </section>
         ) : (
           <section>
-            <h5>{route ? "Receiving fix proof" : "Fix proof"}</h5>
+            <h5>{route ? 'Receiving fix proof' : 'Fix proof'}</h5>
             {commit ? (
               repository ? (
-                <a
-                  href={`${repository}/commit/${commit}`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
+                <a href={`${repository}/commit/${commit}`} target="_blank" rel="noopener noreferrer">
                   <code>{commit}</code> ↗
                 </a>
               ) : (
@@ -252,24 +188,21 @@ export function CompactReviewFinding({
               )
             ) : (
               <p>
-                {route?.disposition === "rejected"
-                  ? "Receiving finding rejected; no fix claimed."
-                  : route?.disposition === "deferred" ||
-                      finding.disposition === "deferred"
-                    ? "Deferred: valid but not fixed now; no fix claimed."
-                    : "No fix commit recorded."}
+                {route?.disposition === 'rejected'
+                  ? 'Receiving finding rejected; no fix claimed.'
+                  : route?.disposition === 'deferred' || finding.disposition === 'deferred'
+                    ? 'Deferred: valid but not fixed now; no fix claimed.'
+                    : 'No fix commit recorded.'}
               </p>
             )}
-            <FindingMarkdown>
-              {proof || "No proof note recorded."}
-            </FindingMarkdown>
+            <FindingMarkdown>{proof || 'No proof note recorded.'}</FindingMarkdown>
             <p>
               {resolved ? (
                 <>
                   Resolved: <RelativeTime value={resolved} />
                 </>
               ) : (
-                "Resolution time unknown"
+                'Resolution time unknown'
               )}
             </p>
           </section>
