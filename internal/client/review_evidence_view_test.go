@@ -378,3 +378,43 @@ func TestCompactFindingDetailAmbiguousHTMLItemContinuation(t *testing.T) {
 		}
 	}
 }
+
+func TestCompactFindingDetailPreservesLiteralEmphasisPunctuation(t *testing.T) {
+	for _, input := range []string{
+		"<li><div><em>_</em></div></li>",
+		"<li><div><strong>*</strong></div></li>",
+		"<li><div><strong>Literal *word* punctuation.</strong></div></li>",
+		"<li><div><em>Literal _word_ punctuation.</em></div></li>",
+	} {
+		if got := CompactFindingDetail(input); got != input {
+			t.Errorf("ambiguous emphasis: got %q, want original %q", got, input)
+		}
+	}
+	for _, tc := range []struct{ input, want string }{
+		{"<li><div><strong>ordinary text</strong> and <em>ordinary text</em></div></li>", "**ordinary text** and _ordinary text_"},
+		{"<li><div><strong>Code <code>*</code></strong> and <em>&#95;</em></div></li>", "**Code `*`** and _&#95;_"},
+	} {
+		if got := CompactFindingDetail(tc.input); got != tc.want {
+			t.Errorf("safe emphasis: got %q, want %q", got, tc.want)
+		}
+	}
+}
+
+func TestCompactFindingDetailStandaloneCommentBoundary(t *testing.T) {
+	for _, tc := range []struct {
+		input, want string
+		ambiguous   bool
+	}{
+		{"Unmatched `tick\n<!-- metadata -->\nUse `<!-- literal -->`.", "Unmatched `tick\n\nUse `<!-- literal -->`.", true},
+		{"Unmatched `tick\n<!-- metadata -->\nUse `prefix <!-- literal --> suffix`.", "Unmatched `tick\n\nUse `prefix <!-- literal --> suffix`.", true},
+		{"Unmatched `tick\n\n<!-- metadata -->\nUse `<!-- literal -->`.", "Unmatched `tick\n\nUse `<!-- literal -->`.", false},
+		{"Unmatched `tick\n<!-- metadata\n`inside comment` -->\nUse `<!-- literal -->`.", "Unmatched `tick\n\nUse `<!-- literal -->`.", true},
+		{"Use `inline <!-- literal -->` here. <!-- metadata -->", "Use `inline <!-- literal -->` here.", false},
+	} {
+		// Original fallback is also appropriate if removing the boundary
+		// would make the previously distinct spans ambiguous.
+		if got := CompactFindingDetail(tc.input); got != tc.want && (!tc.ambiguous || got != tc.input) {
+			t.Errorf("comment boundary: got %q, want %q or safe fallback", got, tc.want)
+		}
+	}
+}

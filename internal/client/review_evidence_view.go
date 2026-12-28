@@ -84,6 +84,10 @@ func unwrapHTMLItem(detail string) (string, bool) {
 	var lists []htmlList // the open lists, outermost first
 	innerEnd := -1       // where the last list inside another one ended
 	blockEnded := false
+	strongOpen, emOpen := false, false
+	unsafeEmphasisText := func(text string) bool {
+		return strongOpen && strings.ContainsRune(text, '*') || emOpen && strings.ContainsRune(text, '_')
+	}
 	marker := func(list htmlList) string {
 		if list.ordered {
 			return fmt.Sprintf("%d. ", list.items)
@@ -137,6 +141,9 @@ func unwrapHTMLItem(detail string) (string, bool) {
 				return detail, false
 			}
 			blockEnded = false
+		}
+		if unsafeEmphasisText(detail[from:m[0]]) {
+			return detail, false
 		}
 		write(detail[from:m[0]])
 		from = m[1]
@@ -258,10 +265,21 @@ func unwrapHTMLItem(detail string) (string, bool) {
 					}
 				}
 				write("\n\n")
-			case "strong":
-				write("**")
-			case "em":
-				write("_")
+			case "strong", "em":
+				// Literal delimiter punctuation in HTML text must not
+				// become Markdown syntax or join the new emphasis run.
+				delimiter, open := "**", &strongOpen
+				if tag == "em" {
+					delimiter, open = "_", &emOpen
+				}
+				if *open == (part[1] != '/') ||
+					(out.Len() > 0 && out.String()[out.Len()-1] == delimiter[0]) ||
+					(from < len(detail) && detail[from] == delimiter[0]) ||
+					markdownEscaped(out.String(), out.Len()) {
+					return detail, false
+				}
+				*open = part[1] != '/'
+				write(delimiter)
 			case "code":
 				// Complete supported pairs were consumed above. A
 				// standalone closer may belong to an unsupported
@@ -277,7 +295,7 @@ func unwrapHTMLItem(detail string) (string, bool) {
 			}
 		}
 	}
-	if blockEnded && strings.TrimSpace(detail[from:]) != "" {
+	if blockEnded && strings.TrimSpace(detail[from:]) != "" || unsafeEmphasisText(detail[from:]) {
 		return detail, false
 	}
 	write(detail[from:])
@@ -626,6 +644,9 @@ func markdownInlineRuns(s string) map[int]int {
 	}
 	var listIndents []int
 	listIndent, explicitQuote := 0, 0
+	var commentCloser htmlCloser
+	commentEnd, commentLineEnd := -1, -1
+	standaloneComment := false
 	rawItem := strings.HasPrefix(strings.TrimSpace(s), "<li><div>")
 	for pos := 0; pos < len(s); {
 		line, _, _ := strings.Cut(s[pos:], "\n")
@@ -669,6 +690,29 @@ func markdownInlineRuns(s string) map[int]int {
 			}
 		}
 		body = strings.TrimRight(body[content:], " \t\r")
+		if !rawItem && indent >= listIndent && indent <= listIndent+3 && strings.HasPrefix(body, "<!--") {
+			start := pos + quoteBytes + content + len("<!--")
+			if close := commentCloser.find(s, start, "-->"); close >= 0 {
+				if close != commentEnd {
+					commentEnd = close
+					end := close + len("-->")
+					tail, _, _ := strings.Cut(s[end:], "\n")
+					commentLineEnd = end + len(tail)
+					standaloneComment = strings.Trim(tail, " \t\r") == ""
+				}
+				// A standalone comment interrupts the paragraph. Do not
+				// index its backticks or pair spans across that boundary.
+				// A closing line with following content may instead be a
+				// literal example inside multiline inline code; retain
+				// the existing handling of those supported examples.
+				if standaloneComment {
+					breakBlock()
+					explicitQuote = 0
+					pos = commentLineEnd + 1
+					continue
+				}
+			}
+		}
 		singleBlock := body == ""
 		if indent >= listIndent && indent <= listIndent+3 && body != "" {
 			singleBlock = markdownBlockEnd.MatchString(body)
