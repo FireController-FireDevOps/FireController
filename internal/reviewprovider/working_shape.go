@@ -27,14 +27,11 @@ func (g *GitHub) ReadWorkingShape(ctx context.Context, repositoryID int64) (Work
 	if repositoryID <= 0 {
 		return WorkingShape{}, invalidSelector()
 	}
-	var repository struct {
-		FullName      string `json:"full_name"`
-		DefaultBranch string `json:"default_branch"`
-	}
+	var repository githubRepository
 	if err := g.getJSON(ctx, "/repositories/"+strconv.FormatInt(repositoryID, 10), nil, &repository); err != nil {
 		return WorkingShape{}, err
 	}
-	if !validRepositorySelector(repository.FullName) || !validRequiredBranch(repository.DefaultBranch) {
+	if repository.ID != repositoryID || !validRepositorySelector(repository.FullName) || !validRequiredBranch(repository.DefaultBranch) {
 		return WorkingShape{}, invalidResponse(false, http.StatusOK)
 	}
 	shape := WorkingShape{MainBranch: repository.DefaultBranch}
