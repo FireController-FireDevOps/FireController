@@ -115,7 +115,10 @@ function Stats({ overview: { pulls, active_jobs: jobs } }: { overview: ProjectMa
   const stats: [number, string][] = [];
   if (pulls) {
     stats.push([pulls.merged_30_days, 'merged in the last 30 days']);
-    if (pulls.first_merge_at) stats.push([pulls.merged, `merged since ${mergedSince(pulls.first_merge_at)}`]);
+    stats.push([
+      pulls.merged,
+      pulls.first_merge_at ? `merged since ${mergedSince(pulls.first_merge_at)}` : 'merged in total',
+    ]);
     stats.push([pulls.open, pulls.open === 1 ? 'open pull request' : 'open pull requests']);
   }
   if (!visitor || visitor.jobs) stats.push([jobs, jobs === 1 ? 'active job' : 'active jobs']);

@@ -125,6 +125,12 @@ it('shows the goal, the areas and the big pieces with live numbers', () => {
   expect(html).not.toMatch(/Fly|Old:|Only the words/u);
 });
 
+it('shows the merged total when the first merge date is unknown', () => {
+  const html = draw({ ...full, pulls: { ...full.pulls!, first_merge_at: undefined } });
+  expect(html).toContain('<dt>merged in total</dt><dd>3,308</dd>');
+  expect(html).not.toContain('merged since');
+});
+
 it('keeps the closing text and links after any extra entries', () => {
   const html = draw(full);
   const entry = html.indexOf('<p>The rest</p>');
