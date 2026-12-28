@@ -16,6 +16,7 @@ import (
 type schemaInventoryReadFailure struct {
 	classification error
 	cause          error
+	readCause      error // original read result before adding diagnostic context
 }
 
 func (e *schemaInventoryReadFailure) Error() string { return e.classification.Error() }
@@ -24,6 +25,7 @@ func (e *schemaInventoryReadFailure) Unwrap() []error {
 }
 
 func classifySchemaInventoryRead(ctx context.Context, cause error) error {
+	readCause := cause
 	classification := invalid()
 	if ctx != nil && ctx.Err() != nil {
 		classification = unavailable()
@@ -35,7 +37,7 @@ func classifySchemaInventoryRead(ctx context.Context, cause error) error {
 		inbox.IsSnapshotReadUnavailable(cause) {
 		classification = unavailable()
 	}
-	return &schemaInventoryReadFailure{classification: classification, cause: cause}
+	return &schemaInventoryReadFailure{classification: classification, cause: cause, readCause: readCause}
 }
 
 // These guards preserve the reservation policy through backup and inactive
