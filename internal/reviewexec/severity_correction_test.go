@@ -47,7 +47,7 @@ func TestRouteDecisionSeverityCorrection(t *testing.T) {
 func TestDecisionSeverityGuardsAndFreeze(t *testing.T) {
 	f, a, id := adjudicationFixture(t, 1, false)
 	scope := f.scope(t, attemptProject, f.writer, false)
-	req := FindingDecisionRequest{ExpectedRevision: adjudicationRevision(0), Disposition: "accepted", Reason: "Fix label", Severity: "low"}
+	req := FindingDecisionRequest{ExpectedRevision: adjudicationRevision(0), Disposition: "accepted", Reason: "Fix label", Severity: "medium"}
 	for _, reason := range []string{"", "Fix label", "  "} {
 		req.SeverityReason = reason
 		if _, err := f.e.DecideReviewFinding(t.Context(), scope, "no-explanation", id, req); err == nil {
@@ -72,5 +72,30 @@ func TestDecisionSeverityGuardsAndFreeze(t *testing.T) {
 	now := adjudicationRead(t, f, id)
 	if now.Findings[0].Severity != "high" || *now.FrozenAcceptedSeverity != *first.FrozenAcceptedSeverity {
 		t.Fatal(now)
+	}
+}
+
+func TestRouteDecisionSeverityCountsAndHistory(t *testing.T) {
+	f, _, ev, _ := routeProjectionFixture(t, true)
+	before := routeProjectionRead(t, f, ev.ID).Findings[0]
+	r := createProjectionRoute(t, f, ev.ID, "route-for-severity", 0, 0)
+	scope := f.scope(t, attemptProject, f.writer, false)
+	for i, level := range []string{"high", "low"} {
+		d := FindingRouteDecisionRequest{ExpectedRevision: adjudicationRevision(int64(i + 1)), Disposition: "accepted", Reason: "Fix label", Severity: level, SeverityReason: "This label appears only in documentation"}
+		if _, err := f.e.DecideFindingRoute(t.Context(), scope, "route-"+level, r.ID, d); err != nil {
+			t.Fatal(err)
+		}
+		current := adjudicationRead(t, f, ev.ID).Findings[0]
+		if current.Severity != level || current.OriginalSeverity != before.Severity || current.SeverityReason != d.SeverityReason {
+			t.Fatal(current)
+		}
+		counts := routedViewGet(t, f, "?pull_number=2").Counts
+		if counts.Open != 1 || counts.OpenMajor != int64(1-i) {
+			t.Fatal(level, counts)
+		}
+		got := routeProjectionRead(t, f, ev.ID).Findings[0]
+		if got.Severity != level || got.OriginalSeverity != before.Severity || got.SeverityReason != d.SeverityReason {
+			t.Fatal(got)
+		}
 	}
 }

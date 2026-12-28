@@ -57,3 +57,14 @@ func TestDecisionSeveritySchemaUpgrade(t *testing.T) {
 		t.Fatal(correction, reason, err)
 	}
 }
+
+func TestHostedOriginalSeverityAfterCorrection(t *testing.T) {
+	var detail RunDetailResponse
+	detail.Run.Channel = "hosted"
+	detail.Findings = []FindingView{{Finding: Finding{Severity: "low", OriginalSeverity: "unknown", Detail: "_Major_"}}}
+	addFindingDisplaySeverity(&detail)
+	got := detail.Findings[0]
+	if got.OriginalSeverity != "high" || got.Severity != "low" || got.DisplaySeverity != "" {
+		t.Fatal(got)
+	}
+}

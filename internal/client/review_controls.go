@@ -117,6 +117,7 @@ func validReviewOperationalProof(p *ReviewOperationalProof) bool {
 }
 
 type ReviewFindingDecision struct {
+	OriginalSeverity string                  `json:"original_severity,omitempty"`
 	Severity         string                  `json:"severity,omitempty"`
 	SeverityReason   string                  `json:"severity_reason,omitempty"`
 	OperationalProof *ReviewOperationalProof `json:"operational_proof,omitempty"`
@@ -427,7 +428,7 @@ func (c *Client) ReviewAdjudication(ctx context.Context, id string) (ReviewAdjud
 		return ReviewAdjudication{}, invalidResponse()
 	}
 	for i, f := range value.Findings {
-		if f.Finding != int64(i) || !oneReviewOf(f.Disposition, "unadjudicated", "accepted", "routed", "rejected", "deferred") || !controlText(f.Reason, 2048, false) || !controlText(f.ProofNote, 2048, false) {
+		if !validSeverityInput(f.Severity, f.SeverityReason) || (f.Severity != "") != (f.OriginalSeverity != "") || !oneReviewOf(f.OriginalSeverity, "", "info", "low", "medium", "high", "unknown") || f.Finding != int64(i) || !oneReviewOf(f.Disposition, "unadjudicated", "accepted", "routed", "rejected", "deferred") || !controlText(f.Reason, 2048, false) || !controlText(f.ProofNote, 2048, false) {
 			return ReviewAdjudication{}, invalidResponse()
 		}
 		if (f.Disposition == "routed") != (f.RouteID != "") || f.RouteID != "" && ValidateReviewRouteID(f.RouteID) != nil {

@@ -44,6 +44,8 @@ type FindingCounts struct {
 }
 
 type FindingDecision struct {
+	// OriginalSeverity is populated on reads only, from immutable evidence.
+	OriginalSeverity string                    `json:"original_severity,omitempty"`
 	Severity         string                    `json:"severity,omitempty"`
 	SeverityReason   string                    `json:"severity_reason,omitempty"`
 	OperationalProof *reviews.OperationalProof `json:"operational_proof,omitempty"`
@@ -144,9 +146,29 @@ func (e *Engine) ReadReviewAdjudication(ctx context.Context, scope core.Scope, e
 	}
 	var state ReviewAdjudication
 	err := e.store.Read(ctx, scope, func(ctx context.Context, tx *sql.Tx) error {
-		var err error
-		_, state, err = loadReviewAdjudication(ctx, tx, scope.ProjectID, evidenceID)
-		return err
+		evidence, current, err := loadReviewAdjudication(ctx, tx, scope.ProjectID, evidenceID)
+		if err != nil {
+			return err
+		}
+		state = current
+		for i := range state.Findings {
+			f := &state.Findings[i]
+			if f.RouteID != "" {
+				route, err := projectedFindingRoute(ctx, tx, evidence, *f)
+				if err != nil {
+					return err
+				}
+				f.Severity, f.SeverityReason = route.Severity, route.SeverityReason
+			}
+			if f.Severity != "" {
+				source := evidence.Capture.Review.Findings[i]
+				f.OriginalSeverity = reviewprovider.ShownSeverity(source.Severity)
+				if f.OriginalSeverity == "unknown" && evidence.Capture.Hosted != nil {
+					f.OriginalSeverity = reviewprovider.ShownSeverity(reviewprovider.HostedDisplaySeverity(source.Detail))
+				}
+			}
+		}
+		return nil
 	})
 	if err != nil {
 		return ReviewAdjudication{}, err
@@ -530,6 +552,11 @@ func acceptedSourceSeverity(evidence ReviewEvidence, state ReviewAdjudication) *
 		severity := finding.Severity
 		if decision.Severity != "" {
 			severity = decision.Severity
+			// Explicit medium corrections mean Minor. Uncorrected provider
+			// values retain the checkpoint format used by earlier releases.
+			if severity == "medium" {
+				severity = "low"
+			}
 		}
 		if (severity == "" || severity == "unknown") && evidence.Capture.Hosted != nil {
 			severity = reviewprovider.HostedDisplaySeverity(finding.Detail)
@@ -537,7 +564,7 @@ func acceptedSourceSeverity(evidence ReviewEvidence, state ReviewAdjudication) *
 		switch severity {
 		case "high", "major", "critical":
 			result.Major++
-		case "low", "medium", "minor":
+		case "low", "minor":
 			result.Minor++
 		case "info", "trivial":
 			result.Trivial++

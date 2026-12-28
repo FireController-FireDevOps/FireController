@@ -201,6 +201,9 @@ func addFindingDisplaySeverity(response *RunDetailResponse) {
 	}
 	for i := range response.Findings {
 		f := &response.Findings[i]
+		if f.OriginalSeverity == "unknown" {
+			f.OriginalSeverity = derivedHostedSeverity(f.Detail)
+		}
 		if f.Severity == "unknown" || f.Severity == "" {
 			if severity := derivedHostedSeverity(f.Detail); severity != "unknown" {
 				f.DisplaySeverity = severity
