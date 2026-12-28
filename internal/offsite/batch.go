@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/backup"
@@ -621,10 +620,13 @@ func pushBatchWithSpace(ctx context.Context, b BatchConfig, configs []Config, tr
 		if shared.settled {
 			durableDestinations++
 		}
+		// A saved attempt already classified cancellation against its own
+		// deadline. A later deploy must not reclassify a destination timeout.
+		stopped := !shared.settled && deployInterrupted(ctx, e)
 		finish(e)
 		b.health.report(ctx, i)
 		item := BatchDestinationResult{Index: i, Result: r}
-		if deployInterrupted(ctx, e) || e == nil && r.State == backupphase.CancelledByDeploy {
+		if stopped || e == nil && r.State == backupphase.CancelledByDeploy {
 			item.Result.State = backupphase.CancelledByDeploy
 			result.Destinations = append(result.Destinations, item)
 			return failures.cancel(ctx, result)
@@ -692,7 +694,7 @@ type batchArchivePlacementError struct{ error }
 func (e *batchArchivePlacementError) Unwrap() error { return e.error }
 
 func batchArchiveLinkFailure(err error) error {
-	if errors.Is(err, syscall.EXDEV) {
+	if crossDeviceLink(err) {
 		return &batchArchivePlacementError{core.Fail("offsite_storage_unavailable", batchArchivePlacementGuidance, 503)}
 	}
 	return failure("offsite_storage_unavailable")
