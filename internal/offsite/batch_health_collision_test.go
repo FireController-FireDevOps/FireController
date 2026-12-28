@@ -74,3 +74,24 @@ func TestBatchHealthCannotPopulateOtherDestinationState(t *testing.T) {
 		})
 	}
 }
+
+func TestBatchHealthProtectsInputsAndReservesFirstReport(t *testing.T) {
+	_, b, cs, _ := batchFixture(t)
+	dir := filepath.Dir(b.Configs[0])
+	b.PhaseLease = filepath.Join(dir, "phase.lock")
+	b.configPath = filepath.Join(dir, "batch.json")
+	safe := filepath.Join(dir, "mirror.json")
+	h := batchHealth{configs: b.Configs}
+	for _, file := range []string{b.PhaseLease, b.Configs[1], b.configPath, cs[1].RcloneConfig, cs[2].RcloneBinary, filepath.Join(dir, batchHealthFile), filepath.Join(cs[0].SourceRoot, "status.json")} {
+		h.Reports = append(h.Reports, batchHealthReport{Config: b.Configs[0], Label: "unsafe", File: file})
+	}
+	first := batchHealthReport{Config: b.Configs[1], Label: "first", File: safe}
+	other := batchHealthReport{Config: b.Configs[2], Label: "other", File: filepath.Join(dir, "other.json")}
+	h.Reports = append(h.Reports, first,
+		batchHealthReport{Config: b.Configs[1], Label: "unused", File: other.File},
+		batchHealthReport{Config: b.Configs[2], Label: "later", File: safe}, other)
+	got := h.forBatch(b, cs)
+	if got == nil || len(got.Reports) != 2 || got.Reports[0] != first || got.Reports[1] != other {
+		t.Fatalf("filtered reports: %+v", got)
+	}
+}

@@ -155,7 +155,8 @@ func TestBatchPhaseLeaseRejectsAliasBeforeWatchingDeploy(t *testing.T) {
 		t.Skip(err)
 	}
 	result, err := pushBatch(t.Context(), b, cs, ts)
-	if err == nil || len(result.Destinations) != 0 {
+	wantCode(t, err, "offsite_configuration_invalid")
+	if len(result.Destinations) != 0 {
 		t.Fatal("shared phase and batch lock accepted", result, err)
 	}
 }
