@@ -142,3 +142,62 @@ func TestManagedCreationRemainingValidatorsPreserveDeployStop(t *testing.T) {
 		})
 	}
 }
+
+// Stop after the first review-order read has completed. Only the second
+// grabConn Done check is modeled as already passed, and the actual transaction
+// must have automatically rolled back before the query resumes.
+type secondReviewOrderReadStop struct {
+	context.Context
+	t      *testing.T
+	tx     *sql.Tx
+	cancel context.CancelCauseFunc
+	reads  int
+}
+
+func (c *secondReviewOrderReadStop) Done() <-chan struct{} {
+	var pcs [16]uintptr
+	frames := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs[:])])
+	for {
+		frame, more := frames.Next()
+		if frame.Function == "database/sql.(*Tx).grabConn" {
+			c.reads++
+			if c.reads == 2 {
+				c.cancel(backupphase.ErrCancelledByDeploy)
+				bound := time.Now().Add(3 * time.Second)
+				for {
+					var n int
+					raw := c.tx.QueryRowContext(context.WithoutCancel(c.Context), "SELECT 1").Scan(&n)
+					if raw == sql.ErrTxDone {
+						return nil
+					}
+					if time.Now().After(bound) {
+						c.t.Fatal("automatic rollback did not win", raw)
+					}
+					runtime.Gosched()
+				}
+			}
+			break
+		}
+		if !more {
+			break
+		}
+	}
+	return c.Context.Done()
+}
+
+func TestSecondReviewOrderReadAutomaticRollbackPreservesStop(t *testing.T) {
+	_, m := newManagedFixture(t, 1)
+	ctx, cancel := context.WithCancelCause(t.Context())
+	defer cancel(nil)
+	tx, err := m.store.DB().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	read := &secondReviewOrderReadStop{Context: ctx, t: t, tx: tx, cancel: cancel}
+	err = validateReviewOrderRows(read, tx)
+	backupCode(t, err, "backup_unavailable")
+	if read.reads != 2 || managedStop(ctx, err) != backupphase.DeployStop {
+		t.Fatalf("second review-order read lost deploy stop: reads=%d, err=%v", read.reads, err)
+	}
+}

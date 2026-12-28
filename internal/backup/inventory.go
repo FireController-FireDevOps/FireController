@@ -824,7 +824,7 @@ func validateProjectUpsertKeys(ctx context.Context, db sqlReader) error {
 			AND EXISTS(SELECT 1 FROM pragma_index_xinfo(i.name) WHERE key=1 AND seqno=0 AND name=? AND cid>=0 AND coll='BINARY' COLLATE NOCASE))`,
 			target.table, target.key).Scan(&canonical)
 		if err != nil {
-			return validatedSchemaInventoryError(ctx, err)
+			return validatedSchemaTransactionError(ctx, db, err)
 		}
 		if !canonical {
 			return invalid()
@@ -844,7 +844,7 @@ func validateWritableIndexes(ctx context.Context, db sqlReader, allowDeclaredUni
 				AND (cid<0 OR coll IS NULL OR coll COLLATE NOCASE NOT IN ('BINARY','NOCASE','RTRIM'))))))`,
 			table, allowDeclaredUnique).Scan(&incompatible)
 		if err != nil {
-			return validatedSchemaInventoryError(ctx, err)
+			return validatedSchemaTransactionError(ctx, db, err)
 		}
 		if incompatible {
 			return invalid()
@@ -863,6 +863,27 @@ func inventoryNames[T any](objects map[string]T) string {
 }
 
 func validateSchemaMode(ctx context.Context, db sqlReader, allowInactive, historicalOffline, serving bool) (map[string]int, error) {
+	versions, err := readSchemaMode(ctx, db, allowInactive, historicalOffline, serving)
+	return versions, ownedSchemaReadError(ctx, db, err)
+}
+
+// An owned schema transaction can prove a stopped read from the original SQL
+// result, not from the public category or a context error added for diagnostics.
+// Keep the original safe classification and cause even when recording a stop.
+func ownedSchemaReadError(ctx context.Context, db sqlReader, err error) error {
+	failure, readFailed := err.(*schemaInventoryReadFailure)
+	_, owned := db.(*sql.Tx)
+	if !owned || !readFailed || backupphase.ContextStop(ctx) == backupphase.NoStop {
+		return err
+	}
+	observed := managedTransactionReadError(ctx, db, failure.readCause)
+	if stop := backupphase.RecordedStop(observed); stop != backupphase.NoStop {
+		return stop.With(err)
+	}
+	return err
+}
+
+func readSchemaMode(ctx context.Context, db sqlReader, allowInactive, historicalOffline, serving bool) (map[string]int, error) {
 	var version int
 	if err := db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
 		return nil, classifySchemaInventoryRead(ctx, err)
@@ -871,7 +892,7 @@ func validateSchemaMode(ctx context.Context, db sqlReader, allowInactive, histor
 		return nil, invalid()
 	}
 	if err := core.ValidateWorkerSchemaV6(ctx, db); err != nil {
-		return nil, validatedSchemaInventoryError(ctx, err)
+		return nil, validatedSchemaTransactionError(ctx, db, err)
 	}
 	// Grants and receipts accept SQLite-equivalent identifier casing. The
 	// connector table has its own exact physical check plus trigger checks.
@@ -946,17 +967,17 @@ func validateSchemaMode(ctx context.Context, db sqlReader, allowInactive, histor
 		return nil, err
 	}
 	if err := reviewexec.ValidateRetainedReviewCatalog(ctx, db, versions); err != nil {
-		return nil, validatedSchemaInventoryError(ctx, err)
+		return nil, validatedSchemaTransactionError(ctx, db, err)
 	}
 	if versions[inbox.AttentionDomain] != 0 && versions["inbox"] == 0 {
 		return nil, invalid()
 	}
 	if err := inbox.ValidateAttentionCatalog(ctx, db, versions[inbox.AttentionDomain]); err != nil {
-		return nil, validatedSchemaInventoryError(ctx, err)
+		return nil, validatedSchemaTransactionError(ctx, db, err)
 	}
 	historyInstalled := versions[historycollect.Domain] != 0
 	if err := historycollect.ValidateCatalog(ctx, db, historyInstalled); err != nil {
-		return nil, validatedSchemaInventoryError(ctx, err)
+		return nil, validatedSchemaTransactionError(ctx, db, err)
 	}
 	if historyInstalled {
 		if err := validateWritableIndexes(ctx, db, true, "history_collections", "history_collection_pages", "history_collection_seen"); err != nil {
@@ -973,7 +994,7 @@ func validateSchemaMode(ctx context.Context, db sqlReader, allowInactive, histor
 	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_schema
 		WHERE type='table' AND name='project_archives' AND tbl_name='project_archives'
 		AND octet_length(sql)<=512*octet_length('a') AND sql=?)`, core.ProjectArchivesTableDDL).Scan(&archiveDefinitionValid); err != nil {
-		return nil, validatedSchemaInventoryError(ctx, err)
+		return nil, validatedSchemaTransactionError(ctx, db, err)
 	}
 	if !archiveDefinitionValid {
 		return nil, invalid()
@@ -983,7 +1004,7 @@ func validateSchemaMode(ctx context.Context, db sqlReader, allowInactive, histor
 	}
 	oauthInstalled := versions[core.OAuthDomain] != 0
 	if err := core.ValidateOAuthCatalog(ctx, db, oauthInstalled); err != nil {
-		return nil, validatedSchemaInventoryError(ctx, err)
+		return nil, validatedSchemaTransactionError(ctx, db, err)
 	}
 	if oauthInstalled {
 		if err := validateWritableIndexes(ctx, db, true, "oauth_clients", "oauth_grants", "oauth_access_tokens"); err != nil {
@@ -995,7 +1016,7 @@ func validateSchemaMode(ctx context.Context, db sqlReader, allowInactive, histor
 		return nil, invalid()
 	}
 	if err := core.ValidateConnectorEventsCatalog(ctx, db, eventsVersion != 0); err != nil {
-		return nil, validatedSchemaInventoryError(ctx, err)
+		return nil, validatedSchemaTransactionError(ctx, db, err)
 	}
 	if eventsVersion != 0 {
 		if err := validateWritableIndexes(ctx, db, true, "connector_event_subscriptions"); err != nil {
@@ -1007,7 +1028,7 @@ func validateSchemaMode(ctx context.Context, db sqlReader, allowInactive, histor
 		return nil, invalid()
 	}
 	if err := instancehealth.ValidateCatalog(ctx, db, healthVersion != 0); err != nil {
-		return nil, validatedSchemaInventoryError(ctx, err)
+		return nil, validatedSchemaTransactionError(ctx, db, err)
 	}
 	reviewVersion := versions["reviews"]
 	if version := versions[reviews.QueueMembershipDomain]; version != 0 {
@@ -1015,37 +1036,37 @@ func validateSchemaMode(ctx context.Context, db sqlReader, allowInactive, histor
 			return nil, invalid()
 		}
 		if err := reviews.ValidateQueueMembershipSchema(ctx, db); err != nil {
-			return nil, validatedSchemaInventoryError(ctx, err)
+			return nil, validatedSchemaTransactionError(ctx, db, err)
 		}
 	} else {
 		if reviewVersion > 0 {
 			return nil, invalid()
 		}
 		if err := reviews.ValidateAbsentQueueMembershipSchema(ctx, db); err != nil {
-			return nil, validatedSchemaInventoryError(ctx, err)
+			return nil, validatedSchemaTransactionError(ctx, db, err)
 		}
 	}
 	if err := core.ValidateEventAssignmentIndex(ctx, db, versions["event_assignment_index"] > 0); err != nil {
-		return nil, validatedSchemaInventoryError(ctx, err)
+		return nil, validatedSchemaTransactionError(ctx, db, err)
 	}
 	assignmentExpiryIndexed := versions["event_assignment_expiry_index"] > 0
 	if assignmentExpiryIndexed && versions["event_assignment_index"] == 0 {
 		return nil, invalid()
 	}
 	if err := core.ValidateEventAssignmentExpiryIndex(ctx, db, assignmentExpiryIndexed); err != nil {
-		return nil, validatedSchemaInventoryError(ctx, err)
+		return nil, validatedSchemaTransactionError(ctx, db, err)
 	}
 	if err := core.ValidateEventMessageSendIndex(ctx, db, versions["event_message_send_index"] > 0); err != nil {
-		return nil, validatedSchemaInventoryError(ctx, err)
+		return nil, validatedSchemaTransactionError(ctx, db, err)
 	}
 	if err := core.ValidateEventReviewObservedIndex(ctx, db, versions["event_review_observed_index"] > 0); err != nil {
-		return nil, validatedSchemaInventoryError(ctx, err)
+		return nil, validatedSchemaTransactionError(ctx, db, err)
 	}
 	if err := core.ValidateEventJobReadyIndex(ctx, db, versions["event_job_ready_index"] > 0); err != nil {
-		return nil, validatedSchemaInventoryError(ctx, err)
+		return nil, validatedSchemaTransactionError(ctx, db, err)
 	}
 	if err := jobs.ValidateWakeApprovalLayout(ctx, db, versions[jobs.WakeApprovalDomain] > 0); err != nil {
-		return nil, validatedSchemaInventoryError(ctx, err)
+		return nil, validatedSchemaTransactionError(ctx, db, err)
 	}
 	workerDisplayOrderStamped := versions["worker_display_order"] > 0
 	// Presentation depends on Core's installed index. Its DDL alone does not
@@ -1194,7 +1215,7 @@ func validateSchemaMode(ctx context.Context, db sqlReader, allowInactive, histor
 	}
 	if mapVersion == projectmap.CurrentSchemaVersion {
 		if err := projectmap.ValidateCurrentSchema(ctx, db); err != nil {
-			return nil, validatedSchemaInventoryError(ctx, err)
+			return nil, validatedSchemaTransactionError(ctx, db, err)
 		}
 		if err := projectmap.ValidateCurrentImportWriteIndexes(ctx, db); err != nil {
 			return nil, snapshotReadError(ctx, db, err, invalid())
@@ -1362,11 +1383,11 @@ func validateSchemaMode(ctx context.Context, db sqlReader, allowInactive, histor
 	switch versions["reviews"] {
 	case reviews.ReviewTopologySchemaVersion:
 		if err := reviews.ValidateTopologyV17Schema(ctx, db); err != nil {
-			return nil, validatedSchemaInventoryError(ctx, err)
+			return nil, validatedSchemaTransactionError(ctx, db, err)
 		}
 	case reviews.ReviewRetirementOwnershipSchemaVersion:
 		if err := reviews.ValidateCurrentSchema(ctx, db); err != nil {
-			return nil, validatedSchemaInventoryError(ctx, err)
+			return nil, validatedSchemaTransactionError(ctx, db, err)
 		}
 	}
 	if versions["reviews"] >= 4 {
@@ -1518,7 +1539,7 @@ func validateSchemaMode(ctx context.Context, db sqlReader, allowInactive, histor
 			return nil, invalid()
 		}
 		if err := presentation.ValidateCurrentSchema(ctx, db); err != nil {
-			return nil, validatedSchemaInventoryError(ctx, err)
+			return nil, validatedSchemaTransactionError(ctx, db, err)
 		}
 	} else if err := presentation.ValidateUninstalledSchema(ctx, db); err != nil {
 		return nil, snapshotReadError(ctx, db, err, invalid())
@@ -1528,7 +1549,7 @@ func validateSchemaMode(ctx context.Context, db sqlReader, allowInactive, histor
 			return nil, invalid()
 		}
 		if err = reviewexec.ValidateExecutionCatalog(ctx, db); err != nil {
-			return nil, validatedSchemaInventoryError(ctx, err)
+			return nil, validatedSchemaTransactionError(ctx, db, err)
 		}
 	}
 	for name := range actual {
@@ -1816,7 +1837,7 @@ func validateSchemaMode(ctx context.Context, db sqlReader, allowInactive, histor
 	}
 	if versions["project_presentation"] >= 3 {
 		if err = presentation.ValidateActiveWorkerDisplayRows(ctx, db); err != nil {
-			return nil, validatedSchemaInventoryError(ctx, err)
+			return nil, validatedSchemaTransactionError(ctx, db, err)
 		}
 	}
 	if versions["inbox"] != 0 {
@@ -3629,6 +3650,16 @@ func validateCLIExhaustionArtifact(ctx context.Context, root string, a Artifact)
 	return checkContext(ctx)
 }
 
+// Direct schema validators retain the actual reader, so the exact automatic
+// rollback sentinel can be classified before the public fallback is applied.
+func validatedSchemaTransactionError(ctx context.Context, db sqlReader, err error) error {
+	observed := managedTransactionReadError(ctx, db, err)
+	if backupphase.RecordedStop(observed) != backupphase.NoStop {
+		return observed
+	}
+	return validatedSchemaInventoryError(ctx, err)
+}
+
 // Only a confirmed mismatch proves that the validated schema is invalid.
 func validatedSchemaInventoryError(ctx context.Context, err error) error {
 	if stopped := observedReadInterruption(ctx, err); stopped != nil {
@@ -3744,7 +3775,7 @@ func validateRolesInventory(ctx context.Context, db sqlReader, installed bool) e
 		validate = inbox.ValidateRolesSchema
 	}
 	if err := validate(ctx, db); err != nil {
-		return validatedSchemaInventoryError(ctx, err)
+		return validatedSchemaTransactionError(ctx, db, err)
 	}
 	return nil
 }
