@@ -10,6 +10,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -59,10 +60,30 @@ func main() {
 	launchMessage := flag.String("message-file", "", "with -launch: file holding the first message")
 	flag.Parse()
 	log.SetFlags(log.LstdFlags)
+	if *verify {
+		if err := verifyLocalConfiguration(*configPath, *profilesDir); err != nil {
+			log.Fatal(err)
+		}
+		if err := json.NewEncoder(os.Stdout).Encode(buildinfo.Current("")); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	updates := newSelfUpdate()
-	if !*check && !*verify && !*launch && *testWake == "" {
+	ctx := context.Background()
+	if !*check && !*launch && *testWake == "" {
+		var stop context.CancelFunc
+		ctx, stop = signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+		defer stop()
 		// Before anything a broken new helper could stop at.
-		updates.start()
+		host, _ := os.Hostname()
+		err := updates.start(ctx, wakeHelperKey(filepath.Join(home, ".local", "state", "fc-wake"), host))
+		if ctx.Err() != nil {
+			return
+		}
+		if err != nil {
+			log.Fatal(err)
+		}
 	}
 	config, err := loadConfig(*configPath)
 	if err != nil {
@@ -93,18 +114,12 @@ func main() {
 	if err := config.discover(*profilesDir); err != nil {
 		log.Fatal(err)
 	}
-	if *verify {
-		_ = json.NewEncoder(os.Stdout).Encode(buildinfo.Current(""))
-		return
-	}
 	if *check || *testWake != "" {
 		os.Exit(oneShot(config, *check, *testWake))
 	}
 
 	cursors = openCursorStore(filepath.Join(home, ".local", "state", "fc-wake", "cursors.json"))
 	codexUsageGate = newUsageGate(config, cursors)
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	var wg sync.WaitGroup
 	go updates.run(ctx)
 	if config.ClaudeUsage {
@@ -136,6 +151,20 @@ func main() {
 	}
 	log.Printf("watching %d local workers and %d host wake logins as host %s", len(config.Workers), len(config.hostWakeSources), config.Host)
 	wg.Wait()
+}
+
+// The canonical helper serves all configured projects from one per-user state
+// directory. Profile changes must not reset its startup trial accounting.
+func wakeHelperKey(statePath, host string) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(filepath.Clean(statePath)+"\x00"+strings.ToLower(host))))
+}
+
+func verifyLocalConfiguration(configPath, profilesDir string) error {
+	config, err := loadConfig(configPath)
+	if err != nil {
+		return err
+	}
+	return config.discover(profilesDir)
 }
 
 // cursors is the helper's saved event position per worker.

@@ -21,6 +21,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/FireController-FireDevOps/FireController/internal/healthidentity"
 	"github.com/FireController-FireDevOps/FireController/internal/profile"
 	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 	"github.com/FireController-FireDevOps/FireController/internal/workerspawn"
@@ -403,11 +404,12 @@ func (c *Client) requestBounded(ctx context.Context, method string, segments []s
 // sourceWaitOptions is shared by explicit bounded provider waits. Each domain
 // validates its own limit before transport; ordinary request budgets and shared
 // transport state remain unchanged.
-// readFacts opts a plain read into optional retained facts. It is not a
-// wait or watch handshake.
+// readFacts opts a read (or a guarded health report receipt) into optional
+// retained facts. It is not a wait or watch handshake.
 type readFacts struct {
-	ciAssessment  bool
-	mergeGateHold bool // The merge gate hold reason on a readiness read.
+	healthReportIdentity bool
+	ciAssessment         bool
+	mergeGateHold        bool // The merge gate hold reason on a readiness read.
 }
 
 type sourceWaitOptions struct {
@@ -533,6 +535,9 @@ func (c *Client) requestWithResponseBudgets(ctx context.Context, method string, 
 		r.Header.Set("X-FC-Project-Published", "1")
 	}
 	// Assessment facts are optional retained data, not a wait or watch handshake.
+	if facts.healthReportIdentity {
+		r.Header.Set(healthidentity.ReportIdentityHeader, "1")
+	}
 	if facts.ciAssessment {
 		r.Header.Set("X-FC-CI-Watch", "change-v3")
 	}

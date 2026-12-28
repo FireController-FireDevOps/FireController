@@ -62,7 +62,7 @@ func newRelease(revision string) *release {
 	head := "#!/bin/sh\n# revision " + revision + "\n"
 	return &release{revision: revision, programs: map[string]string{
 		"fc":      head + `case "$*" in version) echo '{"source_revision":"` + revision + `"}';; *doctor) echo '{"verified":true}';; *) exit 2;; esac` + "\n",
-		"fcmcp":   head + `read -r request && echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{},"serverInfo":{"name":"fixture","version":"1"}}}'` + "\n",
+		"fcmcp":   head + successfulTrialHandshake("2025-06-18") + "\n",
 		"fc-wake": head + `test "$1" = -verify && echo '{"source_revision":"` + revision + `"}'` + "\n",
 	}}
 }
@@ -249,7 +249,8 @@ func TestMachineFollowsTheServiceBothWays(t *testing.T) {
 			t.Fatal(result, err)
 		}
 		f.unchanged(step.to)
-		if !f.HelperOnTrial() || f.ConfirmHelper(step.to) != nil || f.HelperOnTrial() {
+		restored, trialID, err := beginFixtureHelper(t.Context(), f.Installation, step.to, fixtureHelperKey)
+		if restored || err != nil || trialID == "" || !f.HelperOnTrial() || f.ConfirmHelper(t.Context(), step.to, trialID) != nil || f.HelperOnTrial() {
 			t.Fatal("the new helper was not on trial")
 		}
 	}
@@ -397,11 +398,11 @@ func TestHelperThatKeepsStoppingGoesBack(t *testing.T) {
 	if _, err := f.checkNow(); err != nil {
 		t.Fatal(err)
 	}
-	if restored, err := f.StartHelper(revisionA); restored || err != nil {
+	if restored, err := startFixtureHelper(t.Context(), f.Installation, revisionA); restored || err != nil {
 		t.Fatal("the running helper was counted", err)
 	}
 	for start := 1; start <= helperStarts+1; start++ {
-		restored, err := f.StartHelper(revisionB)
+		restored, err := startFixtureHelper(t.Context(), f.Installation, revisionB)
 		if err != nil || restored != (start > helperStarts) {
 			t.Fatal(start, restored, err)
 		}
@@ -472,7 +473,7 @@ func TestPrunePreservesPinnedSymlinkLaunchers(t *testing.T) {
 	if err := i.selectRelease(fmt.Sprintf("%040d", keepReleases+2)); err != nil {
 		t.Fatal(err)
 	}
-	removed, err := i.prune()
+	removed, err := i.prune(t.Context())
 	if err != nil || removed != 1 {
 		t.Fatalf("removed %d releases: %v", removed, err)
 	}
@@ -600,7 +601,7 @@ func TestLocalInstallFailureDistinguishesSelection(t *testing.T) {
 		t.Fatal(err)
 	}
 	after, err := f.Install(t.Context(), f.local(newRelease(revisionB)), false)
-	if err == nil || after.State != "updated" || after.SourceRevision != revisionB || after.PreviousRevision != revisionA || f.Current() != revisionB {
+	if err == nil || after.State != "" || f.Current() != revisionA {
 		t.Fatal(after, err, f.Current())
 	}
 }
@@ -650,4 +651,25 @@ func TestLocalInstallResolvesOnlyItsFailedRevision(t *testing.T) {
 	if f.readState().Failure != nil {
 		t.Fatal("unreported matching failure was not cleared")
 	}
+}
+
+func (i Installation) readState() State {
+	state, err := i.loadState()
+	if err != nil {
+		panic(err)
+	}
+	return state
+}
+
+// Existing direct fixture calls use a background context; updater production
+// calls use their explicit cancellable context.
+func (i Installation) writeState(state State) error {
+	return i.writeStateContext(context.Background(), state)
+}
+func (i Installation) readStateForUpdate() (State, error) {
+	return i.readStateForUpdateContext(context.Background())
+}
+func (i Installation) installHelper(release, revision string, automatic bool) (bool, error) {
+	var working State
+	return i.installHelperForUpdate(context.Background(), release, revision, automatic, &working)
 }

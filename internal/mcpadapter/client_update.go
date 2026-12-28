@@ -58,6 +58,10 @@ func (n *clientUpdateNotice) Apply(response *mcp.CallToolResult) {
 	if response == nil || n.running.SourceRevision == "unknown" || n.running.SourceRevision == "" {
 		return
 	}
+	// Keep the cached target observation ordered with deduplication. The probe
+	// itself remains asynchronous and snapshot does not wait on its read.
+	n.mu.Lock()
+	defer n.mu.Unlock()
 	target, ok := n.target()
 	if !ok || target.Revision == "" || target.Revision == "unknown" {
 		return
@@ -65,8 +69,6 @@ func (n *clientUpdateNotice) Apply(response *mcp.CallToolResult) {
 	if target.Revision == n.running.SourceRevision && (target.State == n.running.SourceState || target.State == "unknown" || n.running.SourceState == "unknown") {
 		return
 	}
-	n.mu.Lock()
-	defer n.mu.Unlock()
 	if n.lastTarget == target.Revision {
 		return
 	}
