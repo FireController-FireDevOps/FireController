@@ -171,9 +171,9 @@
 
 ## B112 Show Claude usage without spending it
 
-- **Rule.** Show the [last Claude reading](computer-health.md#claude-usage) with its age beside Codex. Use only ordinary session updates. Never start a session to check usage or hold work on this reading.
-- **Origin.** The user, 27 Dec 2026.
-- **Pinned by.** `tools/wake/claude_usage_linux_test.go`, `internal/computers/usage_test.go`, `internal/instancehealth/codex_usage_test.go` and `webapp/src/computers.test.tsx`.
+- **Rule.** Show the [last Claude reading](computer-health.md#claude-usage) with its age beside Codex. Use ordinary status line updates or the approved scheduled `claude -p "/usage" --output-format stream-json --verbose` command. Stop scheduled checks and report it if a run uses model tokens. Never start a real chat for usage or hold work on this reading.
+- **Origin.** The user, 27 Dec 2026. Scheduled usage-only checks approved 28 Dec 2026.
+- **Pinned by.** `tools/wake/claude_report_linux_test.go`, `tools/wake/claude_usage_linux_test.go`, `internal/computers/usage_test.go`, `internal/instancehealth/codex_usage_test.go` and `webapp/src/computers.test.tsx`.
 
 ## B115 Reading position and review updates
 

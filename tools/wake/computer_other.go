@@ -2,6 +2,10 @@
 
 package main
 
+import "context"
+
+func watchClaudeUsage(context.Context, string) {}
+
 func claudeStatusLine(string) {}
 
 type noComputer struct{}
