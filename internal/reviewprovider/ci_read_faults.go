@@ -48,7 +48,7 @@ func newCIReadTracker(started time.Time) *ciReadTracker {
 // CIReadFault is one cause still failing on at least one PR.
 type CIReadFault struct {
 	Cause        string
-	Pulls        int
+	Pulls        int      // tracked failing PRs, not a census when the tracker is full
 	Repositories []string // sorted, at most three
 	Since        time.Time
 }

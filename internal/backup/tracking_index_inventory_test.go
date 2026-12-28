@@ -13,6 +13,7 @@ func TestTrackingIndexInventory(t *testing.T) {
 		t.Fatalf("current tracking index inventory rejected: %v", err)
 	}
 	for _, stmt := range []string{
+		"DROP INDEX tracking_items_parent",
 		"DROP INDEX tracking_milestones_order",
 		"DROP INDEX tracking_milestones_state_order",
 		"DROP INDEX tracking_item_links_pr_target",
