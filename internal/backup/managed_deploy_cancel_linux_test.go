@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -14,7 +15,17 @@ import (
 )
 
 func TestDeployCancelsManagedCreationAndKeepsPreviousSuccess(t *testing.T) {
-	f, manager := newManagedFixture(t, 2)
+	f := newRestoreFixture(t)
+	// Distinguish the deploy retry from the ordinary interval in the persisted
+	// schedule. Construct the real manager with this interval before its first attempt.
+	manager, err := NewManager(f.store, f.dir, ScheduleConfig{
+		Destination: filepath.Join(t.TempDir(), "managed"),
+		Interval:    5 * time.Minute,
+		Keep:        2,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	manager.phaseLease = managedTestLeasePath(t)
 	lease, err := os.OpenFile(manager.phaseLease, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
 	if err != nil {
@@ -28,6 +39,10 @@ func TestDeployCancelsManagedCreationAndKeepsPreviousSuccess(t *testing.T) {
 	if err != nil || before.LastSuccess == nil {
 		t.Fatal(before, err)
 	}
+	// Use one captured clock for cancellation and the retry calculation, rather
+	// than weakening the exact expected time with time.Now() after the attempt.
+	fixedNow := time.Now().UTC()
+	manager.now = func() time.Time { return fixedNow }
 	started := make(chan struct{})
 	manager.create = func(ctx context.Context, _ *core.Store, _, _ string) (createdBundle, error) {
 		close(started)
@@ -67,8 +82,8 @@ func TestDeployCancelsManagedCreationAndKeepsPreviousSuccess(t *testing.T) {
 	}
 	// The cancelled copy is still due: it runs again within a minute, not a
 	// whole interval later.
-	if next, err := time.Parse(time.RFC3339Nano, after.NextAttemptAt); err != nil || next.After(time.Now().Add(deployRetryDelay)) {
-		t.Fatalf("cancelled backup was pushed back a whole interval: %q %v", after.NextAttemptAt, err)
+	if next, err := time.Parse(time.RFC3339Nano, after.NextAttemptAt); err != nil || !next.Equal(fixedNow.Add(deployRetryDelay)) {
+		t.Fatalf("cancelled backup did not schedule the exact deploy retry: got %q, want %s: %v", after.NextAttemptAt, fixedNow.Add(deployRetryDelay), err)
 	}
 	tx, err := f.store.DB().BeginTx(ctx, nil)
 	if err != nil {
