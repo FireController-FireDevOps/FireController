@@ -59,6 +59,10 @@ LOOKS_SECRET = (
 )
 
 
+class InterruptedRun(SystemExit):
+    """SIGTERM requested orderly process exit."""
+
+
 class Failed(Exception):
     pass
 
@@ -523,7 +527,17 @@ def main(argv=None):
     parser.add_argument("--pause", type=float, default=300, help="seconds between tries")
     args = parser.parse_args(argv)
     paths = [args.only] if args.only else json.loads(args.batch.read_text())["configs"]
-    failed = attempt(paths, (args.root, args.kubectl.split(), args.namespace), args.tries, args.pause)
+    try:
+        failed = attempt(paths, (args.root, args.kubectl.split(), args.namespace), args.tries, args.pause)
+    except InterruptedRun:
+        # The signal has already unwound keep() and its private temporary
+        # files. Do not leave an earlier successful batch result in place.
+        if not args.only:
+            try:
+                report(args.root, ["interrupted"], datetime.datetime.now(datetime.timezone.utc))
+            except OSError:
+                print("FAILED: interrupted run result could not be written", file=sys.stderr, flush=True)
+        raise
     if not args.only:
         report(args.root, failed, datetime.datetime.now(datetime.timezone.utc))
     return 1 if failed else 0
@@ -533,7 +547,7 @@ def terminate(signum, _frame):
     # timeout/systemd may signal both the process and its group. Unwind once
     # without allowing another TERM to interrupt removal of the private copy.
     signal.signal(signum, signal.SIG_IGN)
-    raise SystemExit(128 + signum)
+    raise InterruptedRun(128 + signum)
 
 
 if __name__ == "__main__":
