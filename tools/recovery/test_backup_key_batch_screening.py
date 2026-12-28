@@ -22,7 +22,10 @@ class BackupKeyBatchScreening(unittest.TestCase):
         f.catalog.write_text(json.dumps({"bypass": "enabled", "compass": "north",
                                          "passphrase_file": "/operator/passphrase"}))
         f.run_tool()
-        self.assertEqual(f.setup_files()[service_name], safe)
+        self.assertIsNone(backup_key.looks_secret(safe, []))
+        self.assertEqual(f.setup_files()[service_name], "[Service]\n")
+        self.assertIn(service_name + " line 2", f.setup_files()["OMITTED.txt"])
+        self.assertIn(service_name + " line 3", f.setup_files()["OMITTED.txt"])
         self.assertIn(catalog_name, f.setup_files())
 
         literal = "alphabeticfixturevalue"

@@ -90,7 +90,7 @@ func measureArchive(ctx context.Context, f *os.File, r Receipt, c Config, select
 			break
 		}
 		if e != nil {
-			return 0, cancelOrFailure(ctx, "offsite_archive_invalid")
+			return 0, transferFailure(ctx, e, "offsite_archive_invalid")
 		}
 		count++
 		if count > 100003 || hdr.Typeflag != tar.TypeReg || hdr.Size < 0 || hdr.Size > c.MaxBundleBytes || path.Clean(hdr.Name) != hdr.Name || strings.Contains(hdr.Name, "\\") || !strings.HasPrefix(hdr.Name, r.ID+"/") || seen[hdr.Name] {
@@ -109,15 +109,15 @@ func measureArchive(ctx context.Context, f *os.File, r Receipt, c Config, select
 			}
 		}
 		if selected != nil {
-			if stream.Add(ctx, strings.TrimPrefix(hdr.Name, r.ID+"/"), tr) != nil {
-				return 0, cancelOrFailure(ctx, "offsite_archive_invalid")
+			if e = stream.Add(ctx, strings.TrimPrefix(hdr.Name, r.ID+"/"), tr); e != nil {
+				return 0, transferFailure(ctx, e, "offsite_archive_invalid")
 			}
 		} else if _, e = io.Copy(io.Discard, tr); e != nil {
-			return 0, cancelOrFailure(ctx, "offsite_archive_invalid")
+			return 0, transferFailure(ctx, e, "offsite_archive_invalid")
 		}
 	}
 	if _, err = io.Copy(io.Discard, limited); err != nil || limited.N <= 0 {
-		return 0, cancelOrFailure(ctx, "offsite_archive_invalid")
+		return 0, transferFailure(ctx, err, "offsite_archive_invalid")
 	}
 	if selected != nil {
 		packed, err := stream.Finish(r.ID)

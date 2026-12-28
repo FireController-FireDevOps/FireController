@@ -61,7 +61,7 @@ func lockSession(c Config) (*session, error) {
 // destination lock serializes the check of ledger custody and workspace ownership.
 func reclaimInterruptedDestination(ctx context.Context, c Config) error {
 	if ctx == nil || ctx.Err() != nil {
-		return failure("offsite_cancelled")
+		return stoppedTransfer(ctx)
 	}
 	found := false
 	for _, name := range []string{"work", "prepare.tar.gz", "pending.tar.gz"} {
@@ -84,19 +84,19 @@ func reclaimInterruptedDestination(ctx context.Context, c Config) error {
 		return err
 	}
 	if ctx.Err() != nil {
-		return failure("offsite_cancelled")
+		return stoppedTransfer(ctx)
 	}
 	if err = reclaimWork(c); err != nil {
 		return err
 	}
 	if ctx.Err() != nil {
-		return failure("offsite_cancelled")
+		return stoppedTransfer(ctx)
 	}
 	if err = s.reclaimUncommittedPreparation(s.state.LastAttempt != nil); err != nil {
 		return err
 	}
 	if ctx.Err() != nil {
-		return failure("offsite_cancelled")
+		return stoppedTransfer(ctx)
 	}
 	return s.reclaimCompletedSpool(ctx)
 }
@@ -118,25 +118,25 @@ func (s *session) reclaimCompletedSpool(ctx context.Context) error {
 	}
 	last := *s.state.LastSuccess
 	if ctx.Err() != nil {
-		return failure("offsite_cancelled")
+		return stoppedTransfer(ctx)
 	}
 	// This only removes an exact already-published local spool. Lowering the
 	// transfer cap must not orphan it or permit reading beyond the old receipt.
 	file, hash, size, err := openHashedArchive(ctx, path, last.ArchiveBytes)
 	if err != nil {
-		return cancelOrFailure(ctx, "offsite_state_invalid")
+		return transferFailure(ctx, err, "offsite_state_invalid")
 	}
 	info, statErr := file.Stat()
 	closeErr := file.Close()
 	if statErr != nil || closeErr != nil || hash != last.ArchiveSHA256 || size != last.ArchiveBytes {
-		return cancelOrFailure(ctx, "offsite_state_invalid")
+		return failure("offsite_state_invalid")
 	}
 	current, err := os.Lstat(path)
 	if err != nil || !os.SameFile(info, current) || current.Size() != size || !current.ModTime().Equal(info.ModTime()) {
-		return cancelOrFailure(ctx, "offsite_state_invalid")
+		return failure("offsite_state_invalid")
 	}
 	if ctx.Err() != nil {
-		return failure("offsite_cancelled")
+		return stoppedTransfer(ctx)
 	}
 	if os.Remove(path) != nil || syncDir(s.c.StateDir) != nil {
 		return failure("offsite_storage_unavailable")
@@ -426,7 +426,7 @@ func (s *session) verifyRemote(ctx context.Context, r Receipt) error {
 		var err error
 		verifiedArchive, err = openReceiptArchive(ctx, download, r, s.c)
 		if err != nil {
-			return cancelOrFailure(ctx, "offsite_archive_invalid")
+			return transferFailure(ctx, err, "offsite_archive_invalid")
 		}
 		defer verifiedArchive.Close()
 		if s.batch.verified[r] {
@@ -453,7 +453,7 @@ const maxSourceBundles = 1000
 // bundle allowance. A matching name alone never establishes backup validity.
 func sourceBundleEntries(ctx context.Context, c Config) ([]os.DirEntry, error) {
 	if ctx.Err() != nil {
-		return nil, failure("offsite_cancelled")
+		return nil, stoppedTransfer(ctx)
 	}
 	if err := privateDir(c.SourceRoot, false); err != nil {
 		return nil, err
@@ -464,11 +464,11 @@ func sourceBundleEntries(ctx context.Context, c Config) ([]os.DirEntry, error) {
 	}
 	defer f.Close()
 	entries, err := f.ReadDir(maxSourceRootEntries + 1)
-	if ctx.Err() != nil {
-		return nil, failure("offsite_cancelled")
-	}
 	if err != nil && !errors.Is(err, io.EOF) {
 		return nil, failure("offsite_source_invalid")
+	}
+	if ctx.Err() != nil {
+		return nil, stoppedTransfer(ctx)
 	}
 	if len(entries) > maxSourceRootEntries {
 		return nil, failure("offsite_source_limit")
@@ -476,7 +476,7 @@ func sourceBundleEntries(ctx context.Context, c Config) ([]os.DirEntry, error) {
 	bundles := make([]os.DirEntry, 0, min(len(entries), maxSourceBundles))
 	for _, entry := range entries {
 		if ctx.Err() != nil {
-			return nil, failure("offsite_cancelled")
+			return nil, stoppedTransfer(ctx)
 		}
 		if bundleID.MatchString(entry.Name()) {
 			if len(bundles) == maxSourceBundles {
@@ -503,12 +503,12 @@ func newestEntries(ctx context.Context, c Config, entries []os.DirEntry) (backup
 
 func inspectNewest(ctx context.Context, c Config, entries []os.DirEntry) (backup.InspectedSource, error) {
 	if ctx.Err() != nil {
-		return backup.InspectedSource{}, failure("offsite_cancelled")
+		return backup.InspectedSource{}, stoppedTransfer(ctx)
 	}
 	var selected backup.Manifest
 	for _, entry := range entries {
 		if ctx.Err() != nil {
-			return backup.InspectedSource{}, failure("offsite_cancelled")
+			return backup.InspectedSource{}, stoppedTransfer(ctx)
 		}
 		if !bundleID.MatchString(entry.Name()) {
 			continue
@@ -543,14 +543,14 @@ func inspectNewest(ctx context.Context, c Config, entries []os.DirEntry) (backup
 		}
 	}
 	if ctx.Err() != nil {
-		return backup.InspectedSource{}, failure("offsite_cancelled")
+		return backup.InspectedSource{}, stoppedTransfer(ctx)
 	}
 	if selected.ID == "" {
 		return backup.InspectedSource{}, failure("offsite_source_empty")
 	}
 	s, err := backup.InspectSource(ctx, filepath.Join(c.SourceRoot, selected.ID))
 	if err != nil {
-		return s, cancelOrFailure(ctx, "offsite_source_invalid")
+		return s, transferFailure(ctx, err, "offsite_source_invalid")
 	}
 	if s.SourceInstanceID != c.InstanceID {
 		return s, failure("offsite_source_invalid")
@@ -583,7 +583,7 @@ func pushPrepared(ctx context.Context, c Config, t transport, shared *batchPrepa
 		}()
 	}
 	if ctx == nil || ctx.Err() != nil {
-		return result, failure("offsite_cancelled")
+		return result, stoppedTransfer(ctx)
 	}
 	duration, _ := time.ParseDuration(c.Timeout)
 	ctx, cancel := context.WithTimeout(ctx, duration)
@@ -592,7 +592,7 @@ func pushPrepared(ctx context.Context, c Config, t transport, shared *batchPrepa
 	if shared != nil {
 		admit = func() error {
 			if ctx.Err() != nil {
-				return failure("offsite_cancelled")
+				return stoppedTransfer(ctx)
 			}
 			if err := shared.admit(filepath.Dir(shared.work), 0); err != nil {
 				return err
@@ -605,7 +605,7 @@ func pushPrepared(ctx context.Context, c Config, t transport, shared *batchPrepa
 		return result, err
 	}
 	defer func() {
-		if cleanup := s.close(); err == nil && shared != nil {
+		if cleanup := s.close(); cleanup != nil && shared != nil && (err == nil || deployInterrupted(ctx, err)) {
 			err = cleanup
 		}
 	}()
@@ -675,7 +675,7 @@ func pushPrepared(ctx context.Context, c Config, t transport, shared *batchPrepa
 				}
 				var deletion *retentionDeleteError
 				if ctx.Err() != nil {
-					return result, failure("offsite_cancelled")
+					return result, retentionErr
 				}
 				if !errors.As(retentionErr, &deletion) {
 					return result, retentionErr
@@ -761,7 +761,7 @@ func pushPrepared(ctx context.Context, c Config, t transport, shared *batchPrepa
 		prepared := filepath.Join(c.StateDir, "prepare.tar.gz")
 		h, n, e := fileHash(ctx, prepared, c.MaxBundleBytes)
 		if e != nil || h != r.ArchiveSHA256 || n != r.ArchiveBytes {
-			return result, cancelOrFailure(ctx, "offsite_pending_invalid")
+			return result, transferFailure(ctx, e, "offsite_pending_invalid")
 		}
 		if os.Rename(prepared, archive) != nil || syncDir(c.StateDir) != nil {
 			return result, failure("offsite_storage_unavailable")
@@ -769,7 +769,7 @@ func pushPrepared(ctx context.Context, c Config, t transport, shared *batchPrepa
 	}
 	h, n, e := fileHash(ctx, archive, c.MaxBundleBytes)
 	if e != nil || h != r.ArchiveSHA256 || n != r.ArchiveBytes {
-		return result, cancelOrFailure(ctx, "offsite_pending_invalid")
+		return result, transferFailure(ctx, e, "offsite_pending_invalid")
 	}
 	remote, e := s.remoteReceipt(ctx, r)
 	if e != nil && !errors.Is(e, notFound) {
@@ -832,7 +832,7 @@ func (s *session) prune(ctx context.Context, newestVerified bool) (err error) {
 		}
 	}()
 	if ctx.Err() != nil {
-		return failure("offsite_cancelled")
+		return stoppedTransfer(ctx)
 	}
 	if len(s.state.Owned) <= s.c.Keep && s.state.ReceiptRetirement == nil {
 		s.state.RetentionReason = ""
@@ -873,7 +873,7 @@ func (s *session) prune(ctx context.Context, newestVerified bool) (err error) {
 		r := *s.state.LastSuccess
 		actual, e := s.remoteReceipt(ctx, r)
 		if e != nil || actual != r {
-			return cancelOrFailure(ctx, "offsite_retention_conflict")
+			return transferFailure(ctx, e, "offsite_retention_conflict")
 		}
 		if err = s.verifyRemote(ctx, r); err != nil {
 			return err
@@ -899,7 +899,7 @@ func (s *session) prune(ctx context.Context, newestVerified bool) (err error) {
 	}
 	for len(s.state.Owned) > s.c.Keep {
 		if ctx.Err() != nil {
-			return failure("offsite_cancelled")
+			return stoppedTransfer(ctx)
 		}
 		index := len(s.state.Owned) - 1
 		r := s.state.Owned[index]
@@ -977,14 +977,14 @@ func (s *session) pruneOwnedArchive(ctx context.Context, r Receipt, index int, a
 		h, n, err := fileHash(ctx, archive, s.c.MaxBundleBytes)
 		os.Remove(archive)
 		if err != nil || h != r.ArchiveSHA256 || n != r.ArchiveBytes {
-			return cancelOrFailure(ctx, "offsite_remote_conflict")
+			return transferFailure(ctx, err, "offsite_remote_conflict")
 		}
 	}
 	if admitted && !receiptMissing && index < s.c.Keep {
 		// The current retention order may protect an admitted backup.
 		// Withdraw only while both exact objects are still proven present.
 		if ctx.Err() != nil {
-			return failure("offsite_cancelled")
+			return stoppedTransfer(ctx)
 		}
 		next := s.state
 		next.ReceiptRetirement = nil
@@ -1016,7 +1016,7 @@ func (s *session) reconcileAbsentRetirement(ctx context.Context, r Receipt, inde
 	// leaves the prior fail-closed behavior unchanged.
 	missing, err := receipts.receiptAbsent(ctx, s.object(r, "receipt.json"))
 	if ctx.Err() != nil {
-		return false, failure("offsite_cancelled")
+		return false, stoppedTransfer(ctx)
 	}
 	if errors.Is(err, notFound) {
 		return false, nil
@@ -1026,7 +1026,7 @@ func (s *session) reconcileAbsentRetirement(ctx context.Context, r Receipt, inde
 	}
 	missing, err = archives.archiveAbsent(ctx, s.object(r, "archive.tar.gz"))
 	if ctx.Err() != nil {
-		return false, failure("offsite_cancelled")
+		return false, stoppedTransfer(ctx)
 	}
 	if errors.Is(err, notFound) {
 		return false, nil
@@ -1047,7 +1047,7 @@ func (s *session) pruneAbsentArchive(ctx context.Context, r Receipt, index int) 
 	}
 	absent, err := probe.archiveAbsent(ctx, s.object(r, "archive.tar.gz"))
 	if ctx.Err() != nil {
-		return false, failure("offsite_cancelled")
+		return false, stoppedTransfer(ctx)
 	}
 	if errors.Is(err, notFound) {
 		// A non-successful listing is not a successful empty listing.
@@ -1063,17 +1063,17 @@ func (s *session) pruneAbsentArchive(ctx context.Context, r Receipt, index int) 
 		return false, err
 	}
 	if (missing && !admitted) || (err == nil && actual != r) {
-		return false, cancelOrFailure(ctx, "offsite_remote_conflict")
+		return false, failure("offsite_remote_conflict")
 	}
 	if missing {
 		// A file-only read cannot establish that the exact receipt path is absent.
 		receipts, ok := s.transport.(receiptAbsenceProbe)
 		if !ok {
-			return false, cancelOrFailure(ctx, "offsite_remote_conflict")
+			return false, failure("offsite_remote_conflict")
 		}
 		provedAbsent, err := receipts.receiptAbsent(ctx, s.object(r, "receipt.json"))
 		if ctx.Err() != nil {
-			return false, failure("offsite_cancelled")
+			return false, stoppedTransfer(ctx)
 		}
 		if err != nil && !errors.Is(err, notFound) {
 			return false, err
@@ -1091,7 +1091,7 @@ func (s *session) pruneAbsentArchive(ctx context.Context, r Receipt, index int) 
 // Record the exact candidate before deleting either remote object.
 func (s *session) admitReceiptRetirement(ctx context.Context, r Receipt) error {
 	if ctx.Err() != nil {
-		return failure("offsite_cancelled")
+		return stoppedTransfer(ctx)
 	}
 	if s.state.ReceiptRetirement == nil {
 		next := s.state
@@ -1113,7 +1113,7 @@ func (s *session) finishReceiptRetirement(ctx context.Context, r Receipt, index 
 		return err
 	}
 	if ctx.Err() != nil {
-		return failure("offsite_cancelled")
+		return stoppedTransfer(ctx)
 	}
 	if !missing {
 		if err := s.transport.remove(ctx, s.object(r, "receipt.json")); err != nil {
@@ -1146,8 +1146,8 @@ func (e *retentionDeleteError) Error() string { return e.cause.Error() }
 func (e *retentionDeleteError) Unwrap() error { return e.cause }
 
 func retentionDeleteFailure(ctx context.Context, err error) error {
-	if ctx.Err() != nil {
-		return failure("offsite_cancelled")
+	if stop := transferStop(ctx, err); stop != backupphase.NoStop {
+		return stop.With(failure("offsite_cancelled"))
 	}
 	var cause *core.Error
 	if errors.As(err, &cause) && (cause.Code == "offsite_cancelled" || cause.Code == "offsite_storage_unavailable" || cause.Code == "offsite_state_invalid") {
@@ -1250,9 +1250,7 @@ func (s *session) downloadArchive(ctx context.Context, r Receipt, path string) e
 }
 
 func deployInterrupted(ctx context.Context, err error) bool {
-	var cause *core.Error
-	return errors.Is(context.Cause(ctx), backupphase.ErrCancelledByDeploy) &&
-		(errors.Is(err, context.Canceled) || errors.As(err, &cause) && cause.Code == "offsite_cancelled")
+	return transferStop(ctx, err) == backupphase.DeployStop
 }
 
 // An attempt that has never published a receipt can set aside only its own
