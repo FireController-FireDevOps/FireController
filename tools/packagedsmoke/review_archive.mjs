@@ -492,7 +492,11 @@ try {
       parent_pull_number: 301, parent_base_moved: true, ci_state: 'success',
       merge_status: {state:'ready', reason:'github_clean'},
     });
-    if (moved && updateQueueHead) moved.head_sha = 'f'.repeat(40);
+    if (moved && updateQueueHead) {
+      moved.head_sha = 'f'.repeat(40);
+      moved.ci_state = 'failure';
+      if (moved.observation) moved.observation.ci_gate_state = 'failure';
+    }
     if (moved && updateQueueFinding) {
       const retained = moved.recent_runs.find(run => run.source_run_id === 'current-only-run');
       Object.assign(retained, {current_accepted: 1, current_pending_fixes: 1});
@@ -594,7 +598,10 @@ try {
   const refresh = current.page.getByRole('button', {name:'Refresh visible data',exact:true});
   updateQueueHead = true;
   await refresh.click();
-  await expect(changedRow).toHaveClass(/semantic-change/u);
+  const ciPill = changedRow.locator('.review-ci');
+  await expect(ciPill).toContainText('Required CI: Failure');
+  await expect(ciPill).toHaveClass(/semantic-change/u);
+  await expect(changedRow).not.toHaveClass(/semantic-change/u);
   await expect(retainedPill).not.toHaveClass(/semantic-change/u);
   need(await retainedPill.evaluate((node, old) => node === old, retainedNode));
   updateQueueFinding = true;
