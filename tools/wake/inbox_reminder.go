@@ -100,8 +100,11 @@ func (n *notifier) prepareWake(ctx context.Context, batch wakeBatch) (string, bo
 
 func wakeText(w *Worker, digest client.WakeInboxDigest, jobs int, now time.Time) string {
 	var message strings.Builder
-	fmt.Fprintf(&message, "[FireController wake] %s. Check inbox and active jobs, ack what you handle.", w.name())
-	if jobs > 0 {
+	fmt.Fprintf(&message, "[FireController wake] %s. ", w.name())
+	if jobs == 0 {
+		message.WriteString("Check your inbox, ack what you handle.")
+	} else {
+		message.WriteString("Check inbox and active jobs, ack what you handle.")
 		fmt.Fprintf(&message, "\n%d ready job", jobs)
 		if jobs != 1 {
 			message.WriteByte('s')

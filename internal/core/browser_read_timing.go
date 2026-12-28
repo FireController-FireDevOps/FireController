@@ -19,6 +19,37 @@ type browserReadTiming struct {
 	canceled           bool
 }
 
+// Browser opening reports are anonymous hints. A client can make them up.
+// Accept only a fixed vocabulary, with one counter per pair per log interval.
+var openingReports = make(chan string, 64)
+
+func ValidOpeningReport(value string) bool {
+	step, code, _ := strings.Cut(value, "/")
+	switch step {
+	case "instance", "project", "session", "presentation", "worker", "storage":
+	default:
+		return false
+	}
+	switch code {
+	case "connection_failed", "deadline_exceeded", "invalid_response", "overloaded", "service_restarting", "browser_storage_unavailable", "storage_unavailable", "storage_error", "unavailable", "unexpected":
+		return true
+	}
+	return false
+}
+
+func ObserveOpeningReport(r *http.Request) {
+	if r.Method != http.MethodHead {
+		return
+	}
+	value := r.Header.Get("X-FC-Opening")
+	if ValidOpeningReport(value) {
+		select {
+		case openingReports <- value:
+		default:
+		}
+	}
+}
+
 var browserReadTimings = make(chan browserReadTiming, 128)
 
 func browserReadSample(r *http.Request, started time.Time) (browserReadTiming, bool) {
@@ -51,9 +82,15 @@ func init() {
 			slowest         browserReadTiming
 		}
 		routes := map[string]totals{}
+		reports := map[string]int{}
 		var flush <-chan time.Time
 		for {
 			select {
+			case value := <-openingReports:
+				if flush == nil {
+					flush = time.After(15 * time.Second)
+				}
+				reports[value]++
 			case s := <-browserReadTimings:
 				if flush == nil {
 					flush = time.After(15 * time.Second)
@@ -71,6 +108,10 @@ func init() {
 				for route, t := range routes {
 					slog.Info("Browser read timing", "route", route, "reads", t.count, "canceled", t.canceled, "slowest_ms", t.slowest.elapsed.Milliseconds(), "slowest_db_admission_ms", t.slowest.admission.Milliseconds())
 				}
+				for value, n := range reports {
+					slog.Info("Browser opening report", "failure", value, "count", n)
+				}
+				clear(reports)
 				clear(routes)
 				flush = nil
 			}

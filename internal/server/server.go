@@ -59,6 +59,7 @@ func Register(mux apiroutes.Registrar, store *core.Store, options ...Option) {
 		option(a)
 	}
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		core.ObserveOpeningReport(r)
 		core.WriteJSON(w, 200, map[string]string{"status": "ok"})
 	})
 	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {

@@ -30,6 +30,7 @@ import {
   type ReviewRoundProgress,
 } from './review-progress';
 import { refreshEvery, retryOverloaded } from './read-retry';
+import { ReadFailure, SaveFailure } from './recovery-notice';
 import { DetailGap } from './detail-separator';
 import { NumberField } from './number-field';
 import { exactTime } from './relative-time';
@@ -55,7 +56,7 @@ export function ReviewPullPriorityControl({ number }: { number: number }) {
 function ReviewPullPriorityEditor({ number }: { number: number }) {
   const { session, key } = useWorkspace();
   const client = useQueryClient();
-  // Only ReviewSchedulingBar fetches this project inventory. Row observers
+  // Only the page fetches this project inventory. Row observers
   // share its revision and never fetch or poll independently.
   const project = useQuery<ReviewQueuePrioritySettings>({
     queryKey: reviewQueuePriorityKey(key),
@@ -66,12 +67,31 @@ function ReviewPullPriorityEditor({ number }: { number: number }) {
     `queue-priority-${number}`,
     (input, actionKey, signal) =>
       session.api.setReviewQueuePriority(input.revision, [number], input.priority, actionKey, signal),
-    async () => {
+    async (saved) => {
+      // A replay can return an older receipt. Never replace newer settings with it.
+      client.setQueryData<ReviewQueuePrioritySettings>(reviewQueuePriorityKey(key), (current) =>
+        current && current.revision > saved.revision ? current : saved,
+      );
       await refreshReviewQueuePriority(client, key);
     },
   );
+  const [attemptedRevision, setAttemptedRevision] = useState<number>();
+  useEffect(() => {
+    if (action.error && !action.locked && !actionEndsAccess(action.error))
+      void client.invalidateQueries({ queryKey: reviewQueuePriorityKey(key) });
+  }, [action.error, action.locked, client, key]);
   const priority = project.data?.priority_pulls.includes(number) ?? false;
-  const unavailable = !project.data || Boolean(project.error) || project.isFetching;
+  const waiting = !project.data || Boolean(action.error && (project.isFetching || project.error));
+  const changed =
+    (action.error instanceof ApiError && action.error.code === 'review_conflict') ||
+    (attemptedRevision !== undefined && project.data?.revision !== attemptedRevision);
+  const save = () => {
+    if (action.retained) void action.run(action.retained.input);
+    else if (project.data && !waiting) {
+      setAttemptedRevision(project.data.revision);
+      void action.run({ revision: project.data.revision, priority: !priority });
+    }
+  };
   return (
     <div className="review-pull-priority">
       <button
@@ -79,31 +99,29 @@ function ReviewPullPriorityEditor({ number }: { number: number }) {
         className="review-priority-toggle"
         aria-label={`Priority for PR #${number}`}
         aria-pressed={priority}
-        disabled={action.busy || (!action.locked && unavailable)}
+        disabled={action.locked || waiting}
         title={
-          priority ? 'Remove priority from this PR’s stack in Auto order.' : 'Promote this PR’s stack in Auto order.'
+          waiting
+            ? 'Waiting for current Priority settings.'
+            : action.locked
+              ? 'Waiting for confirmation.'
+              : priority
+                ? 'Remove priority from this PR’s stack in Auto order.'
+                : 'Promote this PR’s stack in Auto order.'
         }
-        onClick={() => {
-          if (action.retained) void action.run(action.retained.input);
-          else if (project.data) void action.run({ revision: project.data.revision, priority: !priority });
-        }}
+        onClick={save}
       >
-        {action.busy ? 'Saving Priority…' : action.locked ? 'Retry Exact Priority Change' : 'Priority'}
+        Priority
       </button>
-      {(Boolean(project.error) || (Boolean(action.error) && !action.locked)) && (
-        <button
-          type="button"
-          disabled={project.isFetching}
-          onClick={() => {
-            action.clearNotice();
-            void client.invalidateQueries({ queryKey: reviewQueuePriorityKey(key) });
-          }}
-        >
-          Reload Priority Settings
-        </button>
+      {Boolean(action.error) && (
+        <SaveFailure
+          name="Priority"
+          uncertain={action.locked}
+          changed={changed}
+          retry={save}
+          disabled={action.busy || (!action.locked && waiting)}
+        />
       )}
-      {/* The card shows lasting state only: the pressed button is the confirmation. */}
-      <ActionNotice error={action.error} />
     </div>
   );
 }
@@ -130,22 +148,28 @@ export function useReviewScheduling(enabled: boolean) {
   });
 }
 
-export function ReviewSchedulingBar() {
+function useReviewPriority() {
   const { session, key } = useWorkspace();
-  const query = useReviewScheduling(true);
-  const priority = useQuery({
+  return useQuery({
     queryKey: reviewQueuePriorityKey(key),
     queryFn: ({ signal }) => session.api.reviewQueuePriority(signalFor(session, signal)),
     enabled: session.api.browserCapabilities?.allow_writes === true,
     staleTime: 30_000,
-    refetchInterval: refreshEvery(60_000),
+    refetchInterval: (query) => (query.state.status === 'error' ? 15_000 : 60_000),
     retry: retryOverloaded,
   });
-  const priorityNotice = priority.error ? (
-    <span className="review-scheduling-status" role="status">
-      Priority unavailable
-    </span>
-  ) : null;
+}
+
+export function ReviewPriorityStatus() {
+  const priority = useReviewPriority();
+  return <ReadFailure query={priority} name="Priority" />;
+}
+
+export function ReviewSchedulingBar() {
+  const { session } = useWorkspace();
+  const query = useReviewScheduling(true);
+  const priority = useReviewPriority();
+  const priorityNotice = <ReadFailure query={priority} name="Priority" />;
   const value = query.data;
   if (!value)
     return (

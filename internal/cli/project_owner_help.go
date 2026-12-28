@@ -66,7 +66,8 @@ func ownerManagementHelp(operation string) (operationHelpResponse, bool) {
 		if operation == "workers retire" {
 			out.Usage += " --key KEY"
 			out.Required = append(out.Required, "--key KEY")
-			out.Semantics = append(out.Semantics, "Project writer; atomic blocker checks run again at retirement. Retain the exact request/key after an uncertain result; no automatic retry.")
+			out.Semantics = append(out.Semantics, "Project writer; atomic blocker checks run again at retirement. Retain the exact request/key after an uncertain result; no automatic retry.",
+				"The PC wake helper archives an unshared local Codex chat in the app with host wakes enabled. Restoring the worker with the same claim brings back chats the helper archived. For other wake locations a different active coordinator gets a notice.")
 		} else {
 			out.Semantics = append(out.Semantics, "Read-only preview reports exact counts and up to 20 IDs each for unfinished jobs, pending notes and messages to forward.")
 		}

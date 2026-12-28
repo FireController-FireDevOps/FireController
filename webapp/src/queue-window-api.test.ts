@@ -205,3 +205,37 @@ it('reuses only the exact private response confirmed by a fresh read', async () 
   expect(fetch.mock.calls.every(([, init]) => init.cache === 'no-store')).toBe(true);
   api.close();
 });
+
+it('keeps round facts on a 304 but requires the new evaluation time and current access', async () => {
+  const api = await connected();
+  const etag = 'W/"fc-view-' + 'b'.repeat(64) + '"';
+  const stamp = 'X-FC-Evaluated-At';
+  const first = response({
+    project_id: 'project_one',
+    evaluated_at: '',
+    items: [{ pull_number: 3, channels: [], unreadable: true }],
+  });
+  first.headers.set('etag', etag);
+  first.headers.set(stamp, '2026-10-25T05:00:00Z');
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(first)
+    .mockResolvedValueOnce(new Response(null, { status: 304, headers: { etag, [stamp]: '2026-10-25T06:00:00Z' } }))
+    .mockResolvedValueOnce(new Response(null, { status: 304, headers: { etag } }))
+    .mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: { code: 'forbidden' } }), {
+        status: 403,
+        headers: { 'content-type': 'application/json' },
+      }),
+    );
+  vi.stubGlobal('fetch', fetch);
+  const read = () => api.reviewProgress([3]);
+  const initial = await read();
+  expect(initial.evaluated_at).toBe('2026-10-25T05:00:00Z');
+  expect(new URL(fetch.mock.calls[0][0]).search).toBe('?pull_numbers=3&view=browser-v1');
+  await expect(read()).resolves.toEqual({ ...initial, evaluated_at: '2026-10-25T06:00:00Z' });
+  expect(fetch.mock.calls[1][1].headers.get('if-none-match')).toBe(etag);
+  await expect(read()).rejects.toMatchObject({ code: 'invalid_response' });
+  await expect(read()).rejects.toMatchObject({ status: 403 });
+  api.close();
+});

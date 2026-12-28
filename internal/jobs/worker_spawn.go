@@ -219,10 +219,15 @@ func nextWorkerLaunch(store *core.Store) http.HandlerFunc {
 		result, err := store.WaitForWorkerLaunch(r.Context(), scope, workerspawn.HostWaitSeconds*time.Second, func() (string, error) {
 			var next string
 			err := store.Read(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
+				// A confirmed report-only setting releases new launches without
+				// waiting for a helper reading. If the setting cannot be read,
+				// retain the existing stored admission decision.
+				setting, settingErr := opvars.ReadSetting(ctx, tx, scope.ProjectID, settingsmodel.ComputerSteps)
+				reportOnly := settingErr == nil && setting.Value == settingsmodel.ReportOnly
 				err := tx.QueryRowContext(ctx, `SELECT id FROM worker_launches
 					WHERE project_id=?1 AND instance_id=?2 AND host=?3 AND state='pending' AND created_unix>?4
-					AND NOT EXISTS(SELECT 1 FROM computers c WHERE c.project_id=?1 AND c.host=?3 AND c.held=1)
-					ORDER BY created_unix,id LIMIT 1`, scope.ProjectID, store.InstanceID(), host, time.Now().Add(-launchMaxPending).Unix()).Scan(&next)
+					AND (?5 OR NOT EXISTS(SELECT 1 FROM computers c WHERE c.project_id=?1 AND c.host=?3 AND c.held=1))
+					ORDER BY created_unix,id LIMIT 1`, scope.ProjectID, store.InstanceID(), host, time.Now().Add(-launchMaxPending).Unix(), reportOnly).Scan(&next)
 				if errors.Is(err, sql.ErrNoRows) {
 					return nil
 				}

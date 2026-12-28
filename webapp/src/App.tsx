@@ -84,6 +84,8 @@ import {
   terminalBrowserSession,
   type BrowserSessionBinding,
 } from './browser-session';
+import { openingFailure } from './opening-failure';
+import type { OpeningStep } from './api';
 import { openingRead, isRecoverableRead, refreshEvery } from './read-retry';
 import { useSessionLookup } from './session-lookup';
 import { BrowserSessionRenewal, listenForSessionActivity } from './session-renewal';
@@ -563,7 +565,7 @@ function PrivateApp() {
     } catch (error) {
       setRestoring(false);
       setConnecting(false);
-      setNotice(errorText(error));
+      setNotice(restored ? openingFailure('session', error) : errorText(error));
       return;
     }
     const controller = new AbortController();
@@ -576,6 +578,7 @@ function PrivateApp() {
     setNotice('');
     const active = () => pending.current === attempt && !controller.signal.aborted && here();
     const connectAndAdopt = async (lease?: BrowserCookieLease) => {
+      let step: OpeningStep = 'session';
       try {
         // A restored tab reads the presentation alongside its connection checks.
         const resumed = restored
@@ -610,11 +613,13 @@ function PrivateApp() {
           ? resumed.presentationSnapshot
           : await openingRead(controller.signal, () => api.presentation(controller.signal));
         if (!active()) return;
+        step = 'worker';
         const workerID = binding.selectedworkerID;
         const worker = workerID
           ? await openingRead(controller.signal, () => restoredWorker(api, workerID, controller.signal))
           : null;
         if (!active()) return;
+        step = 'storage';
         binding = {
           ...binding,
           ...(project.handle ? { projectHandle: project.handle } : {}),
@@ -671,7 +676,7 @@ function PrivateApp() {
             pending.current = null;
             setConnecting(false);
             setRestoring(false);
-            setNotice(errorText(error));
+            setNotice(restored ? openingFailure(step, error) : errorText(error));
           }
         }
       } finally {
@@ -1186,6 +1191,10 @@ function PrivateApp() {
       ) : resumable ? (
         <OpeningProject
           notice={notice}
+          signIn={() => {
+            clear('');
+            setSignIn(true);
+          }}
           retry={() => setReconnect((value) => value + 1)}
           cancel={() => clear('Connection cancelled.')}
         />
@@ -1367,7 +1376,17 @@ export async function restoredWorker(
 function Flame() {
   return <img className="flame" src={flameEmber} alt="" aria-hidden="true" />;
 }
-export function OpeningProject({ notice, retry, cancel }: { notice: string; retry(): void; cancel(): void }) {
+export function OpeningProject({
+  notice,
+  retry,
+  cancel,
+  signIn,
+}: {
+  notice: string;
+  retry(): void;
+  cancel(): void;
+  signIn?(): void;
+}) {
   return (
     <main className="opening-project">
       <section className="panel opening-project-card" aria-labelledby="opening-project-title">
@@ -1379,6 +1398,11 @@ export function OpeningProject({ notice, retry, cancel }: { notice: string; retr
           <button type="button" className="primary" onClick={retry}>
             Retry connection
           </button>
+          {signIn && (
+            <button type="button" onClick={signIn}>
+              Sign in again
+            </button>
+          )}
           <button type="button" onClick={cancel}>
             Cancel connection
           </button>

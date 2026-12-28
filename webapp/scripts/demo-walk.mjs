@@ -51,6 +51,25 @@ for (const [size, shape] of Object.entries(sizes)) {
         node.textContent.trim().slice(0, 160),
       ),
     }));
+    if (['/', '/projects/lantern', '/projects/lantern/project'].includes(at)) {
+      const strip = page.locator('#demo-strip');
+      const expected = 'This is a demo of FireController. Lantern is a made-up project. All pages and states';
+      if ((await strip.textContent()) !== expected) report(size, at, 'wrong demo text');
+      for (const [name, href] of [
+        ['FireController', 'https://firedevops.net/firecontroller'],
+        ['All pages and states', '/demo.html'],
+      ]) {
+        const link = strip.getByRole('link', { name, exact: true });
+        if (!(await link.isVisible()) || (await link.getAttribute('href')) !== href)
+          report(size, at, 'wrong link', name);
+      }
+      const intro = page.locator('.project-introduction-text');
+      if (
+        !(await intro.isVisible()) ||
+        (await intro.innerText()) !== 'Save articles and read them anywhere, even offline.'
+      )
+        report(size, at, 'missing Lantern introduction');
+    }
     if (extra > 0) report(size, at, `is ${extra}px wider than the screen`);
     if (process.env.NOTICES) for (const text of failed) console.log(size, at, 'notice:', text);
     if (pictures)
@@ -59,6 +78,13 @@ for (const [size, shape] of Object.entries(sizes)) {
         fullPage: true,
       });
   }
+  // The project switcher changes the address without rebuilding the demo strip.
+  at = '/projects/lantern';
+  await page.goto(origin + at);
+  await page.getByRole('combobox', { name: 'Switch project' }).selectOption({ label: 'State gallery' });
+  await page.waitForURL(origin + '/projects/gallery');
+  if (!(await page.locator('#demo-strip').textContent()).includes('State gallery is a made-up project.'))
+    report(size, at, 'demo still names the previous project');
   await context.close();
 }
 await browser.close();
