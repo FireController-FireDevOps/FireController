@@ -1,5 +1,6 @@
 import contextlib
 import io
+import json
 from pathlib import Path
 import os
 import subprocess
@@ -370,6 +371,28 @@ class BatchGateTest(unittest.TestCase):
     def test_unreadable_github_is_not_a_pass(self):
         with patch.object(batch_gate.subprocess, "run", side_effect=OSError("GitHub is down")):
             self.assertEqual(batch_gate.hosted_run("a" * 40), (False, "GitHub could not be read: GitHub is down"))
+
+    def test_malformed_github_run_path_reports_failure_and_records_nothing(self):
+        commit = self.git("rev-parse", "HEAD")
+        payload = {"total_count": 1, "workflow_runs": [{
+            "id": 123, "event": "push", "head_sha": commit, "workflow_id": 384212344,
+            "head_branch": "claude/batch-test-fixture", "path": None,
+        }]}
+        real_run = subprocess.run
+        gh_calls = []
+
+        def run(command, *args, **kwargs):
+            if command[0] != "gh":
+                return real_run(command, *args, **kwargs)
+            gh_calls.append(command)
+            return subprocess.CompletedProcess(command, 0, stdout=json.dumps(payload).encode())
+
+        with patch.object(batch_gate.subprocess, "run", side_effect=run):
+            code, errors = self.gate(batch_gate.hosted_run)
+        self.assertEqual(code, 1)
+        self.assertIn("GitHub could not be read", errors)
+        self.assertEqual(len(gh_calls), 1)
+        self.assertEqual(self.passed(), [])
 
     def test_local_gate_records_an_exact_commit_that_passed_every_target_without_asking_ci(self):
         good = self.commit("check-predeploy build browser-smoke:\n\t@true\n", "Makefile")
