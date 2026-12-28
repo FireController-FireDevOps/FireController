@@ -1,31 +1,26 @@
-import { useState } from "react";
-import type { FormEvent } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ApiError } from "./api";
-import type {
-  BrowserPresentationConfig,
-  BrowserPresentationReceipt,
-} from "./api";
-import { ReadState, signalFor, useWorkspace } from "./workspace";
-import { ActionNotice, useBrowserAction } from "./browser-actions";
-import { validPresentationConfig } from "./presentation";
-import type { LiveStatus, Presentation } from "./types";
-import { usePresentation } from "./presentation-context";
-import { ProjectWorkspaceOverview } from "./project-workspace";
-import { ReviewEnrollmentDefaultsPanel } from "./review-enrollment-defaults";
-import { WorkerCreatePanel } from "./worker-management";
+import { useState } from 'react';
+import type { FormEvent } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { ApiError } from './api';
+import type { BrowserPresentationConfig, BrowserPresentationReceipt } from './api';
+import { ReadState, signalFor, useWorkspace } from './workspace';
+import { ActionNotice, useBrowserAction } from './browser-actions';
+import { validPresentationConfig } from './presentation';
+import type { LiveStatus, Presentation } from './types';
+import { usePresentation } from './presentation-context';
+import { ProjectWorkspaceOverview } from './project-workspace';
+import { ReviewEnrollmentDefaultsPanel } from './review-enrollment-defaults';
+import { WorkerCreatePanel } from './worker-management';
 
 type RetainedPresentationFields = Pick<
   BrowserPresentationConfig,
-  "review_groups" | "worker_order" | "suggested_max_pr_files"
+  'review_groups' | 'worker_order' | 'suggested_max_pr_files'
 >;
-type AppearanceField = "name" | "brand_name" | "tagline" | "headings" | "theme";
+type AppearanceField = 'name' | 'brand_name' | 'tagline' | 'headings' | 'theme';
 export type PresentationDraft = Record<AppearanceField, string> & {
   retained: RetainedPresentationFields;
 };
-function copyRetainedFields(
-  value: RetainedPresentationFields,
-): RetainedPresentationFields {
+function copyRetainedFields(value: RetainedPresentationFields): RetainedPresentationFields {
   return {
     ...(value.review_groups === undefined
       ? {}
@@ -35,17 +30,11 @@ function copyRetainedFields(
             pull_numbers: [...group.pull_numbers],
           })),
         }),
-    ...(value.worker_order === undefined
-      ? {}
-      : { worker_order: [...value.worker_order] }),
-    ...(value.suggested_max_pr_files === undefined
-      ? {}
-      : { suggested_max_pr_files: value.suggested_max_pr_files }),
+    ...(value.worker_order === undefined ? {} : { worker_order: [...value.worker_order] }),
+    ...(value.suggested_max_pr_files === undefined ? {} : { suggested_max_pr_files: value.suggested_max_pr_files }),
   };
 }
-export function presentationDraft(
-  value: BrowserPresentationConfig,
-): PresentationDraft {
+export function presentationDraft(value: BrowserPresentationConfig): PresentationDraft {
   return {
     name: value.name,
     brand_name: value.brand_name,
@@ -55,32 +44,22 @@ export function presentationDraft(
     retained: copyRetainedFields(value),
   };
 }
-export function decodePresentationDraft(
-  draft: PresentationDraft,
-): BrowserPresentationConfig {
+export function decodePresentationDraft(draft: PresentationDraft): BrowserPresentationConfig {
   if (draft.headings.length > 16 << 10 || draft.theme.length > 16 << 10)
-    throw new ApiError(
-      "invalid_request",
-      "Appearance overrides exceed their supported size.",
-    );
+    throw new ApiError('invalid_request', 'Appearance overrides exceed their supported size.');
   let headings: unknown, theme: unknown;
   try {
     headings = JSON.parse(draft.headings);
     theme = JSON.parse(draft.theme);
   } catch {
-    throw new ApiError(
-      "invalid_request",
-      "Use JSON objects for heading and theme overrides.",
-    );
+    throw new ApiError('invalid_request', 'Use JSON objects for heading and theme overrides.');
   }
   // Match the server's input normalization without weakening snapshot validation.
-  if (typeof theme === "object" && theme !== null && !Array.isArray(theme)) {
+  if (typeof theme === 'object' && theme !== null && !Array.isArray(theme)) {
     theme = Object.fromEntries(
       Object.entries(theme).map(([token, color]) => [
         token,
-        typeof color === "string" &&
-        color.length === 7 &&
-        /^#[0-9A-Fa-f]{6}$/u.test(color)
+        typeof color === 'string' && color.length === 7 && /^#[0-9A-Fa-f]{6}$/u.test(color)
           ? color.toLowerCase()
           : color,
       ]),
@@ -95,10 +74,7 @@ export function decodePresentationDraft(
     ...copyRetainedFields(draft.retained),
   };
   if (!validPresentationConfig(value))
-    throw new ApiError(
-      "invalid_request",
-      "Use supported headings, colors, contrast and bounded text.",
-    );
+    throw new ApiError('invalid_request', 'Use supported headings, colors, contrast and bounded text.');
   return value;
 }
 type PresentationAction = {
@@ -107,17 +83,14 @@ type PresentationAction = {
   revision: number;
 };
 
-export function ProjectSettings({
-  metadataStatus,
-}: { metadataStatus?: LiveStatus } = {}) {
+export function ProjectSettings({ metadataStatus }: { metadataStatus?: LiveStatus } = {}) {
   const { session, key, displayProject = session.project } = useWorkspace();
   const presentation = usePresentation();
   const canEdit = session.api.browserCapabilities.can_edit_presentation;
   const [reload, setReload] = useState(0);
   const query = useQuery({
-    queryKey: [...key, "settings", "presentation"],
-    queryFn: ({ signal }) =>
-      session.api.presentation(signalFor(session, signal)),
+    queryKey: [...key, 'settings', 'presentation'],
+    queryFn: ({ signal }) => session.api.presentation(signalFor(session, signal)),
     staleTime: Infinity,
     enabled: canEdit,
   });
@@ -126,10 +99,7 @@ export function ProjectSettings({
       <div className="page-heading">
         <p className="eyebrow">Project workspace</p>
         <h2>Project settings</h2>
-        <p>
-          Review this project's identity, connection, review defaults, and
-          appearance.
-        </p>
+        <p>Review this project's identity, connection, review defaults, and appearance.</p>
       </div>
       <ProjectWorkspaceOverview
         project={displayProject}
@@ -141,10 +111,7 @@ export function ProjectSettings({
       <WorkerCreatePanel />
       <div className="page-heading project-workspace-appearance">
         <h3>Appearance</h3>
-        <p>
-          Private workspace appearance is separate from public website
-          approvals.
-        </p>
+        <p>Private workspace appearance is separate from public website approvals.</p>
       </div>
       {canEdit || query.data ? (
         <ReadState error={query.error} loading={query.isPending} empty={false}>
@@ -155,16 +122,13 @@ export function ProjectSettings({
               initial={query.data.presentation}
               reload={async () => {
                 const fresh = await query.refetch();
-                if (!fresh.error && !session.controller.signal.aborted)
-                  setReload((value) => value + 1);
+                if (!fresh.error && !session.controller.signal.aborted) setReload((value) => value + 1);
               }}
             />
           )}
         </ReadState>
       ) : (
-        <p className="notice">
-          This connection does not permit project appearance changes.
-        </p>
+        <p className="notice">This connection does not permit project appearance changes.</p>
       )}
     </>
   );
@@ -181,34 +145,21 @@ function PresentationEditor({
 }) {
   const { session, key } = useWorkspace();
   const queryClient = useQueryClient();
-  const worker = session.worker?.id ?? "";
-  const slot = JSON.stringify([worker, "presentation"]);
+  const worker = session.worker?.id ?? '';
+  const slot = JSON.stringify([worker, 'presentation']);
   const previous = session.actions.get<PresentationAction>(slot)?.input;
-  const [draft, setDraft] = useState(() =>
-    presentationDraft(previous?.config ?? initial),
-  );
-  const [revision, setRevision] = useState(
-    previous?.revision ?? initial.revision,
-  );
+  const [draft, setDraft] = useState(() => presentationDraft(previous?.config ?? initial));
+  const [revision, setRevision] = useState(previous?.revision ?? initial.revision);
   const [localError, setLocalError] = useState<unknown>();
   const [reloading, setReloading] = useState(false);
-  const action = useBrowserAction<
-    PresentationAction,
-    BrowserPresentationReceipt
-  >(
+  const action = useBrowserAction<PresentationAction, BrowserPresentationReceipt>(
     slot,
     (input, actionKey, signal) =>
-      session.api.replacePresentation(
-        input.worker,
-        input.config,
-        input.revision,
-        actionKey,
-        signal,
-      ),
+      session.api.replacePresentation(input.worker, input.config, input.revision, actionKey, signal),
     async (receipt) => {
       setRevision(receipt.revision);
       await queryClient.invalidateQueries({
-        queryKey: [...key, "settings", "presentation"],
+        queryKey: [...key, 'settings', 'presentation'],
       });
     },
   );
@@ -236,19 +187,11 @@ function PresentationEditor({
       <form className="browser-action-form appearance-editor" onSubmit={submit}>
         {!allowed && (
           <p className="notice">
-            Appearance changes are no longer permitted. Your draft and recovery
-            details remain here.
+            Appearance changes are no longer permitted. Your draft and recovery details remain here.
           </p>
         )}
-        <p className="field-note">
-          Observed revision {revision}. Saving replaces the complete appearance
-          record.
-        </p>
-        {!worker && (
-          <p className="notice">
-            Choose a worker before saving appearance changes.
-          </p>
-        )}
+        <p className="field-note">Observed revision {revision}. Saving replaces the complete appearance record.</p>
+        {!worker && <p className="notice">Choose a worker before saving appearance changes.</p>}
         <label>
           Project name
           <input
@@ -256,7 +199,7 @@ function PresentationEditor({
             maxLength={200}
             required
             disabled={!allowed || action.locked}
-            onChange={(event) => change("name", event.target.value)}
+            onChange={(event) => change('name', event.target.value)}
           />
         </label>
         <label>
@@ -266,7 +209,7 @@ function PresentationEditor({
             maxLength={120}
             required
             disabled={!allowed || action.locked}
-            onChange={(event) => change("brand_name", event.target.value)}
+            onChange={(event) => change('brand_name', event.target.value)}
           />
         </label>
         <label>
@@ -276,7 +219,7 @@ function PresentationEditor({
             maxLength={120}
             required
             disabled={!allowed || action.locked}
-            onChange={(event) => change("tagline", event.target.value)}
+            onChange={(event) => change('tagline', event.target.value)}
           />
         </label>
         <label>
@@ -286,13 +229,10 @@ function PresentationEditor({
             rows={6}
             spellCheck={false}
             disabled={!allowed || action.locked}
-            onChange={(event) => change("headings", event.target.value)}
+            onChange={(event) => change('headings', event.target.value)}
           />
         </label>
-        <p className="field-note">
-          An empty object keeps the default headings. Values render as literal
-          text.
-        </p>
+        <p className="field-note">An empty object keeps the default headings. Values render as literal text.</p>
         <label>
           Theme JSON
           <textarea
@@ -300,24 +240,16 @@ function PresentationEditor({
             rows={6}
             spellCheck={false}
             disabled={!allowed || action.locked}
-            onChange={(event) => change("theme", event.target.value)}
+            onChange={(event) => change('theme', event.target.value)}
           />
         </label>
         <p className="field-note">
-          An empty object restores the default fire theme. Supported semantic
-          colors and contrast are validated before saving.
+          An empty object restores the default fire theme. Supported semantic colors and contrast are validated before
+          saving.
         </p>
         <div className="action-buttons">
-          <button
-            className="primary"
-            type="submit"
-            disabled={!allowed || !worker || action.busy || reloading}
-          >
-            {action.busy
-              ? "Saving…"
-              : action.locked
-                ? "Retry exact appearance save"
-                : "Save appearance"}
+          <button className="primary" type="submit" disabled={!allowed || !worker || action.busy || reloading}>
+            {action.busy ? 'Saving…' : action.locked ? 'Retry exact appearance save' : 'Save appearance'}
           </button>
           <button
             type="button"
@@ -327,7 +259,7 @@ function PresentationEditor({
               void reload().finally(() => setReloading(false));
             }}
           >
-            {reloading ? "Reloading…" : "Reload current settings"}
+            {reloading ? 'Reloading…' : 'Reload current settings'}
           </button>
         </div>
         <ActionNotice error={localError ?? action.error} done={action.done}>
@@ -335,9 +267,8 @@ function PresentationEditor({
         </ActionNotice>
         {action.retained?.uncertain && (
           <p className="field-note">
-            Recovery key: <code>{action.retained.key}</code>. The displayed
-            complete configuration, revision and selected worker are retained
-            for exact retry. Keep this connection open until resolved.
+            Recovery key: <code>{action.retained.key}</code>. The displayed complete configuration, revision and
+            selected worker are retained for exact retry. Keep this connection open until resolved.
           </p>
         )}
       </form>
