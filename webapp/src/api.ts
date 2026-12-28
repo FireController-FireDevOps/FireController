@@ -2392,7 +2392,7 @@ export class Api {
         (change.action === 'grant' &&
           Number.isSafeInteger(change.maximum) &&
           Number.isSafeInteger(change.minimum) &&
-          change.maximum >= 1 &&
+          change.maximum >= 0 &&
           change.maximum <= 1000 &&
           change.minimum >= 0 &&
           change.minimum <= change.maximum));

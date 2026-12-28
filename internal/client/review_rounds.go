@@ -110,7 +110,7 @@ func ValidateReviewRoundControlRequest(r ConfigureReviewRoundControlRequest) err
 	}
 	switch r.Action {
 	case "grant":
-		if r.Taper != nil || r.Minimum == nil || r.Maximum == nil || *r.Maximum < 1 || *r.Maximum > 1000 || *r.Minimum < 0 || *r.Minimum > *r.Maximum {
+		if r.Taper != nil || r.Minimum == nil || r.Maximum == nil || *r.Maximum > 1000 || *r.Minimum < 0 || *r.Minimum > *r.Maximum {
 			return mutationValidation()
 		}
 	case "close":
@@ -200,7 +200,10 @@ func (c *Client) ConfigureReviewRoundControl(ctx context.Context, pull int64, ch
 // validGrantTotals accepts receipts without totals (older servers and
 // retained replays) but rejects totals that do not add up.
 func validGrantTotals(r ReviewRoundControlReceipt, input ConfigureReviewRoundControlRequest) bool {
-	// A grant's maximum is at least one, so a zero total means none was sent.
+	// A zero grant is new and always keeps at least one pending slot.
+	if input.Action == "grant" && *input.Maximum == 0 && (r.Pending < 1 || r.MaximumTotal < 1) {
+		return false
+	}
 	if r.MaximumTotal == 0 {
 		return r.Completed == 0 && r.MinimumTotal == 0 && r.Summary == ""
 	}

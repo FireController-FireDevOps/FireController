@@ -182,7 +182,7 @@ func (e *Engine) readRoundProgress(ctx context.Context, scope core.Scope, number
 					e.addQueuedReviewPositions(detailsCtx, tx, scope.ProjectID, queueConfig, queueRevision, out.Items, view.queueCount)
 				}
 				if view.queuePlace {
-					e.addWaitingPlaces(detailsCtx, tx, scope.ProjectID, queueConfig, out.Items)
+					e.addWaitingPlaces(detailsCtx, tx, scope.ProjectID, queueConfig, out.Items, "")
 				}
 				cancel()
 			}

@@ -19,9 +19,10 @@ var placeHolds = []string{
 // addWaitingPlaces numbers the lanes that wait for a review, in queue order,
 // whether or not a request has been accepted yet (Ben, 25 Dec 2026). A PR that
 // cannot take its turn (paused, held, owing fixes, under review or finished) is
-// skipped, as dispatch skips it. The places are display only: they never decide
-// which review runs, and an unreadable record leaves the lane without one.
-func (e *Engine) addWaitingPlaces(ctx context.Context, tx *sql.Tx, project string, c Configuration, items []RoundProgressItem) {
+// skipped, as dispatch skips it. A zero grant needs only the presence of
+// a place for one channel, so skip ranking the other PRs during that write.
+// An unreadable record never proves that a place exists.
+func (e *Engine) addWaitingPlaces(ctx context.Context, tx *sql.Tx, project string, c Configuration, items []RoundProgressItem, onlyChannel string) {
 	if c.Paused {
 		return
 	}
@@ -53,6 +54,9 @@ func (e *Engine) addWaitingPlaces(ctx context.Context, tx *sql.Tx, project strin
 		return
 	}
 	for _, channel := range c.Channels {
+		if onlyChannel != "" && onlyChannel != channel {
+			continue
+		}
 		held, err := latestPlaceHolds(ctx, tx, project, channel)
 		if err != nil {
 			return
@@ -63,6 +67,9 @@ func (e *Engine) addWaitingPlaces(ctx context.Context, tx *sql.Tx, project strin
 			pull, known := pulls[number]
 			if !known || pull.state == "unknown" {
 				break // Nothing proves whether this PR goes first.
+			}
+			if _, asked := rows[number]; onlyChannel != "" && !asked {
+				continue
 			}
 			if pull.state != "open" || pull.draft || held[number] == pull.head {
 				continue

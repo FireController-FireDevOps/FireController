@@ -588,6 +588,10 @@ export function roundsOutcomeText(
   const taken = progress.used + progress.pending;
   const stop = roundProgressStop(progress);
   if (change.maximum !== undefined) {
+    if (change.maximum === 0) {
+      if (!progress.pending && !queuedInGrant(progress)) return 'Nothing queued to keep. Use Close to stop reviews.';
+      return `Keep the current work. Up to ${reviewCount(taken + Number(queuedInGrant(progress)))} in total.`;
+    }
     const total = reviewCount(taken + change.maximum);
     return stop ? `Reviews can start again, up to ${total} in total.` : `Up to ${total} in total.`;
   }
@@ -734,19 +738,20 @@ export function ReviewRoundsControl({
     streak = Number(streakText);
   const whole = (value: number, from: number, to: number) =>
     Number.isSafeInteger(value) && value >= from && value <= to;
-  const grantValid = maximum !== '' && minimum !== '' && whole(max, 1, 1000) && whole(min, 0, max);
+  const canKeep = progress?.configured && !roundProgressStop(progress) && (progress.pending > 0 || includesQueued);
+  const grantValid = maximum !== '' && minimum !== '' && whole(max, 0, 1000) && whole(min, 0, max);
   const taperValid = whole(streak, 1, 1000);
   // Only a changed setting is sent: setting a limit also reopens a stopped lane.
   const changes: ReviewRoundChange[] = [
     ...(grantChanged ? [{ action: 'grant', minimum: min, maximum: max } as const] : []),
     ...(taperChanged ? [{ action: 'taper', taper: streak } as const] : []),
   ];
-  const valid = (!grantChanged || grantValid) && (!taperChanged || taperValid);
+  const valid = (!grantChanged || (grantValid && (max > 0 || canKeep))) && (!taperChanged || taperValid);
   const blocked = action.busy || revision === undefined;
   // The service keeps an early stop only for a lane that has a limit.
   const savable = !blocked && changes.length > 0 && valid && (progress?.configured || grantChanged);
   const outcome =
-    progress && valid
+    progress && (valid || (grantChanged && grantValid && max === 0))
       ? roundsOutcomeText(progress, {
           maximum: grantChanged ? max : undefined,
           streak: taperChanged ? streak : undefined,
@@ -804,10 +809,12 @@ export function ReviewRoundsControl({
             >
               <div className="review-rounds-set">
                 <NumberField
-                  label={moreReviewsLabel(progress)}
+                  label={
+                    includesQueued && maximum === '0' ? 'More reviews after the 1 queued' : moreReviewsLabel(progress)
+                  }
                   inputMode="numeric"
                   onDoubleClick={selectNumber}
-                  min={current.maximum === '0' ? 0 : 1}
+                  min={current.maximum === '0' || canKeep ? 0 : 1}
                   max={1000}
                   allowEmpty={current.maximum === ''}
                   value={maximum}

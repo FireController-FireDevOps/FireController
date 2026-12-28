@@ -26,6 +26,8 @@ For multiple decisions or fix references on the same native evidence, `reviews d
 
 ## Give more rounds
 
+To keep the queued or running reviews and those waiting for decisions, with none after them, grant `--max 0` or set both bounds to zero. This keeps even a queue place still awaiting its request. Failed attempts leave a slot for retry. If nothing is waiting, use Close to stop reviews. Close withdraws queued requests.
+
 When authorized to grant more reviews, use `reviews rounds grant` / `review_rounds_configure` with the current revision and explicit additional bounds. Minimum and maximum are more rounds beyond the current one: beyond rounds already completed and any still queued, running or awaiting adjudication, never lifetime totals. With 19 completed and 1 pending, maximum 10 gives a lifetime cap of 30. Check the receipt's `maximum_total` matches what you meant. A grant reopens the selected channel after taper or closure without erasing its earned streak; the next eligible completion evaluates taper again. The minimum still requires the requested additional rounds, and the maximum remains the cap. A round decided and awaiting fixes is already completed; exact-key replay never grants again. To change only the existing clean-round threshold, use `reviews rounds taper --taper N` / `review_rounds_configure` with `action: "taper"` and `taper: N`. This preserves grants, earned streak, epoch and explicit closure; it does not grant or reopen rounds. Changing controls starts no provider request. See [round controls](https://github.com/FireController-FireDevOps/FireController/blob/main/docs/review-round-controls.md) for the full accounting contract.
 
 ## Check Hosted triggers and rate limits

@@ -17,7 +17,7 @@ import (
 func TestReviewRoundsCLIInvalidBeforeCredentials(t *testing.T) {
 	base := []string{"reviews", "rounds", "grant", "--pr", "2", "--channel", "cli", "--key", "round-key", "--expected-revision", "0"}
 	cases := [][]string{{"reviews", "rounds"}, {"reviews", "rounds", "read", "--pr", "02", "--channel", "cli"}, {"reviews", "rounds", "read", "--pr", "2", "--channel", "other"}, {"reviews", "rounds", "read", "--pr", "2", "--channel", "cli", "--key", "forbidden"}, {"reviews", "rounds", "close", "--pr", "2", "--channel", "cli", "--expected-revision", "0"}}
-	for _, suffix := range [][]string{{}, {"--max", "0"}, {"--max", "1001"}, {"--max", "03"}, {"--max", "3", "--min", "4"}, {"--exact", "0"}, {"--exact", "2", "--min", "0"}, {"--exact", "2", "--max", "2"}, {"--max", "2", "--max", "3"}, {"--max", "2", "--expected-revision", "1"}, {"--max", "2", "--worker", "other"}, {"--exact", "+2"}, {"--exact", "2", "extra"}} {
+	for _, suffix := range [][]string{{}, {"--max", "-1"}, {"--max", "0", "--min", "1"}, {"--max", "1001"}, {"--max", "03"}, {"--max", "3", "--min", "4"}, {"--exact", "-1"}, {"--exact", "2", "--min", "0"}, {"--exact", "2", "--max", "2"}, {"--max", "2", "--max", "3"}, {"--max", "2", "--expected-revision", "1"}, {"--max", "2", "--worker", "other"}, {"--exact", "+2"}, {"--exact", "2", "extra"}} {
 		cases = append(cases, append(append([]string{}, base...), suffix...))
 	}
 	taper := []string{"reviews", "rounds", "taper", "--pr", "2", "--channel", "cli", "--expected-revision", "1", "--key", "taper-key"}
@@ -186,6 +186,19 @@ func TestReviewRoundsCLIRevisionAliasAndDuplicateRefusal(t *testing.T) {
 		code, _, stderr := run(full, map[string]string{"FC_PROFILE": "missing"})
 		if code != cli.ExitUsage || !strings.Contains(stderr, "invalid_arguments") {
 			t.Fatal("duplicate revision reached credentials", code, stderr)
+		}
+	}
+}
+
+func TestReviewRoundsCLIZeroReachesIdleLaneGuard(t *testing.T) {
+	f, project, worker := reviewExecutionFixture(t)
+	srv := httptest.NewServer(f.handler)
+	defer srv.Close()
+	path := mutationProfiles(t, f, srv.URL, map[string][2]string{"builder": {project, worker}})
+	for _, flag := range []string{"--max", "--exact"} {
+		code, _, stderr := mutationInvoke(t, path, "builder", "reviews", "rounds", "grant", "--pr", "2", "--channel", "cli", "--expect-revision", "1", flag, "0", "--key", "keep-"+flag[2:])
+		if code == 0 || !strings.Contains(stderr, "review_round_nothing_pending") {
+			t.Fatal(flag, code, stderr)
 		}
 	}
 }

@@ -153,15 +153,18 @@ describe('review scheduling browser API', () => {
     await expect(
       api.configureReviewRounds(7, 'hosted', 3, { action: 'grant', minimum: 0, maximum: 2 }, 'key-rounds'),
     ).resolves.toMatchObject({ outcome: 'granted', revision: 4 });
+    await api.configureReviewRounds(7, 'cli', 3, { action: 'grant', minimum: 0, maximum: 0 }, 'key-rounds');
     await api.configureReviewRounds(7, 'cli', 3, { action: 'close' }, 'key-rounds');
     await api.configureReviewRounds(7, 'cli', 3, { action: 'taper', taper: 4 }, 'key-rounds');
     expect(bodies).toEqual([
       { expected_revision: 3, action: 'grant', minimum: 0, maximum: 2 },
+      { expected_revision: 3, action: 'grant', minimum: 0, maximum: 0 },
       { expected_revision: 3, action: 'close' },
       { expected_revision: 3, action: 'taper', taper: 4 },
     ]);
     // Invalid values never reach the network.
     for (const change of [
+      { action: 'grant', minimum: 1, maximum: 0 },
       { action: 'grant', minimum: 3, maximum: 2 },
       { action: 'grant', minimum: 0, maximum: 1001 },
       { action: 'taper', taper: 0 },
@@ -169,7 +172,7 @@ describe('review scheduling browser API', () => {
       await expect(api.configureReviewRounds(7, 'cli', 3, change, 'key-rounds')).rejects.toMatchObject({
         code: 'invalid_request',
       });
-    expect(bodies).toHaveLength(3);
+    expect(bodies).toHaveLength(4);
   });
   it('keeps unknown mutation outcomes for exact-key recovery without automatic retry', async () => {
     const api = await connected();

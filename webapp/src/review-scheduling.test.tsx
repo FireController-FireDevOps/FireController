@@ -485,6 +485,22 @@ describe('per-card Scheduling block', () => {
       expect(html.includes('<button class="text-button" type="button">Close Hosted Reviews<')).toBe(!closed);
     }
   });
+  it.each(['hosted', 'cli'] as const)('keeps the next %s review when zero more are requested', (channel) => {
+    const open = { ...lane(channel), used: 4, minimum: 5, maximum: 6 };
+    for (const work of [
+      { place: 1, pending: 0 },
+      { place: 1, pending: 1, pending_execution: 1 },
+      { pending: 1, pending_execution: 1 },
+      { pending: 1, pending_adjudication: 1 },
+    ]) {
+      const progress = { ...open, ...work };
+      const html = block(true, [channel], [progress]);
+      expect(html).toMatch(/More reviews[^<]*<\/label>(?:(?!<label).)*<input[^>]*min="0"/u);
+      expect(roundsOutcomeText(progress, { maximum: 0 })).toBe('Keep the current work. Up to 5 reviews in total.');
+    }
+    expect(roundsOutcomeText(open, { maximum: 0 })).toContain('Use Close');
+    expect(agreedGrant({ maximum: '0', minimum: '1', edited: 'maximum' })).toEqual({ minimum: '0', maximum: '0' });
+  });
   it('says what saving would lead to in one total', () => {
     const open = { ...lane('cli'), used: 3, maximum: 5 };
     expect(roundsOutcomeText(open, { maximum: 4 })).toBe('Up to 7 reviews in total.');

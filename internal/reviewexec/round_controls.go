@@ -291,7 +291,7 @@ func normalizeRoundControlRequest(input RoundControlRequest) (RoundControlReques
 			return input, invalid()
 		}
 		minimum, maximum := *input.Minimum, *input.Maximum
-		if minimum < 0 || maximum < 1 || maximum > 1000 || minimum > maximum {
+		if minimum < 0 || maximum > 1000 || minimum > maximum {
 			return input, invalid()
 		}
 		input.Minimum, input.Maximum = &minimum, &maximum
@@ -325,6 +325,9 @@ func (e *Engine) applyRoundControl(ctx context.Context, tx *sql.Tx, scope core.S
 		}
 		if c.Revision == math.MaxInt64 {
 			return RoundControlReceipt{}, roundDenied("review_round_revision_exhausted", "The retained round control cannot advance.")
+		}
+		if input.Action == "grant" && *input.Maximum == 0 && (!c.Configured || c.Closed || roundDone(c.RoundControl)) {
+			return RoundControlReceipt{}, roundDenied("review_round_stopped", "Zero more reviews cannot reopen a stopped lane. Read the current rounds first.")
 		}
 		if input.Action == "taper" && !c.Configured {
 			return RoundControlReceipt{}, roundDenied("review_round_unconfigured", "This PR review channel has no round control to update.")
@@ -365,6 +368,23 @@ func (e *Engine) applyRoundControl(ctx context.Context, tx *sql.Tx, scope core.S
 			held, err = roundOccupied(ctx, tx, c, "")
 			if err != nil {
 				return RoundControlReceipt{}, err
+			}
+			// A place can precede its request. Only zero needs this distinction:
+			// positive grants already include that place. Check inside the write
+			// so a request arriving before Save is never counted twice.
+			if *input.Maximum == 0 && held == 0 {
+				config, revision, err := readConfiguration(ctx, tx, c.ProjectID)
+				if err != nil {
+					return RoundControlReceipt{}, err
+				}
+				items := []RoundProgressItem{{PullNumber: pull, Channels: []RoundProgressChannel{{Channel: channel}}}}
+				if revision > 0 {
+					e.addWaitingPlaces(ctx, tx, c.ProjectID, config, items, channel)
+				}
+				if items[0].Channels[0].Place == 0 {
+					return RoundControlReceipt{}, roundDenied("review_round_nothing_pending", "No queued or unfinished review to keep. Reload the lane or use Close to stop reviews.")
+				}
+				held = 1
 			}
 			if c.Used+held > roundSafeInteger-*input.Maximum {
 				return RoundControlReceipt{}, roundDenied("review_round_capacity", "The cumulative review limit cannot advance safely.")

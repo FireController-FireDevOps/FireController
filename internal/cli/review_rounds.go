@@ -117,7 +117,7 @@ func parseReviewRounds(args []string) (*reviewRoundsInvocation, bool) {
 				}
 			}
 		}
-		if !ok || maximum < 1 || minimum > maximum {
+		if !ok || minimum > maximum {
 			return nil, false
 		}
 		in.input.Minimum = &minimum

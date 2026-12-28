@@ -73,6 +73,13 @@ func TestReviewRoundsMCPExplicitGrantAndTaperWire(t *testing.T) {
 		}
 		switch input.Action {
 		case "grant":
+			if r.Header.Get("Idempotency-Key") == "keep" {
+				if *input.ExpectedRevision != 3 || input.Minimum == nil || *input.Minimum != 0 || input.Maximum == nil || *input.Maximum != 0 {
+					t.Error("zero grant lost its bounds")
+				}
+				_ = json.NewEncoder(w).Encode(client.ReviewRoundControlReceipt{PullNumber: 2, Channel: "cli", Revision: 4, Epoch: 1, Outcome: "granted", Completed: 4, Pending: 1, MinimumTotal: 4, MaximumTotal: 5})
+				return
+			}
 			if r.Header.Get("Idempotency-Key") != "grant-once" || *input.ExpectedRevision != 1 || input.Minimum == nil || *input.Minimum != 2 || input.Maximum == nil || *input.Maximum != 5 || input.Taper != nil {
 				t.Error("grant changed its exact fields")
 			}
@@ -97,6 +104,11 @@ func TestReviewRoundsMCPExplicitGrantAndTaperWire(t *testing.T) {
 	}
 	decodeResult(t, call(t, session, "review_rounds_configure", map[string]any{"pull_number": 2, "channel": "cli", "expected_revision": 2, "idempotency_key": "taper-once", "action": "taper", "taper": 1}), &receipt)
 	if posts.Load() != 2 || receipt.Revision != 3 || receipt.Outcome != "taper_updated" {
+		t.Fatal(receipt)
+	}
+	receipt = client.ReviewRoundControlReceipt{}
+	decodeResult(t, call(t, session, "review_rounds_configure", map[string]any{"pull_number": 2, "channel": "cli", "expected_revision": 3, "idempotency_key": "keep", "action": "grant", "minimum": 0, "maximum": 0}), &receipt)
+	if posts.Load() != 3 || receipt.Pending != 1 || receipt.MaximumTotal != 5 {
 		t.Fatal(receipt)
 	}
 }
