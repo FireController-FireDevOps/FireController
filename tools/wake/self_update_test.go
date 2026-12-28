@@ -73,11 +73,13 @@ func TestHelperMovesOnlyWhenNothingIsInHand(t *testing.T) {
 	done := make(chan struct{})
 	defer func() { cancel(); <-done }()
 
-	activity.RLock() // a wake is being delivered
+	if err := activity.Lock(ctx); err != nil { // a wake is being delivered
+		t.Fatal(err)
+	}
 	held := true
 	defer func() {
 		if held {
-			activity.RUnlock()
+			activity.Unlock()
 		}
 	}()
 	go func() {
@@ -95,7 +97,7 @@ func TestHelperMovesOnlyWhenNothingIsInHand(t *testing.T) {
 		t.Fatal("moved during a wake")
 	case <-time.After(200 * time.Millisecond):
 	}
-	activity.RUnlock()
+	activity.Unlock()
 	held = false
 	select {
 	case program := <-moved:

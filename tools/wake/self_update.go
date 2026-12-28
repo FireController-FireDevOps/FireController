@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log"
 	"os"
-	"sync"
 	"syscall"
 	"time"
 
@@ -22,12 +21,6 @@ const (
 	// its service, before the previous one is no longer kept for it.
 	selfUpdateSettle = 2 * time.Minute
 )
-
-// activity is held for reading while the helper delivers a wake, starts or
-// archives a chat, or reports a problem. The helper only replaces itself when
-// it can hold it alone, so an update never cuts one of those off. Wakes that
-// are merely waiting keep their saved position and are picked up again.
-var activity sync.RWMutex
 
 // selfUpdate checks for new clients and moves this process to a newly
 // installed helper.
@@ -164,12 +157,8 @@ func (u *selfUpdate) run(ctx context.Context) {
 		}
 		if u.replaced() {
 			log.Printf("client update: a new fc-wake is installed; moving to it once no wake is being delivered")
-			for !activity.TryLock() {
-				select {
-				case <-ctx.Done():
-					return
-				case <-time.After(50 * time.Millisecond):
-				}
+			if err := activity.Lock(ctx); err != nil {
+				return
 			}
 			if ctx.Err() != nil {
 				activity.Unlock()
