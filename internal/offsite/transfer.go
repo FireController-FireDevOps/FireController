@@ -778,14 +778,14 @@ func pushPrepared(ctx context.Context, c Config, t transport, shared *batchPrepa
 	if e == nil && remote != r {
 		return result, failure("offsite_remote_conflict")
 	}
+	// The provider may save the archive before we get its reply. Retry
+	// this same publication even if a deploy interrupts the first put.
+	discardOnCancel = false
 	if errors.Is(e, notFound) {
 		if err = s.transport.put(ctx, archive, s.object(r, "archive.tar.gz")); err != nil {
 			return result, err
 		}
 	}
-	// The remote archive exists. If a deploy interrupts verification, keep
-	// the local bytes and intent so a newer snapshot cannot strand it.
-	discardOnCancel = false
 	if err = s.verifyRemote(ctx, r); err != nil {
 		return result, err
 	}
