@@ -107,6 +107,8 @@ func readFleetWakeReport(ctx context.Context, store *core.Store, scope core.Scop
 		// Exact repeated attention tuples share every subsequent snapshot join
 		// and validation. Collapse them after the suffix is bounded, retaining
 		// their multiplicity and newest sequence for deterministic sampling.
+		// Non-string recipient/sender JSON values retain individual rows; do
+		// not equate distinct malformed numeric types through SQLite grouping.
 		rows, err := tx.QueryContext(ctx, `WITH suffix AS MATERIALIZED (
  SELECT sequence,event_type FROM events
  WHERE project_id=? ORDER BY sequence DESC LIMIT ?), visible AS MATERIALIZED (
@@ -117,7 +119,8 @@ func readFleetWakeReport(ctx context.Context, store *core.Store, scope core.Scop
  FROM visible v JOIN events e ON e.sequence=v.sequence),
  grouped_attention AS MATERIALIZED (
  SELECT max(sequence) AS sequence,event_type,resource_id,created_at,revision,recipient,sender,count(*) AS occurrences
- FROM attention GROUP BY event_type,resource_id,created_at,revision,recipient,sender)
+ FROM attention GROUP BY event_type,resource_id,created_at,revision,recipient,sender,
+ CASE WHEN typeof(recipient)='text' AND (sender IS NULL OR typeof(sender)='text') THEN 0 ELSE sequence END)
  SELECT e.event_type,e.resource_id,e.created_at,e.occurrences,
  coalesce(e.recipient,''),coalesce(sw.id,''),
  coalesce(w.name,''),coalesce(l.kind,''),coalesce(l.host,''),coalesce(l.target,''),coalesce(p.paused,0),r.worker_id IS NOT NULL,
