@@ -160,6 +160,12 @@ func unwrapHTMLItem(detail string) (string, bool) {
 			if body == "" {
 				continue
 			}
+			// Adjacent inline delimiters would become one Markdown run.
+			// Retain the original HTML rather than inserting visible
+			// whitespace or changing the code text.
+			if out.Len() > 0 && out.String()[out.Len()-1] == '`' {
+				return detail, false
+			}
 			fence := codeDelimiter(body, 1)
 			if strings.HasPrefix(body, "`") || strings.HasSuffix(body, "`") ||
 				(strings.HasPrefix(body, " ") && strings.HasSuffix(body, " ") && strings.TrimSpace(body) != "") {
@@ -401,7 +407,10 @@ func markdownListMarker(line string, indent, quoteColumn int) (marker string, co
 	if marker == "" {
 		return
 	}
-	empty = strings.Trim(line[len(marker):], " \t\r") == ""
+	// The marker regexp already consumes its padding. Checking only
+	// the leading remainder avoids rescanning a long trailing pad for
+	// each nested marker on the line.
+	empty = strings.TrimLeft(line[len(marker):], " \t\r") == ""
 	width := indent + len(strings.TrimRight(marker, " \t"))
 	contentIndent = advanceMarkdownColumns(quoteColumn+indent, marker) - quoteColumn
 	continuationIndent = contentIndent
@@ -709,7 +718,20 @@ func (r quotedCodeRestore) intact(s string, count int) bool {
 	return strings.Count(s, r.prefix) == count
 }
 
-func protectQuotedCode(s string) (string, quotedCodeRestore) {
+func protectQuotedCode(s string) (string, quotedCodeRestore, bool) {
+	// The protection scanners operate on LF/CRLF lines. A bare CR may
+	// separate Markdown blocks too; preserve the original rather than
+	// remove an example whose boundaries we cannot recognize.
+	for rest := s; ; {
+		pos := strings.IndexByte(rest, '\r')
+		if pos < 0 {
+			break
+		}
+		if pos+1 == len(rest) || rest[pos+1] != '\n' {
+			return s, quotedCodeRestore{}, false
+		}
+		rest = rest[pos+2:]
+	}
 	// HTML conversion may decode a literal lookalike into a marker. Reserve
 	// against both representations before hiding any quoted spans.
 	prefixSource := s
@@ -736,6 +758,16 @@ func protectQuotedCode(s string) (string, quotedCodeRestore) {
 		if i == 0 || s[i-1] == '\n' {
 			line, _, _ := strings.Cut(s[i:], "\n")
 			quoteBytes, depth := markdownQuotePrefix(line, -1)
+			// Quote containers nested in a preceding list item are not
+			// represented by our quote-first/list-second scanner. Check
+			// before discarding the previous list state on a depth change.
+			if !rawItem && depth > quoteDepth && len(listIndents) > 0 {
+				outerBytes, _ := markdownQuotePrefix(line, quoteDepth)
+				outerColumn := markdownColumns(line[:outerBytes])
+				if markdownIndent(line[outerBytes:], outerColumn) >= listIndent {
+					return s, quotedCodeRestore{}, false
+				}
+			}
 			if depth != quoteDepth {
 				listIndent, paragraph = 0, false
 				listIndents = listIndents[:0]
@@ -769,6 +801,13 @@ func protectQuotedCode(s string) (string, quotedCodeRestore) {
 					listIndents = append(listIndents, listIndent)
 				}
 				body := strings.TrimRight(line[content:], " \t\r")
+				// A quote introduced after a list marker (or its
+				// continuation) needs alternating container parsing.
+				// Do not compact this unsupported layout.
+				if len(listIndents) > 0 && indent >= listIndent && indent <= listIndent+3 &&
+					strings.HasPrefix(body, ">") {
+					return s, quotedCodeRestore{}, false
+				}
 				if !paragraph && body != "" && indent >= listIndent+4 {
 					end = indentedCodeEnd(s, i+quoteBytes+len(line), listIndent+4, quoteDepth)
 				}
@@ -831,7 +870,7 @@ func protectQuotedCode(s string) (string, quotedCodeRestore) {
 	return out.String(), quotedCodeRestore{
 		prefix: prefix, markdown: strings.NewReplacer(markdown...), html: strings.NewReplacer(htmlCode...),
 		markdownCount: len(markdown) / 2, htmlCount: len(htmlCode) / 2,
-	}
+	}, true
 }
 
 // CompactFindingDetail drops only provider presentation that repeats or
@@ -839,7 +878,10 @@ func protectQuotedCode(s string) (string, quotedCodeRestore) {
 // same finding), HTML comments, icon markup and the HTML around a list-item
 // finding. The finding prose is kept.
 func CompactFindingDetail(detail string) string {
-	out, original := protectQuotedCode(detail)
+	out, original, ok := protectQuotedCode(detail)
+	if !ok {
+		return detail
+	}
 	out = agentPromptBlock.ReplaceAllString(out, "")
 	out = htmlComment.ReplaceAllString(out, "")
 	out = pictureTag.ReplaceAllString(out, "")
@@ -854,7 +896,7 @@ func CompactFindingDetail(detail string) string {
 	if remaining > original.markdownCount {
 		return detail
 	}
-	out, ok := unwrapHTMLItem(strings.TrimSpace(out))
+	out, ok = unwrapHTMLItem(strings.TrimSpace(out))
 	// A refused conversion or synthesized marker must never corrupt the
 	// original finding. In particular, preserve the unmodified detail even
 	// if provider decoration was already removed before conversion failed.
@@ -863,7 +905,10 @@ func CompactFindingDetail(detail string) string {
 	}
 	// The HTML converter emits Markdown code blocks too. Protect those before
 	// normalizing whitespace, then restore the original quoted spans.
-	out, converted := protectQuotedCode(out)
+	out, converted, ok := protectQuotedCode(out)
+	if !ok {
+		return detail
+	}
 	out = extraBlankLines.ReplaceAllString(out, "\n\n")
 	if !converted.intact(out, converted.markdownCount+converted.htmlCount) {
 		return detail
