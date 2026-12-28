@@ -17,6 +17,7 @@ import io
 import json
 import os
 import re
+import selectors
 import signal
 import subprocess
 import sys
@@ -32,6 +33,7 @@ NOTE_SINGLE_FETCH = "4. Save this as /PRIVATE/offsite.json:\n\n"
 NOTE_SHARED_FETCH = "4. Choose exactly one backup selector below and save that object as /PRIVATE/offsite.json:\n\n"
 NOTE_FETCH_END = "   Then fetch the newest backup and restore it (make the configuration private first):\n"
 MAX_NOTE_BYTES, MAX_NOTE_SELECTORS = 1 << 20, 64
+MAX_KEY_BYTES = 1 << 20
 # A folder of its own: rclone puts a new file meant for the top of a OneDrive
 # connection's chosen folder at the top of the whole drive instead.
 FOLDER = "how-to-restore"
@@ -620,6 +622,17 @@ def project_unit(text, path, omitted):
     return "".join(line + "\n" for line in result)
 
 
+def local_setup_rule(name):
+    if name == "files/var/lib/firecontroller/operator-hosted-v1/catalog.json":
+        return catalog_fields
+    if name == "files/var/lib/firecontroller/operator-hosted-v1/merge-gate.json":
+        return {"version": number, "app_id": number, "installation_id": number, "private_key_file": local_path}
+    if (re.fullmatch(r"files/etc/firecontroller/(?:offsite(?:-[a-zA-Z0-9_-]+)?|batch)\.json", name)
+            or re.fullmatch(r"files/var/lib/firecontroller/operator-offsite-v1/[a-zA-Z0-9_-]+/offsite\.json", name)):
+        return host_fields
+    return None
+
+
 def supported_setup(name, text, omitted, known):
     if name.startswith("files/etc/systemd/"):
         return project_unit(text, name, omitted)
@@ -634,14 +647,7 @@ def supported_setup(name, text, omitted, known):
             spec = {key: {"secret": identifier} for key in ("basicAuth", "digestAuth")}
         rule = {"apiVersion": matches(r"[a-zA-Z0-9.-]+(?:/[a-zA-Z0-9.-]+)?"), "kind": identifier,
                 "metadata": metadata, "spec": spec}
-    elif name == "files/var/lib/firecontroller/operator-hosted-v1/catalog.json":
-        rule = catalog_fields
-    elif name == "files/var/lib/firecontroller/operator-hosted-v1/merge-gate.json":
-        rule = {"version": number, "app_id": number, "installation_id": number, "private_key_file": local_path}
-    elif (re.fullmatch(r"files/etc/firecontroller/(?:offsite(?:-[a-zA-Z0-9_-]+)?|batch)\.json", name)
-          or re.fullmatch(r"files/var/lib/firecontroller/operator-offsite-v1/[a-zA-Z0-9_-]+/offsite\.json", name)):
-        rule = host_fields
-    else:
+    elif (rule := local_setup_rule(name)) is None:
         # These names are operator-controlled and can themselves contain
         # private text or control characters. Identify ordinary paths only.
         candidate = re.fullmatch(r"files/etc/firecontroller/([A-Za-z0-9][A-Za-z0-9_.-]{0,252})\.json", name)
@@ -701,14 +707,34 @@ def setup_files(root, kubectl, namespace, *, paths=()):
             continue
         files[name] = json.dumps(item, indent=1, sort_keys=True) + "\n"
         named_views[name] = middleware_named_view(item)
+    local_index = 0
+
+    def add_local(path):
+        nonlocal local_index
+        local_index += 1
+        relative = path.relative_to(root)
+        name = "files/" + str(relative)
+        # A selected filename can itself contain a credential. Screen it
+        # before it can enter an archive name, projection path or diagnostic.
+        if (not name.isprintable() or "\\" in name or looks_secret(name, known)
+                or any(looks_secret(part, known) for part in relative.parts)):
+            if name.startswith("files/etc/systemd/") or local_setup_rule(name) is not None:
+                label = f"Local setup file #{local_index}"
+                left_out.append(label + " has a private or unsafe filename")
+                omitted.append(label + " (name withheld)")
+            else:
+                omitted.append(f"unsupported local setup file (name withheld) #{local_index}")
+            return
+        files[name] = path.read_text()
+
     for relative in hosted_settings(root, items):
-        files["files/" + relative] = (root / relative).read_text()
+        add_local(root / relative)
     for pattern in (*SETUP_FILES, LEGACY_DESTINATIONS):
-        found = [path for path in root.glob(pattern) if path.is_file()]
+        found = sorted(path for path in root.glob(pattern) if path.is_file())
         if not found and pattern != LEGACY_DESTINATIONS:
             raise Failed("no set-up file matches " + pattern)
         for path in found:
-            files["files/" + str(path.relative_to(root))] = path.read_text()
+            add_local(path)
     for name, text in sorted(files.items()):
         if name.startswith("files/") and name.lower().endswith(".json"):
             # These are explicit JSON setup files, just like JSON stored
@@ -916,16 +942,56 @@ class Folder:
         self.lock_fd = lock_fd
         self.base = (base if base.endswith(":") else base.rstrip("/") + "/") + FOLDER + "/"
 
+    @staticmethod
+    def key_document(name):
+        return name == KEY or (name.startswith("backup-key-until-") and name.endswith(".conf"))
+
+    @staticmethod
+    def bounded_key_read(command, pass_fds):
+        # Bound local buffering even if the remote command returns more than
+        # requested. Stderr can contain private data and is never retained.
+        timeout = 300
+        deadline = time.monotonic() + timeout
+        body = bytearray()
+        with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              pass_fds=pass_fds) as process:
+            try:
+                with selectors.DefaultSelector() as selector:
+                    selector.register(process.stdout, selectors.EVENT_READ)
+                    while True:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0 or not selector.select(remaining):
+                            raise subprocess.TimeoutExpired(command, timeout)
+                        part = os.read(process.stdout.fileno(), min(65536, MAX_KEY_BYTES + 1 - len(body)))
+                        if not part:
+                            break
+                        body.extend(part)
+                        if len(body) > MAX_KEY_BYTES:
+                            raise Failed("remote recovery key exceeds the supported size")
+                process.wait(timeout=max(0, deadline - time.monotonic()))
+            except BaseException:
+                # Includes timeout and orderly SIGTERM/SIGHUP. Keep lock
+                # inheritance until the child has stopped.
+                process.kill()
+                process.wait()
+                raise
+            return process.returncode, bytes(body)
+
     def run(self, *args):
         # An in-flight copy must retain the writer lock even if the helper is
         # hard-killed. Closing the parent's descriptor alone must not free it.
-        result = subprocess.run([self.binary, "--config", str(self.conf), *args], capture_output=True,
-                                timeout=300, pass_fds=() if self.lock_fd is None else (self.lock_fd,))
-        if result.returncode == 3 and args[0] == "lsjson":  # the folder is not there yet
+        command = [self.binary, "--config", str(self.conf), *args]
+        pass_fds = () if self.lock_fd is None else (self.lock_fd,)
+        if args[0] == "cat" and self.key_document(args[1].removeprefix(self.base)):
+            returncode, body = self.bounded_key_read(command, pass_fds)
+        else:
+            result = subprocess.run(command, capture_output=True, timeout=300, pass_fds=pass_fds)
+            returncode, body = result.returncode, result.stdout
+        if returncode == 3 and args[0] == "lsjson":  # the folder is not there yet
             return b"[]"
-        if result.returncode:
-            raise RetryableFailed("rclone %s failed (exit %d)" % (args[0], result.returncode))  # its message can hold private details
-        return result.stdout
+        if returncode:
+            raise RetryableFailed("rclone %s failed (exit %d)" % (args[0], returncode))  # its message can hold private details
+        return body
 
     def names(self):
         return {item["Name"] for item in json.loads(self.run("lsjson", self.base, "--files-only", "--max-depth", "1"))}
@@ -933,9 +999,10 @@ class Folder:
     def read(self, name):
         # A note has an explicit validation bound. Request one extra byte so a
         # valid-looking truncated prefix cannot be accepted as the entire note.
-        # Other documents (including exact damaged key history) have no such limit.
         if name == NOTE:
             return self.run("cat", self.base + name, "--head", str(MAX_NOTE_BYTES + 1))
+        if self.key_document(name):
+            return self.run("cat", self.base + name, "--head", str(MAX_KEY_BYTES + 1))
         return self.run("cat", self.base + name)
 
     def write(self, name, body, *, immutable=False):
@@ -954,6 +1021,9 @@ def keep(config_path, now, setup=None, *, lock_fd=None):
     if found is None:
         return "not encrypted, so there is no key to store"
     base, key, note = found
+    current = key.encode()
+    if len(current) > MAX_KEY_BYTES:
+        raise Failed("generated recovery key exceeds the supported size")
     with tempfile.TemporaryDirectory() as work:  # private to this user
         conf = Path(work, "rclone.conf")
         conf.touch(0o600)
@@ -965,7 +1035,6 @@ def keep(config_path, now, setup=None, *, lock_fd=None):
         # or note. The invocation lock also covers manual --only and retries.
         note = shared_note(previous_note, note, config, settings, base, key)
         old = folder.read(KEY) if KEY in names else None
-        current = key.encode()
         if old != current:
             preserve = False
             if old is not None:

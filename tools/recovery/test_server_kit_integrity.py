@@ -1,0 +1,49 @@
+"""Synthetic server-kit transport integrity regressions."""
+import gzip
+import io
+import tarfile
+import unittest
+from unittest.mock import patch
+
+import server_kit
+import test_server_kit
+
+
+class ServerKitIntegrity(unittest.TestCase):
+    def setUp(self):
+        self.fixture = test_server_kit.ServerKit()
+        self.fixture.setUp()
+        self.addCleanup(self.fixture.doCleanups)
+
+    def test_save_rejects_corrupt_or_truncated_final_gzip_trailer(self):
+        f = self.fixture
+        generated = io.BytesIO()
+        server_kit.collect(f.settings, generated, f.units, f.top / "host-settings", f.offsite_root)
+        original = generated.getvalue()
+        # The manifest and tar end markers are intact. Only the later gzip
+        # trailer is invalid, and the transport itself reports success.
+        corrupt_crc = original[:-8] + bytes([original[-8] ^ 1]) + original[-7:]
+        corrupt_size = original[:-1] + bytes([original[-1] ^ 1])
+        # Valid DEFLATE framing and unchanged tar headers, but the content
+        # covered by the original gzip CRC has been altered.
+        payload = gzip.decompress(original)
+        altered = payload.replace(b"instance_1", b"instance_X")
+        self.assertNotEqual(payload, altered)
+        corrupt_payload = gzip.compress(altered)[:-8] + original[-8:]
+        for phase, body in (("truncated", original[:-1]), ("CRC", corrupt_crc),
+                            ("size", corrupt_size), ("payload", corrupt_payload), ("intact", original)):
+            with self.subTest(phase=phase):
+                output = f.top / (phase + ".tar.gz")
+                def transfer(*args, **kwargs):
+                    kwargs["stdout"].write(body)
+                with patch("subprocess.run", transfer):
+                    if phase == "intact":
+                        self.assertIn(str(f.top / "instance"),
+                                      server_kit.save({**f.settings, "host": "fake"}, output)["saved"])
+                        self.assertEqual(output.read_bytes(), original)
+                        self.assertEqual(output.stat().st_mode & 0o777, 0o600)
+                    else:
+                        with self.assertRaises((OSError, EOFError, tarfile.TarError)):
+                            server_kit.save({**f.settings, "host": "fake"}, output)
+                        self.assertFalse(output.exists())
+                self.assertFalse(output.with_name(output.name + ".partial").exists())
