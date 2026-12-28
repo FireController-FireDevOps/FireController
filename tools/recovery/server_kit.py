@@ -9,6 +9,7 @@ server. The archive contains secrets. See docs/rebuild-lost-server.md.
 import argparse
 import datetime
 import errno
+import gzip
 import io
 import json
 import os
@@ -17,6 +18,7 @@ import stat
 import subprocess
 import sys
 import tarfile
+import zlib
 from itertools import chain
 from pathlib import Path
 from types import SimpleNamespace
@@ -76,57 +78,125 @@ def member_charge(archive, member):
     return header + padded
 
 
-def folder_files(root):
-    """Yield (path, reason): reason is None for a nonrecursive member to save."""
+DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+
+
+def open_parent(path):
+    if not path.is_absolute() or ".." in path.parts or path == Path("/"):
+        raise OSError(errno.EINVAL, "noncanonical private path")
+    return (os.open("/", DIRECTORY_FLAGS) if path.parent == Path("/")
+            else open_without_links(path.parent, DIRECTORY_FLAGS))
+
+
+def same_entry(parent, name, expected):
     try:
-        root_info = root.lstat()
+        return os.path.samestat(os.stat(name, dir_fd=parent, follow_symlinks=False), expected)
     except OSError:
-        yield root, "unreadable folder"
+        return False
+
+
+def directory_files(path, parent, expected):
+    """Keep the selected directory open while yielding its members."""
+    try:
+        descriptor = os.open(path.name, DIRECTORY_FLAGS, dir_fd=parent)
+    except OSError:
+        yield path, "unreadable folder", None, None, None
         return
-    if stat.S_ISLNK(root_info.st_mode):
-        # os.walk follows a symlink supplied as its starting directory.
-        yield root, None
-        return
-    unreadable = []
-    for directory, names, files in os.walk(root, onerror=unreadable.append):
-        # A visited real directory has metadata of its own, even if empty.
-        # An unvisited or unreadable directory is reported below instead.
-        yield Path(directory), None
+    try:
+        if not os.path.samestat(os.fstat(descriptor), expected):
+            yield path, "folder changed during collection", None, None, None
+            return
+        try:
+            with os.scandir(descriptor) as scan:
+                names = sorted(entry.name for entry in scan)
+        except OSError:
+            yield path, "unreadable folder", None, None, None
+            return
+        yield path, None, expected, parent, descriptor
         descend = []
-        for name in sorted(names):
-            path = Path(directory, name)
-            if name in SKIP_DIRS:
-                yield path, "folder skipped"
-                continue
+        for name in names:
+            child = path / name
             try:
-                info = path.lstat()
+                info = os.stat(name, dir_fd=descriptor, follow_symlinks=False)
             except OSError:
-                yield path, "unreadable folder"
+                yield child, "unreadable", None, None, None
                 continue
-            # os.walk lists directory symlinks in names but does not visit
-            # them. Archive the link itself, never the contents of its target.
-            if stat.S_ISLNK(info.st_mode):
-                yield path, None
-            else:
-                descend.append(name)
-        names[:] = descend
-        for name in sorted(files):
-            path = Path(directory, name)
-            try:
-                info = path.lstat()
-            except OSError:
-                yield path, "unreadable"
-                continue
-            if stat.S_ISLNK(info.st_mode):
-                yield path, None
-            elif not stat.S_ISREG(info.st_mode):
-                continue
-            elif info.st_size > MAX_FILE:
-                yield path, "%d MB file skipped" % (info.st_size >> 20)
-            else:
-                yield path, None
-    for error in unreadable:
-        yield Path(error.filename or root), "unreadable folder"
+            # Preserve the existing skipped-directory rule for directory
+            # links, without opening or traversing their targets.
+            skipped_link = False
+            if name in SKIP_DIRS and stat.S_ISLNK(info.st_mode):
+                try:
+                    skipped_link = stat.S_ISDIR(os.stat(name, dir_fd=descriptor).st_mode)
+                except OSError:
+                    pass
+            if name in SKIP_DIRS and (stat.S_ISDIR(info.st_mode) or skipped_link):
+                yield child, "folder skipped", None, None, None
+            elif stat.S_ISDIR(info.st_mode):
+                descend.append((child, info))
+            elif stat.S_ISLNK(info.st_mode) or stat.S_ISREG(info.st_mode):
+                yield child, None, info, descriptor, None
+        for child, info in descend:
+            yield from directory_files(child, descriptor, info)
+        # The descriptor protected reads even if its public name moved.
+        # A complete kit must not silently claim that old name is current.
+        if not same_entry(parent, path.name, expected):
+            raise SystemExit("a private folder changed during collection; nothing was saved")
+    finally:
+        os.close(descriptor)
+
+
+def folder_files(root, expected=None):
+    """Yield members with the live parent descriptor and observed identity."""
+    try:
+        parent = open_parent(root)
+    except OSError:
+        yield root, "unreadable folder", None, None, None
+        return
+    try:
+        try:
+            info = os.stat(root.name, dir_fd=parent, follow_symlinks=False)
+        except OSError:
+            yield root, "unreadable folder", None, None, None
+            return
+        if expected is not None and not os.path.samestat(info, expected):
+            yield root, "folder changed during collection", None, None, None
+        elif stat.S_ISLNK(info.st_mode):
+            yield root, None, info, parent, None
+        elif stat.S_ISDIR(info.st_mode):
+            yield from directory_files(root, parent, info)
+        else:
+            yield root, "not a folder", None, None, None
+    finally:
+        os.close(parent)
+
+
+def single_file(path):
+    try:
+        parent = open_parent(path)
+    except OSError:
+        yield path, "unreadable", None, None, None
+        return
+    try:
+        try:
+            info = os.stat(path.name, dir_fd=parent, follow_symlinks=False)
+        except OSError:
+            yield path, "unreadable", None, None, None
+            return
+        yield path, None, info, parent, None
+    finally:
+        os.close(parent)
+
+
+def link_member(archive, path, name, expected, parent):
+    # tarfile gets symlink metadata via the anchored parent, not the
+    # independently mutable absolute path. Verify identity before and after
+    # tarfile's lstat/readlink pair.
+    if not same_entry(parent, path.name, expected):
+        raise OSError(errno.EIO, "link changed during collection")
+    member = archive.gettarinfo("/proc/self/fd/%d/%s" % (parent, path.name), arcname=name)
+    if member is None or not member.issym() or not same_entry(parent, path.name, expected):
+        raise OSError(errno.EIO, "link changed during collection")
+    return member
 
 
 def objects(command):
@@ -312,14 +382,23 @@ def collect(settings, output, systemd=Path("/etc/systemd/system"), host_config=P
                 record(skipped, kind + ": not on this server or not readable")
         folders = []
         for path in sorted(root.glob("operator-*")):
-            if path.is_symlink():
+            try:
+                info = path.lstat()
+            except OSError:
+                record(skipped, str(path) + ": unreadable folder")
+                continue
+            if stat.S_ISLNK(info.st_mode):
                 record(skipped, str(path) + ": operator folder linked; target contents not saved")
-            elif path.is_dir():
-                folders.append(path)
-        if host_config.is_symlink() or not host_config.is_dir():
+            elif stat.S_ISDIR(info.st_mode):
+                folders.append((path, info))
+        try:
+            host_info = host_config.lstat()
+        except OSError:
+            host_info = None
+        if host_info is None or not stat.S_ISDIR(host_info.st_mode):
             record(skipped, str(host_config) + ": host settings unavailable or linked; put them back by hand")
         else:
-            folders.append(host_config)
+            folders.append((host_config, host_info))
         mounted_seen = set()
         for path in host_paths(main):
             if path not in mounted_seen:
@@ -348,31 +427,36 @@ def collect(settings, output, systemd=Path("/etc/systemd/system"), host_config=P
                 continue
             if path.is_symlink() and path.is_dir():
                 record(skipped, str(path) + ": mounted folder linked; target contents not saved")
-            if any(f == path or f in path.parents for f in folders):
+            if any(f == path or f in path.parents for f, _ in folders):
                 continue
-            if path.is_dir():
-                folders.append(path)
-            else:
-                record(skipped, str(path) + ": mounted, not a folder; put it back by hand")
+            try:
+                info = path.lstat()
+                if path.is_dir():
+                    folders.append((path, info))
+                    continue
+            except OSError:
+                pass
+            record(skipped, str(path) + ": mounted, not a folder; put it back by hand")
         files = chain(
-            (item for folder in folders for item in folder_files(folder)),
-            ((p, None) for p in sorted(systemd.glob("firecontroller-*")) if p.is_file()),
+            (item for folder, expected in folders for item in folder_files(folder, expected)),
+            (item for p in sorted(systemd.glob("firecontroller-*")) if p.is_file()
+             for item in single_file(p)),
             (item for d in sorted(systemd.glob("firecontroller-*.d")) for item in folder_files(d)),
-            ((Path(settings["instance_file"]), None),))
+            single_file(Path(settings["instance_file"])))
         # The instance file and a mounted folder can also be in host_config.
         seen, regular_paths, configs = set(), set(), {}
-        for path, reason in files:
+        for path, reason, info, parent, descriptor in files:
             if path in seen:
                 continue
             seen.add(path)
             if reason is None:
                 try:
-                    info = path.lstat()
                     name = "files" + str(path)
                     directory = stat.S_ISDIR(info.st_mode)
                     body = None
                     if directory:
-                        member = archive.gettarinfo(str(path), arcname=name)
+                        member = archive.gettarinfo(arcname=name,
+                                                    fileobj=SimpleNamespace(name=str(path), fileno=lambda: descriptor))
                         if member is None or not member.isdir():
                             raise SystemExit("a private folder changed while preparing its archive metadata; nothing was saved")
                     elif stat.S_ISREG(info.st_mode):
@@ -380,16 +464,15 @@ def collect(settings, output, systemd=Path("/etc/systemd/system"), host_config=P
                             record(skipped, str(path) + ": %d MB file skipped" % (info.st_size >> 20))
                             continue
                         source_config = path.parent == host_config and path.suffix == ".json"
-                        opener = (lambda: open_without_links(path, os.O_RDONLY | os.O_NONBLOCK)) if source_config else None
+                        opener = lambda: os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                                                 dir_fd=parent)
                         member, body = regular_member(archive, path, name, info, opener)
                         if source_config and body is not None:
                             configs[path] = body.getvalue()
                         if member.isreg():
                             regular_paths.add(path)
                     elif stat.S_ISLNK(info.st_mode):
-                        member = archive.gettarinfo(str(path), arcname=name)
-                        if member is None or not member.issym():
-                            raise SystemExit("a private link changed while preparing its archive metadata; nothing was saved")
+                        member = link_member(archive, path, name, info, parent)
                     else:
                         record(skipped, str(path) + ": unsupported file type")
                         continue
@@ -438,8 +521,17 @@ def collect(settings, output, systemd=Path("/etc/systemd/system"), host_config=P
 
 
 def read_kit(path):
-    with tarfile.open(path, "r:gz") as archive:
-        return json.load(archive.extractfile("kit.json"))
+    try:
+        with gzip.open(path, "rb") as source:
+            with tarfile.open(fileobj=source, mode="r:") as archive:
+                kit = json.load(archive.extractfile("kit.json"))
+            # Tar stops at its end marker, before gzip necessarily checks
+            # CRC and ISIZE. Consume the stream through EOF in bounded chunks.
+            while source.read(1 << 20):
+                pass
+            return kit
+    except zlib.error as error:
+        raise OSError(errno.EIO, "invalid compressed kit") from error
 
 
 def save(settings, output):
