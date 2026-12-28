@@ -378,7 +378,8 @@ func TestUnreachableServiceIsNotAFailedRelease(t *testing.T) {
 	// The service goes away while the trial talks to it.
 	ready := f.handler.Load()
 	var gone atomic.Bool
-	f.service.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	outage := http.NewServeMux()
+	outage.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if gone.Load() {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
@@ -386,6 +387,7 @@ func TestUnreachableServiceIsNotAFailedRelease(t *testing.T) {
 		ready.ServeHTTP(w, r)
 		gone.Store(strings.Count(r.URL.Path, "/") == 5) // after the download
 	})
+	f.handler.Store(outage)
 	if _, err := f.checkNow(); err == nil || f.readState().Failure.Attempts != 1 {
 		t.Fatalf("an outage was counted: %v %+v", err, f.readState().Failure)
 	}
