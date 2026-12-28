@@ -83,7 +83,7 @@ The batch compares the inspected manifest digest with the packed manifest, check
 
 For redacted per-destination reports, put [offsite-health.json](../examples/offsite/offsite-health.json) beside the batch settings and pre-create its private output directory. The batch reports at each attempt's start and end. Keep the recurring reporter above for freshness between batches.
 
-Use a separate report path for each destination. The batch skips report paths that overlap inputs, backup data, working directories, the phase lease or another report. It waits up to two seconds each for the optional settings, the output checks and each status update. A stalled filesystem call may continue after the wait. The process limits outstanding reporting work to eight calls and reserves each output until its writer returns. An expired writer checks its deadline before replacing the previous report.
+Use a separate report path for each destination. The batch skips report paths that overlap inputs, backup data, working directories, the phase lease or another report. It waits up to two seconds each for the optional settings, the output checks and each status update. A stalled filesystem call may continue after the wait. The process limits outstanding reporting work to eight calls and reserves each configured output path until its writer returns. A writer checks its deadline before replacing a report. The deadline cannot interrupt a rename already in progress. Separate processes do not share the reservation.
 
 ### Recovery files
 
