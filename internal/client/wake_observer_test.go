@@ -50,3 +50,26 @@ func TestWakeObservationEndsWithTransport(t *testing.T) {
 		}
 	}
 }
+
+// A normal quiet wait rolls over to a new stream. A deadline returned
+// by the service must invalidate the trial even after a valid page.
+func TestFollowRotatesOnlyHealthyStreamDeadline(t *testing.T) {
+	for _, quiet := range []bool{true, false} {
+		s := waitServer(t, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprint(w, waitFrame(waitPage("ready")))
+			if !quiet {
+				fmt.Fprint(w, "event: error\ndata: {\"error\":{\"code\":\"deadline_exceeded\",\"message\":\"Try again.\"},\"request_id\":\"request-one\"}\n\n")
+				return
+			}
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
+		})
+		var trace wakeTrace
+		c := newClient(t, s).WithWakeStreamObserver(&trace)
+		page, err := c.WaitForWakeEvents(t.Context(), "start", 1, 1)
+		if (err == nil) != quiet || page.TimedOut != quiet || trace.observed != 1 || len(trace.endings) != 1 || trace.endings[0] != quiet || trace.live.Err() == nil {
+			t.Fatalf("quiet=%v trace=%+v err=%v", quiet, trace, err)
+		}
+	}
+}
