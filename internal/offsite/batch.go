@@ -43,6 +43,7 @@ type BatchResult struct {
 type batchPreparation struct {
 	started     func()
 	settled     bool // this destination's terminal attempt was saved
+	deployStop  bool // deploy interrupted this destination before it could settle
 	destination int
 	work        string
 	archive     string
@@ -620,13 +621,10 @@ func pushBatchWithSpace(ctx context.Context, b BatchConfig, configs []Config, tr
 		if shared.settled {
 			durableDestinations++
 		}
-		// A saved attempt already classified cancellation against its own
-		// deadline. A later deploy must not reclassify a destination timeout.
-		stopped := !shared.settled && deployInterrupted(ctx, e)
 		finish(e)
 		b.health.report(ctx, i)
 		item := BatchDestinationResult{Index: i, Result: r}
-		if stopped || e == nil && r.State == backupphase.CancelledByDeploy {
+		if shared.deployStop || e == nil && r.State == backupphase.CancelledByDeploy {
 			item.Result.State = backupphase.CancelledByDeploy
 			result.Destinations = append(result.Destinations, item)
 			return failures.cancel(ctx, result)
