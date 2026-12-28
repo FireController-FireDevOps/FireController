@@ -169,8 +169,8 @@ func (e *Engine) collectRecordHolds(ctx context.Context, tx *sql.Tx, project str
 		}
 	}
 	for _, number := range queue {
-		c, checked := candidates[number]
-		if !checked || c.pause {
+		c, probed := candidates[number]
+		if !probed || c.pause {
 			hold, err := pauseHold(ctx, tx, project, number)
 			if err != nil {
 				return nil, err
@@ -181,13 +181,13 @@ func (e *Engine) collectRecordHolds(ctx context.Context, tx *sql.Tx, project str
 		}
 		for i, channel := range holdChannels {
 			var hold *RecordHold
-			if !checked || c.rounds[i] {
+			if !probed || c.rounds[i] {
 				hold, err = roundsHold(ctx, tx, project, number, channel)
 				if err != nil {
 					return nil, err
 				}
 			}
-			if hold == nil && (!checked || c.result[i]) {
+			if hold == nil && (!probed || c.result[i]) {
 				hold, err = resultHold(ctx, tx, project, number, channel)
 				if err != nil {
 					return nil, err
@@ -197,7 +197,7 @@ func (e *Engine) collectRecordHolds(ctx context.Context, tx *sql.Tx, project str
 				holds = append(holds, *hold)
 			}
 		}
-		if checked && !c.findings {
+		if probed && !c.findings {
 			continue
 		}
 		found, err := readSentFindings(ctx, tx, project, number)
