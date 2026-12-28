@@ -85,3 +85,17 @@ func TestFilterSendsNothingWithoutARule(t *testing.T) {
 		t.Fatal("a whole object got through a plain field")
 	}
 }
+
+func TestWorkerManagementStaysPrivate(t *testing.T) {
+	in := object{
+		"id": "", "project_id": "project_private", "name": "Helper",
+		"management": object{"last_contact": "private", "note_ids": []string{"private"}},
+	}
+	got, err := (filter{slug: "public"}).object(in, "Worker")
+	if err != nil || got["name"] != "Helper" {
+		t.Fatalf("public name missing: %v %v", got, err)
+	}
+	if _, present := got["management"]; present {
+		t.Fatal("visitor received private worker management details")
+	}
+}
