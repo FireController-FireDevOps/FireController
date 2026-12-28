@@ -120,11 +120,12 @@ class BackupKeyHangup(unittest.TestCase):
             with patch.object(backup_key, "main", side_effect=ignored):
                 self.assertEqual(backup_key.main_with_signals([]), 0)
             self.assertIs(signal.getsignal(signal.SIGHUP), signal.SIG_IGN)
-            signal.signal(signal.SIGHUP, before[signal.SIGHUP])
+            signal.signal(signal.SIGHUP, signal.SIG_DFL)
+            interrupt_baseline = {sig: signal.getsignal(sig) for sig in before}
             with patch.object(backup_key, "main", side_effect=interrupt):
                 with self.assertRaises(backup_key.InterruptedRun):
                     backup_key.main_with_signals([])
-            self.assertEqual({sig: signal.getsignal(sig) for sig in before}, before)
+            self.assertEqual({sig: signal.getsignal(sig) for sig in before}, interrupt_baseline)
         finally:
             for sig, handler in before.items():
                 signal.signal(sig, handler)

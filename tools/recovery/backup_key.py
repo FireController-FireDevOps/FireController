@@ -41,8 +41,8 @@ ROOT = "/var/lib/firecontroller"
 # How the last run went, for FireController to read.
 RESULT = "var/lib/firecontroller/operator-health/backup-key.json"
 # The set-up files, relative to the server's root folder. Nothing else is copied.
-SETUP_FILES = ("etc/systemd/system/firecontroller-*", "etc/systemd/system/firecontroller-*.d/*.conf", "etc/firecontroller/*.json",
-               "var/lib/firecontroller/operator-offsite-v1/*/offsite.json")
+SETUP_FILES = ("etc/systemd/system/firecontroller-*", "etc/systemd/system/firecontroller-*.d/*.conf", "etc/firecontroller/*.json")
+LEGACY_DESTINATIONS = "var/lib/firecontroller/operator-offsite-v1/*/offsite.json"
 KINDS = "deployments,services,ingresses,configmaps,networkpolicies,persistentvolumeclaims"
 OPTIONAL_KINDS = ("certificates.cert-manager.io", "ingressroutes.traefik.io", "middlewares.traefik.io")
 CLUSTER_KINDS = ("clusterissuers.cert-manager.io",)
@@ -76,6 +76,14 @@ class Failed(Exception):
 
 class RetryableFailed(Failed):
     """A remote operation or verification failed and can be tried again."""
+
+
+class SelectedDestinationUnavailable(Failed):
+    """Setup cannot be screened; the exact destination still gets its own check."""
+
+    def __init__(self, path):
+        super().__init__("selected destination settings could not be read")
+        self.path = path
 
 
 class KubernetesQueryFailed(RetryableFailed):
@@ -210,27 +218,54 @@ def secret_file_values(path, text):
             return set()
         return {line.strip() for line in match[2].splitlines() if line.strip()} | values(match[2])
     if path.name == "rclone.conf":
-        found = set()
-        for section in sections(text).values():
-            for name, value in section.items():
-                if not re.search("pass|secret|token|key|client_id", name, re.IGNORECASE) or not value.strip():
-                    continue
-                # OAuth tokens are stored as a JSON object in rclone's INI,
-                # not a single opaque token. Exclude public metadata.
-                if value.lstrip().startswith("{"):
-                    found.update(named_secret_values(json.loads(value)))
-                else:
-                    found.add(value.strip())
-                found.update(values(value))
-        return found
+        return rclone_secret_values(text)
     if path.name == "auth.json":
         return set(named_secret_values(json.loads(text))) | values(text)
     return set()
 
 
-def secrets(root):
+def rclone_secret_values(text):
+    """Read comparison values regardless of the operator-selected INI filename."""
+    found = set()
+    for section in sections(text).values():
+        for name, value in section.items():
+            if not re.search("pass|secret|token|key|client_id", name, re.IGNORECASE) or not value.strip():
+                continue
+            # OAuth tokens are stored as a JSON object in rclone's INI,
+            # not a single opaque token. Exclude public metadata.
+            if value.lstrip().startswith("{"):
+                found.update(named_secret_values(json.loads(value)))
+            else:
+                found.add(value.strip())
+            found.update(values(value))
+    return found
+
+
+def read_destination(path):
+    config = json.loads(Path(path).read_text())
+    if (not isinstance(config, dict) or any(not isinstance(config.get(name), str)
+            or not config[name].strip() or "\x00" in config[name]
+            for name in ("rclone_config", "rclone_binary", "remote", "instance_id"))):
+        raise Failed("invalid destination settings")
+    return config
+
+
+def secrets(root, paths=()):
     """Every recognized secret value on this server, to look for in the set-up files."""
     found = set()
+    # Follow only the existing selection (batch or --only), never other JSON
+    # files or paths supplied by remote content. These files are comparison
+    # inputs, not new setup archive members.
+    for path in paths:
+        try:
+            config = read_destination(path)
+            text = Path(config["rclone_config"]).read_text()
+        except (OSError, Failed, KeyError, ValueError, configparser.Error):
+            raise SelectedDestinationUnavailable(path) from None
+        here = rclone_secret_values(text)
+        if not here:
+            raise Failed("no comparison values found in a selected destination's credential file")
+        found |= here
     for pattern in SECRET_FILES:
         for path in (root / ROOT[1:]).glob(pattern):
             here = secret_file_values(path, path.read_text())
@@ -646,9 +681,9 @@ def hosted_settings(root, items):
         yield name
 
 
-def setup_files(root, kubectl, namespace):
+def setup_files(root, kubectl, namespace, *, paths=()):
     """The set-up files as one archive, the same bytes while they are the same, and what was left out."""
-    files, left_out, known = {}, [], secrets(root)
+    files, left_out, known = {}, [], secrets(root, paths)
     named_views, omitted, labels = {}, [], {}
     if not known:
         raise Failed("this server's own secrets could not be read, so nothing can be checked against them")
@@ -668,9 +703,9 @@ def setup_files(root, kubectl, namespace):
         named_views[name] = middleware_named_view(item)
     for relative in hosted_settings(root, items):
         files["files/" + relative] = (root / relative).read_text()
-    for pattern in SETUP_FILES:
+    for pattern in (*SETUP_FILES, LEGACY_DESTINATIONS):
         found = [path for path in root.glob(pattern) if path.is_file()]
-        if not found:
+        if not found and pattern != LEGACY_DESTINATIONS:
             raise Failed("no set-up file matches " + pattern)
         for path in found:
             files["files/" + str(path.relative_to(root))] = path.read_text()
@@ -912,11 +947,7 @@ class Folder:
 
 
 def keep(config_path, now, setup=None, *, lock_fd=None):
-    config = json.loads(Path(config_path).read_text())
-    if (not isinstance(config, dict) or any(not isinstance(config.get(name), str)
-            or not config[name].strip() or "\x00" in config[name]
-            for name in ("rclone_config", "rclone_binary", "remote", "instance_id"))):
-        raise Failed("invalid destination settings")
+    config = read_destination(config_path)
     text = Path(config["rclone_config"]).read_text()
     settings = sections(text)
     found = documents(config, settings)
@@ -986,11 +1017,12 @@ def attempt(paths, setup_from, tries=1, pause=300, *, lock_fd=None):
     failed, terminal, setup = {}, set(), None
     setup_pending = bool(setup_from)
     pending = list(paths)
+    setup_blocked = None
     for left in reversed(range(max(1, tries))):
         if setup_pending:
             setup_pending = False
             try:
-                setup, left_out = setup_files(*setup_from)
+                setup, left_out = setup_files(*setup_from, paths=paths)
                 if left_out:
                     failed[None] = "set-up files"
                 else:
@@ -1000,6 +1032,11 @@ def attempt(paths, setup_from, tries=1, pause=300, *, lock_fd=None):
                 # A recovered setup archive must also reach destinations whose keys/notes
                 # succeeded on an earlier attempt. Never retry a deterministic local failure.
                 pending = [path for path in paths if path not in terminal]
+            except SelectedDestinationUnavailable as error:
+                # The per-destination check below already reports this exact
+                # unreadable configuration. Never publish an unscreened archive.
+                setup_blocked = error.path
+                setup = None
             except (Failed, OSError, KeyError, ValueError, configparser.Error, subprocess.SubprocessError) as error:
                 failed[None] = "set-up files"  # keys/notes still go; last good setup stays
                 setup_pending = isinstance(error, (RetryableFailed, subprocess.SubprocessError))
@@ -1022,6 +1059,12 @@ def attempt(paths, setup_from, tries=1, pause=300, *, lock_fd=None):
             break
         if left:
             time.sleep(pause)
+    if setup_blocked is not None and setup_blocked not in failed:
+        # A concurrent local correction may let the destination check succeed,
+        # but this run did not create a screened setup archive.
+        failed[None] = "set-up files"
+        print("set-up files: FAILED: selected destination settings could not be read",
+              file=sys.stderr, flush=True)
     return [failed[path] for path in (None, *paths) if path in failed]
 
 
