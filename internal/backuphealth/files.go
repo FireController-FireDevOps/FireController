@@ -1,6 +1,7 @@
 package backuphealth
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -117,6 +118,12 @@ func ReadKeyCopy(path string) (KeyCopy, error) {
 // WriteMirror atomically replaces only a private regular output in an existing
 // private real directory. Symlinks and arbitrary existing output types refuse.
 func WriteMirror(path string, value Mirror) error {
+	return WriteMirrorContext(context.Background(), path, value)
+}
+
+// WriteMirrorContext rechecks cancellation before publishing a staged report
+// so a write stalled during preparation cannot replace a later result.
+func WriteMirrorContext(ctx context.Context, path string, value Mirror) error {
 	if !safePath(path) || !value.Valid() {
 		return ErrInvalid
 	}
@@ -165,7 +172,7 @@ func WriteMirror(path string, value Mirror) error {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return ErrInvalid
 	}
-	if os.Rename(file.Name(), path) != nil {
+	if ctx.Err() != nil || os.Rename(file.Name(), path) != nil {
 		return ErrInvalid
 	}
 	parent, err := os.Open(dir)
