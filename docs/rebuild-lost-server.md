@@ -6,7 +6,7 @@ A cloud account with a backup and its recovery key is enough to restore the reco
 
 | Item | Holds | Without it |
 | --- | --- | --- |
-| Offsite backup | the database and review captures, up to about three hours old | nothing can be rebuilt |
+| Offsite backup | the database and review captures from the selected verified snapshot; age depends on the last successful copy | nothing can be rebuilt |
 | Sign-in to one cloud account | the backups and, in the `how-to-restore` folder beside them, [their key, a note and the set-up files without secrets](offsite-backups.md#recovery-files) | use another destination |
 | Server kit | the Kubernetes objects, proxy settings, GitHub App key, webhook secret, review catalog, provider logins, systemd units and host settings under `/etc/firecontroller` | each has to be made again by hand ([step 6](#6-put-the-set-up-back)) |
 
@@ -20,16 +20,19 @@ python3 tools/recovery/server_kit.py
 
 It uses the [deploy settings](../tools/deploy/deploy.py), reads the server over SSH, changes nothing there, and writes `~/.config/firecontroller/recovery/server-kit-DATE.tar.gz`. It lists everything it left out. The archive holds secrets.
 
+Check the selected verified snapshot timestamp before restoring: failed or delayed transfers can leave an older recovery point than the normal schedule suggests.
+
 ## Rehearsing
 
-Never let a practice copy reach the outside. [Activation](backups.md#operator-commands) and [release](provider-resumption.md) record that the old server is stopped, which is untrue in a practice, so the copy must have no way to act. Run steps 3 to 5 in a sandbox without a network that shows only the drill folder, for example:
+Never let a practice copy reach the outside. [Activation](backups.md#operator-commands) and [release](provider-resumption.md) record that the old server is stopped, which is untrue in a practice, so the copy must have no way to act. Fetch the verified bundle in step 3 **before** entering the networkless sandbox, using the cloud configuration outside it and `/private/drill/fetched` as the fetch destination. Create fresh private `/private/drill/data` and `/private/drill/local` directories and place the qualified `fcd` and `fc` binaries in `/private/drill/bin`. Then run the restore portion of step 3 and steps 4 to 5 in one sandbox without a network that shows only those drill directories and the read-only system programs, for example:
 
 ```sh
 bwrap --unshare-all --die-with-parent --clearenv --ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib64 /lib64 \
-  --proc /proc --dev /dev --tmpfs /tmp --bind /private/drill/data /data --ro-bind /private/drill/bin /app COMMAND
+  --proc /proc --dev /dev --tmpfs /tmp --bind /private/drill/data /data --bind /private/drill/local /local \
+  --ro-bind /private/drill/fetched /fetched --ro-bind /private/drill/bin /app --setenv HOME /local --setenv PATH /app:/usr/bin:/bin COMMAND
 ```
 
-Before starting anything, prove it from inside: only the `lo` interface exists, and connecting to GitHub fails. Clients that check the copy have to run inside too. Give the daemon no token, catalog, push or remote MCP options. Delete the folder afterwards.
+Run the rehearsal commands with `/fetched/BACKUP_ID` as the bundle, `/data` as `--data-dir`, and `/local/admin-token` as the token file. Use `/local` for any private client profiles. Do not mount the cloud configuration or credentials in the sandbox. Before restoring or starting the daemon, prove it from inside: only the `lo` interface exists, and connecting to GitHub fails. Clients that check the copy have to run inside too. Give the daemon no token, catalog, push or remote MCP options. Delete the folder afterwards.
 
 ## 1. Stop the old server
 
@@ -56,6 +59,8 @@ Use `umask 077` before creating local files. Follow `how-to-restore/HOW-TO-RESTO
 - `remote`: the encrypted remote and folder that contain that instance's folder.
 - `state_dir`: a new private folder. `source_root` can name a folder that doesn't exist.
 - `timeout`: `60m`. `max_bundle_bytes`: well above the unpacked backup, which was 3.1 GB in December 2026.
+
+For a real recovery, fetch and restore as follows. For a rehearsal, fetch into `/private/drill/fetched` outside the sandbox, then use the read-only `/fetched` bind and writable `/data` inside it as described above.
 
 ```sh
 fcd backup-fetch --config /private/offsite.json --destination /private/fetched

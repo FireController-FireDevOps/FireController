@@ -33,16 +33,16 @@ func TestViewReviewEvidencePagesAndCompacts(t *testing.T) {
 }
 
 func TestCompactFindingDetailUnwrapsHTMLListItem(t *testing.T) {
-	// The second finding of Hosted #8 on FireController #236, as stored.
-	stored := `<li><div><strong>Document hostname resolution for the remote-service recipe.</strong></div>
-<div><code>docs/page-pictures.md</code>, lines <code>70</code> · <strong>Functional Correctness</strong> · <strong>Minor</strong> · <strong>Low value</strong></div>
-<div>Without <code>FC_PAGE_PICTURE_CONNECT_TO</code>, Chromium resolves the FireController hostname normally. If the recommended egress restriction prevents access to the configured resolver, captures fail unless a suitable host mapping already exists.</div>
-<div>Document that this recipe requires hostname resolution compatible with the isolation rules, for example a static host mapping. Whether the current setup fails depends on the operator&apos;s resolver and network configuration.</div>
-<!-- cr-comment:v1:896935e7ad343b92dc602465 --></li>`
-	want := "**Document hostname resolution for the remote-service recipe.**\n\n" +
-		"`docs/page-pictures.md`, lines `70` · **Functional Correctness** · **Minor** · **Low value**\n\n" +
-		"Without `FC_PAGE_PICTURE_CONNECT_TO`, Chromium resolves the FireController hostname normally. If the recommended egress restriction prevents access to the configured resolver, captures fail unless a suitable host mapping already exists.\n\n" +
-		"Document that this recipe requires hostname resolution compatible with the isolation rules, for example a static host mapping. Whether the current setup fails depends on the operator's resolver and network configuration."
+	// Synthetic fixture with the provider's supported HTML list-item shape.
+	stored := `<li><div><strong>Explain the sample widget's fallback.</strong></div>
+<div><code>docs/example-widget.md</code>, lines <code>12</code> · <strong>Functional Correctness</strong> · <strong>Minor</strong> · <strong>Low value</strong></div>
+<div>Without <code>FIXTURE_WIDGET_MODE</code>, the sample uses its default path. If a fixture setting disables the default path, the example result may differ.</div>
+<div>Document the fixture's expected option, for example an explicit mode setting. The observed result depends on the generator&apos;s configuration.</div>
+<!-- synthetic-fixture-decoration --></li>`
+	want := "**Explain the sample widget's fallback.**\n\n" +
+		"`docs/example-widget.md`, lines `12` · **Functional Correctness** · **Minor** · **Low value**\n\n" +
+		"Without `FIXTURE_WIDGET_MODE`, the sample uses its default path. If a fixture setting disables the default path, the example result may differ.\n\n" +
+		"Document the fixture's expected option, for example an explicit mode setting. The observed result depends on the generator's configuration."
 	if got := CompactFindingDetail(stored); got != want {
 		t.Fatalf("compact detail = %q", got)
 	}

@@ -8,6 +8,7 @@ server. The archive contains secrets. See docs/rebuild-lost-server.md.
 """
 import argparse
 import datetime
+import errno
 import io
 import json
 import os
@@ -32,6 +33,36 @@ def add_bytes(archive, name, body):
     info = tarfile.TarInfo(name)
     info.size, info.mode = len(body), 0o600
     archive.addfile(info, io.BytesIO(body))
+
+
+def regular_snapshot(info):
+    return (info.st_dev, info.st_ino, info.st_mode, info.st_uid, info.st_gid,
+            info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def regular_member(archive, path, name, expected):
+    # The collector runs on Linux. Do not follow a last-component symlink or
+    # block on a FIFO that replaced the directory entry before opening it.
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as source:
+        before = os.fstat(source.fileno())
+        if not stat.S_ISREG(before.st_mode) or regular_snapshot(before) != regular_snapshot(expected):
+            raise OSError(errno.EIO, "file changed during collection")
+        body = source.read(MAX_FILE + 1)
+        if len(body) != before.st_size or regular_snapshot(os.fstat(source.fileno())) != regular_snapshot(before):
+            raise OSError(errno.EIO, "file changed during collection")
+        # Build the usual ownership, mode, time and hardlink metadata from the
+        # same opened descriptor, only after the complete bounded read.
+        # gettarinfo may reserve a hardlink entry, so a metadata failure here
+        # must abort the whole kit rather than leave an unresolved reference.
+        try:
+            member = archive.gettarinfo(arcname=name, fileobj=source)
+            if (member is None or not (member.isreg() or member.islnk())
+                    or (member.isreg() and member.size != len(body))
+                    or regular_snapshot(os.fstat(source.fileno())) != regular_snapshot(before)):
+                raise OSError(errno.EIO, "metadata changed during collection")
+        except OSError:
+            raise SystemExit("a private file changed while preparing its archive metadata; nothing was saved")
+        return member, io.BytesIO(body) if member.isreg() else None, len(body)
 
 
 def folder_files(root):
@@ -122,7 +153,12 @@ def collect(settings, output, systemd=Path("/etc/systemd/system"), host_config=P
                           json.dumps(objects(kubectl + scope + ["get", kind, "-o", "json"]), indent=1).encode())
             except RuntimeError:
                 skipped.append(kind + ": not on this server or not readable")
-        folders = sorted(p for p in root.glob("operator-*") if p.is_dir() and not p.is_symlink())
+        folders = []
+        for path in sorted(root.glob("operator-*")):
+            if path.is_symlink():
+                skipped.append(str(path) + ": operator folder linked; target contents not saved")
+            elif path.is_dir():
+                folders.append(path)
         if host_config.is_symlink() or not host_config.is_dir():
             skipped.append(str(host_config) + ": host settings unavailable or linked; put them back by hand")
         else:
@@ -148,6 +184,8 @@ def collect(settings, output, systemd=Path("/etc/systemd/system"), host_config=P
                     or any(resolved in p.parents for p in resolved_protected)):
                 skipped.append(str(path) + ": mounted, contains data root; put other contents back by hand")
                 continue
+            if path.is_symlink() and path.is_dir():
+                skipped.append(str(path) + ": mounted folder linked; target contents not saved")
             if any(f == path or f in path.parents for f in folders):
                 continue
             if path.is_dir():
@@ -169,28 +207,41 @@ def collect(settings, output, systemd=Path("/etc/systemd/system"), host_config=P
                     info = path.lstat()
                     name = "files" + str(path)
                     directory = stat.S_ISDIR(info.st_mode)
+                    body = None
                     if directory:
                         member = archive.gettarinfo(str(path), arcname=name)
                         if member is None or not member.isdir():
-                            skipped.append(str(path) + ": folder changed during collection")
-                            continue
+                            raise SystemExit("a private folder changed while preparing its archive metadata; nothing was saved")
                         # Charge actual directory headers (including PAX) and
                         # their manifest paths, not filesystem directory sizes.
-                        total += len(member.tobuf(archive.format, archive.encoding, archive.errors))
-                        total += len(json.dumps(str(path)).encode()) + 2
-                    elif not stat.S_ISLNK(info.st_mode):
-                        total += info.st_size
-                    if total > MAX_TOTAL:
-                        raise SystemExit("the private folders hold more than %d MB; nothing was saved" % (MAX_TOTAL >> 20))
-                    if directory:
-                        archive.addfile(member)  # metadata only, never recurse
-                        directories.append(str(path))
+                        charge = len(member.tobuf(archive.format, archive.encoding, archive.errors))
+                        charge += len(json.dumps(str(path)).encode()) + 2
+                    elif stat.S_ISREG(info.st_mode):
+                        if info.st_size > MAX_FILE:
+                            skipped.append(str(path) + ": %d MB file skipped" % (info.st_size >> 20))
+                            continue
+                        if total + info.st_size > MAX_TOTAL:
+                            raise SystemExit("the private folders hold more than %d MB; nothing was saved" % (MAX_TOTAL >> 20))
+                        member, body, charge = regular_member(archive, path, name, info)
+                    elif stat.S_ISLNK(info.st_mode):
+                        member = archive.gettarinfo(str(path), arcname=name)
+                        if member is None or not member.issym():
+                            raise SystemExit("a private link changed while preparing its archive metadata; nothing was saved")
+                        charge = 0
                     else:
-                        archive.add(path, arcname=name, recursive=False)
-                        saved.append(str(path))
-                    continue
+                        skipped.append(str(path) + ": unsupported file type")
+                        continue
                 except OSError as error:
                     reason = "unreadable: " + (error.strerror or "error")
+                else:
+                    total += charge
+                    if total > MAX_TOTAL:
+                        raise SystemExit("the private folders hold more than %d MB; nothing was saved" % (MAX_TOTAL >> 20))
+                    # Do not catch a tar write error here. Once a header may
+                    # have been emitted, only aborting the whole kit is safe.
+                    archive.addfile(member, body)
+                    (directories if directory else saved).append(str(path))
+                    continue
             skipped.append("%s: %s" % (path, reason))
         # Last, so an archive cut short is recognised by its absence.
         add_bytes(archive, "kit.json", json.dumps({"version": 1, "settings": settings, "mounted": mounted,

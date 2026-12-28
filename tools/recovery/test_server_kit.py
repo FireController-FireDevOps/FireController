@@ -1,3 +1,4 @@
+import errno
 import io
 import json
 import os
@@ -122,6 +123,127 @@ class ServerKit(unittest.TestCase):
                 self.assertEqual(member.linkname, os.readlink(link))
             self.assertNotIn("files" + str(skipped_link), archive.getnames())
             self.assertFalse(any("not-in-kit" in name for name in archive.getnames()))
+
+    def test_linked_operator_and_mounted_folders_report_unsaved_targets(self):
+        outside = self.top / "outside"
+        outside.mkdir()
+        (outside / "not-in-kit").write_text("synthetic private target")
+        operator = self.root / "operator-linked"
+        mounted = self.top / "mounted-link"
+        for link in (operator, mounted):
+            link.symlink_to(outside, target_is_directory=True)
+        kubectl = Path(self.settings["kubectl"][0])
+        kubectl.write_text(FAKE_KUBECTL % (sys.executable, [str(self.login), str(mounted)]))
+
+        path = self.collect()
+        kit = server_kit.read_kit(path)
+        for link in (operator, mounted):
+            self.assertTrue(any(line.startswith(str(link) + ":") and "target contents not saved" in line
+                                for line in kit["skipped"]), kit["skipped"])
+        with tarfile.open(path) as archive:
+            self.assertNotIn("files" + str(operator), archive.getnames())
+            self.assertTrue(archive.getmember("files" + str(mounted)).issym())
+            self.assertFalse(any("not-in-kit" in name for name in archive.getnames()))
+
+    def test_regular_file_read_failure_or_shrink_leaves_a_valid_kit(self):
+        class FailedRead:
+            def __init__(self, stream):
+                self.stream = stream
+
+            def __getattr__(self, name):
+                return getattr(self.stream, name)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                self.stream.close()
+
+            def read(self, *args):
+                raise OSError(errno.EIO, "synthetic read failure")
+
+        original_open = tarfile.bltn_open
+        original_fdopen = os.fdopen
+        victim = self.root / "operator-hosted-v1/early-settings"
+        for kind in ("shrink", "read-error"):
+            with self.subTest(kind=kind):
+                victim.write_bytes(b"x" * 8192)
+                victim_info = victim.stat()
+
+                def interfere(stream):
+                    if kind == "shrink":
+                        victim.write_bytes(b"x")
+                        return stream
+                    return FailedRead(stream)
+
+                # Inject the same failure into the old path-based tar copy and
+                # the descriptor-based capture. Only the new collector can
+                # report it before writing the member header.
+                def open_file(name, *args, **kwargs):
+                    stream = original_open(name, *args, **kwargs)
+                    return interfere(stream) if str(name) == str(victim) else stream
+
+                def open_descriptor(fd, *args, **kwargs):
+                    stream = original_fdopen(fd, *args, **kwargs)
+                    return interfere(stream) if os.path.samestat(os.fstat(fd), victim_info) else stream
+
+                with patch("tarfile.bltn_open", open_file), patch("os.fdopen", open_descriptor):
+                    path = self.collect()
+                kit = server_kit.read_kit(path)
+                self.assertTrue(any(line.startswith(str(victim) + ": unreadable") for line in kit["skipped"]))
+                self.assertNotIn(str(victim), kit["saved"])
+                with tarfile.open(path) as archive:
+                    self.assertNotIn("files" + str(victim), archive.getnames())
+                    self.assertEqual(archive.extractfile("files" + str(self.login / "auth.json")).read(), b"login")
+                    self.assertEqual(archive.extractfile("files" + str(self.top / "instance")).read(), b"instance_1")
+
+    def test_regular_member_never_follows_a_link_substituted_at_open(self):
+        victim = self.root / "operator-hosted-v1/early-settings"
+        victim.write_bytes(b"inside")
+        outside = self.top / "outside-secret"
+        outside.write_bytes(b"beyond")
+        original_open = tarfile.bltn_open
+        original_os_open = os.open
+
+        def replace():
+            victim.unlink()
+            victim.symlink_to(outside)
+
+        def open_file(name, *args, **kwargs):
+            if str(name) == str(victim):
+                replace()
+            return original_open(name, *args, **kwargs)
+
+        def open_descriptor(name, *args, **kwargs):
+            if str(name) == str(victim):
+                replace()
+            return original_os_open(name, *args, **kwargs)
+
+        with patch("tarfile.bltn_open", open_file), patch("os.open", open_descriptor):
+            path = self.collect()
+        kit = server_kit.read_kit(path)
+        self.assertNotIn(str(victim), kit["saved"])
+        self.assertTrue(any(line.startswith(str(victim) + ": unreadable") for line in kit["skipped"]))
+        with tarfile.open(path) as archive:
+            self.assertNotIn("files" + str(victim), archive.getnames())
+            self.assertNotIn("files" + str(outside), archive.getnames())
+            self.assertEqual(archive.extractfile("files" + str(self.top / "instance")).read(), b"instance_1")
+
+    def test_regular_member_preserves_metadata_and_hardlinks(self):
+        original = self.root / "operator-hosted-v1/a-settings"
+        original.write_bytes(b"synthetic configuration")
+        original.chmod(0o640)
+        os.utime(original, (1700000000, 1700000000))
+        linked = original.with_name("b-hardlink")
+        os.link(original, linked)
+        with tarfile.open(self.collect()) as archive:
+            member = archive.getmember("files" + str(original))
+            self.assertEqual((member.mode, member.uid, member.gid, member.mtime),
+                             (0o640, original.stat().st_uid, original.stat().st_gid, 1700000000))
+            alias = archive.getmember("files" + str(linked))
+            self.assertTrue(alias.islnk())
+            self.assertEqual(alias.linkname, member.name)
+            self.assertEqual(archive.extractfile(alias).read(), original.read_bytes())
 
     def test_directory_scan_error_is_listed_in_the_kit(self):
         scan = os.scandir
