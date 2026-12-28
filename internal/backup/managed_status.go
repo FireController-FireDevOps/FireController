@@ -90,7 +90,7 @@ type managedRecord struct {
 func loadManaged(ctx context.Context, db sqlReader) (*managedRecord, error) {
 	rows, err := db.QueryContext(ctx, `SELECT singleton,CASE WHEN length(CAST(body_json AS BLOB))<=? THEN body_json ELSE NULL END FROM managed_backup_state LIMIT 2`, maxManagedRecordBytes)
 	if err != nil {
-		return nil, retentionReadError(ctx, err)
+		return nil, managedTransactionReadError(ctx, db, err)
 	}
 	defer rows.Close()
 	var result *managedRecord
@@ -111,7 +111,7 @@ func loadManaged(ctx context.Context, db sqlReader) (*managedRecord, error) {
 		result = &r
 	}
 	if err := rows.Err(); err != nil {
-		return nil, retentionReadError(ctx, err)
+		return nil, managedTransactionReadError(ctx, db, err)
 	}
 	return result, nil
 }

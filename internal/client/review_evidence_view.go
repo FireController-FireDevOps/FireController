@@ -5,6 +5,7 @@ import (
 	"html"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -547,15 +548,45 @@ func markdownInlineRuns(s string) map[int]int {
 	return next
 }
 
+// quotedCodePrefix picks a marker absent from the source without building
+// progressively longer candidates. If the base appears N times, at least
+// one of N+1 distinct fixed-width suffixes is absent. Index the occupying
+// occurrences in a second linear scan; the chosen prefix stays short even
+// when the source contains a very long run of underscores.
+func quotedCodePrefix(s string) string {
+	const base = "\x00fc-quoted-code:"
+	count := strings.Count(s, base)
+	if count == 0 {
+		return base
+	}
+	width := len(strconv.Itoa(count))
+	used := make([]bool, count+1)
+	for {
+		offset := strings.Index(s, base)
+		if offset < 0 {
+			break
+		}
+		s = s[offset+len(base):]
+		if len(s) < width+2 || s[0] != '_' || s[width+1] != ':' {
+			continue
+		}
+		if candidate, err := strconv.Atoi(s[1 : width+1]); err == nil && candidate >= 0 && candidate <= count {
+			used[candidate] = true
+		}
+	}
+	missing := 0
+	for missing < count && used[missing] {
+		missing++
+	}
+	return fmt.Sprintf("%s_%0*d:", base, width, missing)
+}
+
 // protectQuotedCode hides quoted Markdown and supported HTML code from the
 // presentation-only regexes. Separate HTML replacements let the list-item
 // converter still render its own code elements after decorations are removed.
 func protectQuotedCode(s string) (string, *strings.Replacer, *strings.Replacer) {
 	// Pick a marker absent from the source; restoration is literal and single-pass.
-	prefix := "\x00fc-quoted-code:"
-	for strings.Contains(s, prefix) {
-		prefix += "_"
-	}
+	prefix := quotedCodePrefix(s)
 	var markdown, htmlCode []string
 	var out strings.Builder
 	nextRun := markdownInlineRuns(s)

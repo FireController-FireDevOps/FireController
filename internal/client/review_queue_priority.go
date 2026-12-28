@@ -72,7 +72,7 @@ func queuePriorityError(err error) error {
 		copy.Action = "Add it with reviews queue-add (MCP review_queue_add), then mark it with the current priority revision and a new key. No mark was changed."
 		return &copy
 	}
-	return schedulingConflictGuidance(err, "reviews queue-priority / review_queue_priority_read")
+	return schedulingConflictGuidance(err, "queue priority", "reviews queue-priority / review_queue_priority_read")
 }
 
 // queuePriorityPath matches the reads that can show Priority marks: the queue,
