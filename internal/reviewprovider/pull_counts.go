@@ -14,7 +14,8 @@ import (
 type PullCounts struct {
 	RepositoryID        int64
 	Open, Merged, Month int
-	// FirstMergeAt is zero when nothing was merged yet.
+	// FirstMergeAt is known only when all merged pull requests fit in the
+	// bounded sample. It is zero for an empty or incomplete sample.
 	FirstMergeAt time.Time
 	Weeks        []PullCountWeek
 }
@@ -58,8 +59,8 @@ func (g *GitHub) PullCounts(ctx context.Context, repository string, now time.Tim
 	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
 	monday := today.AddDate(0, 0, -(int(today.Weekday())+6)%7)
 	var query strings.Builder
-	// The earliest pull requests hold the first merge, near enough: GitHub can't
-	// sort by merge time.
+	// GitHub can't sort pull requests by merge time. Keep this one bounded
+	// request and report a first merge only when the sample is complete.
 	query.WriteString(`query($owner:String!,$name:String!){repository(owner:$owner,name:$name){fullDatabaseId open:pullRequests(states:OPEN){totalCount} merged:pullRequests(states:MERGED,first:20,orderBy:{field:CREATED_AT,direction:ASC}){totalCount nodes{mergedAt}}}`)
 	count := func(alias string, from, to time.Time) {
 		fmt.Fprintf(&query, ` %s:search(type:ISSUE,query:"repo:%s is:pr is:merged merged:%s..%s"){issueCount}`, alias, repository, from.Format(time.DateOnly), to.Format(time.DateOnly))
@@ -89,8 +90,8 @@ func (g *GitHub) PullCounts(ctx context.Context, repository string, now time.Tim
 	if err != nil || out.RepositoryID <= 0 || repo.Open.Total < 0 || repo.Merged.Total < 0 {
 		return PullCounts{}, invalidResponse(false, status)
 	}
-	// A positive merged count must supply its first-merge sample. A
-	// missing or contradictory sample cannot establish first-merge age.
+	// A positive merged count must supply its merge-time sample. A
+	// missing or contradictory sample is an invalid provider response.
 	if len(repo.Merged.Nodes) > repo.Merged.Total || (repo.Merged.Total > 0 && len(repo.Merged.Nodes) == 0) {
 		return PullCounts{}, invalidResponse(false, status)
 	}
@@ -100,7 +101,7 @@ func (g *GitHub) PullCounts(ctx context.Context, repository string, now time.Tim
 		if err != nil {
 			return PullCounts{}, invalidResponse(false, status)
 		}
-		if out.FirstMergeAt.IsZero() || at.Before(out.FirstMergeAt) {
+		if len(repo.Merged.Nodes) == repo.Merged.Total && (out.FirstMergeAt.IsZero() || at.Before(out.FirstMergeAt)) {
 			out.FirstMergeAt = at.UTC()
 		}
 	}
