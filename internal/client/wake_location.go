@@ -242,6 +242,12 @@ func (c *Client) hostWakeStreamError(data []byte, status int) *Error {
 // StreamHostWake reads one bounded transport of manager-only attention. The
 // caller persists only a cursor for which the callback's work is durable.
 func (c *Client) StreamHostWake(ctx context.Context, host, cursor string, deliver func(HostWakeAttentionPage) error) error {
+	return c.StreamHostWakeObserved(ctx, host, cursor, deliver, nil)
+}
+
+// StreamHostWakeObserved reports only complete authenticated stream keepalives
+// or valid attention pages, without changing cursor delivery semantics.
+func (c *Client) StreamHostWakeObserved(ctx context.Context, host, cursor string, deliver func(HostWakeAttentionPage) error, observed func()) error {
 	if !wakeToken(host, 253) || !validOpaqueCursor(cursor) || deliver == nil {
 		return validation()
 	}
@@ -292,7 +298,7 @@ func (c *Client) StreamHostWake(ctx context.Context, host, cursor string, delive
 	if err != nil || media != "text/event-stream" || res.Header.Get("Content-Encoding") != "" {
 		return invalidResponse()
 	}
-	rd := messageWaitReader{reader: bufio.NewReader(res.Body), reconnectAtWireBudget: true}
+	rd := messageWaitReader{reader: bufio.NewReader(res.Body), reconnectAtWireBudget: true, onKeepalive: observed}
 	var sequence int64
 	for {
 		frame, e := rd.next()
@@ -320,6 +326,9 @@ func (c *Client) StreamHostWake(ctx context.Context, host, cursor string, delive
 				return invalidResponse()
 			}
 			sequence = item.Sequence
+		}
+		if observed != nil {
+			observed()
 		}
 		if e = deliver(p); e != nil {
 			return e

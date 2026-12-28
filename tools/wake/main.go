@@ -126,7 +126,6 @@ func run(file, name string) error {
 	if id.InstanceID == "" || id.ProjectID == "" {
 		return errors.New("host wake requires a bound instance and a single project")
 	}
-	reached.Store(true)
 	base, err := wakeStateBase()
 	if err != nil {
 		return err
@@ -151,7 +150,7 @@ func run(file, name string) error {
 		return e
 	}
 	go updates.run(ctx)
-	return follow(ctx, fc, host, path, &state, codexQueueWake)
+	return followWithConnection(ctx, fc, host, path, &state, codexQueueWake, newWakeReconnectTimer, &updates.connection)
 }
 
 // Use the same stable identity for startup trial counts and the consumer lock.

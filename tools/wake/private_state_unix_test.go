@@ -13,6 +13,9 @@ func TestPreparePrivateWakeDirectoryReopensOwnedState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Chmod(parent, 0700); err != nil {
+		t.Fatal(err)
+	}
 	base := filepath.Join(parent, "nested", "state")
 	want := filepath.Join(base, "fc-wake")
 	for range 2 {

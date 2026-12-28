@@ -102,25 +102,31 @@ func readFleetWakeReport(ctx context.Context, store *core.Store, scope core.Scop
 			limited := n > fleetWakeScanLimit
 			result.ScanLimited = &limited
 		}
-		// Apply visibility after the suffix limit, before parsing recipients
-		// and joining worker state. A quiet worker cannot extend the scan.
-		// Exact repeated attention tuples share every subsequent snapshot join
-		// and validation. Collapse them after the suffix is bounded, retaining
-		// their multiplicity and newest sequence for deterministic sampling.
-		// Non-string recipient/sender JSON values retain individual rows; do
-		// not equate distinct malformed numeric types through SQLite grouping.
-		rows, err := tx.QueryContext(ctx, `WITH suffix AS MATERIALIZED (
- SELECT sequence,event_type FROM events
- WHERE project_id=? ORDER BY sequence DESC LIMIT ?), visible AS MATERIALIZED (
- SELECT sequence FROM suffix WHERE event_type='job.ready' OR (? AND event_type='message.sent')), attention AS MATERIALIZED (
- SELECT e.sequence,e.event_type,e.resource_id,e.created_at,e.revision,
- CASE WHEN typeof(e.payload_json)='text' AND octet_length(e.payload_json)<=4096*octet_length('a') THEN json_extract(e.payload_json,'$.recipient_worker_id') ELSE NULL END AS recipient,
- CASE WHEN typeof(e.payload_json)='text' AND octet_length(e.payload_json)<=4096*octet_length('a') THEN json_extract(e.payload_json,'$.sender_worker_id') ELSE NULL END AS sender
- FROM visible v JOIN events e ON e.sequence=v.sequence),
+		// First traverse the indexed, raw project suffix with its original limit.
+		// Mask private fields of hidden rows without reading their payloads, but
+		// only filter visibility after LIMIT; a quiet worker cannot extend it.
+		// Group exact bounded raw payloads (and all other event identity fields)
+		// before JSON extraction: identical bytes share parsing and every
+		// snapshot join, retaining multiplicity and newest sequence. Oversized
+		// or non-text payloads retain separate rows, and malformed visible JSON
+		// still fails on extraction. The bounded suffix runs as a co-routine
+		// rather than materializing multiple 10,000-row intermediates.
+		rows, err := tx.QueryContext(ctx, `WITH suffix AS NOT MATERIALIZED (
+ SELECT sequence,event_type,
+ CASE WHEN event_type='job.ready' OR (?3 AND event_type='message.sent') THEN resource_id END AS resource_id,
+ CASE WHEN event_type='job.ready' OR (?3 AND event_type='message.sent') THEN created_at END AS created_at,
+ CASE WHEN event_type='job.ready' OR (?3 AND event_type='message.sent') THEN revision END AS revision,
+ CASE WHEN (event_type='job.ready' OR (?3 AND event_type='message.sent')) AND typeof(payload_json)='text' AND octet_length(payload_json)<=4096 THEN payload_json END AS payload
+ FROM events WHERE project_id=?1 ORDER BY sequence DESC LIMIT ?2),
+ grouped_raw AS MATERIALIZED (
+ SELECT max(sequence) AS sequence,event_type,resource_id,created_at,revision,payload,count(*) AS occurrences
+ FROM suffix WHERE event_type='job.ready' OR (?3 AND event_type='message.sent')
+ GROUP BY event_type,resource_id,created_at,revision,payload,
+ CASE WHEN payload IS NULL THEN sequence ELSE 0 END),
  grouped_attention AS MATERIALIZED (
- SELECT max(sequence) AS sequence,event_type,resource_id,created_at,revision,recipient,sender,count(*) AS occurrences
- FROM attention GROUP BY event_type,resource_id,created_at,revision,recipient,sender,
- CASE WHEN typeof(recipient)='text' AND (sender IS NULL OR typeof(sender)='text') THEN 0 ELSE sequence END)
+ SELECT sequence,event_type,resource_id,created_at,revision,
+ json_extract(payload,'$.recipient_worker_id') AS recipient,
+ json_extract(payload,'$.sender_worker_id') AS sender,occurrences FROM grouped_raw)
  SELECT e.event_type,e.resource_id,e.created_at,e.occurrences,
  coalesce(e.recipient,''),coalesce(sw.id,''),
  coalesce(w.name,''),coalesce(l.kind,''),coalesce(l.host,''),coalesce(l.target,''),coalesce(p.paused,0),r.worker_id IS NOT NULL,
