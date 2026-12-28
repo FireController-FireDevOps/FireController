@@ -46,7 +46,7 @@ type batchPreparation struct {
 	destination int
 	work        string
 	archive     string
-	selected    *backup.Summary
+	selected    *backup.InspectedSource
 	receipt     *Receipt
 	floor       int64
 	space       func(string) (uint64, error)
@@ -58,18 +58,23 @@ func (p *batchPreparation) selectSource(ctx context.Context, c Config) (backup.S
 		return backup.Summary{}, failure("offsite_cancelled")
 	}
 	if p.selected != nil {
-		return *p.selected, nil
+		return p.selected.Summary, nil
 	}
 	finish := beginBatchPhase(ctx, p.destination, "source_inspection")
-	s, err := newest(ctx, c)
+	entries, err := sourceBundleEntries(ctx, c)
+	if err != nil {
+		finish(err)
+		return backup.Summary{}, err
+	}
+	s, err := inspectNewest(ctx, c, entries)
 	finish(err)
 	if err != nil {
-		return s, err
+		return s.Summary, err
 	}
 	p.selected = &s
-	return s, nil
+	return s.Summary, nil
 }
-func (p *batchPreparation) linkArchive(ctx context.Context, s backup.Summary, target string, c Config) (Receipt, error) {
+func (p *batchPreparation) linkArchive(ctx context.Context, s backup.InspectedSource, target string, c Config) (Receipt, error) {
 	archive := p.archive
 	if p.receipt == nil {
 		if err := p.admit(p.work, c.MaxBundleBytes); err != nil {
@@ -88,7 +93,7 @@ func (p *batchPreparation) linkArchive(ctx context.Context, s backup.Summary, ta
 		}()
 		archive = filepath.Join(attempt, "shared.tar.gz")
 		finishPack := beginBatchPhase(ctx, p.destination, "archive_pack")
-		r, err := packVerified(ctx, s, archive, c)
+		r, err := packVerified(ctx, s.Summary, archive, c)
 		finishPack(err)
 		if err != nil {
 			return r, err

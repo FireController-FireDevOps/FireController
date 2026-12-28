@@ -63,7 +63,7 @@ func TestBatchSharedArchiveKeepsIndependentVerification(t *testing.T) {
 }
 func TestBatchHardlinkReferenceIsolation(t *testing.T) {
 	f := newFixture(t)
-	s := f.bundle(t)
+	s := f.inspectedBundle(t)
 	work := t.TempDir()
 	p := &batchPreparation{work: work}
 	a, b := filepath.Join(t.TempDir(), "a"), filepath.Join(t.TempDir(), "b")
@@ -328,7 +328,7 @@ func TestBatchUncreatedPathsCannotClaimCaseAliases(t *testing.T) {
 // to cleanup. An independent retry must not reuse that name.
 func TestBatchArchivePreparationIgnoresAbandonedName(t *testing.T) {
 	f := newFixture(t)
-	s := f.bundle(t)
+	s := f.inspectedBundle(t)
 	work := t.TempDir()
 	old := filepath.Join(work, "shared.tar.gz")
 	if err := os.WriteFile(old, []byte("abandoned attempt"), 0600); err != nil {

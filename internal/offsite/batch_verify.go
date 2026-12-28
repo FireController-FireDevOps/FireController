@@ -30,7 +30,7 @@ func (p *batchPreparation) validateVerifiedArchive(ctx context.Context, f *os.Fi
 
 // validatePackedSource compares the stream to the selected snapshot while
 // measuring space. The full database and inventory checks still follow.
-func (p *batchPreparation) validatePackedSource(ctx context.Context, archive, stage string, r Receipt, c Config, selected backup.Summary) error {
+func (p *batchPreparation) validatePackedSource(ctx context.Context, archive, stage string, r Receipt, c Config, selected backup.InspectedSource) error {
 	f, err := openReceiptArchive(ctx, archive, r, c)
 	if err != nil {
 		return err
@@ -39,7 +39,7 @@ func (p *batchPreparation) validatePackedSource(ctx context.Context, archive, st
 	return p.inspectArchive(ctx, f, stage, r, c, &selected)
 }
 
-func (p *batchPreparation) inspectArchive(ctx context.Context, f *os.File, stage string, r Receipt, c Config, selected *backup.Summary) error {
+func (p *batchPreparation) inspectArchive(ctx context.Context, f *os.File, stage string, r Receipt, c Config, selected *backup.InspectedSource) error {
 	need, err := measureArchive(ctx, f, r, c, selected)
 	if err != nil {
 		return err
@@ -66,7 +66,7 @@ func archiveExpansionBudget(ctx context.Context, f *os.File, r Receipt, c Config
 	return measureArchive(ctx, f, r, c, nil)
 }
 
-func measureArchive(ctx context.Context, f *os.File, r Receipt, c Config, selected *backup.Summary) (int64, error) {
+func measureArchive(ctx context.Context, f *os.File, r Receipt, c Config, selected *backup.InspectedSource) (int64, error) {
 	var stream backup.StreamVerifier
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		return 0, failure("offsite_storage_unavailable")
