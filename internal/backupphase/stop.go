@@ -55,6 +55,30 @@ func (s Stop) With(public error) error {
 	return &stopped{s, public}
 }
 
+// RecordedStop recognizes only stops already recorded by this package. It
+// does not infer a cause from context or a caller's Is implementation.
+// Every branch of a joined error must carry the same recorded stop.
+func RecordedStop(err error) Stop {
+	if e, ok := err.(*stopped); ok {
+		return e.stop
+	}
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		var result Stop
+		for _, child := range joined.Unwrap() {
+			reason := RecordedStop(child)
+			if reason == NoStop || result != NoStop && reason != result {
+				return NoStop
+			}
+			result = reason
+		}
+		return result
+	}
+	if err == nil {
+		return NoStop
+	}
+	return RecordedStop(errors.Unwrap(err))
+}
+
 // Observe translates a raw operation result at its boundary. A previously
 // recorded stop is final. A joined failure needs agreement from every cause.
 // The optional classifier recognizes only exact package-specific markers.
