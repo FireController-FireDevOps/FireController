@@ -14,13 +14,13 @@ Any current credential can read `GET /api/v1/client-bundles` and `GET /api/v1/cl
 
 | Path under `~/.local/lib/firecontroller` | Holds |
 | --- | --- |
-| `<revision>/` | One release. The newest three stay, and so does any that a file in `~/.local/bin` or `~/.config/firecontroller` still names. |
+| `<revision>/` | One release. Manual cleanup keeps the newest three and any that a file in `~/.local/bin` or `~/.config/firecontroller` still names. |
 | `current` | Link to the selected release. Launchers point here. |
 | `wake/fc-wake` | The [wake helper](worker-wake.md), only where it is installed |
 | `auto-update.json` | The followed profile. Automatic updates are on while this file exists. |
 | `update-state.json` | The last check and the last failure |
 
-`fctl clients status` shows all of it without contacting the service.
+`fctl clients status` reads a consistent snapshot of the local installation without contacting the service. An explicit installation root works even if the account has no home directory.
 
 ## Set up a machine
 
@@ -59,7 +59,7 @@ The machine follows the service exactly, including back to an older release. Bef
 
 Then `current` moves in one step. If a check fails, the machine stays on the release it has.
 
-On the deploying workstation, local bundle refresh defers normal pruning until launcher repinning and every configured skill install succeed. If that follow-up fails, the same refresh does not prune; retry the incomplete postflight. This is not a retention promise across independent automatic updates, which retain their normal newest-three and launcher-reference policy.
+On the deploying workstation, local bundle refresh defers normal pruning until launcher repinning and every configured skill install succeed. If that follow-up fails, the same refresh does not prune; retry the incomplete postflight. Automatic checks leave old releases in place because they cannot discover every custom launcher directory. Manual cleanup checks the two directories above. Move launchers elsewhere to the current link before manual cleanup.
 
 Running programs keep the files they opened. An open chat uses its old `fcmcp` until it reconnects, and its next tool result carries the [`client_update` notice](agent-client.md).
 

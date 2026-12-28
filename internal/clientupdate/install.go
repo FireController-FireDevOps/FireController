@@ -1,6 +1,7 @@
 // Package clientupdate keeps one machine's installed fc, fcmcp and fc-wake
 // matched to the service it uses. A new release is downloaded, checked, tried
-// out and only then selected; docs/client-updates.md owns the contract.
+// out and only then selected. The canonical contract is in the develop branch's
+// docs/client-updates.md, not yet included in this staged slice.
 package clientupdate
 
 import (
@@ -16,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -32,7 +34,12 @@ const (
 	// maxInstalledBytes and maxInstalledFiles bound one extracted release.
 	maxInstalledBytes = 1 << 30
 	maxInstalledFiles = 50_000
-	stagedPrefix      = ".staged-"
+	// The package producer emits a small revision/platform/digest manifest.
+	maxSourceManifestBytes = 64 << 10
+	// Allow ordinary tar headers, padding and PAX metadata even at the file
+	// count limit. Hidden extension entries consume this same budget.
+	maxTarMetadataBytes = 64 << 20
+	stagedPrefix        = ".staged-"
 )
 
 // binaries are what every bundle carries. fc-wake is only put to use where the
@@ -166,9 +173,17 @@ type releaseManifest struct {
 // verifyRelease checks an extracted release against its own manifest and the
 // revision and platform this machine asked for.
 func verifyRelease(directory, revision string) error {
-	data, err := os.ReadFile(filepath.Join(directory, "source.json"))
+	file, err := os.Open(filepath.Join(directory, "source.json"))
 	if err != nil {
 		return errors.New("the bundle has no source manifest")
+	}
+	defer file.Close()
+	data, err := io.ReadAll(io.LimitReader(file, maxSourceManifestBytes+1))
+	if err != nil {
+		return errors.New("the bundle has no source manifest")
+	}
+	if len(data) > maxSourceManifestBytes {
+		return errors.New("the bundle source manifest is too large")
 	}
 	var manifest releaseManifest
 	if json.Unmarshal(data, &manifest) != nil || manifest.SourceRevision != revision || manifest.Platform != Platform() {
@@ -204,8 +219,36 @@ func fileDigest(path string) (string, error) {
 	return hex.EncodeToString(digest.Sum(nil)), nil
 }
 
+var errTarBudget = errors.New("the bundle archive exceeds its decoded byte budget")
+
+// tarReadBudget reports exhaustion as an error, not EOF (which archive/tar
+// could mistake for a valid end of archive).
+type tarReadBudget struct {
+	reader    io.Reader
+	remaining int64
+}
+
+func (r *tarReadBudget) Read(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	if r.remaining <= 0 {
+		return 0, errTarBudget
+	}
+	if int64(len(p)) > r.remaining {
+		p = p[:r.remaining]
+	}
+	n, err := r.reader.Read(p)
+	r.remaining -= int64(n)
+	return n, err
+}
+
 // extract unpacks regular files and folders only, inside directory.
 func extract(ctx context.Context, archive io.Reader, directory string) error {
+	return extractWithMetadataBudget(ctx, archive, directory, maxTarMetadataBytes)
+}
+
+func extractWithMetadataBudget(ctx context.Context, archive io.Reader, directory string, metadataBytes int64) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -217,7 +260,10 @@ func extract(ctx context.Context, archive io.Reader, directory string) error {
 		return errors.New("the bundle is not a gzip archive")
 	}
 	defer unzipped.Close()
-	reader := tar.NewReader(unzipped)
+	// Charge every decoded read made by tar.Next, including internally
+	// parsed PAX/GNU extension headers and padding, against one budget.
+	budget := &tarReadBudget{reader: localArchiveReader{ctx: ctx, reader: unzipped}, remaining: metadataBytes}
+	reader := tar.NewReader(budget)
 	var total int64
 	for files := 0; ; files++ {
 		if err := ctx.Err(); err != nil {
@@ -261,7 +307,13 @@ func extract(ctx context.Context, archive io.Reader, directory string) error {
 		}
 		// A single compressed entry can expand to almost the entire
 		// release limit. Check cancellation between decoded reads too.
+		// A validated regular entry has a separate payload allowance. Restore
+		// the metadata budget after its body, even if a sparse entry consumed
+		// fewer decoded bytes than its logical size.
+		metadataRemaining := budget.remaining
+		budget.remaining = header.Size
 		_, err = io.Copy(file, localArchiveReader{ctx: ctx, reader: reader})
+		budget.remaining = metadataRemaining
 		if closeErr := file.Close(); err == nil {
 			err = closeErr
 		}
@@ -333,6 +385,8 @@ func (i Installation) prune(ctx context.Context) (int, error) {
 	for _, r := range releases {
 		candidates[r.name] = true
 	}
+	directories := i.launcherDirectories()
+	log.Printf("client update: checking only launcher folders %q and %q before pruning; custom launcher folders are not available to this command. Ensure any launchers outside these folders no longer pin older releases before manual pruning.", directories[0], directories[1])
 	references, err := i.launcherReferences(ctx, candidates)
 	if err != nil {
 		return 0, err // No deletion is safe with an incomplete reference census.
@@ -353,6 +407,10 @@ func (i Installation) prune(ctx context.Context) (int, error) {
 		}
 	}
 	return removed, ctx.Err()
+}
+
+func (i Installation) launcherDirectories() []string {
+	return []string{filepath.Join(i.Home, ".local", "bin"), filepath.Join(i.Home, ".config", "firecontroller")}
 }
 
 const launcherReadBufferBytes = 16 << 10
@@ -402,7 +460,7 @@ func (i Installation) launcherReferences(ctx context.Context, candidates map[str
 			found[revision] = true
 		}
 	}
-	for _, directory := range []string{filepath.Join(i.Home, ".local", "bin"), filepath.Join(i.Home, ".config", "firecontroller")} {
+	for _, directory := range i.launcherDirectories() {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}

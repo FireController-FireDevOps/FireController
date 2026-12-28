@@ -89,18 +89,27 @@ func parseClients(operation string, args []string) (*clientsInvocation, bool) {
 // or to choose the one automatic updates follow.
 func executeClients(ctx context.Context, call invocation, env map[string]string, stdout, stderr io.Writer) int {
 	in := call.clients
-	installation, _, err := clientupdate.Locate()
-	if err != nil {
-		return reportClients(ctx, stderr, err)
-	}
-	if in.root != "" {
+	var installation clientupdate.Installation
+	var err error
+	if in.operation == "status" && in.root != "" {
+		// Local status reads the supplied installation root, not the
+		// account's launcher directories. No home lookup is necessary.
 		installation.Root = in.root
+	} else {
+		installation, _, err = clientupdate.Locate()
+		if err != nil {
+			return reportClients(ctx, stderr, err)
+		}
+		if in.root != "" {
+			installation.Root = in.root
+		}
 	}
 	var binding *clientupdate.Binding
 	if in.operation == "auto-update" && in.enable || in.operation == "update" && in.bundle.Archive == "" {
 		// Follow the saved binding only when this invocation has no profile
-		// selection. The process-level FC_PROFILE is an explicit choice too.
-		if in.operation == "update" && !call.hasProfile && env["FC_PROFILE"] == "" {
+		// selection. An explicit profiles file or process-level FC_PROFILE
+		// must not silently select the saved file instead.
+		if in.operation == "update" && !call.hasProfile && !call.hasProfilesFile && env["FC_PROFILE"] == "" {
 			if binding, err = installation.AutoUpdate(); err != nil {
 				return reportClients(ctx, stderr, err)
 			}

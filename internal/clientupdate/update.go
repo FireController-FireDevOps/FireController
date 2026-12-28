@@ -172,7 +172,7 @@ func (i Installation) SetAutoUpdate(binding *Binding) error {
 	return writeJSON(i.bindingPath(), binding)
 }
 
-// Status describes the installation without changing it.
+// Status describes the installation, reconciling completed rollback bookkeeping.
 type Status struct {
 	Root                   string   `json:"root"`
 	SourceRevision         string   `json:"source_revision"`
@@ -196,11 +196,37 @@ func (i Installation) StatusContext(ctx context.Context) (Status, error) {
 	if err := ctx.Err(); err != nil {
 		return Status{}, err
 	}
+	if supported {
+		// Match the updater's lock order. In particular, never hold the
+		// helper lock while waiting for a service-contacting updater.
+		unlockUpdate, err := i.lockUpdateContext(ctx)
+		if errors.Is(err, os.ErrNotExist) {
+			return Status{Root: i.Root}, nil // No installation directory yet.
+		}
+		if err != nil {
+			return Status{}, err
+		}
+		defer unlockUpdate()
+		unlockHelper, err := i.lockHelperContext(ctx)
+		if err != nil {
+			return Status{}, err
+		}
+		defer unlockHelper()
+	}
+	if err := ctx.Err(); err != nil {
+		return Status{}, err
+	}
 	binding, err := i.AutoUpdate()
 	if err != nil {
 		return Status{}, err
 	}
-	helperRevision, helperTrial, err := i.helperStatus(ctx)
+	var helperRevision string
+	var helperTrial bool
+	if supported {
+		helperRevision, helperTrial, err = i.helperStatusLocked()
+	} else {
+		helperRevision, helperTrial, err = i.helperStatus(ctx)
+	}
 	if err != nil {
 		return Status{}, err
 	}
@@ -317,26 +343,37 @@ func (i Installation) exclusive(ctx context.Context, create bool, act func() (Re
 	} else if i.Current() == "" {
 		return Result{}, ErrNotInstalled
 	}
+	release, err := i.lockUpdateContext(ctx)
+	if err != nil {
+		return Result{}, err
+	}
+	defer release()
+	i.removeStaged()
+	return act()
+}
+
+// lockUpdateContext waits without holding .helper.lock. It does not create an
+// installation directory, and callers may nest the short helper transition
+// lock only after this update lock has been acquired.
+func (i Installation) lockUpdateContext(ctx context.Context) (func(), error) {
 	deadline := time.Now().Add(lockWait)
 	for {
 		if err := ctx.Err(); err != nil {
-			return Result{}, err
+			return nil, err
 		}
 		release, held, err := i.lock()
 		if err != nil {
-			return Result{}, err
+			return nil, err
 		}
 		if held {
-			defer release()
-			i.removeStaged()
-			return act()
+			return release, nil
 		}
 		if time.Now().After(deadline) {
-			return Result{}, errors.New("another client update is still running")
+			return nil, errors.New("another client update is still running")
 		}
 		select {
 		case <-ctx.Done():
-			return Result{}, ctx.Err()
+			return nil, ctx.Err()
 		case <-time.After(time.Second):
 		}
 	}
@@ -345,6 +382,16 @@ func (i Installation) exclusive(ctx context.Context, create bool, act func() (Re
 // follow asks the service which release it offers and moves to it. The caller
 // holds the lock.
 func (i Installation) follow(ctx context.Context, binding Binding, automatic bool) (Result, error) {
+	// Even if the newly followed profile cannot be loaded or connected,
+	// settle an existing report through its own retained destination.
+	// Keep the current service alive for creating new reports only.
+	var service *client.Client
+	defer func() {
+		i.report(ctx, service, binding)
+		if service != nil {
+			service.Close()
+		}
+	}()
 	bound, profileErr := profile.LoadBinding(binding.ProfilesFile, binding.Profile)
 	if profileErr != nil {
 		return Result{}, profileErr
@@ -358,13 +405,10 @@ func (i Installation) follow(ctx context.Context, binding Binding, automatic boo
 	if err := i.writeStateContext(ctx, state); err != nil {
 		return Result{}, err
 	}
-	service, err := client.New(ctx, bound)
+	service, err = client.New(ctx, bound)
 	if err != nil {
 		return Result{}, err
 	}
-	defer service.Close()
-	// A helper that went back on its own could not report it.
-	defer func() { i.report(ctx, service, binding) }()
 	manifest, err := service.ClientBundles(ctx)
 	if err != nil {
 		return Result{}, err
@@ -526,7 +570,11 @@ func (i Installation) move(ctx context.Context, revision string, binding *Bindin
 	if err := i.linkFctl(); err != nil {
 		log.Printf("client update: fctl not linked: %v", err)
 	}
-	if !deferPrune {
+	// Automatic checks have no authoritative census of launcher directories:
+	// deployment configuration can name additional directories independently of
+	// this update binding. Retain all releases rather than remove a custom
+	// pinned launcher target. Explicit/manual pruning keeps its separate policy.
+	if !deferPrune && !automatic {
 		if _, err := i.prune(ctx); err != nil {
 			log.Printf("client update: old releases not removed: %v", err)
 		}
@@ -590,6 +638,11 @@ func (i Installation) report(ctx context.Context, service *client.Client, bindin
 		if failure.Reported {
 			// Legacy bookkeeping has no proof of the original destination.
 			log.Print("client update: retained health report has no verified destination; resolution remains pending")
+			return
+		}
+		if service == nil {
+			// A failed connection to the followed service cannot prove a
+			// new report destination. Retained targets do not need it.
 			return
 		}
 		identity, err := service.HealthReportIdentity(ctx, "", kind, reference)
