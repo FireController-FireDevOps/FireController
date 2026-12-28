@@ -60,6 +60,7 @@ import { JobFinish } from './job-finish';
 import { JobQuestions, UserInbox, useProjectQuestions } from './job-questions';
 import { forgetDevice } from './phone-notifications';
 import { JobList, jobStateLabel } from './job-list';
+import { WorkerChooser } from './worker-list';
 import { ConversationLink, WorkerPage } from './worker-page';
 import { workerPath } from './record-names';
 import { AskAboutThis } from './page-questions';
@@ -1841,7 +1842,9 @@ function Workers() {
         <h2>{label}</h2>
       </div>
       <Suspense fallback={<PageSkeleton />}>
-        <WorkersList />
+        <WorkersList>
+          <WorkerChooser className="worker-chooser-page" />
+        </WorkersList>
       </Suspense>
     </>
   );

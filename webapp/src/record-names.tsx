@@ -1,3 +1,4 @@
+import { workerPath } from './worker-path';
 import { records, useRecord } from './project-reads';
 import { Link } from 'react-router';
 import { useWorkerInboxes } from './worker-inboxes';
@@ -10,7 +11,7 @@ export function WorkerName({ id }: { id: string }) {
   return <>{query.data?.name ?? id}</>;
 }
 
-export const workerPath = (home: string, id: string) => `${home}/workers/${encodeURIComponent(id)}`;
+export { workerPath };
 
 /** A worker's name, which opens its page. The ID shows until the names are read. */
 export function WorkerLink({

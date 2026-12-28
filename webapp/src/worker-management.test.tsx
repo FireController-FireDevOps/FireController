@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter } from 'react-router';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { Worker, WorkerManagement } from './types';
+import { WorkerChooser } from './worker-list';
 import { WorkersList } from './worker-management';
 import { WorkspaceContext, type Session } from './workspace';
 
@@ -49,7 +50,9 @@ function render(visitor: boolean) {
       <MemoryRouter initialEntries={[home + '/workers?view=management']}>
         <QueryClientProvider client={client}>
           <WorkspaceContext.Provider value={{ home, key, session, fail: vi.fn() }}>
-            <WorkersList />
+            <WorkersList>
+              <WorkerChooser className="worker-chooser-page" />
+            </WorkersList>
           </WorkspaceContext.Provider>
         </QueryClientProvider>
       </MemoryRouter>,

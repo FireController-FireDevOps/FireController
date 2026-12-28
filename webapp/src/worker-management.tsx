@@ -1,8 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { Link, useSearchParams } from 'react-router';
-import { workerPath } from './record-names';
+import { workerPath } from './worker-path';
 import type { Worker, WorkerManagement } from './types';
-import { WorkerChooser } from './worker-list';
 import { Pager, ReadState, signalFor, usePaging, useVisitor, useWorkspace } from './workspace';
 import './worker-management.css';
 
@@ -113,7 +112,7 @@ function ManagedWorkers({ view }: { view: string }) {
   );
 }
 
-export function WorkersList() {
+export function WorkersList({ children }: { children: React.ReactNode }) {
   const visitor = useVisitor();
   const [search, setSearch] = useSearchParams();
   const selected = search.get('view') ?? '';
@@ -141,7 +140,7 @@ export function WorkersList() {
           </select>
         </label>
       )}
-      {view ? <ManagedWorkers view={view} /> : <WorkerChooser className="worker-chooser-page" />}
+      {view ? <ManagedWorkers view={view} /> : children}
     </>
   );
 }
