@@ -130,10 +130,14 @@ class BackupKey(unittest.TestCase):
         self.assertEqual(set(files), {"files/" + name for name in (
             "etc/firecontroller/offsite-batch.json", "etc/systemd/system/firecontroller-a.service", "etc/systemd/system/firecontroller-a.service.d/10-b.conf",
             "var/lib/firecontroller/operator-hosted-v1/catalog.json", "var/lib/firecontroller/operator-hosted-v1/merge-gate.json",
-            "var/lib/firecontroller/operator-offsite-v1/s3/offsite.json")} | {"kubernetes/deployment-one.json", "kubernetes/clusterissuer-one.json"})
+            "var/lib/firecontroller/operator-offsite-v1/s3/offsite.json")} | {"kubernetes/deployment-one.json", "kubernetes/clusterissuer-one.json", "OMITTED.txt"})
+        self.assertIn("kubernetes/deployment-one.json.spec.args", files["OMITTED.txt"])
+        self.assertNotIn("/operator/github.token", str(files))
+        self.assertNotIn("args", json.loads(files["kubernetes/deployment-one.json"])["spec"])
         self.assertEqual(json.loads(files["kubernetes/deployment-one.json"])["metadata"], {"name": "one"})
-        self.catalog.write_text('{"changed": true}')
+        self.catalog.write_text('{"version": 1}')
         self.assertIn("set-up files written", self.run_tool())
+        self.assertEqual(json.loads(self.setup_files()["files/var/lib/firecontroller/operator-hosted-v1/catalog.json"]), {"version": 1})
 
     def test_a_file_that_looks_secret_is_left_out_and_reported(self):
         for text in (TOKEN, "-----BEGIN RSA PRIVATE KEY-----", "ghp_" + "a1" * 18, "https://someone:pass@example.test/", "https://ntfy.sh/my-topic",

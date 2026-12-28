@@ -458,13 +458,160 @@ def kubernetes_embedded_json_problem(item, known):
     return None
 
 
+# Only the following setup fields have a recovery contract. The secret checks
+# above are an additional veto, never authority to copy an unknown field.
+def matches(pattern):
+    return lambda value: isinstance(value, str) and re.fullmatch(pattern, value) is not None
+
+
+identifier = matches(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,252}")
+local_path = matches(r"/(?:[a-zA-Z0-9_.@-]+/)*[a-zA-Z0-9_.@-]+")
+duration = matches(r"[0-9]+(?:ms|s|m|h|d)?")
+number = lambda value: type(value) is int and 0 <= value < 2**63
+boolean = lambda value: type(value) is bool
+reference = {"name": identifier, "key": identifier, "optional": boolean}
+container_fields = {
+    "name": identifier, "image": matches(r"[a-zA-Z0-9][a-zA-Z0-9_./:-]*(?:@sha256:[0-9a-f]{64})?"),
+    "imagePullPolicy": matches("Always|Never|IfNotPresent"),
+    "ports": [{"name": identifier, "containerPort": number, "protocol": matches("UDP|TCP|SCTP")}],
+    "volumeMounts": [{"name": identifier, "mountPath": local_path, "readOnly": boolean}],
+    "env": [{"name": identifier, "valueFrom": {"secretKeyRef": reference, "configMapKeyRef": reference}}],
+    "securityContext": {"readOnlyRootFilesystem": boolean, "runAsNonRoot": boolean,
+                        "runAsUser": number, "runAsGroup": number, "allowPrivilegeEscalation": boolean},
+}
+pod_fields = {
+    "containers": [container_fields], "initContainers": [container_fields],
+    "serviceAccountName": identifier, "automountServiceAccountToken": boolean,
+    "volumes": [{"name": identifier, "persistentVolumeClaim": {"claimName": identifier},
+                 "secret": {"secretName": identifier}, "configMap": {"name": identifier}}],
+}
+labels = {key: identifier for key in ("app", "app.kubernetes.io/name", "app.kubernetes.io/component")}
+metadata = {"name": identifier, "namespace": identifier, "labels": labels}
+spec_fields = {
+    "Deployment": {"replicas": number, "selector": {"matchLabels": labels},
+                   "template": {"metadata": metadata, "spec": pod_fields}},
+    "Service": {"type": matches("ClusterIP|NodePort|LoadBalancer"), "selector": labels,
+                "ports": [{"name": identifier, "port": number, "targetPort": lambda v: number(v) or identifier(v),
+                           "protocol": matches("TCP|UDP|SCTP")}]},
+    "PersistentVolumeClaim": {"storageClassName": identifier, "accessModes": [matches("ReadWriteOnce|ReadOnlyMany|ReadWriteMany|ReadWriteOncePod")],
+                              "resources": {"requests": {"storage": matches(r"[0-9]+[KMGT]i?")}}},
+    "Ingress": {"ingressClassName": identifier, "tls": [{"secretName": identifier, "hosts": [identifier]}]},
+    "IngressRoute": {"entryPoints": [identifier], "tls": {"secretName": identifier}},
+    "Certificate": {"secretName": identifier, "issuerRef": {"name": identifier, "kind": identifier}, "dnsNames": [identifier]},
+    "NetworkPolicy": {"policyTypes": [matches("Ingress|Egress")], "podSelector": {"matchLabels": labels}},
+    "ClusterIssuer": {}, "ConfigMap": {}, "Middleware": {},
+}
+host_fields = {
+    "version": number, "source_root": local_path, "instance_id": matches("instance_[0-9a-f]{32}"),
+    "state_dir": local_path, "rclone_binary": local_path, "rclone_config": local_path,
+    "remote": matches("[a-zA-Z0-9_-]+:[a-zA-Z0-9/_-]+"), "keep": number, "timeout": duration,
+    "max_bundle_bytes": number, "min_free_bytes": number, "configs": [local_path], "phase_lease": local_path,
+    "max_age_seconds": number, "reports": [{"config": local_path, "file": local_path, "label": identifier}],
+}
+catalog_fields = {"version": number, "capabilities": [{
+    "id": identifier, "account": identifier, "organization": identifier, "channels": [matches("cli|hosted")],
+    "named_ci_watch_reader_account_id": number, "github_credential_file": local_path,
+    "git_executable": local_path, "cli_executable": local_path,
+    "authentication_environment": {key: local_path for key in (
+        "HOME", "APPDATA", "USERPROFILE", "LOCALAPPDATA", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME")},
+}]}
+unit_fields = {
+    "Service": {"Type": matches("simple|oneshot|exec|notify"), "User": identifier, "Group": identifier,
+                "UMask": matches("[0-7]{3,4}"), "TimeoutStartSec": duration, "TimeoutStopSec": duration,
+                "WorkingDirectory": local_path, "ProtectSystem": matches("strict|full|yes|no"),
+                "NoNewPrivileges": matches("yes|no"), "PrivateTmp": matches("yes|no"),
+                "ProtectHome": matches("yes|no|read-only|tmpfs"), "Restart": matches("always|no|on-failure"),
+                "ExecStart": matches(r"/[a-zA-Z0-9_./-]+(?: backup-push-batch)?(?: --(?:config|token-file|github-token-file|credential-file|passphrase-file) /[a-zA-Z0-9_./-]+)*")},
+    "Timer": {"OnBootSec": duration, "OnUnitActiveSec": duration, "Persistent": matches("yes|no")},
+    "Unit": {"After": identifier, "Wants": identifier},
+    "Install": {"WantedBy": identifier},
+}
+
+
+def project_fields(value, rule, path, omitted):
+    if isinstance(rule, dict) and isinstance(value, dict):
+        result = {}
+        for index, (key, child) in enumerate(value.items(), 1):
+            if key not in rule:
+                # Keys of maps (and arbitrary JSON keys) may themselves hold secrets.
+                if key in {"binaryData", "data", "annotations", "args", "value", "command", "env"}:
+                    omitted.append(f"{path}.{key}")
+                else:
+                    omitted.append(f"{path} field #{index}")
+                continue
+            safe = project_fields(child, rule[key], f"{path}.{key}", omitted)
+            if safe is not None:
+                result[key] = safe
+        return result
+    if isinstance(rule, list) and isinstance(value, list):
+        return [part for i, item in enumerate(value)
+                if (part := project_fields(item, rule[0], f"{path}[{i}]", omitted)) is not None]
+    if callable(rule) and rule(value):
+        return value
+    omitted.append(path)
+    return None
+
+
+def project_unit(text, path, omitted):
+    result, section, continued = [], None, False
+    for index, line in enumerate(text.splitlines(), 1):
+        tail = line.endswith(chr(92))
+        if not continued and not tail:
+            if line.startswith("[") and line.endswith("]"):
+                section = unit_fields.get(line[1:-1])
+                if section is not None:
+                    result.append(line)
+                    continue
+            key, _, value = line.partition("=")
+            if section and key in section and section[key](value):
+                result.append(line)
+                continue
+        continued = tail
+        if line.strip():
+            omitted.append(f"{path} line {index}")
+    return "".join(line + "\n" for line in result)
+
+
+def supported_setup(name, text, omitted):
+    if name.startswith("files/etc/systemd/"):
+        return project_unit(text, name, omitted)
+    data = json.loads(text, object_pairs_hook=unique_json_object)
+    if name.startswith("kubernetes/"):
+        kind = data["kind"]
+        if kind not in spec_fields:
+            omitted.append("unsupported Kubernetes resource")
+            return None
+        spec = spec_fields[kind]
+        if kind == "Middleware" and middleware_named_view(data) is not None:
+            spec = {key: {"secret": identifier} for key in ("basicAuth", "digestAuth")}
+        rule = {"apiVersion": matches(r"[a-zA-Z0-9.-]+(?:/[a-zA-Z0-9.-]+)?"), "kind": identifier,
+                "metadata": metadata, "spec": spec}
+    elif name == "files/var/lib/firecontroller/operator-hosted-v1/catalog.json":
+        rule = catalog_fields
+    elif name == "files/var/lib/firecontroller/operator-hosted-v1/merge-gate.json":
+        rule = {"version": number, "app_id": number, "installation_id": number, "private_key_file": local_path}
+    elif (re.fullmatch(r"files/etc/firecontroller/(?:offsite(?:-[a-zA-Z0-9_-]+)?|batch)\.json", name)
+          or re.fullmatch(r"files/var/lib/firecontroller/operator-offsite-v1/[a-zA-Z0-9_-]+/offsite\.json", name)):
+        rule = host_fields
+    else:
+        omitted.append("unsupported local setup file")
+        return None
+    safe = project_fields(data, rule, name, omitted)
+    if safe is not None:
+        return json.dumps(safe, indent=1, sort_keys=True) + "\n"
+    return None
+
+
 def setup_files(root, kubectl, namespace):
     """The set-up files as one archive, the same bytes while they are the same, and what was left out."""
     files, left_out, known = {}, [], secrets(root)
-    named_views = {}
+    named_views, omitted = {}, []
     if not known:
         raise Failed("this server's own secrets could not be read, so nothing can be checked against them")
-    for item in cluster_inventory(kubectl, namespace):
+    for index, item in enumerate(cluster_inventory(kubectl, namespace), 1):
+        if item["kind"] not in spec_fields or not identifier(item["metadata"]["name"]):
+            omitted.append(f"Kubernetes resource #{index}")
+            continue
         name = "kubernetes/%s-%s.json" % (item["kind"].lower(), item["metadata"]["name"])
         problem = (binary_data_problem(item, known) or configmap_data_problem(item, known)
                    or kubernetes_embedded_json_problem(item, known))
@@ -489,6 +636,17 @@ def setup_files(root, kubectl, namespace):
         if what:
             left_out.append("%s holds what looks like %s" % (name, what))
             del files[name]
+            continue
+        projected = supported_setup(name, text, omitted)
+        if projected is None:
+            del files[name]
+        else:
+            files[name] = projected
+    if omitted:
+        files["OMITTED.txt"] = ("Partial recovery settings. Recreate omitted settings before use. "
+                                "Field numbers start at one in the source JSON or in sorted key order for Kubernetes.\n" +
+                                "\n".join(sorted(omitted)) + "\n")
+        print(f"Recovery archive skipped {len(omitted)} unsupported fields or lines. See OMITTED.txt.", file=sys.stderr)
     out = io.BytesIO()
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as archive:
         for name in sorted(files):
@@ -559,8 +717,9 @@ You need: this cloud account, the FireController repository, and a Linux machine
        fcd restore --bundle /PRIVATE/fetched/BACKUP_ID --data-dir /PRIVATE/data --timeout 45m
 
 5. Go on with step 4 of docs/rebuild-lost-server.md. For its step 6, {SETUP} beside
-   this note holds the server's set-up files: Kubernetes objects, web address and proxy
-   settings, review set-up, backup settings and timers. files/ goes back to the same paths.
+   this note holds partial settings for the server. Read OMITTED.txt if present.
+   Recreate missing settings, including commands, environment values, ConfigMaps
+   and proxy rules, before installing files or applying Kubernetes objects.
 
 6. Make these again. They are not stored here on purpose, and no records are lost without them.
 
