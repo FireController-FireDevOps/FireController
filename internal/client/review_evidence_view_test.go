@@ -128,3 +128,22 @@ func TestCompactFindingDetailIncompleteCodeTag(t *testing.T) {
 		t.Fatalf("truncated finding lost its text: %q", got)
 	}
 }
+
+func TestCompactFindingDetailPreservesIndentedCode(t *testing.T) {
+	for _, indent := range []string{"    ", "\t", "  \t"} {
+		block := indent + "<!-- keep this literal comment -->\n" + indent + "const n = 1;\n\n\n" + indent + "<picture>literal</picture>"
+		for _, prefix := range []string{"", "Example:\n\n"} {
+			want := prefix + block
+			if got := CompactFindingDetail(want + "\n\n<!-- decoration -->"); got != want {
+				t.Fatalf("got %q, want %q", got, want)
+			}
+		}
+	}
+	crlf := "Example:\r\n\r\n    <!-- keep -->\r\n    body"
+	if got := CompactFindingDetail(crlf + "\r\n<!-- metadata -->"); got != crlf {
+		t.Fatalf("CRLF example = %q", got)
+	}
+	if got := CompactFindingDetail("Prose\n    <!-- decoration -->\n\n   <!-- decoration -->"); got != "Prose" {
+		t.Fatalf("retained non-code decoration: %q", got)
+	}
+}

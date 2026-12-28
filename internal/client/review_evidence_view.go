@@ -212,6 +212,34 @@ func markdownFenceEnd(s string, start, end int) (int, bool) {
 	return len(s), true
 }
 
+// An indented block starts at the beginning of the text or after a blank
+// line. Keep blank lines inside the example, but leave trailing ones to
+// the compact view's normal whitespace handling.
+func indentedCodeEnd(s string, start int) int {
+	if start > 0 {
+		prev := s[:start-1]
+		if strings.Trim(prev[strings.LastIndexByte(prev, '\n')+1:], " \t\r") != "" {
+			return start
+		}
+	}
+	end := start
+	for pos := start; pos < len(s); {
+		line, _, _ := strings.Cut(s[pos:], "\n")
+		text := strings.TrimLeft(line, " \t")
+		if text != "" && text != "\r" {
+			indent := line[:len(line)-len(text)]
+			if len(indent) < 4 && !strings.Contains(indent, "\t") {
+				break
+			}
+			end = pos + len(strings.TrimSuffix(line, "\r"))
+		} else if pos == start {
+			break
+		}
+		pos += len(line) + 1
+	}
+	return end
+}
+
 // protectQuotedCode hides quoted Markdown and supported HTML code from the
 // presentation-only regexes. Separate HTML replacements let the list-item
 // converter still render its own code elements after decorations are removed.
@@ -243,6 +271,10 @@ func protectQuotedCode(s string) (string, *strings.Replacer, *strings.Replacer) 
 		end := i
 		replacements := &markdown
 		switch s[i] {
+		case ' ', '\t':
+			if i == 0 || s[i-1] == '\n' {
+				end = indentedCodeEnd(s, i)
+			}
 		case '<':
 			if match := quotedHTMLCode.FindStringIndex(s[i:]); match != nil {
 				end, replacements = i+match[1], &htmlCode
