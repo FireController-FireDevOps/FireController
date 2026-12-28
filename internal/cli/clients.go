@@ -98,7 +98,9 @@ func executeClients(ctx context.Context, call invocation, env map[string]string,
 	}
 	var binding *clientupdate.Binding
 	if in.operation == "auto-update" && in.enable || in.operation == "update" && in.bundle.Archive == "" {
-		if in.operation == "update" && !call.hasProfile {
+		// Follow the saved binding only when this invocation has no profile
+		// selection. The process-level FC_PROFILE is an explicit choice too.
+		if in.operation == "update" && !call.hasProfile && env["FC_PROFILE"] == "" {
 			if binding, err = installation.AutoUpdate(); err != nil {
 				return reportClients(ctx, stderr, err)
 			}
@@ -129,11 +131,14 @@ func executeClients(ctx context.Context, call invocation, env map[string]string,
 		}
 		return emit(stdout, stderr, result)
 	case "auto-update":
+		if err := ctx.Err(); err != nil {
+			return reportClients(ctx, stderr, err)
+		}
 		if err := installation.SetAutoUpdate(binding); err != nil {
 			return reportClients(ctx, stderr, err)
 		}
 	}
-	status, err := installation.Status()
+	status, err := installation.StatusContext(ctx)
 	if err != nil {
 		return reportClients(ctx, stderr, err)
 	}
@@ -150,7 +155,7 @@ func selectedClientsBinding(call invocation, env map[string]string, stderr io.Wr
 	}
 	if !call.hasProfilesFile {
 		directory := profile.ConfigDirectory(env)
-		if directory == "" {
+		if directory == "" || !filepath.IsAbs(directory) {
 			return nil, report(stderr, ExitConfig, "config_directory_unavailable", "The user configuration directory could not be determined.", "Provide --profiles-file PATH or configure the user environment.")
 		}
 		file = filepath.Join(directory, "firecontroller", "profiles.json")
@@ -169,15 +174,21 @@ func reportClientsUpdate(ctx context.Context, stderr io.Writer, result clientupd
 	if result.State != "updated" || result.SourceRevision == "" {
 		return reportClients(ctx, stderr, err)
 	}
-	return report(stderr, ExitConfig, "client_update_failed", "Client revision "+result.SourceRevision+" was selected, but the update did not finish: "+err.Error()+".", "Run clients status to inspect the selected release and wake helper before retrying.")
+	code, diagnosticCode := ExitConfig, "client_update_failed"
+	if ctx.Err() != nil {
+		code, diagnosticCode = ExitCancelled, "cancelled"
+	}
+	return report(stderr, code, diagnosticCode, "Client revision "+result.SourceRevision+" was selected, but the update did not finish: "+err.Error()+".", "Run clients status to inspect the selected release and wake helper before retrying.")
 }
 
 func reportClients(ctx context.Context, stderr io.Writer, err error) int {
 	var service *client.Error
 	var binding *profile.Error
 	switch {
-	case ctx.Err() != nil || errors.As(err, &service):
+	case errors.As(err, &service):
 		return reportClientError(stderr, err, ctx)
+	case ctx.Err() != nil:
+		return reportClientError(stderr, ctx.Err(), ctx)
 	case errors.As(err, &binding):
 		return report(stderr, ExitConfig, binding.Code, binding.Message, binding.Action)
 	case errors.Is(err, clientupdate.ErrUnsupported):
