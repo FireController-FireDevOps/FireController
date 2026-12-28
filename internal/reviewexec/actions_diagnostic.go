@@ -397,7 +397,12 @@ func projectActionsDiagnostic(request *actionsDiagnosticRequest, facts reviewpro
 		}
 		if aged {
 			out.Aged++
-			out.Runs = append(out.Runs, ActionsDiagnosticRun{run.ID, run.CheckSuiteID, run.WorkflowID, run.RunNumber, run.RunAttempt, run.HeadSHA, run.Event, run.Status, run.CreatedAt.UTC().Format(time.RFC3339Nano), run.UpdatedAt.UTC().Format(time.RFC3339Nano)})
+			out.Runs = append(out.Runs, ActionsDiagnosticRun{
+				ID: run.ID, CheckSuiteID: run.CheckSuiteID, WorkflowID: run.WorkflowID,
+				RunNumber: run.RunNumber, RunAttempt: run.RunAttempt, HeadSHA: run.HeadSHA,
+				Event: run.Event, Status: run.Status, CreatedAt: run.CreatedAt.UTC().Format(time.RFC3339Nano),
+				UpdatedAt: run.UpdatedAt.UTC().Format(time.RFC3339Nano),
+			})
 		}
 	}
 	sort.Slice(out.Runs, func(i, j int) bool {
