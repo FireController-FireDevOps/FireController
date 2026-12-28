@@ -45,6 +45,8 @@ var (
 	extraBlankLines  = regexp.MustCompile(`\n{3,}`)
 	quotedHTMLCode   = regexp.MustCompile(`(?s)^(?:<pre><code(?: class="language-[\w-]+")?>.*?</code></pre>|<code>.*?</code>)`)
 	decorationStart  = regexp.MustCompile(`(?s)^(?:<!-- ai-agent-prompt:start -->.*?<!-- ai-agent-prompt:end -->|<!--.*?-->|<picture>.*?</picture>\s?)`)
+	// An escaped prompt marker is a literal comment, not a whole prompt.
+	escapedDecorationStart = regexp.MustCompile(`(?s)^(?:<!--.*?-->|<picture>.*?</picture>\s?|</picture>)`)
 )
 
 // htmlItemParts are the pieces of a finding CodeRabbit wrote as one HTML list
@@ -114,7 +116,15 @@ func unwrapHTMLItem(detail string) string {
 		case m[6] >= 0:
 			out.WriteString(markdownHTMLLink(detail[m[8]:m[9]], detail[m[6]:m[7]]))
 		case part[0] == '&':
-			out.WriteString(html.UnescapeString(part))
+			decoded := html.UnescapeString(part)
+			// Markdown resolves entities as literal text after recognizing
+			// its syntax. Do not promote prose punctuation to tags, links,
+			// comments, code, or block markers. Code bodies decode separately.
+			if strings.ContainsAny(decoded, "\\`*_{}[]<>()#+-.!|&:~=\" \r\n\t") {
+				out.WriteString(part)
+			} else {
+				out.WriteString(decoded)
+			}
 		default:
 			part = strings.TrimSpace(part)
 			switch tag := strings.Trim(part, "</>"); tag {
@@ -339,6 +349,38 @@ func indentedCodeEnd(s string, firstEnd, required, quoteDepth int) int {
 	return end
 }
 
+// markdownEscaped reports whether Markdown escapes the character at pos.
+func markdownEscaped(s string, pos int) bool {
+	slashes := 0
+	for j := pos - 1; j >= 0 && s[j] == '\\'; j-- {
+		slashes++
+	}
+	return slashes%2 != 0
+}
+
+// Do not skip past an escaped closing marker: the protection pass must
+// reach it before the decoration regexes run. A real opener without a real
+// closer remains an ordinary comment, not a prompt spanning finding prose.
+func decorationEnd(s string, start int) int {
+	match := decorationStart.FindStringIndex(s[start:])
+	if match == nil {
+		return start
+	}
+	end := start + match[1]
+	const promptStart, promptEnd = "<!-- ai-agent-prompt:start -->", "<!-- ai-agent-prompt:end -->"
+	if strings.HasPrefix(s[start:end], promptStart) && strings.HasSuffix(s[start:end], promptEnd) &&
+		markdownEscaped(s, end-len(promptEnd)) {
+		return start + len(promptStart)
+	}
+	if strings.HasPrefix(s[start:end], "<picture>") {
+		closing := start + strings.LastIndex(s[start:end], "</picture>")
+		if markdownEscaped(s, closing) {
+			return start
+		}
+	}
+	return end
+}
+
 // protectQuotedCode hides quoted Markdown and supported HTML code from the
 // presentation-only regexes. Separate HTML replacements let the list-item
 // converter still render its own code elements after decorations are removed.
@@ -425,11 +467,17 @@ func protectQuotedCode(s string) (string, *strings.Replacer, *strings.Replacer) 
 		}
 		switch s[i] {
 		case '<':
+			if markdownEscaped(s, i) {
+				if match := escapedDecorationStart.FindStringIndex(s[i:]); match != nil {
+					end = i + match[1]
+					break
+				}
+			}
 			if match := quotedHTMLCode.FindStringIndex(s[i:]); match != nil {
 				end, replacements = i+match[1], &htmlCode
-			} else if match := decorationStart.FindStringIndex(s[i:]); match != nil {
+			} else if decoration := decorationEnd(s, i); decoration != i {
 				// Leave actual provider decoration intact for later removal.
-				i += match[1]
+				i = decoration
 				continue
 			}
 		case '`', '~':
@@ -446,11 +494,7 @@ func protectQuotedCode(s string) (string, *strings.Replacer, *strings.Replacer) 
 					i--
 				}
 			} else if s[i] == '`' {
-				slashes := 0
-				for j := i - 1; j >= 0 && s[j] == '\\'; j-- {
-					slashes++
-				}
-				if close, ok := nextRun[i]; ok && slashes%2 == 0 && !strings.Contains(s[runEnd:close], "\n\n") {
+				if close, ok := nextRun[i]; ok && !markdownEscaped(s, i) && !strings.Contains(s[runEnd:close], "\n\n") {
 					end = close + runEnd - i
 				}
 			}
