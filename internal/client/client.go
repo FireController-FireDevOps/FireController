@@ -22,6 +22,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/FireController-FireDevOps/FireController/internal/profile"
+	"github.com/FireController-FireDevOps/FireController/internal/removed"
 	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
 
@@ -514,7 +515,7 @@ func (c *Client) requestWithResponseBudgets(ctx context.Context, method string, 
 	c.setBearerHeaders(r)
 	r.Header.Set("X-FC-Instance", c.identity.InstanceID)
 	if method == http.MethodGet && scoped &&
-		(len(segments) == 6 && segments[4] == "conversations" ||
+		(len(segments) == 6 && (segments[4] == "conversations" || segments[4] == "messages") ||
 			len(segments) == 7 && segments[4] == "messages" && segments[6] == "delivery" && query.Get("include_workflow") == "true") {
 		r.Header.Set("X-FC-Inbox-Origin", "controller-v1")
 	}
@@ -675,6 +676,9 @@ func (c *Client) requestWithResponseBudgets(ctx context.Context, method string, 
 		historyPost := history && method == http.MethodPost && len(segments) == 6
 		if mutation && response.StatusCode >= 400 && response.StatusCode < 600 {
 			if refusal, valid := c.serviceWaitError(data, response.StatusCode, false, historyPost); valid {
+				if retiredServiceRefusal(refusal, segments) {
+					return refusal
+				}
 				if wait != nil && sourceResponseOutcomeUnknown(data) {
 					refusal.OutcomeUnknown = true
 					refusal.Action = mutationAction()
@@ -696,6 +700,7 @@ func (c *Client) requestWithResponseBudgets(ctx context.Context, method string, 
 			return unknownRequest("unexpected_status", operation, "returned an unexpected status", response.StatusCode)
 		}
 		failure, _ := c.serviceWaitError(data, response.StatusCode, historyRead, false)
+		retiredServiceRefusal(failure, segments)
 		if preserveWakeReadStatus {
 			failure.Status = response.StatusCode
 		}
@@ -714,6 +719,22 @@ func (c *Client) requestWithResponseBudgets(ctx context.Context, method string, 
 		return invalidResponse()
 	}
 	return nil
+}
+
+// A typed 410 for one exact retired route is authoritative, and does
+// not instruct the caller to retry the write. Do not trust arbitrary remote
+// prose or change error behavior for any still-supported route.
+func retiredServiceRefusal(failure *Error, segments []string) bool {
+	if failure.Status != http.StatusGone || failure.Code != removed.Code {
+		return false
+	}
+	feature, gone := removed.Path("/" + strings.Join(segments, "/"))
+	if !gone {
+		return false
+	}
+	failure.Message, failure.Action = feature.Message(), feature.Action()
+	failure.OutcomeUnknown = false
+	return true
 }
 
 type serviceFailure struct {
@@ -839,6 +860,13 @@ func (c *Client) serviceWaitError(data []byte, status int, historyRead, historyP
 				result.Action = strings.Join(actions, " ")
 			}
 		}
+	}
+	// The caller still distinguishes mutations: a 5xx write response retains
+	// uncertain-outcome recovery with the exact original key. Read overload
+	// is temporary, not an access refusal, and never starts another read.
+	if status == http.StatusServiceUnavailable && result.Code == "overloaded" {
+		result.Message = "The controller temporarily could not complete this request."
+		result.Action = "Retry this same read after a short delay, retaining its resource ID. Report persistent failures with request_id."
 	}
 	if result.Code == "overloaded" || result.Code == "storage_unavailable" {
 		if details, ok := result.Details.(map[string]any); ok {

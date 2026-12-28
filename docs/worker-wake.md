@@ -77,3 +77,30 @@ Before sending the local request, the helper verifies that the connected socket
 peer is the current user (Linux, macOS, and FreeBSD). This verifies the OS
 account, not the peer executable. If the platform cannot verify the peer, or
 the app-server is unavailable, the wake remains queued until the chat opens.
+
+## Read-only fleet report
+
+Use `fc workers wake-report [--hours N] [--limit N] [--worker ID]`, the MCP
+`fleet_wake_report` tool, or `GET /api/v1/projects/{project_id}/wake/report`.
+The CLI and MCP select only their bound project; the HTTP route selects the
+project in its path, subject to the request's project read authorization. The
+interval defaults to 24 hours (1–168) and the ranked result limit defaults to
+50 (1–100).
+
+This reads at most the newest 10,000 retained project events and 10,000 current
+wake locations. Managers receive a true/false `scan_limited` value; project readers
+receive null (unknown) unless the visible wake-location limit was exceeded, so
+private event volume is not disclosed. `omitted` counts only ranked rows within
+the scan. The report never advances event cursors, changes approvals, marks
+receipts, or attempts delivery. As with other authorized project requests, an
+eligible bound worker request may update the service's bounded in-memory
+contact tracker (last seen and attachment for the request lifetime). That
+contact observation is not wake or delivery evidence. Current state is not
+evidence of historical eligibility. Attempted and delivered counts and next fire are
+explicitly unknown. Project readers see retained job-ready counts and their
+first/last event times, visible related job IDs (if the job still exists),
+worker configuration/pause/retirement status, and current assignment/job
+flags. They do not receive message causes, sender IDs, sample resource IDs,
+destination details or private inbox flags. Project managers additionally
+see retained peer attention metadata and destination details, never message
+bodies or pause reasons.

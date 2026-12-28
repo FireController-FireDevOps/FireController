@@ -16,6 +16,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/FireController-FireDevOps/FireController/internal/fixturestore/retiredcoordimport"
+
 	"github.com/FireController-FireDevOps/FireController/internal/coordimport"
 	"github.com/FireController-FireDevOps/FireController/internal/coordimportmodel"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
@@ -74,7 +76,7 @@ func (f *importFixture) open() {
 	}))
 	jobs.Register(mux, f.store)
 	inbox.Register(mux, f.store)
-	coordimport.Register(mux, f.store)
+	retiredcoordimport.Register(mux, f.store)
 	f.handler = mux
 }
 func (f *importFixture) restart() {

@@ -46,7 +46,7 @@ Use the documented HTTP route or `fc credentials update` from an authorized mana
 
 ## Repository transfer or rename
 
-A rename or transfer may leave the recorded repository name stale. Have the instance operator inspect the affected configuration and provider state; do not create a duplicate project or promise an automatic rebind.
+A rename or transfer may leave the recorded repository name stale. A manager of that bound project can run `projects repository-set --repository NEW_OWNER/NAME --key KEY` or call MCP `project_repository_set` with `repository` and `idempotency_key` (HTTP `POST /api/v1/projects/{project_id}/repository` with `{"repository":"NEW_OWNER/NAME"}`). The server verifies the new name with GitHub and changes it only when the repository ID is unchanged. A different repository is refused with `409 repository_identity_mismatch`. The receipt records the new and previous repository names; a fresh key for the same name returns `unchanged`. Retain the exact request and key after an unknown outcome. Archived projects must be restored before changes. In-flight reviews may fail closed across a rename; move a repository while its queue is idle. This neither requests a review nor changes project binding.
 
 ## Archive and restore
 

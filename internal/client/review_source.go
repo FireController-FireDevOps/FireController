@@ -114,7 +114,7 @@ func ValidateReviewSourceRequest(request ReviewSourceRequest) error {
 
 func ValidateReviewSourceRefreshID(id string) error {
 	if !validReviewOpaqueID(id, "review_refresh_") {
-		return validation()
+		return &Error{Code: "validation_failed", Message: "refresh_id must be review_refresh_ followed by exactly 32 lowercase hexadecimal characters.", Action: "Use the complete refresh_id returned by the original source refresh. No request was sent.", Details: map[string]any{"field": "refresh_id"}, Status: http.StatusBadRequest}
 	}
 	return nil
 }

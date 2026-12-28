@@ -11,7 +11,7 @@ func TestSelectedInboxSnapshotHelpDoesNotAdvertiseOtherWorker(t *testing.T) {
 	if code := Run([]string{"help", "inbox", "snapshot"}, nil, &out, &diagnostics); code != ExitSuccess {
 		t.Fatal(code, diagnostics.String())
 	}
-	for _, flag := range []string{"--limit N", "--cursor CURSOR", "--unread", "--unacknowledged", "--assignment-after EVENT_CURSOR"} {
+	for _, flag := range []string{"--limit N", "--cursor CURSOR", "--unread", "--unacknowledged", "--newest", "--assignment-after EVENT_CURSOR"} {
 		if !strings.Contains(out.String(), flag) {
 			t.Fatalf("missing %s", flag)
 		}

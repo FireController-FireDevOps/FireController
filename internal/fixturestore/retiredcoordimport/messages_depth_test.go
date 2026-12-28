@@ -1,4 +1,4 @@
-package coordimport
+package retiredcoordimport
 
 import (
 	"errors"

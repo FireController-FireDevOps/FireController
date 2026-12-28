@@ -220,65 +220,11 @@ func currentProgressHistory(store *core.Store) http.HandlerFunc {
 			core.WriteError(w, err)
 			return
 		}
-		result := progressPage{Items: []progressEntry{}}
+		var result progressPage
 		err = store.Read(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
-			j, err := readJob(ctx, tx, scope.ProjectID, id)
-			if err != nil {
-				return err
-			}
-			query := `SELECT ` + progressHistoryColumns + ` FROM job_progress_history WHERE project_id=? AND job_id=?`
-			args := []any{scope.ProjectID, id}
-			if before > 0 {
-				query += ` AND sequence<?`
-				args = append(args, before)
-			}
-			query += ` ORDER BY sequence DESC LIMIT ?`
-			args = append(args, limit+1)
-			rows, err := tx.QueryContext(ctx, query, args...)
-			if err != nil {
-				return err
-			}
-			defer rows.Close()
-			encodedItems := 0
-			lastCursor := ""
-			for rows.Next() {
-				if len(result.Items) == limit {
-					result.HasMore = true
-					break
-				}
-				v, err := scanProgressEntry(rows, j.Revision)
-				if err != nil {
-					return err
-				}
-				encoded, err := json.Marshal(v)
-				if err != nil {
-					return progressUnavailable()
-				}
-				cursor := store.Cursor(cursorScope, filter, strconv.FormatInt(v.Sequence, 10))
-				// Reserve the exact continuation envelope, array separators,
-				// and trailing newline. A terminal page omits the cursor.
-				envelope, err := json.Marshal(progressPage{Items: []progressEntry{}, HasMore: true, Cursor: cursor})
-				if err != nil {
-					return progressUnavailable()
-				}
-				if len(envelope)+encodedItems+len(encoded)+len(result.Items)+1 > maxProgressHistory {
-					if len(result.Items) == 0 {
-						return progressUnavailable()
-					}
-					result.HasMore = true
-					break
-				}
-				encodedItems += len(encoded)
-				lastCursor = cursor
-				result.Items = append(result.Items, v)
-			}
-			if err := rows.Err(); err != nil {
-				return err
-			}
-			if result.HasMore {
-				result.Cursor = lastCursor
-			}
-			return nil
+			var err error
+			result, err = readCurrentProgressPage(ctx, tx, store, scope, cursorScope, id, filter, before, limit, maxProgressHistory)
+			return err
 		})
 		if err != nil {
 			core.WriteError(w, err)
@@ -286,6 +232,70 @@ func currentProgressHistory(store *core.Store) http.HandlerFunc {
 		}
 		writeProgressJSON(w, result, maxProgressHistory)
 	}
+}
+
+// readCurrentProgressPage applies the existing item and encoded-byte budgets
+// inside the caller's bounded read. The actual query scope is independent of
+// the compact scope used to sign cursors for wide retained project IDs.
+func readCurrentProgressPage(ctx context.Context, tx *sql.Tx, store *core.Store, scope, cursorScope core.Scope, id, filter string, before int64, limit, budget int) (progressPage, error) {
+	result := progressPage{Items: []progressEntry{}}
+	j, err := readJob(ctx, tx, scope.ProjectID, id)
+	if err != nil {
+		return result, err
+	}
+	query := `SELECT ` + progressHistoryColumns + ` FROM job_progress_history WHERE project_id=? AND job_id=?`
+	args := []any{scope.ProjectID, id}
+	if before > 0 {
+		query += ` AND sequence<?`
+		args = append(args, before)
+	}
+	query += ` ORDER BY sequence DESC LIMIT ?`
+	args = append(args, limit+1)
+	rows, err := tx.QueryContext(ctx, query, args...)
+	if err != nil {
+		return result, err
+	}
+	defer rows.Close()
+	encodedItems := 0
+	lastCursor := ""
+	for rows.Next() {
+		if len(result.Items) == limit {
+			result.HasMore = true
+			break
+		}
+		v, err := scanProgressEntry(rows, j.Revision)
+		if err != nil {
+			return result, err
+		}
+		encoded, err := json.Marshal(v)
+		if err != nil {
+			return result, progressUnavailable()
+		}
+		cursor := store.Cursor(cursorScope, filter, strconv.FormatInt(v.Sequence, 10))
+		// Reserve the exact continuation envelope, array separators,
+		// and trailing newline. A terminal page omits the cursor.
+		envelope, err := json.Marshal(progressPage{Items: []progressEntry{}, HasMore: true, Cursor: cursor})
+		if err != nil {
+			return result, progressUnavailable()
+		}
+		if len(envelope)+encodedItems+len(encoded)+len(result.Items)+1 > budget {
+			if len(result.Items) == 0 {
+				return result, progressUnavailable()
+			}
+			result.HasMore = true
+			break
+		}
+		encodedItems += len(encoded)
+		lastCursor = cursor
+		result.Items = append(result.Items, v)
+	}
+	if err := rows.Err(); err != nil {
+		return result, err
+	}
+	if result.HasMore {
+		result.Cursor = lastCursor
+	}
+	return result, nil
 }
 
 // ValidateProgressSnapshot verifies canonical current records and the retained

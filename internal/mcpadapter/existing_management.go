@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/removed"
 	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
 
@@ -99,6 +100,9 @@ func existingManagementExternal(name string) bool {
 func existingManagementDefinitions() []definition {
 	var out []definition
 	for _, s := range existingManagementSpecs {
+		if _, gone := removed.Tool(s.name); gone {
+			continue
+		}
 		properties := map[string]any{}
 		for _, name := range s.fields {
 			p := map[string]any{"type": "string", "minLength": 1, "maxLength": 128}

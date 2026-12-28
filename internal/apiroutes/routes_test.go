@@ -257,3 +257,38 @@ func TestPrivateSubtreeRemainsMountedButUndiscoverable(t *testing.T) {
 		t.Fatalf("private subtree should route without discovery: status %d, index %#v", v.Code, r.Index())
 	}
 }
+
+func TestClassifiedRoutesDescribeOnlySuccessfulMounts(t *testing.T) {
+	r := New()
+	h := func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) }
+	Client(r).HandleFunc("GET /api/v1/status/{$}", h)
+	Client(Private(r)).HandleFunc("GET /api/v1/private/{name...}", h)
+	Public(r).HandleFunc("GET /api/v1/public/projects/{slug}", h)
+	r.HandleFunc("GET /healthz", h)
+	failed := func() {
+		defer func() {
+			if recover() == nil {
+				t.Fatal("invalid registration succeeded")
+			}
+		}()
+		Client(r).HandleFunc("GET /api/v1/status/{$}", h)
+	}
+	failed()
+	want := []ClassifiedRoute{{Pattern: "GET /api/v1/private/{name...}", Class: "private"}, {Pattern: "GET /api/v1/public/projects/{slug}", Class: "public"}, {Pattern: "GET /api/v1/status/{$}", Class: "client"}}
+	got := r.ClassifiedRoutes()
+	if !reflect.DeepEqual(got, want) {
+		t.Fatal(got)
+	}
+	got[0].Class = "client"
+	if !reflect.DeepEqual(r.ClassifiedRoutes(), want) {
+		t.Fatal("caller modified inventory")
+	}
+	if len(r.Index().Routes) != 2 {
+		t.Fatal("private diagnostic altered public discovery")
+	}
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest("GET", "/api/v1/private/x/y", nil))
+	if w.Code != 204 {
+		t.Fatal(w.Code)
+	}
+}
