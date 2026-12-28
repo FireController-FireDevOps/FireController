@@ -117,6 +117,36 @@ func TestManagedValidationArtifactReferenceDeployStop(t *testing.T) {
 	}
 }
 
+func TestManagedValidationReviewHistoryDeployStop(t *testing.T) {
+	_, m := newManagedFixture(t, 1)
+	if err := m.attempt(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	before, err := ReadStoreStatus(t.Context(), m.store)
+	if err != nil || before.LastSuccess == nil {
+		t.Fatal(before, err)
+	}
+	ctx, cancel := context.WithCancelCause(t.Context())
+	defer cancel(nil)
+	installDiagnosticHandler(t, slog.NewJSONHandler(io.Discard, &slog.HandlerOptions{ReplaceAttr: func(_ []string, a slog.Attr) slog.Attr {
+		if a.Key == "phase" && a.Value.String() == string(validationReviewHistory) {
+			cancel(backupphase.ErrCancelledByDeploy)
+		}
+		return a
+	}}))
+	err = m.attempt(ctx)
+	if context.Cause(ctx) != backupphase.ErrCancelledByDeploy {
+		t.Fatal("review history boundary not reached")
+	}
+	got, readErr := ReadStoreStatus(t.Context(), m.store)
+	if readErr != nil || got.LastAttempt == nil || got.LastSuccess == nil || *got.LastSuccess != *before.LastSuccess {
+		t.Fatal(got, readErr)
+	}
+	if !errors.Is(err, errDeployCancelled) || got.LastAttempt.State != backupphase.CancelledByDeploy || got.LastAttempt.Reason != "" {
+		t.Fatalf("actual validation stop not retryable: %+v %v", got.LastAttempt, err)
+	}
+}
+
 func TestManagedRetainedReviewReadStopProvenance(t *testing.T) {
 	ctx, cancel := context.WithCancelCause(t.Context())
 	cancel(backupphase.ErrCancelledByDeploy)
