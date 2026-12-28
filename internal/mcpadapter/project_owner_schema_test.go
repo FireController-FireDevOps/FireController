@@ -27,6 +27,9 @@ func TestOwnerManagementSchemasNeverEmitNullRequired(t *testing.T) {
 			if !present || !ok || len(values) == 0 {
 				t.Fatalf("required arguments lost: %s", raw)
 			}
+			if def.name == "project_repository_set" && (len(values) != 2 || values[0] != "idempotency_key" || values[1] != "repository") {
+				t.Fatalf("repository-set exact required arguments lost: %v", values)
+			}
 			props := decoded["properties"].(map[string]any)
 			for _, value := range values {
 				name, ok := value.(string)
