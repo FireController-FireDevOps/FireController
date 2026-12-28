@@ -484,12 +484,20 @@ func pushBatchWithSpace(ctx context.Context, b BatchConfig, configs []Config, tr
 	if lock(f) != nil {
 		return result, failure("offsite_busy")
 	}
+	marker := canonicalBatchWorkspaceOwner(b, configs)
+	var stopped time.Time
+	if b.PhaseLease != "" {
+		stopped, err = interruptedBatch(marker)
+		if err != nil {
+			return result, err
+		}
+	}
 	if err := unlock(f); err != nil {
 		return result, failure("offsite_storage_unavailable")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 24*time.Hour)
 	defer cancel()
-	if b.PhaseLease != "" && !starvedByDeploys(configs) {
+	if b.PhaseLease != "" && !starvedByDeploys(configs, stopped) {
 		watched, stop, watchErr := backupphase.WatchDeploy(ctx, b.PhaseLease)
 		if watchErr != nil {
 			return result, failure("offsite_storage_unavailable")
@@ -499,6 +507,16 @@ func pushBatchWithSpace(ctx context.Context, b BatchConfig, configs []Config, tr
 	}
 	release, leaseErr := backupphase.Acquire(ctx, b.PhaseLease)
 	if leaseErr != nil {
+		if errors.Is(context.Cause(ctx), backupphase.ErrCancelledByDeploy) && b.PhaseLease != "" {
+			// No destination owns this interruption. Record it under the
+			// batch lock, which must stay released while waiting for storage.
+			if lock(f) != nil {
+				return result, failure("offsite_busy")
+			}
+			if err := rememberInterruption(marker); err != nil {
+				return result, err
+			}
+		}
 		if ctx.Err() != nil {
 			return batchCancellation(ctx, result)
 		}
@@ -511,7 +529,23 @@ func pushBatchWithSpace(ctx context.Context, b BatchConfig, configs []Config, tr
 	if lock(f) != nil {
 		return result, failure("offsite_busy")
 	}
-	marker := canonicalBatchWorkspaceOwner(b, configs)
+	if b.PhaseLease != "" {
+		defer func() {
+			if err == nil && result.State == backupphase.CancelledByDeploy && len(result.Destinations) == 0 {
+				err = rememberInterruption(marker)
+			} else if !stopped.IsZero() && len(result.Destinations) > 0 {
+				// Destination ledgers now carry the result of this attempt.
+				if removeErr := os.Remove(interruptionPath(marker)); removeErr == nil {
+					removeErr = syncDir(marker.StateDir)
+					if err == nil {
+						err = removeErr
+					}
+				} else if err == nil && !errors.Is(removeErr, os.ErrNotExist) {
+					err = failure("offsite_storage_unavailable")
+				}
+			}
+		}()
+	}
 	if ctx.Err() != nil {
 		return batchCancellation(ctx, result)
 	}
@@ -710,10 +744,51 @@ const offsiteStarvationBound = 2 * time.Hour
 
 var batchNow = time.Now
 
-func starvedByDeploys(configs []Config) bool {
+// An interruption before admission must not overwrite any destination's
+// success, failure, or pending transfer. Bind it to this destination set.
+func interruptionPath(marker Config) string {
+	return filepath.Join(marker.StateDir, "interrupted-"+binding(marker)+".json")
+}
+
+func interruptedBatch(marker Config) (time.Time, error) {
+	path := interruptionPath(marker)
+	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+		return time.Time{}, nil
+	}
+	b, err := privateRead(path, 128)
+	if err != nil {
+		return time.Time{}, err
+	}
+	var stopped time.Time
+	if json.Unmarshal(b, &stopped) != nil || stopped.IsZero() {
+		return time.Time{}, failure("offsite_state_invalid")
+	}
+	return stopped, nil
+}
+
+func rememberInterruption(marker Config) error {
+	if stopped, err := interruptedBatch(marker); err != nil || !stopped.IsZero() {
+		return err
+	}
+	return writeJSON(interruptionPath(marker), batchNow().UTC())
+}
+
+func starvedByDeploys(configs []Config, stopped time.Time) bool {
 	for _, c := range configs {
 		state, err := readState(c)
-		if err != nil || state.LastAttempt == nil || state.LastAttempt.State != backupphase.CancelledByDeploy {
+		if err != nil {
+			continue
+		}
+		if !stopped.IsZero() {
+			since := stopped
+			if state.LastSuccess != nil {
+				since, err = time.Parse(time.RFC3339Nano, state.LastSuccess.SnapshotFinishedAt)
+			}
+			if err == nil && batchNow().Sub(since) > offsiteStarvationBound {
+				return true
+			}
+		}
+		if state.LastAttempt == nil || state.LastAttempt.State != backupphase.CancelledByDeploy {
 			continue
 		}
 		attempt := state.LastAttempt
