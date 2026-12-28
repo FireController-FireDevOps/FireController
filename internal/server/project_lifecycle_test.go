@@ -201,7 +201,10 @@ func TestWorkerRestoreAndWakeClear(t *testing.T) {
 
 func TestBrowserSignInWithArchivedProject(t *testing.T) {
 	f := browserActionsFixture(t)
-	active, archived := f.project(t, "owner/active"), f.project(t, "owner/archived")
+	if err := jobs.EnsureSchema(t.Context(), f.store); err != nil {
+		t.Fatal(err)
+	}
+	active, archived := f.project(t, "owner/one"), f.project(t, "owner/two")
 	base := "/api/v1/projects/" + archived
 	manager, reader := "archived-manager-token-0123456789abcdef", "archived-reader-token-0123456789abcdef"
 	f.grantWith(t, archived, manager, `"permissions":["manage"]`)
