@@ -491,6 +491,17 @@ func (i Installation) helperStatus(ctx context.Context) (string, bool, error) {
 	}
 	defer unlock()
 	revision := i.HelperRevision()
+	// A completed rollback consumes the previous pathname. Reconcile its
+	// retained journal before matching revisions: the restored helper can
+	// have the same revision as the rejected trial. Leave an intact fallback
+	// and pending trial alone, even when its update state is unavailable.
+	if _, err := os.Lstat(i.previousHelper()); errors.Is(err, os.ErrNotExist) {
+		if err := i.recoverHelperRollback(); err != nil {
+			return revision, false, err
+		}
+	} else if err != nil {
+		return revision, false, err
+	}
 	_, found, err := i.activeHelperTrial()
 	return revision, found, err
 }
