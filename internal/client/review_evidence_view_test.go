@@ -342,3 +342,39 @@ func TestCompactFindingDetailKeepsHTMLListCode(t *testing.T) {
 		}
 	}
 }
+
+func TestCompactFindingDetailUnsafeJoinedInlineCode(t *testing.T) {
+	for _, input := range []string{
+		"<li><div>Path C:\\<code>dir</code></div></li>",
+		"<li><div>`a`<code>b</code></div></li>",
+		"<li><div><code>a</code>`b`</div></li>",
+		"`a`<!-- metadata -->`b`",
+	} {
+		if got := CompactFindingDetail(input); got != input {
+			t.Errorf("unsafe inline code: got %q, want original %q", got, input)
+		}
+	}
+	for _, tc := range []struct{ input, want string }{
+		{"<li><div>Path C:\\\\<code>dir</code></div></li>", "Path C:\\\\`dir`"},
+		{"<li><div>`a` <code>b</code></div></li>", "`a` `b`"},
+		{"<li><div><code>a</code> and `b`</div></li>", "`a` and `b`"},
+		{"`a`<!-- metadata --> `b`", "`a` `b`"},
+	} {
+		if got := CompactFindingDetail(tc.input); got != tc.want {
+			t.Errorf("safe inline code: got %q, want %q", got, tc.want)
+		}
+	}
+}
+
+func TestCompactFindingDetailAmbiguousHTMLItemContinuation(t *testing.T) {
+	for _, input := range []string{
+		"<li><div>Steps</div><ul><li><div>First</div>More</li></ul></li>",
+		"<li><div>Steps</div><ul><li>A<ul><li>b</li></ul>tail</li></ul></li>",
+		"<li><div>Steps</div><ul><li><pre><code>a</code></pre>tail</li></ul></li>",
+		"<li><div>Steps</div><ul><li><div>First</div><code>More</code></li></ul></li>",
+	} {
+		if got := CompactFindingDetail(input); got != input {
+			t.Errorf("ambiguous continuation: got %q, want original %q", got, input)
+		}
+	}
+}
