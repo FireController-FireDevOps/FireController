@@ -33,11 +33,14 @@ func ParseFullCISets(value string) ([]FullCISet, error) {
 	}
 	labels, statuses := map[string]bool{}, map[string]bool{}
 	for _, s := range sets {
-		if !workflowFile.MatchString(s.Workflow) || !validFullCIName(s.Label) || !validFullCIName(s.Status) ||
-			labels[s.Label] || statuses[s.Status] {
+		if !workflowFile.MatchString(s.Workflow) || !validFullCIName(s.Label) || !validFullCIName(s.Status) {
 			return nil, errFullCISets
 		}
-		labels[s.Label], statuses[s.Status] = true, true
+		label, status := fullCINameKey(s.Label), fullCINameKey(s.Status)
+		if labels[label] || statuses[status] {
+			return nil, errFullCISets
+		}
+		labels[label], statuses[status] = true, true
 	}
 	return sets, nil
 }
@@ -45,4 +48,19 @@ func ParseFullCISets(value string) ([]FullCISet, error) {
 func validFullCIName(value string) bool {
 	return value != "" && len(value) <= 100 && strings.TrimSpace(value) == value &&
 		utf8.ValidString(value) && !strings.ContainsFunc(value, unicode.IsControl)
+}
+
+// GitHub matches label names and commit-status contexts without regard to
+// case. Use the smallest rune in each Unicode simple-fold cycle as a map
+// key (strings.EqualFold equivalence) without changing the configured name.
+func fullCINameKey(value string) string {
+	return strings.Map(func(r rune) rune {
+		key := r
+		for folded := unicode.SimpleFold(r); folded != r; folded = unicode.SimpleFold(folded) {
+			if folded < key {
+				key = folded
+			}
+		}
+		return key
+	}, value)
 }
