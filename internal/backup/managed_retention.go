@@ -10,6 +10,9 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/FireController-FireDevOps/FireController/internal/backupphase"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
 func manifestHash(m Manifest) (string, error) {
@@ -28,6 +31,65 @@ type ownedBundle struct{ id, destination, instance, hash, state string }
 var errManagedVerificationInterrupted = unavailable()
 var errManagedCandidateMissing = unavailable()
 var errManagedRemovalNotStarted = unavailable()
+
+// Distinguish a positively observed context stop from an independent
+// unavailable backup error. Both retain the same safe public failure class.
+var errManagedRetentionInterrupted = unavailable()
+
+func retentionContextError(ctx context.Context) error {
+	if ctx != nil && ctx.Err() != nil {
+		return errors.Join(errManagedRetentionInterrupted, ctx.Err())
+	}
+	return unavailable()
+}
+
+// A joined error has several causes. Only accept it as an interruption when
+// every cause establishes that fact; errors.Is alone admits a hard sibling.
+func retentionErrorOnly(err error, cause func(error) bool) bool {
+	if err == nil {
+		return false
+	}
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		children := joined.Unwrap()
+		if len(children) == 0 {
+			return false
+		}
+		for _, child := range children {
+			if !retentionErrorOnly(child, cause) {
+				return false
+			}
+		}
+		return true
+	}
+	if core.IsClassifiedStorageCancellation(err) {
+		return cause(context.Canceled)
+	}
+	if wrapped, ok := err.(interface{ Unwrap() error }); ok {
+		if child := wrapped.Unwrap(); child != nil {
+			return retentionErrorOnly(child, cause)
+		}
+	}
+	return cause(err)
+}
+
+func retentionDeployCancellationOnly(err error) bool {
+	return retentionErrorOnly(err, func(cause error) bool {
+		return errors.Is(cause, context.Canceled) || errors.Is(cause, backupphase.ErrCancelledByDeploy) ||
+			errors.Is(cause, errManagedRetentionInterrupted) || errors.Is(cause, errManagedVerificationInterrupted) ||
+			errors.Is(cause, errManagedRemovalNotStarted)
+	})
+}
+
+// Preserve explicit SQL cancellation, not a concurrent ctx.Err observed
+// after an unrelated storage failure. Do not expose raw driver diagnostics.
+func retentionReadError(err error) error {
+	for _, interrupted := range []error{context.Canceled, context.DeadlineExceeded} {
+		if retentionErrorOnly(err, func(cause error) bool { return errors.Is(cause, interrupted) }) {
+			return errors.Join(errManagedRetentionInterrupted, interrupted)
+		}
+	}
+	return unavailable()
+}
 
 // Only read-only deadline exhaustion or a boundary after settled deletions may
 // defer maintenance. Corruption, shutdown cancellation and partial unlink stay errors.
@@ -81,9 +143,9 @@ func (m *Manager) retainObserved(ctx context.Context, outcome *managedRetentionO
 	defer func() {
 		outcome.elapsed, outcome.result, outcome.contextErr = time.Since(started), result, ctx.Err()
 	}()
-	if err := checkContext(ctx); err != nil {
+	if checkContext(ctx) != nil {
 		outcome.phase = "admission"
-		return err
+		return retentionContextError(ctx)
 	}
 	for range 8 {
 		outcome.keeperCheckInconclusive = false
@@ -118,33 +180,45 @@ func (m *Manager) managedDestinationWitness(ctx context.Context, missingID, dest
 		FROM managed_backup_bundles WHERE id<>? AND destination IN (SELECT value FROM json_each(?)) AND source_instance_id=? AND state='retained'`+eligibleManagedKeeperSQL+`
 		ORDER BY sequence DESC`, missingID, destinations, m.store.InstanceID())
 	if err != nil {
-		return nil, unavailable()
+		return nil, retentionReadError(err)
 	}
 	defer rows.Close()
 	// Stream until the first genuine witness under the phase deadline;
 	// absent roots do not use up the opportunities for verification.
 	for rows.Next() {
 		var b ownedBundle
-		if err := rows.Scan(&b.id, &b.destination, &b.instance, &b.hash, &b.state); err != nil || ctx.Err() != nil {
-			return nil, unavailable()
+		if err := rows.Scan(&b.id, &b.destination, &b.instance, &b.hash, &b.state); err != nil {
+			return nil, retentionReadError(err)
 		}
-		if !m.sameCapacityDestination(ctx, b.destination, before) {
-			return nil, unavailable()
+		if err := m.checkCapacityDestination(ctx, b.destination, before); err != nil {
+			return nil, err
 		}
 		if _, _, err := m.verifyOwnedBundleAtDestination(ctx, b, false); err != nil {
+			if ctx.Err() != nil {
+				return nil, err
+			}
 			continue
 		}
-		if m.sameCapacityDestination(ctx, b.destination, before) && m.sameCapacityDestination(ctx, root, before) {
-			return before, nil
+		if err := m.checkCapacityDestination(ctx, b.destination, before); err != nil {
+			return nil, err
 		}
-		return nil, unavailable()
+		if err := m.checkCapacityDestination(ctx, root, before); err != nil {
+			return nil, err
+		}
+		return before, nil
+	}
+	if err := rows.Err(); err != nil {
+		return nil, retentionReadError(err)
+	}
+	if ctx.Err() != nil {
+		return nil, retentionContextError(ctx)
 	}
 	return nil, unavailable()
 }
 
 func (m *Manager) setAsideKeeper(ctx context.Context, bad *unusableManagedKeeper) error {
-	if err := checkContext(ctx); err != nil {
-		return err
+	if checkContext(ctx) != nil {
+		return retentionContextError(ctx)
 	}
 	b := bad.bundle
 	if !backupID.MatchString(b.id) || !digest.MatchString(b.hash) ||
@@ -204,7 +278,7 @@ func (m *Manager) retainPass(ctx context.Context, outcome *managedRetentionOutco
 		outcome.deleted += deleted
 	}()
 	if checkContext(ctx) != nil {
-		return unavailable()
+		return retentionContextError(ctx)
 	}
 	// Failed/possibly partial cleanups are not an automatic deletion retry.
 	held, err := m.deletionCustodyHeld(ctx)
@@ -226,7 +300,7 @@ func (m *Manager) retainPass(ctx context.Context, outcome *managedRetentionOutco
 	}
 	var candidate int
 	if err := m.store.DB().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM managed_backup_bundles WHERE destination=? AND source_instance_id=? AND state='retained'`+eligibleManagedKeeperSQL+` ORDER BY sequence DESC LIMIT 1 OFFSET ?)`, m.config.Destination, m.store.InstanceID(), keep).Scan(&candidate); err != nil {
-		return unavailable()
+		return retentionReadError(err)
 	}
 	if candidate == 0 {
 		if oversized {
@@ -249,7 +323,7 @@ func (m *Manager) retainPass(ctx context.Context, outcome *managedRetentionOutco
 			if deleted > 0 && errors.Is(ctx.Err(), context.DeadlineExceeded) {
 				return errManagedRetentionDeferred
 			}
-			return unavailable()
+			return retentionContextError(ctx)
 		}
 		var b ownedBundle
 		err := m.store.DB().QueryRowContext(ctx, `SELECT id,destination,source_instance_id,manifest_sha256,state FROM managed_backup_bundles WHERE destination=? AND source_instance_id=? AND state='retained'`+eligibleManagedKeeperSQL+` ORDER BY sequence DESC LIMIT 1 OFFSET ?`, m.config.Destination, m.store.InstanceID(), keep).Scan(&b.id, &b.destination, &b.instance, &b.hash, &b.state)
@@ -263,7 +337,7 @@ func (m *Manager) retainPass(ctx context.Context, outcome *managedRetentionOutco
 			if deleted > 0 && errors.Is(err, context.DeadlineExceeded) && errors.Is(ctx.Err(), context.DeadlineExceeded) {
 				return errManagedRetentionDeferred
 			}
-			return unavailable()
+			return retentionReadError(err)
 		}
 		phase = "candidate_verification"
 		manifest, before, err := m.verifyOwnedBundle(ctx, b)
@@ -431,10 +505,11 @@ func (m *Manager) classifyNewestKeeperFailure(ctx context.Context, b ownedBundle
 }
 
 func keeperInventoryReadError(ctx context.Context, err error) error {
-	if errors.Is(err, context.DeadlineExceeded) && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+	classified := retentionReadError(err)
+	if errors.Is(classified, context.DeadlineExceeded) && errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return errManagedVerificationInterrupted
 	}
-	return unavailable()
+	return classified
 }
 
 func (m *Manager) verifyOwnedBundle(ctx context.Context, b ownedBundle) (Manifest, os.FileInfo, error) {
@@ -515,7 +590,7 @@ func (m *Manager) retainUntouched(b ownedBundle) error {
 	}); err != nil {
 		return err
 	}
-	return unavailable()
+	return errManagedRemovalNotStarted
 }
 
 func (m *Manager) cleanupFailed(_ context.Context, id string) error {
