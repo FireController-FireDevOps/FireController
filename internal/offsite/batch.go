@@ -653,6 +653,12 @@ func pushBatchWithSpace(ctx context.Context, b BatchConfig, configs []Config, tr
 		}
 		result.Destinations = append(result.Destinations, item)
 		if ctx.Err() != nil {
+			// A deploy arriving after the final successful, durably
+			// settled destination did not interrupt the batch. Preserve
+			// its ordinary aggregate result and clear the marker below.
+			if e == nil && durableDestinations == len(configs) && backupphase.ContextStop(ctx) == backupphase.DeployStop {
+				break
+			}
 			return failures.cancel(ctx, result)
 		}
 	}

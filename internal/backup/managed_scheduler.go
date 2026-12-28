@@ -389,7 +389,7 @@ func (m *Manager) pendingRetention(ctx context.Context, db sqlReader) (bool, err
 			m.config.Destination, m.store.InstanceID()).Scan(&pending)
 	}
 	if err != nil {
-		return false, retentionReadError(ctx, err)
+		return false, managedTransactionReadError(ctx, db, err)
 	}
 	if pending != 0 && pending != 1 {
 		return false, invalid()

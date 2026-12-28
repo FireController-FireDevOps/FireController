@@ -70,6 +70,19 @@ func retentionReadError(ctx context.Context, err error) error {
 	return unavailable()
 }
 
+// The private managed readers own the transaction and use its context.
+// database/sql may return ErrTxDone instead of ctx.Err when its automatic
+// rollback wins after grabConn's context check. Only this exact sentinel
+// from that owned transaction, with a stopped context, proves a stop.
+func managedTransactionReadError(ctx context.Context, db sqlReader, err error) error {
+	if _, owned := db.(*sql.Tx); owned && err == sql.ErrTxDone {
+		if stop := backupphase.ContextStop(ctx); stop != backupphase.NoStop {
+			return stop.With(errManagedRetentionInterrupted)
+		}
+	}
+	return retentionReadError(ctx, err)
+}
+
 func validationReadError(ctx context.Context, err error) error {
 	if stopped := observedReadInterruption(ctx, err); stopped != nil {
 		return stopped
