@@ -62,7 +62,9 @@ class RecoverySources(unittest.TestCase):
         with zipfile.ZipFile(io.BytesIO(body)) as archive:
             maps = [name for name in archive.namelist() if name.startswith("kubernetes/")]
             self.assertEqual(maps, ["kubernetes/configmap-safe.json"])
-            self.assertEqual(json.loads(archive.read(maps[0]))["binaryData"]["file"], data["safe"])
+            self.assertIsNone(backup_key.binary_data_problem(items[0], []))
+            self.assertEqual(json.loads(archive.read(maps[0])), {"kind": "ConfigMap", "metadata": {"name": "safe"}})
+            self.assertIn(maps[0] + ".binaryData", archive.read("OMITTED.txt").decode())
         self.assertEqual(len(omitted), len(items) - 1)
         for private in ("swordfish", "hidden", data["known"], data["named"]):
             self.assertNotIn(private, str(omitted))

@@ -5,6 +5,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"strings"
 	"sync"
 	"time"
 )
@@ -95,6 +96,9 @@ func (m *changedLinesMemo) finish(key string, total int64, success bool) {
 }
 
 type githubCompareFiles struct {
+	MergeBase struct {
+		SHA string `json:"sha"`
+	} `json:"merge_base_commit"`
 	Files []struct {
 		Additions int64 `json:"additions,required"`
 		Deletions int64 `json:"deletions,required"`
@@ -131,13 +135,21 @@ func (m *changedLinesMemo) compare(ctx context.Context, g *GitHub, repository, f
 	defer func() { m.finish(key, total, success) }()
 	var raw githubCompareFiles
 	err := g.getJSON(ctx, "/repos/"+repository+"/compare/"+from+"..."+to, url.Values{"per_page": {"1"}}, &raw)
-	if err == nil && (raw.Files == nil || len(raw.Files) >= githubCompareFilesLimit) {
+	// GitHub compares from the merge base. A reversed or diverged
+	// comparison cannot establish the requested two-commit total.
+	if err == nil && (!strings.EqualFold(raw.MergeBase.SHA, from) || raw.Files == nil || len(raw.Files) >= githubCompareFilesLimit) {
 		err = invalidResponse(false, http.StatusOK)
 	}
 	if err != nil {
 		return 0, err
 	}
 	for _, file := range raw.Files {
+		// A zero pair can be a binary change or rename, but GitHub also
+		// returns it for files beyond the response's diff budget. There
+		// is no completeness flag. Keep only the retry marker in this case.
+		if file.Additions == 0 && file.Deletions == 0 {
+			return 0, invalidResponse(false, http.StatusOK)
+		}
 		for _, count := range []int64{file.Additions, file.Deletions} {
 			if count < 0 || count > math.MaxInt64-total {
 				return 0, invalidResponse(false, http.StatusOK)

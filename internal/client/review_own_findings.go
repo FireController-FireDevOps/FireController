@@ -54,9 +54,9 @@ func OwnUndecidedFindingsAction(number, pending int64, items []OwnFindingRef) st
 	if number < 1 || pending < 1 {
 		return ""
 	}
-	noun := "findings have"
+	verb := "have"
 	if pending == 1 {
-		noun = "finding has"
+		verb = "has"
 	}
 	named := make([]string, 0, len(items))
 	for _, item := range items {
@@ -66,7 +66,7 @@ func OwnUndecidedFindingsAction(number, pending int64, items []OwnFindingRef) st
 	if int64(len(items)) < pending {
 		more = fmt.Sprintf(" (first %d listed)", len(items))
 	}
-	return fmt.Sprintf("%d of PR #%d's own review %s no decision yet: %s%s. This PR is not done until each is decided (and fixed if accepted); an undecided review never finalizes. %s reviews evidence EVIDENCE_ID (MCP review_evidence_read), then decide with reviews decide / decide-batch (review_finding_decide / review_findings_decide).", pending, number, noun, strings.Join(named, ", "), more, ownFindingInstructions(items))
+	return fmt.Sprintf("%d of PR #%d's own review findings %s no decision yet: %s%s. This PR is not done until each is decided (and fixed if accepted); an undecided review never finalizes. %s reviews evidence EVIDENCE_ID (MCP review_evidence_read), then decide with reviews decide / decide-batch (review_finding_decide / review_findings_decide).", pending, number, verb, strings.Join(named, ", "), more, ownFindingInstructions(items))
 }
 
 func ownFindingInstructions(items []OwnFindingRef) string {

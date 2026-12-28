@@ -43,6 +43,7 @@ type BatchResult struct {
 type batchPreparation struct {
 	started     func()
 	settled     bool // this destination's terminal attempt was saved
+	deployStop  bool // deploy interrupted this destination before it could settle
 	destination int
 	work        string
 	archive     string
@@ -55,7 +56,7 @@ type batchPreparation struct {
 
 func (p *batchPreparation) selectSource(ctx context.Context, c Config) (backup.Summary, error) {
 	if ctx.Err() != nil {
-		return backup.Summary{}, failure("offsite_cancelled")
+		return backup.Summary{}, stoppedTransfer(ctx)
 	}
 	if p.selected != nil {
 		return p.selected.Summary, nil
@@ -115,7 +116,7 @@ func (p *batchPreparation) linkArchive(ctx context.Context, s backup.InspectedSo
 		p.archive, p.receipt = archive, &r
 	}
 	if ctx.Err() != nil {
-		return Receipt{}, failure("offsite_cancelled")
+		return Receipt{}, stoppedTransfer(ctx)
 	}
 	// A hard link is the destination's durable reference. Renaming/removing one
 	// provider's spool never removes another provider's pending bytes. Fail closed
@@ -461,7 +462,7 @@ func pushBatchWithSpace(ctx context.Context, b BatchConfig, configs []Config, tr
 		space = availableBytes
 	}
 	if ctx == nil || ctx.Err() != nil {
-		return result, failure("offsite_cancelled")
+		return result, stoppedTransfer(ctx)
 	}
 	if err := validateBatchConfiguration(b, configs); err != nil {
 		return result, err
@@ -503,7 +504,8 @@ func pushBatchWithSpace(ctx context.Context, b BatchConfig, configs []Config, tr
 	}
 	ctx, cancel := context.WithTimeout(ctx, 24*time.Hour)
 	defer cancel()
-	if b.PhaseLease != "" && !starvedByDeploys(configs, stopped) {
+	starved := b.PhaseLease != "" && starvedByDeploys(configs, stopped)
+	if b.PhaseLease != "" && !starved {
 		watched, stop, watchErr := backupphase.WatchDeploy(ctx, b.PhaseLease)
 		if watchErr != nil {
 			return result, failure("offsite_storage_unavailable")
@@ -513,7 +515,8 @@ func pushBatchWithSpace(ctx context.Context, b BatchConfig, configs []Config, tr
 	}
 	release, leaseErr := backupphase.Acquire(ctx, b.PhaseLease)
 	if leaseErr != nil {
-		if errors.Is(context.Cause(ctx), backupphase.ErrCancelledByDeploy) && b.PhaseLease != "" {
+		stop := transferStop(ctx, leaseErr)
+		if stop == backupphase.DeployStop && b.PhaseLease != "" {
 			// No destination owns this interruption. Record it under the
 			// batch lock, which must stay released while waiting for storage.
 			if lock(f) != nil {
@@ -523,8 +526,8 @@ func pushBatchWithSpace(ctx context.Context, b BatchConfig, configs []Config, tr
 				return result, err
 			}
 		}
-		if ctx.Err() != nil {
-			return batchCancellation(ctx, result)
+		if stop != backupphase.NoStop {
+			return stoppedBatch(stop, result)
 		}
 		return result, failure("offsite_storage_unavailable")
 	}
@@ -535,6 +538,23 @@ func pushBatchWithSpace(ctx context.Context, b BatchConfig, configs []Config, tr
 	if lock(f) != nil {
 		return result, failure("offsite_busy")
 	}
+	// The initial exemption allowed waiting for the phase lease without
+	// holding the batch lock. Another batch may have settled the interruption
+	// in that window. Recheck under both locks before bypassing deploy requests.
+	if starved {
+		stopped, err = interruptedBatch(marker)
+		if err != nil {
+			return result, err
+		}
+		if !starvedByDeploys(configs, stopped) {
+			watched, stop, watchErr := backupphase.WatchDeploy(ctx, b.PhaseLease)
+			if watchErr != nil {
+				return result, failure("offsite_storage_unavailable")
+			}
+			defer stop()
+			ctx = watched
+		}
+	}
 	durableDestinations := 0
 	if b.PhaseLease != "" {
 		defer func() {
@@ -543,7 +563,7 @@ func pushBatchWithSpace(ctx context.Context, b BatchConfig, configs []Config, tr
 				// Every destination ledger now carries a terminal attempt,
 				// including any durable per-destination deploy cancellation.
 				markerErr = clearInterruption(marker)
-			} else if errors.Is(context.Cause(ctx), backupphase.ErrCancelledByDeploy) {
+			} else if result.State == backupphase.CancelledByDeploy || backupphase.ContextStop(ctx) == backupphase.DeployStop {
 				// A deployment can leave later destinations unvisited or
 				// cancel before an attempt is durably written. Keep the
 				// earliest interruption even when an earlier destination
@@ -561,8 +581,8 @@ func pushBatchWithSpace(ctx context.Context, b BatchConfig, configs []Config, tr
 	// Legacy batch markers do not bind every destination. Preserve such work
 	// for operator inspection instead of authorizing automatic removal.
 	if err := reclaimWorkspace(marker.StateDir, binding(marker), legacyBatchPendingOwner(b.Configs, configs[0]), nil); err != nil {
-		if ctx.Err() != nil {
-			return batchCancellation(ctx, result)
+		if stop := transferStop(ctx, err); stop != backupphase.NoStop {
+			return stoppedBatch(stop, result)
 		}
 		return result, err
 	}
@@ -620,13 +640,10 @@ func pushBatchWithSpace(ctx context.Context, b BatchConfig, configs []Config, tr
 		if shared.settled {
 			durableDestinations++
 		}
-		// A saved attempt already classified cancellation against its own
-		// deadline. A later deploy must not reclassify a destination timeout.
-		stopped := !shared.settled && deployInterrupted(ctx, e)
 		finish(e)
 		b.health.report(ctx, i)
 		item := BatchDestinationResult{Index: i, Result: r}
-		if stopped || e == nil && r.State == backupphase.CancelledByDeploy {
+		if shared.deployStop || e == nil && r.State == backupphase.CancelledByDeploy {
 			item.Result.State = backupphase.CancelledByDeploy
 			result.Destinations = append(result.Destinations, item)
 			return failures.cancel(ctx, result)
@@ -742,18 +759,25 @@ func batchHeadroomReclaimDiagnostic(headroomErr error, index int, reclaimErr err
 }
 
 func (f batchDestinationFailures) cancel(ctx context.Context, result BatchResult) (BatchResult, error) {
-	if f.failed && errors.Is(context.Cause(ctx), backupphase.ErrCancelledByDeploy) {
+	// Only a deploy stop maps to success. An earlier failure blocks
+	// that conversion. Ordinary cancellation remains an error, with
+	// each destination's failure still recorded in the result.
+	stop := backupphase.ContextStop(ctx)
+	if f.failed && stop == backupphase.DeployStop {
 		return result, f.aggregate()
 	}
-	return batchCancellation(ctx, result)
+	return stoppedBatch(stop, result)
 }
 
 func batchCancellation(ctx context.Context, result BatchResult) (BatchResult, error) {
-	if errors.Is(context.Cause(ctx), backupphase.ErrCancelledByDeploy) {
+	return stoppedBatch(backupphase.ContextStop(ctx), result)
+}
+func stoppedBatch(stop backupphase.Stop, result BatchResult) (BatchResult, error) {
+	if stop == backupphase.DeployStop {
 		result.State = backupphase.CancelledByDeploy
 		return result, nil
 	}
-	return result, failure("offsite_cancelled")
+	return result, stop.With(failure("offsite_cancelled"))
 }
 
 const offsiteStarvationBound = 2 * time.Hour

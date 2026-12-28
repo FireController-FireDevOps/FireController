@@ -115,7 +115,8 @@ class BackupKeyConfigMapAndRepair(unittest.TestCase):
         self.assertEqual(len(omitted), len(items)-4)
         self.assertNotIn("alphabeticfixture", str(omitted))
         for name in ("safe-json", "safe-yaml", "safe-plain", "safe-ini"):
-            self.assertEqual(json.loads(files[f"kubernetes/configmap-{name}.json"])["data"], dict([payloads[name]]))
+            self.assertIsNone(backup_key.configmap_data_problem({"kind": "ConfigMap", "data": dict([payloads[name]])}, []))
+            self.assertEqual(json.loads(files[f"kubernetes/configmap-{name}.json"]), {"kind": "ConfigMap", "metadata": {"name": name}})
 
     def test_bad_destination_types_are_isolated_and_replace_stale_success(self):
         f = self.fixture

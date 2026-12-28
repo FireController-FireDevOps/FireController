@@ -71,3 +71,12 @@ func TestSettingsListsRequireOneJSONValue(t *testing.T) {
 		})
 	}
 }
+
+func TestReviewPolicyWriteAuthority(t *testing.T) {
+	for _, key := range []string{RequiredChannels, MaxReviewFiles, BlockOnIncoming, RoundDefaults, RoundSizeTiers} {
+		d, ok := Lookup(key)
+		if !ok || d.Store != StorePolicy || d.WriteAuthority["project"] != "project_admin" {
+			t.Errorf("policy setting %s has write authority %v", key, d.WriteAuthority)
+		}
+	}
+}

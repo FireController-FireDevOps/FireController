@@ -38,7 +38,7 @@ func (v *StreamVerifier) Add(ctx context.Context, name string, r io.Reader) erro
 	}
 	n, err := io.Copy(out, contextReader{ctx, r})
 	if err != nil {
-		return unavailable()
+		return retentionReadError(ctx, err)
 	}
 	if kept.Len() > maxManifestBytes {
 		return invalid()

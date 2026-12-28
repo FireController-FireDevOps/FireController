@@ -27,7 +27,12 @@ type deployCancelTransport struct {
 }
 
 func (p deployCancelTransport) put(ctx context.Context, local, key string) error {
-	if p.phase == "upload" && strings.HasSuffix(key, "/archive.tar.gz") {
+	if (p.phase == "upload" || p.phase == "upload reply") && strings.HasSuffix(key, "/archive.tar.gz") {
+		if p.phase == "upload reply" {
+			if err := p.transport.put(ctx, local, key); err != nil {
+				return err
+			}
+		}
 		close(p.started)
 		<-ctx.Done()
 		return ctx.Err()
@@ -48,7 +53,7 @@ func (p deployCancelTransport) get(ctx context.Context, key, local string, limit
 }
 
 func TestDeployCancelsOffsiteAtSafePoint(t *testing.T) {
-	for _, name := range []string{"pack", "upload", "verification", "verification with newer source"} {
+	for _, name := range []string{"pack", "upload", "upload reply with newer source", "verification", "verification with newer source"} {
 		t.Run(name, func(t *testing.T) {
 			phase, newer := strings.CutSuffix(name, " with newer source")
 			f, b, configs, providers := batchFixture(t)
@@ -168,15 +173,20 @@ func TestDeployCancelsOffsiteAtSafePoint(t *testing.T) {
 			spool := filepath.Join(c.StateDir, "pending.tar.gz")
 			clean := []string{filepath.Join(b.StateDir, "work"), filepath.Join(c.StateDir, "work")}
 			prefix := c.Remote + "/" + c.InstanceID + "/" + next.ID + "/"
-			if phase == "verification" {
+			if phase != "pack" {
 				if after.Pending == nil || after.Pending.ID != next.ID {
-					t.Fatal("lost the pending upload during verification")
+					t.Fatal("lost the pending upload on cancellation")
 				}
 				local, err := os.ReadFile(spool)
 				if err != nil || len(local) == 0 {
 					t.Fatal("missing pending archive", err)
 				}
-				if uploaded, err := provider.read(ctx, prefix+"archive.tar.gz"); err != nil || !bytes.Equal(local, uploaded) {
+				uploaded, err := provider.read(ctx, prefix+"archive.tar.gz")
+				if phase == "upload" {
+					if !errors.Is(err, notFound) {
+						t.Fatal("upload had not sent any bytes", err)
+					}
+				} else if err != nil || !bytes.Equal(local, uploaded) {
 					t.Fatal("pending bytes differ from the uploaded archive", err)
 				}
 				if _, err := provider.read(ctx, prefix+"receipt.json"); !errors.Is(err, notFound) {
@@ -184,7 +194,7 @@ func TestDeployCancelsOffsiteAtSafePoint(t *testing.T) {
 				}
 			} else {
 				if after.Pending != nil {
-					t.Fatal("incomplete upload retained pending intent")
+					t.Fatal("cancelled packing retained pending intent")
 				}
 				clean = append(clean, spool)
 			}
@@ -259,7 +269,7 @@ func TestDeployCancelsOffsiteAtSafePoint(t *testing.T) {
 				state(t, c).LastSuccess == nil || state(t, c).LastSuccess.ID != next.ID {
 				t.Fatalf("next scheduled batch did not publish: %+v %v", got, err)
 			}
-			if phase == "verification" {
+			if phase != "pack" {
 				resumed := state(t, c)
 				if resumed.Pending != nil || *resumed.LastSuccess != *after.Pending {
 					t.Fatal("retry did not settle the interrupted upload")

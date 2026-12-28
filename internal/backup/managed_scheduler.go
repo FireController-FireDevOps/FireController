@@ -389,7 +389,7 @@ func (m *Manager) pendingRetention(ctx context.Context, db sqlReader) (bool, err
 			m.config.Destination, m.store.InstanceID()).Scan(&pending)
 	}
 	if err != nil {
-		return false, unavailable()
+		return false, retentionReadError(ctx, err)
 	}
 	if pending != 0 && pending != 1 {
 		return false, invalid()
@@ -415,7 +415,7 @@ func (m *Manager) attempt(parent context.Context) error {
 	defer stop()
 	release, leaseErr := backupphase.Acquire(parent, m.phaseLease)
 	if leaseErr != nil {
-		if errors.Is(context.Cause(parent), backupphase.ErrCancelledByDeploy) {
+		if managedStop(parent, leaseErr) == backupphase.DeployStop {
 			return errDeployCancelled
 		}
 		return unavailable()
@@ -429,7 +429,7 @@ func (m *Manager) attempt(parent context.Context) error {
 	prior, pending, readErr := func() (*managedRecord, bool, error) {
 		tx, err := m.store.DB().BeginTx(readCtx, &sql.TxOptions{ReadOnly: true})
 		if err != nil {
-			return nil, false, unavailable()
+			return nil, false, retentionReadError(readCtx, err)
 		}
 		defer tx.Rollback()
 		prior, err := loadManaged(readCtx, tx)
@@ -439,9 +439,10 @@ func (m *Manager) attempt(parent context.Context) error {
 		pending, err := m.pendingRetention(readCtx, tx)
 		return prior, pending, err
 	}()
+	readStop := managedStop(readCtx, readErr)
 	readDone()
 	if readErr != nil {
-		if errors.Is(context.Cause(parent), backupphase.ErrCancelledByDeploy) {
+		if readStop == backupphase.DeployStop {
 			return errDeployCancelled
 		}
 		return readErr
@@ -471,7 +472,7 @@ func (m *Manager) attempt(parent context.Context) error {
 		}
 	}
 
-	if errors.Is(context.Cause(parent), backupphase.ErrCancelledByDeploy) {
+	if backupphase.ContextStop(parent) == backupphase.DeployStop {
 		return errDeployCancelled
 	}
 	ctx, cancel := context.WithTimeout(parent, m.config.Timeout)
@@ -484,7 +485,7 @@ func (m *Manager) attempt(parent context.Context) error {
 		return nil
 	})
 	if err != nil {
-		if errors.Is(context.Cause(ctx), backupphase.ErrCancelledByDeploy) {
+		if managedStop(ctx, err) == backupphase.DeployStop {
 			return errDeployCancelled
 		}
 		return err
@@ -509,13 +510,14 @@ func (m *Manager) attempt(parent context.Context) error {
 		}
 	}
 	if err != nil {
+		stopReason := managedStop(ctx, err)
 		reason := "backup_unavailable"
 		state := "failed"
 		if m.publicationHeld {
 			reason = "backup_registration_failed"
-		} else if errors.Is(context.Cause(ctx), backupphase.ErrCancelledByDeploy) {
+		} else if stopReason == backupphase.DeployStop {
 			state, reason = backupphase.CancelledByDeploy, ""
-		} else if ctx.Err() != nil {
+		} else if stopReason != backupphase.NoStop && stopReason == backupphase.ContextStop(ctx) {
 			reason = "backup_interrupted"
 			state = "interrupted"
 		} else {
@@ -588,7 +590,7 @@ func (m *Manager) maintainWithRetention(parent context.Context, budget time.Dura
 	retentionCtx, cancelRetention := context.WithTimeout(parent, budget)
 	var outcome managedRetentionOutcome
 	err := retain(retentionCtx, &outcome)
-	deployCancelled := errors.Is(context.Cause(retentionCtx), backupphase.ErrCancelledByDeploy) && retentionDeployCancellationOnly(err)
+	deployCancelled := managedStop(retentionCtx, err) == backupphase.DeployStop
 	cancelRetention()
 	if deployCancelled {
 		// Cancellation can race an unlink or its ledger settlement. Only

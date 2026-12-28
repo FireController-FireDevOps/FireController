@@ -95,7 +95,7 @@ def host_paths(value):
             yield from host_paths(item)
 
 
-def collect(settings, output, systemd=Path("/etc/systemd/system")):
+def collect(settings, output, systemd=Path("/etc/systemd/system"), host_config=Path("/etc/firecontroller")):
     """Runs on the server: write the archive to output."""
     root = Path(settings["data_root"])
     kubectl, namespace = settings["kubectl"], ["-n", settings["namespace"]]
@@ -111,6 +111,10 @@ def collect(settings, output, systemd=Path("/etc/systemd/system")):
             except RuntimeError:
                 skipped.append(kind + ": not on this server or not readable")
         folders = sorted(p for p in root.glob("operator-*") if p.is_dir() and not p.is_symlink())
+        if host_config.is_symlink() or not host_config.is_dir():
+            skipped.append(str(host_config) + ": host settings unavailable or linked; put them back by hand")
+        else:
+            folders.append(host_config)
         mounted = sorted(set(host_paths(main)))
         for path in map(Path, mounted):
             # The records are in the backups; every other mount is set-up.
@@ -124,7 +128,12 @@ def collect(settings, output, systemd=Path("/etc/systemd/system")):
         files += [(p, None) for p in sorted(systemd.glob("firecontroller-*")) if p.is_file()]
         files += [item for d in sorted(systemd.glob("firecontroller-*.d")) for item in folder_files(d)]
         files.append((Path(settings["instance_file"]), None))
+        # The instance file and a mounted folder can also be in host_config.
+        seen = set()
         for path, reason in files:
+            if path in seen:
+                continue
+            seen.add(path)
             if reason is None:
                 try:
                     if not path.is_symlink():
