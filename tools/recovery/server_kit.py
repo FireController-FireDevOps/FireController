@@ -38,10 +38,24 @@ def folder_files(root):
     """Yield (path, reason): reason is None for a file to save."""
     unreadable = []
     for directory, names, files in os.walk(root, onerror=unreadable.append):
+        descend = []
         for name in sorted(names):
+            path = Path(directory, name)
             if name in SKIP_DIRS:
-                yield Path(directory, name), "folder skipped"
-        names[:] = sorted(n for n in names if n not in SKIP_DIRS)
+                yield path, "folder skipped"
+                continue
+            try:
+                info = path.lstat()
+            except OSError:
+                yield path, "unreadable folder"
+                continue
+            # os.walk lists directory symlinks in names but does not visit
+            # them. Archive the link itself, never the contents of its target.
+            if stat.S_ISLNK(info.st_mode):
+                yield path, None
+            else:
+                descend.append(name)
+        names[:] = descend
         for name in sorted(files):
             path = Path(directory, name)
             try:

@@ -70,6 +70,33 @@ class ServerKit(unittest.TestCase):
             self.assertEqual([i.get("type") for i in items if i["kind"] == "Secret"], ["Opaque"])
             self.assertFalse([n for n in archive.getnames() if "firecontroller.sqlite" in n])
 
+    def test_directory_symlinks_are_saved_without_traversing_their_targets(self):
+        operator = self.root / "operator-hosted-v1"
+        outside = self.top / "outside"
+        outside.mkdir()
+        (outside / "not-in-kit").write_text("outside configuration")
+        linked = operator / "config-link"
+        skipped_link = operator / "cache"
+        file_link = operator / "file-link"
+        dangling_link = operator / "dangling-link"
+        linked.symlink_to(outside, target_is_directory=True)
+        skipped_link.symlink_to(outside, target_is_directory=True)
+        file_link.symlink_to("merge-gate.pem")
+        dangling_link.symlink_to("missing")
+        path = self.collect()
+        kit = server_kit.read_kit(path)
+        for link in (linked, file_link, dangling_link):
+            self.assertIn(str(link), kit["saved"])
+        self.assertNotIn(str(skipped_link), kit["saved"])
+        self.assertIn(str(skipped_link) + ": folder skipped", kit["skipped"])
+        with tarfile.open(path) as archive:
+            for link in (linked, file_link, dangling_link):
+                member = archive.getmember("files" + str(link))
+                self.assertTrue(member.issym())
+                self.assertEqual(member.linkname, os.readlink(link))
+            self.assertNotIn("files" + str(skipped_link), archive.getnames())
+            self.assertFalse(any("not-in-kit" in name for name in archive.getnames()))
+
     def test_directory_scan_error_is_listed_in_the_kit(self):
         scan = os.scandir
 
