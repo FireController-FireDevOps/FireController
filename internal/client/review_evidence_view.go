@@ -667,6 +667,10 @@ func markdownInlineRuns(s string) map[int]int {
 				i++
 				continue
 			}
+			// Keep the full run as a potential closer: backslash
+			// escapes do not apply inside an existing code span.
+			// The protection pass refuses ambiguous escaped openers
+			// that it reaches outside protected spans.
 			end := sameByteRun(s, i)
 			if previous, ok := last[end-i]; ok && previous.block == block {
 				next[previous.offset] = i
@@ -869,6 +873,14 @@ func protectQuotedCode(s string) (string, quotedCodeRestore, bool) {
 			}
 		case '`', '~':
 			runEnd := sameByteRun(s, i)
+			// At an unprotected run, an escaped initial backtick
+			// may leave the remaining ticks as a different opener.
+			// The full-run index cannot safely resolve both roles.
+			// Existing code spans have already consumed their
+			// closers, so retain the original only in this case.
+			if s[i] == '`' && runEnd-i > 1 && markdownEscaped(s, i) {
+				return s, quotedCodeRestore{}, false
+			}
 			fenceEnd, isFence := 0, false
 			if i == fenceStart {
 				fenceEnd, isFence = markdownFenceEnd(s, i, runEnd, fenceBase, quoteDepth)
@@ -977,7 +989,7 @@ func ViewReviewEvidence(e ReviewEvidence, o ReviewEvidenceViewOptions) ReviewEvi
 	}
 	info.Note = "Finding indexes are the stored zero-based indexes used by decide/fix calls."
 	if o.Compact {
-		info.Note += " Compact view: CodeRabbit agent-prompt blocks, HTML comments, icons and wrapper HTML are left out of detail and reviewed_files is empty; read without compact for the full stored text."
+		info.Note += " Compact view: removal of CodeRabbit agent-prompt blocks, HTML comments, icons and wrapper HTML is best effort; unsafe conversions retain the original detail. reviewed_files is empty; read without compact for the full stored text."
 	}
 	e.Capture.Findings = page
 	if o.Compact {
