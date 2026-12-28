@@ -16,7 +16,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/FireController-FireDevOps/FireController/internal/backupphase"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
@@ -220,7 +219,7 @@ func openHashedArchive(ctx context.Context, path string, limit int64) (*os.File,
 	h := sha256.New()
 	n, err := io.Copy(h, &contextReader{ctx: ctx, r: io.LimitReader(f, limit+1)})
 	if err != nil {
-		return nil, "", 0, transferFailure(ctx, err, "offsite_archive_invalid")
+		return nil, "", 0, cancelOrFailure(ctx, "offsite_archive_invalid")
 	}
 	if n > limit || n != s.Size() {
 		return nil, "", 0, failure("offsite_archive_invalid")
@@ -229,20 +228,9 @@ func openHashedArchive(ctx context.Context, path string, limit int64) (*os.File,
 	return f, hex.EncodeToString(h.Sum(nil)), n, nil
 }
 
-func transferStop(ctx context.Context, err error) backupphase.Stop {
-	return backupphase.Observe(ctx, err, func(e error) bool {
-		coded, ok := e.(*core.Error)
-		return ok && coded.Code == "offsite_cancelled"
-	})
-}
-
-func stoppedTransfer(ctx context.Context) error {
-	return backupphase.ContextStop(ctx).With(failure("offsite_cancelled"))
-}
-
-func transferFailure(ctx context.Context, err error, code string) error {
-	if stop := transferStop(ctx, err); stop != backupphase.NoStop {
-		return stop.With(failure("offsite_cancelled"))
+func cancelOrFailure(ctx context.Context, code string) error {
+	if ctx.Err() != nil {
+		return failure("offsite_cancelled")
 	}
 	return failure(code)
 }

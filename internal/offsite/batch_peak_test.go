@@ -37,7 +37,7 @@ func TestBatchRepresentativeStagingPeak(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	summary := f.inspectedBundle(t)
+	summary := f.bundle(t)
 	root := t.TempDir()
 	work := filepath.Join(root, "shared")
 	os.Mkdir(work, 0700)

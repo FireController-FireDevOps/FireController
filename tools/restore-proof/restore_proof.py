@@ -327,12 +327,10 @@ def check_database(path):
         raise Failure("restored_database_unreadable") from None
     try:
         try:
-            # The scratch copy is deleted, so the host journal keeps what SQLite found.
-            found = [row[0] for row in db.execute("PRAGMA integrity_check(5)")]
+            integrity = db.execute("PRAGMA integrity_check").fetchone()
         except sqlite3.Error:
             raise Failure("integrity_check_failed") from None
-        if found != ["ok"]:
-            print("integrity_check with SQLite", sqlite3.sqlite_version + ":", *found, sep="\n", file=sys.stderr)
+        if integrity != ("ok",):
             raise Failure("integrity_check_failed")
         if db.execute("PRAGMA foreign_key_check").fetchone() is not None:
             raise Failure("foreign_key_check_failed")

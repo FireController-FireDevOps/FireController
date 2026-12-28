@@ -2,7 +2,6 @@ package offsite
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -293,40 +292,5 @@ func TestOffsiteHealthInputCollisionsAndExistingPrivateJSONStayUntouched(t *test
 				t.Fatal("private input overwritten", err)
 			}
 		})
-	}
-}
-
-type cancelStagedMirror struct {
-	context.Context
-	dir    string
-	cancel context.CancelFunc
-}
-
-func (c cancelStagedMirror) Err() error {
-	entries, _ := os.ReadDir(c.dir)
-	for _, entry := range entries {
-		if strings.HasPrefix(entry.Name(), ".backup-health-") {
-			c.cancel()
-		}
-	}
-	return c.Context.Err()
-}
-
-func TestOffsiteHealthCancelledBeforeRename(t *testing.T) {
-	f := newFixture(t)
-	config := filepath.Join(t.TempDir(), "config.json")
-	if err := writeJSON(config, f.c); err != nil {
-		t.Fatal(err)
-	}
-	dir := t.TempDir()
-	if err := os.Chmod(dir, 0700); err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	_, err := ReadStatusAndWriteHealth(cancelStagedMirror{ctx, dir, cancel}, config, filepath.Join(dir, "health.json"), "Cloud", 3*time.Hour)
-	wantCode(t, err, "offsite_cancelled")
-	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
-		t.Fatal("cancelled report left output", entries, err)
 	}
 }

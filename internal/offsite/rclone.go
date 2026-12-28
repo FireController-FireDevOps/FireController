@@ -9,13 +9,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"time"
 
-	"github.com/FireController-FireDevOps/FireController/internal/backupphase"
 	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
 
@@ -43,10 +40,8 @@ type receiptAbsenceProbe interface {
 var notFound = errors.New("offsite object absent")
 
 type rclone struct {
-	// Inherit the destination lease until the helper exits, even if its parent dies.
-	custody *os.File
-	c       Config
-	work    string
+	c    Config
+	work string
 }
 type boundedOutput struct {
 	buffer   bytes.Buffer
@@ -105,9 +100,6 @@ func (r *rclone) command(ctx context.Context, mode rcloneTransferMode, args ...s
 	cmd.Dir = r.work
 	cmd.WaitDelay = 2 * time.Second
 	processGroup(cmd)
-	if r.custody != nil {
-		inheritCustody(cmd, r.custody)
-	}
 	// Provider options, alternate remotes and interactive password commands are
 	// not inherited from unrelated agent/session environment variables.
 	for _, key := range []string{"PATH", "SystemRoot", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy", "SSL_CERT_FILE", "SSL_CERT_DIR"} {
@@ -126,7 +118,7 @@ func (r *rclone) runCommand(ctx context.Context, mode rcloneTransferMode, args .
 	cmd := r.command(child, mode, args...)
 	out := &boundedOutput{limit: 32 << 10, stop: cancel}
 	cmd.Stdout = out
-	err := runOffsiteChild(ctx, cmd)
+	err := cmd.Run()
 	if out.exceeded {
 		return nil, failure("offsite_output_limit")
 	}
@@ -135,8 +127,8 @@ func (r *rclone) runCommand(ctx context.Context, mode rcloneTransferMode, args .
 		if errors.As(err, &e) && (e.ExitCode() == 3 || e.ExitCode() == 4) {
 			return nil, notFound
 		}
-		if transferStop(ctx, err) != backupphase.NoStop {
-			return nil, err
+		if ctx.Err() != nil {
+			return nil, failure("offsite_cancelled")
 		}
 		// Only downloads translate rclone's hard transfer-limit exit into
 		// a size error. Uploads keep their existing transport failure contract.
@@ -353,15 +345,15 @@ func (r *rclone) getReceiptBounded(ctx context.Context, name, destination string
 	}()
 	out := &receiptDownloadWriter{file: file, remaining: limit, cancel: cancel}
 	cmd.Stdout = out
-	err = runOffsiteChild(ctx, cmd)
+	err = cmd.Run()
 	if out.exceeded {
 		return failure("offsite_size_limit")
 	}
 	if out.failed {
 		return failure("offsite_storage_unavailable")
 	}
-	if transferStop(ctx, err) != backupphase.NoStop {
-		return err
+	if ctx.Err() != nil {
+		return failure("offsite_cancelled")
 	}
 	if err != nil {
 		var exit *exec.ExitError
@@ -446,29 +438,4 @@ func (r *rclone) remove(ctx context.Context, name string) error {
 		return failure("offsite_remote_conflict")
 	}
 	return nil
-}
-
-// Linux delivers the parent-death signal when the starting thread exits.
-func runOffsiteChild(ctx context.Context, cmd *exec.Cmd) error {
-	// A provider can exit independently as cancellation races Wait. Attribute
-	// only an actual cancellation (including before Start) or a killed child
-	// for which our cancellation callback successfully requested termination.
-	var killed atomic.Bool
-	cancel := cmd.Cancel
-	cmd.Cancel = func() error {
-		err := cancel()
-		if err == nil {
-			killed.Store(true)
-		}
-		return err
-	}
-
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
-	err := cmd.Run()
-	var exit *exec.ExitError
-	if err != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || killed.Load() && errors.As(err, &exit) && (exit.ExitCode() < 0 || runtime.GOOS == "windows")) {
-		return stoppedTransfer(ctx)
-	}
-	return err
 }
