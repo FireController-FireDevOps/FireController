@@ -117,7 +117,7 @@ func (c *Client) WaitForHostWake(ctx context.Context, host, cursor string, limit
 			return "", false, invalidResponse()
 		}
 		var page HostWakeAttentionPage
-		if decodeResponse([]byte(frame.data), &page) != nil || page.Items == nil || !validOpaqueCursor(page.NextCursor) || page.NextCursor != frame.id || len(page.Items) > limit || page.HasMore && len(page.Items) != limit {
+		if decodeResponse([]byte(frame.data), &page) != nil || page.Items == nil || !validOpaqueCursor(page.NextCursor) || page.NextCursor != frame.id || len(page.Items) > limit || page.HasMore && len(page.Items) != limit || c.hasSensitive(&page) {
 			return "", false, invalidResponse()
 		}
 		for _, item := range page.Items {

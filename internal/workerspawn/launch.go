@@ -144,6 +144,10 @@ type ExistingLaunch struct {
 
 func (l ExistingLaunch) Valid() bool { return Token(l.Host, 253) && l.Assignment.Valid() }
 
+// WakeClaimGenerationHeader opts a known client into the additive exact wake
+// registration receipt field. Old strict clients retain the original shape.
+const WakeClaimGenerationHeader = "X-FC-Wake-Claim-Generation"
+
 // WakeRegistration binds a new runtime chat to an exact claimed launch.
 type WakeRegistration struct {
 	Host                string `json:"host"`
@@ -153,7 +157,7 @@ type WakeRegistration struct {
 }
 
 func (r WakeRegistration) Valid() bool {
-	return Token(r.Host, 253) && Token(r.Claim, 128) && Token(r.ChatID, 128) && r.ExpectedJobRevision > 0
+	return Token(r.Host, 253) && Token(r.Claim, 128) && chatID(r.ChatID) && r.ExpectedJobRevision > 0
 }
 
 type Finish struct {
@@ -166,7 +170,7 @@ type Finish struct {
 }
 
 func (f Finish) Valid() bool {
-	if !Token(f.Host, 253) || !Token(f.Claim, 128) || f.ChatID != "" && !Token(f.ChatID, 128) ||
+	if !Token(f.Host, 253) || !Token(f.Claim, 128) || f.ChatID != "" && !chatID(f.ChatID) ||
 		!StartedSettings(f.StartedModel, f.StartedEffort) {
 		return false
 	}

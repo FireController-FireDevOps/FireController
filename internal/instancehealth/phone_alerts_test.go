@@ -3,9 +3,13 @@ package instancehealth
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -105,11 +109,11 @@ func TestPhoneAlertListIsBounded(t *testing.T) {
 }
 
 func TestAliveOnlyAfterAFullRoundAndAnAnsweringAddress(t *testing.T) {
-	var pings int
-	ready := http.StatusOK
+	var pings, ready atomic.Int32
+	ready.Store(http.StatusOK)
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(ready) })
-	mux.HandleFunc("POST /ping", func(http.ResponseWriter, *http.Request) { pings++ })
+	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(int(ready.Load())) })
+	mux.HandleFunc("POST /ping", func(http.ResponseWriter, *http.Request) { pings.Add(1) })
 	receiver := httptest.NewServer(mux)
 	defer receiver.Close()
 	alive := NewAlive(receiver.URL+"/ping", receiver.URL+"/readyz", receiver.Client())
@@ -118,15 +122,15 @@ func TestAliveOnlyAfterAFullRoundAndAnAnsweringAddress(t *testing.T) {
 	var reported []error
 	m := New(store, Config{Alive: alive, Report: func(err error) { reported = append(reported, err) }})
 
-	if m.reportAlive(t.Context()); pings != 0 {
+	if m.reportAlive(t.Context()); pings.Load() != 0 {
 		t.Fatal("told the monitor before a round finished")
 	}
 	m.checked = true
-	if m.reportAlive(t.Context()); pings != 1 || len(reported) != 0 {
-		t.Fatal(pings, reported)
+	if m.reportAlive(t.Context()); pings.Load() != 1 || len(reported) != 0 {
+		t.Fatal(pings.Load(), reported)
 	}
-	ready = http.StatusServiceUnavailable
-	if m.reportAlive(t.Context()); pings != 1 || len(reported) != 1 {
+	ready.Store(http.StatusServiceUnavailable)
+	if m.reportAlive(t.Context()); pings.Load() != 1 || len(reported) != 1 {
 		t.Fatal("told the monitor while the public address was down", pings, reported)
 	}
 }
@@ -138,5 +142,34 @@ func TestCheckMarksOnlyAFinishedRound(t *testing.T) {
 	cancel()
 	if err := m.Check(ctx); err == nil || m.checked {
 		t.Fatal("a round that could not finish counted", err)
+	}
+}
+
+func TestHealthTestPushCooldownReportsAttempt(t *testing.T) {
+	started := time.Now()
+	monitor := Monitor{config: Config{Pusher: &Pusher{}}, lastTestPush: started}
+	err := monitor.TestPush(t.Context())
+	var appErr *core.Error
+	if !errors.As(err, &appErr) || appErr.Status != 429 || appErr.Code != "rate_limited" ||
+		appErr.Message != "A test push was attempted within the last minute. Retry one minute after the previous attempt." {
+		t.Fatalf("expected cooldown to describe attempt and retry window, got %v", err)
+	}
+	if !monitor.lastTestPush.Equal(started) {
+		t.Fatal("rate-limited request restarted cooldown")
+	}
+}
+
+func TestLoadPusherRequiresTopicPath(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "push-url")
+	for _, topic := range []string{"", "/", "/health-notices", "/ntfy/health-notices"} {
+		target := "https://push.example.test" + topic
+		if err := os.WriteFile(file, []byte(target+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		pusher, err := LoadPusher(file)
+		want := strings.Trim(topic, "/") != ""
+		if (err == nil && pusher != nil) != want {
+			t.Fatalf("topic path %q: accepted=%t err=%v", topic, pusher != nil, err)
+		}
 	}
 }
