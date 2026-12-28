@@ -8,6 +8,8 @@ The service embeds project connection, workers, jobs/full briefs and incoming co
 
 The service serves embedded application assets. The browser reads the same project-scoped API as agents and subscribes to authorized changes. Job, conversation, map, and PR detail routes render from service records rather than generated per-PR HTML files. Opening or refreshing a page does not silently call GitHub or sync provider captures.
 
+The browser build also prepares Brotli copies of hashed scripts and styles. A browser that explicitly accepts Brotli can receive the smaller copy at the original URL. Other clients can receive gzip or the original file. The compressed copies have no public URLs. HTML and API responses follow their own rules.
+
 Initial views include project selection, worker lanes and history, job detail with current brief and checkpoint, inbox conversations and individual handling actions, project maps, review queue and PR evidence details, and project settings. Loading, disconnected, stale-observation, provider-error, permission, and empty states are explicit. Server-confirmed mutations update the view; an optimistic display cannot claim successful persistence before the receipt.
 
 ## Frontend deployment updates

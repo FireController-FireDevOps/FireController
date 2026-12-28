@@ -27,6 +27,14 @@ export function changeDays(items: JobChange[], now = new Date()): { label: strin
   return days;
 }
 
+export function ChangeAge({ item }: { item: JobChange }) {
+  return item.at_is_latest_possible_start ? (
+    <span>by {possibleStartDate.format(new Date(retainedTimestampMillis(item.at)))}</span>
+  ) : (
+    <RelativeTime value={item.at} />
+  );
+}
+
 function ChangeRow({ item }: { item: JobChange }) {
   const { home } = useWorkspace();
   return (
@@ -36,10 +44,7 @@ function ChangeRow({ item }: { item: JobChange }) {
         <p className="change-body">{item.body}</p>
         <p className="change-detail">
           <DetailJoin
-            parts={[
-              item.at_is_latest_possible_start ? <span>by {possibleStartDate.format(new Date(retainedTimestampMillis(item.at)))}</span> : <RelativeTime value={item.at} />,
-              <Link to={`${home}/jobs/${encodeURIComponent(item.job_id)}`}>Job</Link>,
-            ]}
+            parts={[<ChangeAge item={item} />, <Link to={`${home}/jobs/${encodeURIComponent(item.job_id)}`}>Job</Link>]}
           />
         </p>
       </div>
@@ -50,7 +55,8 @@ function ChangeRow({ item }: { item: JobChange }) {
 export function changesQueryOptions(session: Session, key: readonly string[]) {
   return queryOptions({
     queryKey: [...key, 'changes'],
-    queryFn: ({ signal }) => session.api.changes(AbortSignal.any([signalFor(session, signal), session.projectController.signal])),
+    queryFn: ({ signal }) =>
+      session.api.changes(AbortSignal.any([signalFor(session, signal), session.projectController.signal])),
     staleTime: 60_000,
     // The service owns the calendar-day cutoff, including its timezone.
     // Refresh its projection instead of deriving an approximate local cutoff.
