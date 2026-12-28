@@ -174,15 +174,16 @@ func (i Installation) SetAutoUpdate(binding *Binding) error {
 
 // Status describes the installation without changing it.
 type Status struct {
-	Root            string   `json:"root"`
-	SourceRevision  string   `json:"source_revision"`
-	HelperRevision  string   `json:"wake_helper_revision,omitempty"`
-	HelperOnTrial   bool     `json:"wake_helper_on_trial,omitempty"`
-	AutoUpdate      bool     `json:"auto_update"`
-	FollowedProfile string   `json:"followed_profile,omitempty"`
-	CheckedAt       string   `json:"checked_at,omitempty"`
-	UpdatedAt       string   `json:"updated_at,omitempty"`
-	Failure         *Failure `json:"failure,omitempty"`
+	Root                   string   `json:"root"`
+	SourceRevision         string   `json:"source_revision"`
+	HelperRevision         string   `json:"wake_helper_revision,omitempty"`
+	HelperOnTrial          bool     `json:"wake_helper_on_trial,omitempty"`
+	HelperTrialUnavailable string   `json:"wake_helper_trial_unavailable,omitempty"`
+	AutoUpdate             bool     `json:"auto_update"`
+	FollowedProfile        string   `json:"followed_profile,omitempty"`
+	CheckedAt              string   `json:"checked_at,omitempty"`
+	UpdatedAt              string   `json:"updated_at,omitempty"`
+	Failure                *Failure `json:"failure,omitempty"`
 }
 
 func (i Installation) Status() (Status, error) {
@@ -208,6 +209,11 @@ func (i Installation) StatusContext(ctx context.Context) (Status, error) {
 		return Status{}, err
 	}
 	status := Status{Root: i.Root, SourceRevision: i.Current(), HelperRevision: helperRevision, HelperOnTrial: helperTrial, AutoUpdate: binding != nil, Failure: state.Failure}
+	if supported && helperRevision != "" {
+		if _, identityErr := RunningHelperIdentity(); identityErr != nil {
+			status.HelperTrialUnavailable = identityErr.Error()
+		}
+	}
 	if binding != nil {
 		status.FollowedProfile = binding.Profile
 	}
