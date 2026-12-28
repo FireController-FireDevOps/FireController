@@ -4,12 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/FireController-FireDevOps/FireController/internal/backupphase"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/FireController-FireDevOps/FireController/internal/backup"
+	"github.com/FireController-FireDevOps/FireController/internal/backupphase"
 )
 
 func TestOffsiteUploadAbsenceExitIsTransportFailure(t *testing.T) {
@@ -78,5 +81,58 @@ func TestOffsiteDeployRequestDoesNotMaskTransferFailure(t *testing.T) {
 	}
 	if deployInterrupted(t.Context(), context.Canceled) {
 		t.Fatal("caller cancellation classified as deploy")
+	}
+}
+
+// Exercise production stop points with each first cause. Context cleanup,
+// wrapping and a later deploy must not change which result the ledger sees.
+func TestBackupStopProvenance(t *testing.T) {
+	f := newFixture(t)
+	transport := &rclone{c: f.c, work: t.TempDir()}
+	for name, stopAt := range map[string]func(context.Context) error{
+		"creation": func(ctx context.Context) error {
+			_, err := backup.Create(ctx, f.store, f.dir, f.c.SourceRoot)
+			return err
+		},
+		"validation": func(ctx context.Context) error { _, err := backup.Inspect(ctx, f.c.SourceRoot); return err },
+		"archive":    func(ctx context.Context) error { _, err := packVerified(ctx, backup.Summary{}, "", f.c); return err },
+		"admission":  func(ctx context.Context) error { _, err := pushPrepared(ctx, f.c, nil, nil); return err },
+		"upload":     func(ctx context.Context) error { return transport.put(ctx, "file", "remote") },
+		"retention":  func(ctx context.Context) error { return (&session{}).prune(ctx, false) },
+		"health": func(ctx context.Context) error {
+			_, err := ReadStatusAndWriteHealth(ctx, "", "", "", time.Minute)
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, want := range []backupphase.Stop{backupphase.CallerStop, backupphase.TimeoutStop, backupphase.DeployStop} {
+				ctx, cancel := context.WithCancelCause(t.Context())
+				switch want {
+				case backupphase.CallerStop:
+					cancel(context.Canceled)
+				case backupphase.TimeoutStop:
+					expired, done := context.WithDeadline(ctx, time.Now().Add(-time.Second))
+					defer done()
+					ctx = expired
+				case backupphase.DeployStop:
+					cancel(backupphase.ErrCancelledByDeploy)
+				}
+				err := stopAt(ctx)
+				cancel(nil)
+				later, request := context.WithCancelCause(t.Context())
+				request(backupphase.ErrCancelledByDeploy)
+				wrapped := fmt.Errorf("operation: %w", err)
+				if got := transferStop(later, wrapped); got != want {
+					t.Fatalf("stop %v became %v after deploy: %v", want, got, err)
+				}
+				hard := failure("offsite_storage_unavailable")
+				for _, mixed := range []error{errors.Join(wrapped, hard), errors.Join(hard, wrapped), fmt.Errorf("outer: %w", errors.Join(wrapped, hard))} {
+					if got := transferStop(later, mixed); got != backupphase.NoStop {
+						t.Fatalf("failure became stop %v", got)
+					}
+					wantCode(t, transferFailure(later, mixed, "offsite_archive_invalid"), "offsite_archive_invalid")
+				}
+			}
+		})
 	}
 }

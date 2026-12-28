@@ -21,7 +21,9 @@ class BackupKeyLocalJSONAndNote(unittest.TestCase):
                                                "args": ["--token-file", "/operator/token"]})})
         f.catalog.write_text(safe)
         f.run_tool()
-        self.assertEqual(f.setup_files()[self.name], safe)
+        self.assertIsNone(backup_key.embedded_json_problem(safe, [], self.name))
+        self.assertEqual(json.loads(f.setup_files()[self.name]), {})
+        self.assertIn(self.name + " field #1", f.setup_files()["OMITTED.txt"])
 
         for name, body in (
             ("environment", json.dumps({"file": json.dumps({"env": [{"name": "SMTP_PASS", "value": fixture_literal}]})})),
@@ -49,7 +51,9 @@ class BackupKeyLocalJSONAndNote(unittest.TestCase):
                 self.assertIn(backup_key.NOTE, f.stored())
         f.catalog.write_text(safe)
         f.run_tool()
-        self.assertEqual(f.setup_files()[self.name], safe)
+        self.assertIsNone(backup_key.embedded_json_problem(safe, [], self.name))
+        self.assertEqual(json.loads(f.setup_files()[self.name]), {})
+        self.assertIn(self.name + " field #1", f.setup_files()["OMITTED.txt"])
         self.assertEqual(set(json.loads(f.result.read_text())), {"version", "observed_at"})
 
     def test_restore_note_sets_private_config_mode_before_fetch(self):

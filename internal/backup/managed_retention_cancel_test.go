@@ -443,10 +443,10 @@ func TestManagedRetentionCancellationProvenanceFromCapacityAndStorage(t *testing
 	if retentionDeployCancellationOnly(errors.Join(storageErr, invalid())) {
 		t.Fatal("storage cancellation hid independent failure")
 	}
-	if retentionDeployCancellationOnly(retentionReadError(errors.Join(context.Canceled, unavailable()))) {
+	if retentionDeployCancellationOnly(retentionReadError(t.Context(), errors.Join(context.Canceled, unavailable()))) {
 		t.Fatal("mixed read failure classified as cancellation")
 	}
-	if !retentionDeployCancellationOnly(retentionReadError(fmt.Errorf("driver: %w", context.Canceled))) {
+	if !retentionDeployCancellationOnly(retentionReadError(t.Context(), fmt.Errorf("driver: %w", context.Canceled))) {
 		t.Fatal("pure read cancellation lost")
 	}
 }
