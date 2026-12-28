@@ -51,7 +51,7 @@ func reviewBatchDefinitions() []definition {
 	object := func(properties map[string]any, required ...string) map[string]any {
 		return map[string]any{"type": "object", "properties": properties, "required": required, "additionalProperties": false}
 	}
-	id := map[string]any{"type": "string", "minLength": 1, "maxLength": 128}
+	id := map[string]any{"type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[!-~]([ -~]{0,126}[!-~])?$"}
 	revision := map[string]any{"type": "integer", "minimum": 0, "maximum": int64(math.MaxInt64 - 1)}
 	finding := map[string]any{"type": "integer", "minimum": 0, "maximum": 99, "description": "Explicit zero-based finding index; no duplicates within a batch."}
 	text := map[string]any{"type": "string", "minLength": 1, "maxLength": 2048, "description": "Explicit nonblank text, at most 2048 UTF-8 bytes."}

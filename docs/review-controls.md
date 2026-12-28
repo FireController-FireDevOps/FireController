@@ -8,7 +8,7 @@ The daemon installs the execution/evidence/adjudication and project-policy schem
 
 ## Explicit reads and stable finding identity
 
-The Go client can page a retained capture with `ViewReviewEvidence`. It clamps the starting index to the available range and returns at most the remaining findings. Compact display removes provider decoration while keeping literal code examples, including indented code after headings, in lists and in block quotes. The stored text and finding numbers stay unchanged.
+The Go client can page a retained capture with `ViewReviewEvidence`. It clamps the starting index to the available range and returns at most the remaining findings. Compact display normally removes provider decoration while keeping literal code examples, including indented code after headings, in lists and in block quotes. If conversion exceeds its rendering bounds or cannot safely preserve quoted text, it returns the original finding detail unchanged, including provider decoration. Compact views still omit the reviewed-file list; read without compact for the full stored evidence. The stored text and finding numbers stay unchanged.
 
 `GET /api/v1/projects/{project_id}/reviews/evidence/{evidence_id}` returns one retained parsed capture with its project, operation/attempt identity, capability fingerprint, channel, exact source anchor, capture checksum/size/timing, outcome, completeness, reviewed paths and findings. All fields use snake_case. It excludes raw stdout/stderr, credentials, operator paths and the duplicate anchor inside the stored ingestion input. This full-detail read is deliberate; ordinary review queue reads do not acquire its finding text.
 
