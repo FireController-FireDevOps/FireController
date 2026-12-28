@@ -103,7 +103,9 @@ func run(file, name string) error {
 	if hostErr != nil || configErr != nil {
 		key = unboundWakeHelperKey(file, name, host)
 	}
-	updates.start(ctx, key)
+	if err := updates.start(ctx, key); err != nil {
+		return err
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}

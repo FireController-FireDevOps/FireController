@@ -4,6 +4,7 @@ import (
 	"context"
 	filebuildinfo "debug/buildinfo"
 	"errors"
+	"fmt"
 	"log"
 	"os"
 	"runtime"
@@ -110,19 +111,29 @@ func installedHelperBaseline(path, revision string) (os.FileInfo, error) {
 
 // start counts this start against a new helper's trial and, when it kept
 // stopping, continues as the previous helper.
-func (u *selfUpdate) start(ctx context.Context, key string) {
+func (u *selfUpdate) start(ctx context.Context, key string) error {
+	return u.startTrial(ctx, key, u.installation.StartHelper)
+}
+
+func (u *selfUpdate) startTrial(ctx context.Context, key string, begin func(context.Context, string, string, os.FileInfo) (bool, string, error)) error {
 	if !u.managed {
-		return
+		return nil
 	}
-	restored, trialID, err := u.installation.StartHelper(ctx, u.revision, key, u.started)
+	restored, trialID, err := begin(ctx, u.revision, key, u.started)
 	u.trialID = trialID
 	if err != nil {
 		log.Printf("client update: %v", err)
 	}
-	if restored && ctx.Err() == nil {
+	if restored {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		log.Printf("client update: fc-wake %s kept stopping; going back to the previous one", u.revision)
-		u.replace()
+		// The installed previous helper is now authoritative. If exec returns,
+		// this rejected process must exit rather than resume wake delivery.
+		return fmt.Errorf("cannot start restored fc-wake: %w", u.replace())
 	}
+	return nil
 }
 
 func (u *selfUpdate) run(ctx context.Context) {
@@ -180,19 +191,22 @@ func (u *selfUpdate) replaced() bool {
 // replace continues this process as the installed helper: the same process ID,
 // arguments and environment, so the service manager sees no restart. It only
 // returns when that failed.
-func (u *selfUpdate) replace() {
+func (u *selfUpdate) replace() error {
 	file, err := os.Open(u.executable)
 	if err != nil {
 		log.Printf("client update: the installed fc-wake could not be read: %v", err)
-		return
+		return err
 	}
 	attempted, err := file.Stat()
 	if err != nil {
 		file.Close()
 		log.Printf("client update: the installed fc-wake could not be read: %v", err)
-		return
+		return err
 	}
 	err = u.execute(u.executable, append([]string{u.executable}, os.Args[1:]...), os.Environ())
+	if err == nil {
+		err = errors.New("exec returned without replacing process")
+	}
 	// Remember and pin the attempted file, not whichever replacement arrived
 	// during exec. A failed open/stat must never erase the last known identity.
 	// The open descriptor is close-on-exec; on failure we retain one until the
@@ -206,6 +220,7 @@ func (u *selfUpdate) replace() {
 		u.retryAt = time.Now().Add(selfUpdateLook)
 	}
 	log.Printf("client update: the installed fc-wake could not be started: %v", err)
+	return err
 }
 
 func (u *selfUpdate) closeAttempted() {
