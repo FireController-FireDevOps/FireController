@@ -12,9 +12,11 @@ import (
 
 func TestMalformedHelperTrialCannotOverwriteSettledRollback(t *testing.T) {
 	for name, malformed := range map[string][]byte{
-		"truncated":        []byte(`{"revision":`),
-		"missing_revision": []byte(`{"starts":1}`),
-		"trailing":         []byte(`{"revision":"` + revisionB + `","starts":1} garbage`),
+		"truncated":          []byte(`{"revision":`),
+		"missing_revision":   []byte(`{"starts":1}`),
+		"trailing":           []byte(`{"revision":"` + revisionB + `","starts":1} garbage`),
+		"invalid_helper_key": []byte(`{"revision":"` + revisionB + `","id":"ABCDEFGHIJKLMNOPQRSTUVWXYZ","starts":1,"starts_by_helper":{"bad":1}}`),
+		"invalid_helper_max": []byte(`{"revision":"` + revisionB + `","id":"ABCDEFGHIJKLMNOPQRSTUVWXYZ","starts":2,"starts_by_helper":{"` + fixtureHelperKey + `":1}}`),
 	} {
 		t.Run(name, func(t *testing.T) {
 			i := Installation{Root: t.TempDir()}
@@ -32,13 +34,13 @@ func TestMalformedHelperTrialCannotOverwriteSettledRollback(t *testing.T) {
 			}
 			// Startup can report the error and continue running; it must not
 			// remove the evidence that B might still be unproven.
-			if restored, err := i.StartHelper(revisionB); restored || err == nil {
+			if restored, err := startFixtureHelper(t.Context(), i, revisionB); restored || err == nil {
 				t.Fatal(restored, err)
 			}
-			if err := i.ConfirmHelper(revisionB); err == nil {
+			if err := i.ConfirmHelper(t.Context(), revisionB, ""); err == nil {
 				t.Fatal("confirmed malformed trial")
 			}
-			if _, err := i.installHelper(release, revisionC, true); err == nil {
+			if _, err := i.installHelper(release, revisionC, false); err == nil {
 				t.Fatal("replaced helper with uncertain trial")
 			}
 			if i.HelperRevision() != revisionB || binaryRevision(i.previousHelper()) != revisionA {
@@ -94,7 +96,7 @@ func TestManualUpdateRepairsUncertainTrial(t *testing.T) {
 				t.Fatal("repair did not clear the failure")
 			}
 			for start := 1; start <= helperStarts+1; start++ {
-				if restored, err := f.StartHelper(tc.target); err != nil || restored != (start > helperStarts) {
+				if restored, err := startFixtureHelper(t.Context(), f.Installation, tc.target); err != nil || restored != (start > helperStarts) {
 					t.Fatal(start, restored, err)
 				}
 			}
@@ -114,7 +116,7 @@ func TestManualTrialRepairKeepsFallbackAcrossInterruption(t *testing.T) {
 	if err := writeFile(i.helperTrialPath(), []byte("{"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := i.installHelper(release, revisionC, false); err != nil {
+	if _, err := i.installHelperTransition(t.Context(), release, revisionC, false, true, &State{}); err != nil {
 		t.Fatal(err)
 	}
 	// Simulate a stop after publishing the repaired journal but before
@@ -138,7 +140,7 @@ func TestManualTrialRepairNeedsUsableRollback(t *testing.T) {
 	if err := writeFile(i.previousHelper(), []byte("damaged"), 0755); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := i.installHelper(t.TempDir(), revisionC, false); err == nil || !strings.Contains(err.Error(), "docs/client-updates.md") {
+	if _, err := i.installHelperTransition(t.Context(), t.TempDir(), revisionC, false, true, &State{}); err == nil || !strings.Contains(err.Error(), "docs/client-updates.md") {
 		t.Fatal(err)
 	}
 	if data, err := os.ReadFile(i.helperTrialPath()); err != nil || string(data) != "{" || i.HelperRevision() != revisionB {

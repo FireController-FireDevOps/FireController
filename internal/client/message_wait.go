@@ -47,6 +47,21 @@ func (c *Client) WaitForMessages(ctx context.Context, cursor string, limit, wait
 	return c.waitForMessages(ctx, cursor, limit, waitSeconds, false)
 }
 
+// WakeStreamObserver observes a single wake listener. Every transport has
+// its own context, canceled before reconnect. A successful wait or page
+// delivery is a planned boundary. Transport and service failures are not.
+type WakeStreamObserver interface {
+	WakeObserved(context.Context)
+	WakeDisconnected(planned bool)
+}
+
+// WithWakeStreamObserver returns a copy for one serial wake listener.
+func (c *Client) WithWakeStreamObserver(observer WakeStreamObserver) *Client {
+	copy := *c
+	copy.wakeObserver = observer
+	return &copy
+}
+
 // WaitForWakeEvents is WaitForMessages that also returns requests to pause,
 // resumes and job.ready: a job assigned to this worker became ready to start (active). Wake helpers use it
 // so that assigning parked, blocked or completed work wakes nobody. It needs a
@@ -198,8 +213,15 @@ func (c *Client) waitOnStream(ctx context.Context, cursor string, limit, waitSec
 	ownedClient.Timeout = 0
 	ownedClient.Transport = ownedTransport
 
-	readConnection := func() (string, bool, error) {
+	readConnection := func() (cursor string, quiet bool, resultErr error) {
 		attached = false
+		var observer WakeStreamObserver
+		if query.Has("host") || query.Has("include_ready") {
+			observer = c.wakeObserver
+			if observer != nil {
+				defer func() { observer.WakeDisconnected(resultErr == nil) }()
+			}
+		}
 		u := *c.base
 		escaped := strings.TrimRight(u.EscapedPath(), "/")
 		for _, segment := range c.projectPath("message-events", "stream") {
@@ -277,6 +299,15 @@ func (c *Client) waitOnStream(ctx context.Context, cursor string, limit, waitSec
 		}
 		reader := messageWaitReader{reader: bufio.NewReader(response.Body), total: wireTotal}
 		defer func() { wireTotal = reader.total }()
+		if observer != nil {
+			live, stop := context.WithCancel(stream)
+			defer stop()
+			reader.onKeepalive = func() {
+				if attached {
+					observer.WakeObserved(live)
+				}
+			}
+		}
 		for {
 			frame, err := reader.next()
 			if stream.Err() != nil {
@@ -305,6 +336,9 @@ func (c *Client) waitOnStream(ctx context.Context, cursor string, limit, waitSec
 			}
 			lastCursor = next
 			attached = true
+			if reader.onKeepalive != nil {
+				reader.onKeepalive()
+			}
 			if !ready {
 				readyTimer.Stop()
 				ready = true
@@ -365,6 +399,7 @@ type messageWaitReader struct {
 	reader       *bufio.Reader
 	total, frame int
 	optionalLF   bool
+	onKeepalive  func()
 }
 
 func (r *messageWaitReader) byte() (byte, error) {
@@ -411,7 +446,7 @@ func (r *messageWaitReader) line() (string, error) {
 func (r *messageWaitReader) next() (messageWaitFrame, error) {
 	var frame messageWaitFrame
 	var payload strings.Builder
-	var event, id, data bool
+	var event, id, data, keepalive bool
 	for {
 		line, err := r.line()
 		if err != nil {
@@ -420,6 +455,10 @@ func (r *messageWaitReader) next() (messageWaitFrame, error) {
 		if line == "" {
 			r.frame = 0
 			if !event && !id && !data {
+				if keepalive && r.onKeepalive != nil {
+					r.onKeepalive()
+				}
+				keepalive = false
 				continue
 			}
 			if !event || !data {
@@ -429,6 +468,9 @@ func (r *messageWaitReader) next() (messageWaitFrame, error) {
 			return frame, nil
 		}
 		if strings.HasPrefix(line, ":") {
+			if line == ": keepalive" {
+				keepalive = true
+			}
 			continue
 		}
 		field, value, _ := strings.Cut(line, ":")

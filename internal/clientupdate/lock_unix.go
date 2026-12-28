@@ -1,4 +1,4 @@
-//go:build unix
+//go:build linux || darwin
 
 package clientupdate
 
@@ -30,6 +30,3 @@ func (i Installation) lockFile(name string) (release func(), held bool, err erro
 	}
 	return func() { _ = file.Close() }, true, nil
 }
-
-// syncDisk makes an unpacked release durable before it is selected.
-func syncDisk() { syscall.Sync() }
