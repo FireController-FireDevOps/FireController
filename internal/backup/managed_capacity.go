@@ -24,7 +24,7 @@ func (m *Manager) retentionCount(ctx context.Context) (int, bool, error) {
 	budget -= held
 	rows, err := m.store.DB().QueryContext(ctx, `SELECT id,destination,source_instance_id,manifest_sha256,state FROM managed_backup_bundles WHERE destination=? AND source_instance_id=? AND state='retained'`+eligibleManagedKeeperSQL+` ORDER BY sequence DESC LIMIT ?`, m.config.Destination, m.store.InstanceID(), m.config.Keep)
 	if err != nil {
-		return 0, false, retentionReadError(err)
+		return 0, false, retentionReadError(ctx, err)
 	}
 	var copies []ownedBundle
 	for rows.Next() {
@@ -38,7 +38,7 @@ func (m *Manager) retentionCount(ctx context.Context) (int, bool, error) {
 	err = rows.Err()
 	rows.Close()
 	if err != nil {
-		return 0, false, retentionReadError(err)
+		return 0, false, retentionReadError(ctx, err)
 	}
 	var used int64
 	keep := 0
@@ -94,13 +94,13 @@ func (m *Manager) capacityDestinationKeys(ctx context.Context) (string, error) {
         FROM managed_backup_bundles WHERE source_instance_id=? AND state='retained' AND destination<>?`,
 		m.store.InstanceID(), root)
 	if err != nil {
-		return "", retentionReadError(err)
+		return "", retentionReadError(ctx, err)
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var path string
 		if err := rows.Scan(&path); err != nil {
-			return "", retentionReadError(err)
+			return "", retentionReadError(ctx, err)
 		}
 		if ctx.Err() != nil {
 			return "", retentionContextError(ctx)
@@ -117,7 +117,7 @@ func (m *Manager) capacityDestinationKeys(ctx context.Context) (string, error) {
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return "", retentionReadError(err)
+		return "", retentionReadError(ctx, err)
 	}
 	after, err := os.Lstat(root)
 	if err != nil || !os.SameFile(info, after) {
@@ -163,7 +163,7 @@ func (m *Manager) setAsideBytes(ctx context.Context, budget int64) (int64, error
 	 AND b.manifest_sha256=u.manifest_sha256 AND b.state='retained'
 	WHERE u.destination IN (SELECT value FROM json_each(?)) AND u.source_instance_id=?`, destinations, m.store.InstanceID())
 	if err != nil {
-		return 0, retentionReadError(err)
+		return 0, retentionReadError(ctx, err)
 	}
 	defer rows.Close()
 	remaining := budget
@@ -209,7 +209,7 @@ func (m *Manager) setAsideBytes(ctx context.Context, budget int64) (int64, error
 		remaining -= size
 	}
 	if err := rows.Err(); err != nil {
-		return 0, retentionReadError(err)
+		return 0, retentionReadError(ctx, err)
 	}
 	if root != nil {
 		if err := m.checkCapacityDestination(ctx, m.config.Destination, root); err != nil {
@@ -408,13 +408,19 @@ func (m *Manager) firstMissingRetainedRoot(ctx context.Context, destinations str
 		WHERE destination IN (SELECT value FROM json_each(?)) AND source_instance_id=? AND state='retained'
 		ORDER BY sequence DESC`, destinations, m.store.InstanceID())
 	if err != nil {
-		return "", unavailable()
+		return "", retentionReadError(ctx, err)
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var id string
-		if err := rows.Scan(&id); err != nil || !backupID.MatchString(id) || ctx.Err() != nil {
+		if err := rows.Scan(&id); err != nil {
+			return "", retentionReadError(ctx, err)
+		}
+		if !backupID.MatchString(id) {
 			return "", unavailable()
+		}
+		if err := checkContext(ctx); err != nil {
+			return "", err
 		}
 		info, err := os.Lstat(filepath.Join(m.config.Destination, id))
 		if errors.Is(err, os.ErrNotExist) {
@@ -424,8 +430,11 @@ func (m *Manager) firstMissingRetainedRoot(ctx context.Context, destinations str
 			return "", unavailable()
 		}
 	}
-	if rows.Err() != nil || ctx.Err() != nil {
-		return "", unavailable()
+	if err := rows.Err(); err != nil {
+		return "", retentionReadError(ctx, err)
+	}
+	if err := checkContext(ctx); err != nil {
+		return "", err
 	}
 	return "", nil
 }
@@ -457,7 +466,7 @@ func (m *Manager) admitSnapshotGrowth(ctx context.Context, requireRetainedBudget
 	 AND b.manifest_sha256=u.manifest_sha256 AND b.state='retained'
 	WHERE u.destination IN (SELECT value FROM json_each(?)) AND u.source_instance_id=?)`, destinations, m.store.InstanceID()).Scan(&setAside)
 	if err != nil {
-		return nil, unavailable()
+		return nil, retentionReadError(ctx, err)
 	}
 	if !setAside && !requireRetainedBudget {
 		// Check receipt paths, not the byte threshold: ordinary retention
@@ -491,7 +500,7 @@ func (m *Manager) deletionCustodyHeld(ctx context.Context) (bool, error) {
 func (m *Manager) compareDeletionCustody(ctx context.Context, prepareMissing bool) (bool, error) {
 	rows, err := m.store.DB().QueryContext(ctx, `SELECT DISTINCT destination FROM managed_backup_bundles WHERE source_instance_id=? AND state IN ('deleting','cleanup_failed')`, m.store.InstanceID())
 	if err != nil {
-		return false, retentionReadError(err)
+		return false, retentionReadError(ctx, err)
 	}
 	defer rows.Close()
 	var stored []string
@@ -503,7 +512,7 @@ func (m *Manager) compareDeletionCustody(ctx context.Context, prepareMissing boo
 		stored = append(stored, destination)
 	}
 	if err := rows.Err(); err != nil {
-		return false, retentionReadError(err)
+		return false, retentionReadError(ctx, err)
 	}
 	if len(stored) == 0 {
 		return false, nil

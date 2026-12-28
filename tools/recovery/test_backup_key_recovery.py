@@ -1,6 +1,7 @@
 """Synthetic recovery-note sizing and literal argument screening."""
 import json
 import unittest
+from unittest.mock import patch
 
 import backup_key
 import test_backup_key
@@ -11,6 +12,44 @@ class BackupKeyRecovery(unittest.TestCase):
         self.fixture = test_backup_key.BackupKey()
         self.addCleanup(self.fixture.doCleanups)
         self.fixture.setUp()
+
+    def test_rejected_resource_names_never_reach_diagnostics(self):
+        f = self.fixture
+        for fields in ({}, {"binaryData": {"bad": "not-base64!"}}):
+            item = {"kind": "ConfigMap", "metadata": {"name": test_backup_key.TOKEN}, **fields}
+            with self.subTest(fields=fields), patch.object(backup_key, "cluster_inventory", return_value=[item]):
+                archive, rejected = backup_key.setup_files(f.host, [], "fixture")
+                self.assertEqual(len(rejected), 1)
+                self.assertIn("Kubernetes resource #1", rejected[0])
+                self.assertNotIn(test_backup_key.TOKEN, rejected[0])
+                self.assertNotIn(test_backup_key.TOKEN.encode(), archive)
+
+    def test_setup_without_a_merge_gate_or_hosted_service(self):
+        f = self.fixture
+        # An explicit controller argument list can prove these features are off.
+        prefix = f.kubectl.read_text().split("kind =")[0]
+
+        def deployment(*args):
+            item = {"kind": "Deployment", "metadata": {"name": "firecontroller"},
+                    "spec": {"template": {"spec": {"containers": [{"name": "controller", "args": list(args)}]}}}}
+            f.kubectl.write_text(prefix +
+                                 "print(" + repr(json.dumps({"items": [item]})) + ")\n")
+
+        (f.catalog.parent / "merge-gate.json").unlink()
+        deployment("--data-dir=/data", "--review-catalog=/operator/catalog.json")
+        f.run_tool()
+        self.assertIn("files/var/lib/firecontroller/operator-hosted-v1/catalog.json", f.setup_files())
+        before = f.setup_files()
+        f.catalog.unlink()
+        for flag in ("--review-catalog=/operator/catalog.json", "-merge-gate-config"):
+            deployment("--data-dir=/data", flag)
+            self.assertIn("no set-up file matches", f.run_tool(code=1))
+            self.assertEqual(f.setup_files(), before)
+        deployment("--data-dir=/data")
+        f.run_tool()
+        files = f.setup_files()
+        self.assertIn("files/etc/firecontroller/offsite-batch.json", files)
+        self.assertNotIn("files/var/lib/firecontroller/operator-hosted-v1/catalog.json", files)
 
     def test_note_retains_configured_recovery_byte_limit(self):
         path = self.fixture.root / "offsite.json"

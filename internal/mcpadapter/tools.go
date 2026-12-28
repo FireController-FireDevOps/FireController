@@ -621,7 +621,7 @@ func toolWaitBudgets(name string, args arguments) (dispatch, admission time.Dura
 	case name == pagePictureTool:
 		admission = pagepicturemodel.RequestBudget
 		setup = 10 * time.Second
-	case name == "wait_for_ci":
+	case name == "wait_for_ci" || name == "wait_for_reviews":
 		admission = toolCallBudget(args)
 	case name == "wait_for_messages":
 		admission = client.MessageWaitBudget(args.messageWaitSeconds)

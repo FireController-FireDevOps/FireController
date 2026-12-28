@@ -15,7 +15,7 @@ import (
 // read. A failed read leaves the previous report untouched so it becomes stale.
 func ReadStatusAndWriteHealth(ctx context.Context, configPath, output, label string, maxAge time.Duration) (Report, error) {
 	if ctx == nil || ctx.Err() != nil {
-		return Report{}, failure("offsite_cancelled")
+		return Report{}, stoppedTransfer(ctx)
 	}
 	if backuphealth.ValidateFiles([]string{output}) != nil || !backuphealth.ValidLabel(label) || maxAge < time.Minute || maxAge > 30*24*time.Hour || maxAge%time.Second != 0 {
 		return Report{}, failure("offsite_configuration_invalid")
@@ -106,10 +106,10 @@ func ReadStatusAndWriteHealth(ctx context.Context, configPath, output, label str
 		return Report{}, failure("offsite_health_clock_ahead")
 	}
 	if ctx.Err() != nil {
-		return Report{}, failure("offsite_cancelled")
+		return Report{}, stoppedTransfer(ctx)
 	}
 	if err := backuphealth.WriteMirrorContext(ctx, output, m); err != nil {
-		return Report{}, cancelOrFailure(ctx, "offsite_health_unavailable")
+		return Report{}, transferFailure(ctx, err, "offsite_health_unavailable")
 	}
 	return Report{Version: 1, LastAttempt: s.LastAttempt, LastSuccess: s.LastSuccess, Pending: s.Pending, Retained: len(s.Owned), RetentionReason: s.RetentionReason}, nil
 }

@@ -1,6 +1,10 @@
 package mcpadapter
 
-import "testing"
+import (
+	"fmt"
+	"math"
+	"testing"
+)
 
 func TestSettingParserGuards(t *testing.T) {
 	const key = `{"key":"settings.review.auto_restack","scope":"project","idempotency_key":"original","expected_revision":2`
@@ -15,5 +19,32 @@ func TestSettingParserGuards(t *testing.T) {
 	}
 	if _, err := settingArguments("setting_reset", []byte(key+`,"value":"on"}`)); err == nil {
 		t.Fatal("reset accepted value")
+	}
+}
+
+func TestSettingWriteRevisionBounds(t *testing.T) {
+	for _, def := range settingDefinitions() {
+		if !settingWrite(def.name) {
+			continue
+		}
+		t.Run(def.name, func(t *testing.T) {
+			props := def.schema["properties"].(map[string]any)
+			revision := props["expected_revision"].(map[string]any)
+			if revision["minimum"] != 0 || revision["maximum"] != int64(math.MaxInt64-1) {
+				t.Fatal(revision)
+			}
+			value := ""
+			if def.name == "setting_set" {
+				value = `,"value":"on"`
+			}
+			for _, n := range []int64{-1, 0, math.MaxInt64 - 1, math.MaxInt64} {
+				body := fmt.Sprintf(`{"key":"settings.review.auto_restack","scope":"project","idempotency_key":"original","expected_revision":%d%s}`, n, value)
+				args, err := settingArguments(def.name, []byte(body))
+				valid := n >= 0 && n < math.MaxInt64
+				if (err == nil) != valid || valid && (args.setting.ExpectedRevision == nil || *args.setting.ExpectedRevision != n) {
+					t.Fatalf("revision %d: %+v %v", n, args, err)
+				}
+			}
+		})
 	}
 }

@@ -104,12 +104,13 @@ func decodeReviewSchedulingResponse(data []byte, dst any) error {
 
 func (c *Client) ReviewScheduling(ctx context.Context) (ReviewScheduling, error) {
 	var value ReviewScheduling
-	// Allow 100 paused pulls, including six-byte JSON escaping of each
-	// 256-byte reason and bounded identities, plus the response envelope.
-	if err := c.requestBounded(ctx, http.MethodGet, c.projectPath("reviews", "scheduling"), nil, true, "", nil, http.StatusOK, false, &value, 512<<10, decodeReviewSchedulingResponse); err != nil {
+	// Scheduling returns every paused PR in the queue, without pagination.
+	// Match core.MaxResponseBytes even when reasons expand during JSON escaping.
+	const maxSchedulingResponse = 16 << 20
+	if err := c.requestBounded(ctx, http.MethodGet, c.projectPath("reviews", "scheduling"), nil, true, "", nil, http.StatusOK, false, &value, maxSchedulingResponse, decodeReviewSchedulingResponse); err != nil {
 		return ReviewScheduling{}, err
 	}
-	if value.ProjectID != c.identity.ProjectID || value.Revision < 0 || value.PausedPulls == nil || len(value.PausedPulls) > 100 || value.Reason != "" && !safeCode(value.Reason) || value.AuthorizingWorkerID != "" && !validID(value.AuthorizingWorkerID) {
+	if value.ProjectID != c.identity.ProjectID || value.Revision < 0 || value.PausedPulls == nil || value.Reason != "" && !safeCode(value.Reason) || value.AuthorizingWorkerID != "" && !validID(value.AuthorizingWorkerID) {
 		return ReviewScheduling{}, invalidResponse()
 	}
 	if value.Revision == 0 {

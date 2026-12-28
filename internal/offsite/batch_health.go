@@ -53,7 +53,8 @@ func readBatchHealth(b BatchConfig) *batchHealth {
 	}
 	var h batchHealth
 	raw, err := privateRead(path, 16<<10)
-	if err != nil || strictjson.Decode(raw, &h) != nil || h.Version != 1 || len(h.Reports) == 0 {
+	if err != nil || strictjson.Decode(raw, &h) != nil || h.Version != 1 || len(h.Reports) == 0 ||
+		h.MaxAgeSeconds < int64(time.Minute/time.Second) || h.MaxAgeSeconds > int64(30*24*time.Hour/time.Second) {
 		slog.Error("Offsite status settings are invalid; the controller will not hear about this batch")
 		return nil
 	}

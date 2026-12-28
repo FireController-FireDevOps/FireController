@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/FireController-FireDevOps/FireController/internal/backupphase"
 	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
 
@@ -172,7 +173,10 @@ func WriteMirrorContext(ctx context.Context, path string, value Mirror) error {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return ErrInvalid
 	}
-	if ctx.Err() != nil || os.Rename(file.Name(), path) != nil {
+	if ctx.Err() != nil {
+		return backupphase.ContextStop(ctx).With(ErrInvalid)
+	}
+	if os.Rename(file.Name(), path) != nil {
 		return ErrInvalid
 	}
 	parent, err := os.Open(dir)
