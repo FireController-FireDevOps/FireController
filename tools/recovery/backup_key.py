@@ -56,15 +56,21 @@ SERVER_NOTES = ("kubectl.kubernetes.io/last-applied-configuration", "deployment.
 # Files whose values must never appear in a set-up file.
 SECRET_FILES = ("operator-hosted-v1/*.token", "operator-hosted-v1/*.secret", "operator-hosted-v1/*.pem", "operator-hosted-v1/*.url",
                 "operator-offsite-v1/*/rclone.conf", "operator-coderabbit-*/**/auth.json")
+# Anchor the variable-length scheme/name prefixes at the start of their
+# maximal ASCII run. Starting again after each hyphen would rescan the suffix
+# quadratically. A scheme run still matches if it contains a lowercase letter,
+# as the old unanchored pattern could start at any such letter in that run.
+# For a name, consume at most its initial word or nonword segment to reach
+# the earliest original word boundary; never retry the suffix at later ones.
 LOOKS_SECRET = (
     ("a private key", r"-----BEGIN [A-Z ]*PRIVATE KEY"),
     ("a GitHub token", r"\b(?:gh[pousr]_[A-Za-z0-9]{30}|github_pat_[A-Za-z0-9_]{30})"),
     ("an AWS key", r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b"),
     ("a login token", r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.|(?i:\bbearer\s+[A-Za-z0-9._~+/-]{16,})"),
-    ("a password in an address", r"[a-z][a-z0-9+.-]*://[^/\s:@\"']*:[^/\s@\"']+@"),
+    ("a password in an address", r"(?<![a-z0-9+.-])(?=[a-z0-9+.-]*[a-z])[a-z0-9+.-]+://[^/\s:@\"']*:[^/\s@\"']+@"),
     ("a token in an address", r"https?://(?:[^/\s\"']*\.)?(?:ntfy\.sh|hc-ping\.com)/[^\s\"']+|https?://[^\s\"'?]+\?[^\s\"']*(?i:token|key|secret|sig|auth)[^\s\"'=]*=[^\s\"'&]+"
                               r"|https?://[^/\s\"']+/(?:[^\s\"']*/)?(?=[A-Za-z0-9_-]*[0-9])(?=[A-Za-z0-9_-]*[A-Za-z])[A-Za-z0-9_-]{20,}"),
-    ("a named secret", r"(?i)[\"']?\b[a-z0-9_.-]*(?:password|passwd|secret|secret[_-]?key|token|api[_-]?key|private[_-]?key)[\"']?\s*[:=]\s*[\"']?(?=[^\s\"']*[0-9])[A-Za-z0-9+_=-][A-Za-z0-9+/_=.-]{15,}"),
+    ("a named secret", r"(?i)(?<![a-z0-9_.-])[\"']?(?:(?=\b)|[a-z0-9_]+(?=[.-])|[.-]+(?=[a-z0-9_]))\b[a-z0-9_.-]*(?:password|passwd|secret|secret[_-]?key|token|api[_-]?key|private[_-]?key)[\"']?\s*[:=]\s*[\"']?(?=[^\s\"']*[0-9])[A-Za-z0-9+_=-][A-Za-z0-9+/_=.-]{15,}"),
 )
 
 
@@ -222,8 +228,15 @@ def secret_file_values(path, text):
     if path.name == "rclone.conf":
         return rclone_secret_values(text)
     if path.name == "auth.json":
-        return set(named_secret_values(json.loads(text))) | values(text)
+        return credential_json_values(text) | values(text)
     return set()
+
+
+def credential_json_values(text):
+    try:
+        return set(named_secret_values(json.loads(text)))
+    except RecursionError:
+        raise Failed("credential JSON exceeds the supported nesting") from None
 
 
 def rclone_secret_values(text):
@@ -236,7 +249,7 @@ def rclone_secret_values(text):
             # OAuth tokens are stored as a JSON object in rclone's INI,
             # not a single opaque token. Exclude public metadata.
             if value.lstrip().startswith("{"):
-                found.update(named_secret_values(json.loads(value)))
+                found.update(credential_json_values(value))
             else:
                 found.add(value.strip())
             found.update(values(value))
@@ -244,7 +257,10 @@ def rclone_secret_values(text):
 
 
 def read_destination(path):
-    config = json.loads(Path(path).read_text())
+    try:
+        config = json.loads(Path(path).read_text())
+    except RecursionError:
+        raise Failed("invalid destination settings: JSON nesting too deep") from None
     if (not isinstance(config, dict) or any(not isinstance(config.get(name), str)
             or not config[name].strip() or "\x00" in config[name]
             for name in ("rclone_config", "rclone_binary", "remote", "instance_id"))):
@@ -306,20 +322,25 @@ def looks_secret(text, known, named_view=None):
     named_text = text
     try:
         data = json.loads(text)
+    except RecursionError:
+        return "unreadable structured data"
     except ValueError:
         strings = named_strings = [text]
     else:
-        strings = list(json_text_values(data))
-        if named_view is not None:
-            # The caller has identified exact reference fields in a typed
-            # Kubernetes object. Only the named-field checks exclude them.
-            named_text = json.dumps(named_view)
-            named_strings = list(json_text_values(named_view))
-            data = named_view
-        else:
-            named_strings = strings
-        if any(named_secret_values(data)):
-            return "a named secret"
+        try:
+            strings = list(json_text_values(data))
+            if named_view is not None:
+                # The caller has identified exact reference fields in a typed
+                # Kubernetes object. Only the named-field checks exclude them.
+                named_text = json.dumps(named_view)
+                named_strings = list(json_text_values(named_view))
+                data = named_view
+            else:
+                named_strings = strings
+            if any(named_secret_values(data)):
+                return "a named secret"
+        except RecursionError:
+            return "unreadable structured data"
     if any(matches_known(value, candidate) for candidate in [text, *strings] for value in known):
         return "one of this server's own secrets"
     if any(ASSIGNED_SECRET.search(candidate) or SPACE_SECRET.search(candidate) or yaml_named_pair(candidate)
@@ -415,7 +436,7 @@ def cluster(kubectl, args, allow_empty=False):
             for name in SERVER_NOTES:
                 (meta.get("annotations") or {}).pop(name, None)
             items.append(item)
-    except (ValueError, KeyError, TypeError, AttributeError):
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
         raise RetryableFailed("the Kubernetes objects could not be read (invalid response)") from None
     if not items and not allow_empty:
         raise Failed("there were no Kubernetes objects to copy")
@@ -499,10 +520,13 @@ def kubernetes_embedded_json_problem(item, known):
     # All resource kinds may carry encoded JSON, for example in an env value,
     # command argument or annotation. Plain strings are ignored by the bounded
     # JSON scanner; the original resource still goes through looks_secret.
-    for text in json_text_values(item):
-        problem = embedded_json_problem(text, known)
-        if problem:
-            return problem
+    try:
+        for text in json_text_values(item):
+            problem = embedded_json_problem(text, known)
+            if problem:
+                return problem
+    except RecursionError:
+        return "unreadable structured data"
     return None
 
 
@@ -636,7 +660,10 @@ def local_setup_rule(name):
 def supported_setup(name, text, omitted, known):
     if name.startswith("files/etc/systemd/"):
         return project_unit(text, name, omitted)
-    data = json.loads(text, object_pairs_hook=unique_json_object)
+    try:
+        data = json.loads(text, object_pairs_hook=unique_json_object)
+    except RecursionError:
+        raise Failed("setup JSON exceeds the supported nesting") from None
     if name.startswith("kubernetes/"):
         kind = data["kind"]
         if kind not in spec_fields:
@@ -994,7 +1021,15 @@ class Folder:
         return body
 
     def names(self):
-        return {item["Name"] for item in json.loads(self.run("lsjson", self.base, "--files-only", "--max-depth", "1"))}
+        raw = self.run("lsjson", self.base, "--files-only", "--max-depth", "1")
+        try:
+            items = json.loads(raw)
+        except RecursionError:
+            raise Failed("rclone listing exceeds the supported nesting") from None
+        if not isinstance(items, list) or any(not isinstance(item, dict) or not isinstance(item.get("Name"), str)
+                                              for item in items):
+            raise Failed("rclone listing is invalid")
+        return {item["Name"] for item in items}
 
     def read(self, name):
         # A note has an explicit validation bound. Request one extra byte so a
@@ -1065,7 +1100,9 @@ def report(root, failed, now):
     if failed:
         try:
             since = json.loads(path.read_text()).get("failing_since")
-        except (OSError, ValueError, AttributeError):
+        except (OSError, ValueError, AttributeError, RecursionError):
+            since = None
+        if not isinstance(since, str):
             since = None
         result.update(failing_since=since or stamp, problem=re.sub("[^a-z0-9 ,_-]", "-", ", ".join(failed).lower())[:100])
     owner = path.parent.stat()
@@ -1179,7 +1216,7 @@ def run_locked(args, lock_fd):
             if not args.only and (not isinstance(paths, list) or not paths or
                                   any(not isinstance(path, str) or not path.strip() or "\x00" in path for path in paths)):
                 raise ValueError("invalid batch settings")
-        except (OSError, ValueError, KeyError, TypeError):
+        except (OSError, ValueError, KeyError, TypeError, RecursionError):
             # Do not expose malformed configuration or leave an old success.
             print("batch settings: FAILED: configuration could not be read", file=sys.stderr, flush=True)
             failed = ["batch settings"]
