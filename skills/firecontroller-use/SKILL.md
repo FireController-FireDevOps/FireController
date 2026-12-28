@@ -55,6 +55,12 @@ At a handoff or the end of a task, check pending coordination once and update wh
 
 Read [job writing](references/jobs.md) when creating, substantially rewriting or cleaning up jobs, when the user gives a direction that changes a job, and before a job takes on new work. A small status/checklist change does not require rereading it. Capture material discoveries before switching work.
 
+## Retire finished workers and archive chats
+
+Use `workers_list` and `project_roles_list` to find one-off workers whose work is done. Keep role holders and standing workers even when idle. Preview each candidate with `worker_retirement_read`. Complete or reassign unfinished jobs and resolve or reassign pending worker or job notes (except the mistakes log). Report blockers before suggesting retirement.
+
+Use `worker_retire` to recheck and retire. Pending messages move to the acting worker or coordinator. On the PC, the wake helper archives the worker’s unshared local Codex chat in the app when host wakes are enabled. `worker_restore` brings it back with the same claim. For other registered chats the coordinator gets a notice to act. See [coordination details](references/coordination.md).
+
 ## Coordinate and recover safely
 
 `inbox list` / `inbox_list` shows pending messages and counts open questions. Open reports with `inbox read` / `inbox_message_read` to clear them from pending when acting as the recipient. Answer each open question in its thread or close it as obsolete with a reason. Bulk seen and ack skip open questions. Use [coordination details](references/coordination.md) for paging, receipts and handoffs.
