@@ -380,6 +380,31 @@ func (i Installation) recoverHelperRollback() error {
 	if err != nil || !found {
 		return err
 	}
+	// The state and journal live in different directories. A rollback can
+	// be recorded durably while the journal marker and rename both fail.
+	// Reconcile only the exact exhausted trial identity; three starts alone
+	// are not a rejection and may still be confirmed by a healthy helper.
+	if !trial.Rollback && trial.Starts == helperStarts && trial.ID != "" ||
+		!trial.BeforeRollback && trial.BeforeStarts == helperStarts && trial.BeforeID != "" {
+		state, err := i.loadState()
+		if err != nil {
+			return err
+		}
+		switch {
+		case !trial.Rollback && trial.Starts == helperStarts && trial.ID != "" && state.LastRollbackTrial == trial.ID:
+			// A rejection of the new trial proves it started, so its
+			// earlier transition snapshot is no longer authoritative.
+			trial = helperTrial{Revision: trial.Revision, ID: trial.ID, Starts: trial.Starts, StartsByHelper: trial.StartsByHelper, Rollback: true}
+			if err := writeJSON(i.helperTrialPath(), trial); err != nil {
+				return err
+			}
+		case !trial.BeforeRollback && trial.BeforeStarts == helperStarts && trial.BeforeID != "" && state.LastRollbackTrial == trial.BeforeID:
+			trial.BeforeRollback = true
+			if err := writeJSON(i.helperTrialPath(), trial); err != nil {
+				return err
+			}
+		}
+	}
 	if !trial.Rollback && trial.Starts != helperStarts {
 		if trial.BeforeStarts != helperStarts {
 			return nil
