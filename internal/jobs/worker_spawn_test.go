@@ -229,7 +229,7 @@ func TestFreshLaunchWakeRegistrationBindsClaimAndAssignment(t *testing.T) {
 	if claim.Assignment == nil || claim.Assignment.WorkerID != spawned.WorkerID || claim.Assignment.JobID != spawned.JobID {
 		t.Fatal(claim.Assignment)
 	}
-	register := workerspawn.WakeRegistration{Host: "devhost", Claim: "native-claim", ChatID: "fresh-chat-123", ExpectedJobRevision: claim.Assignment.Revision}
+	register := workerspawn.WakeRegistration{Host: "devhost", Claim: "native-claim", ChatID: "01a1fb81-dc7a-7f33-bdee-000000000101", ExpectedJobRevision: claim.Assignment.Revision}
 	progressOK(t, a.call("POST", path+"/register-wake", writer, "writer-refused", register), 403)
 	anotherManager := a.grant(project, "another-authorized-host", "manage")
 	progressOK(t, a.call("POST", path+"/register-wake", anotherManager, "another-principal", register), 409)
@@ -258,9 +258,9 @@ func TestFreshLaunchWakeRegistrationBindsClaimAndAssignment(t *testing.T) {
 		t.Fatal("registration replay changed")
 	}
 	wrong = register
-	wrong.ChatID = "replacement"
+	wrong.ChatID = "01a1fb81-dc7a-7f33-bdee-000000000102"
 	progressOK(t, a.call("POST", path+"/register-wake", a.admin, "replacement-refused", wrong), 409)
-	progressOK(t, a.call("POST", path+"/finish", a.admin, "wrong-chat", workerspawn.Finish{Host: "devhost", Claim: "native-claim", ChatID: "replacement"}), 409)
+	progressOK(t, a.call("POST", path+"/finish", a.admin, "wrong-chat", workerspawn.Finish{Host: "devhost", Claim: "native-claim", ChatID: "01a1fb81-dc7a-7f33-bdee-000000000102"}), 409)
 	receipt := base + "/workers/launches/" + spawned.LaunchID + "/startup-receipt"
 	progressOK(t, a.callWorker("POST", receipt, writer, dispatcher, "wrong-worker", struct{}{}), 404)
 	progressOK(t, a.call("POST", path+"/finish", a.admin, "correct-chat", workerspawn.Finish{Host: "devhost", Claim: "native-claim", ChatID: register.ChatID}), 200)
@@ -296,7 +296,7 @@ func TestFreshLaunchWakeReplayRechecksChangedAssignment(t *testing.T) {
 	if claim.Assignment == nil {
 		t.Fatal("claim did not bind an exact assignment")
 	}
-	register := workerspawn.WakeRegistration{Host: "devhost", Claim: "claim-stale", ChatID: "chat-original", ExpectedJobRevision: claim.Assignment.Revision}
+	register := workerspawn.WakeRegistration{Host: "devhost", Claim: "claim-stale", ChatID: "01a1fb81-dc7a-7f33-bdee-000000000103", ExpectedJobRevision: claim.Assignment.Revision}
 	progressOK(t, a.call("POST", path+"/register-wake", a.admin, "first-registered", register), 200)
 	progressOK(t, a.callWorker("PATCH", base+"/jobs/"+spawned.JobID, writer, dispatcher, "assignment-change", map[string]any{
 		"expected_revision": claim.Assignment.Revision, "worker_id": dispatcher}), 200)
@@ -334,7 +334,7 @@ func TestExistingWorkerLaunchNeverQueuesAndStaleWorkerStartupRefuses(t *testing.
 	}
 	duplicate := base + "/wake/launches/worker_launch_6543210987654321/claim-existing"
 	progressOK(t, a.call("POST", duplicate, a.admin, "duplicate-manual", req), 409)
-	reg := workerspawn.WakeRegistration{Host: "devhost", Claim: "manual-claim", ChatID: "created-chat-1", ExpectedJobRevision: created.Revision}
+	reg := workerspawn.WakeRegistration{Host: "devhost", Claim: "manual-claim", ChatID: "01a1fb81-dc7a-7f33-bdee-000000000104", ExpectedJobRevision: created.Revision}
 	progressOK(t, a.call("POST", path+"/register-wake", a.admin, "manual-register", reg), 200)
 	startup := base + "/workers/launches/" + id + "/startup-receipt"
 	progressOK(t, a.callWorker("POST", startup, writer, dispatcher, "one-worker-startup", struct{}{}), 200)
@@ -342,16 +342,16 @@ func TestExistingWorkerLaunchNeverQueuesAndStaleWorkerStartupRefuses(t *testing.
 		map[string]any{"expected_revision": created.Revision, "title": "Revised assignment"}), 200)
 	progressOK(t, a.callWorker("POST", base+"/workers/launches/"+id+"/startup-receipt", writer, dispatcher, "stale-startup", struct{}{}), 409)
 	progressOK(t, a.callWorker("POST", startup, writer, dispatcher, "one-worker-startup", struct{}{}), 409)
-	progressOK(t, a.call("POST", path+"/finish", a.admin, "stale-finish", workerspawn.Finish{Host: "devhost", Claim: "manual-claim", ChatID: "created-chat-1"}), 409)
+	progressOK(t, a.call("POST", path+"/finish", a.admin, "stale-finish", workerspawn.Finish{Host: "devhost", Claim: "manual-claim", ChatID: "01a1fb81-dc7a-7f33-bdee-000000000104"}), 409)
 	progressOK(t, a.call("POST", path+"/register-wake", a.admin, "manual-register", reg), 409)
 }
 
 func TestWorkerLaunchReportsStartedSettings(t *testing.T) {
 	a, project, writer, _, dispatcher, _, _ := primaryFixture(t)
 	base := "/api/v1/projects/" + project
-	for _, tc := range []struct{ name, model, reason, state string }{
-		{"matching", "asked-model", "", "started"},
-		{"mismatched", "host-default", workerspawn.SettingsMismatch, "failed"},
+	for _, tc := range []struct{ name, model, reason, state, chat string }{
+		{"matching", "asked-model", "", "started", "01a1fb81-dc7a-7f33-bdee-000000000105"},
+		{"mismatched", "host-default", workerspawn.SettingsMismatch, "failed", "01a1fb81-dc7a-7f33-bdee-000000000106"},
 	} {
 		req := workerspawn.Request{Name: tc.name, RoleBrief: "Follow the brief.", Title: tc.name, Brief: "Only the test.",
 			Host: "devhost", Kind: "codex", Model: "asked-model", Effort: "low"}
@@ -360,9 +360,9 @@ func TestWorkerLaunchReportsStartedSettings(t *testing.T) {
 		path := base + "/wake/launches/" + spawned.LaunchID
 		progressOK(t, a.call("POST", path+"/claim", a.admin, "claim-"+tc.name, map[string]string{"host": "devhost"}), 200)
 		progressOK(t, a.call("POST", path+"/finish", a.admin, "finish-"+tc.name, workerspawn.Finish{Host: "devhost", Claim: "claim-" + tc.name,
-			ChatID: "chat-" + tc.name, Reason: tc.reason, StartedModel: tc.model, StartedEffort: "low"}), 200)
+			ChatID: tc.chat, Reason: tc.reason, StartedModel: tc.model, StartedEffort: "low"}), 200)
 		decodeResponse(t, a.callWorker("POST", base+"/workers/spawn", writer, dispatcher, tc.name, req), &spawned)
-		if spawned.State != tc.state || spawned.Reason != tc.reason || spawned.StartedModel != tc.model || spawned.StartedEffort != "low" || spawned.ChatID != "chat-"+tc.name {
+		if spawned.State != tc.state || spawned.Reason != tc.reason || spawned.StartedModel != tc.model || spawned.StartedEffort != "low" || spawned.ChatID != tc.chat {
 			t.Fatalf("%s: %+v", tc.name, spawned)
 		}
 	}

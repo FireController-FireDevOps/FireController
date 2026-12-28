@@ -13,11 +13,18 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/workerspawn"
 )
 
+// wakeLaunchReceipt retains the actual generation of this fresh binding. Its
+// public projection is negotiated so old strict clients remain compatible.
+type wakeLaunchReceipt struct {
+	wakeLocation
+	ClaimGeneration int64 `json:"claim_generation,omitempty"`
+}
+
 // bindFreshLaunchWake is intentionally not the general worker wake claim. Its
 // caller must already hold the authorized native host launch claim. The helper
 // cannot displace an existing destination or enroll an unrelated chat.
-func bindFreshLaunchWake(ctx context.Context, tx *sql.Tx, scope core.Scope, instance, launchID, host, claimKey, chatID string, expectedJobRevision int64) (wakeLocation, error) {
-	var loc wakeLocation
+func bindFreshLaunchWake(ctx context.Context, tx *sql.Tx, scope core.Scope, instance, launchID, host, claimKey, chatID string, expectedJobRevision int64) (wakeLaunchReceipt, error) {
+	var loc wakeLaunchReceipt
 	if !wakeToken(chatID, 128) || expectedJobRevision <= 0 {
 		return loc, core.Fail("validation_failed", "Supply an exact chat and active job revision.", http.StatusBadRequest)
 	}
@@ -58,8 +65,8 @@ func bindFreshLaunchWake(ctx context.Context, tx *sql.Tx, scope core.Scope, inst
 	if err := core.AppendEvent(ctx, tx, scope, "worker.host_wake_claimed", loc.WorkerID, loc.Revision, struct{}{}); err != nil {
 		return loc, err
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO worker_host_wake_claims(project_id,worker_id,generation)
- SELECT ?,?,max(sequence) FROM events WHERE project_id=?`, scope.ProjectID, loc.WorkerID, scope.ProjectID)
+	err = tx.QueryRowContext(ctx, `INSERT INTO worker_host_wake_claims(project_id,worker_id,generation)
+ SELECT ?,?,max(sequence) FROM events WHERE project_id=? RETURNING generation`, scope.ProjectID, loc.WorkerID, scope.ProjectID).Scan(&loc.ClaimGeneration)
 	return loc, err
 }
 
@@ -107,7 +114,20 @@ func registerFreshLaunchWake(store *core.Store) http.HandlerFunc {
 			core.WriteError(w, core.Fail("launch_claim_unavailable", "The exact registered launch or assignment no longer matches.", 409))
 			return
 		}
-		core.WriteJSON(w, 200, json.RawMessage(result))
+		if r.Header.Get(workerspawn.WakeClaimGenerationHeader) == "1" {
+			// A historical receipt may omit the generation. Do not infer it from
+			// mutable current state or alter the exact retained reply.
+			core.WriteJSON(w, 200, json.RawMessage(result))
+			return
+		}
+		// Old clients reject unknown JSON fields. Project even a replay of a
+		// new receipt onto their exact original response shape.
+		var legacy wakeLocation
+		if err := json.Unmarshal(result, &legacy); err != nil {
+			core.WriteError(w, core.Fail("storage_unavailable", "Stored wake registration receipt is unavailable.", http.StatusInternalServerError))
+			return
+		}
+		core.WriteJSON(w, 200, legacy)
 	}
 }
 

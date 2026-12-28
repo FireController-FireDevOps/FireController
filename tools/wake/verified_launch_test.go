@@ -31,12 +31,12 @@ func (f *verifiedLaunchFixture) ClaimExistingWorkerLaunch(_ context.Context, id,
 	}
 	return req.Assignment, nil
 }
-func (f *verifiedLaunchFixture) RegisterWorkerLaunchWake(_ context.Context, id, key string, request workerspawn.WakeRegistration, assignment workerspawn.Assignment, kind string) (client.WakeLocation, error) {
+func (f *verifiedLaunchFixture) RegisterWorkerLaunchWake(_ context.Context, id, key string, request workerspawn.WakeRegistration, assignment workerspawn.Assignment, kind string) (client.WakeLaunchReceipt, error) {
 	f.steps = append(f.steps, "register")
 	if id != "launch-5" || request.Claim != f.claimKey || request.Host != "host-2" || request.ChatID != "chat-4" || request.ExpectedJobRevision != 7 || assignment.WorkerID != "worker-1" || kind != "codex" {
-		return client.WakeLocation{}, errors.New("incorrect assignment or target")
+		return client.WakeLaunchReceipt{}, errors.New("incorrect assignment or target")
 	}
-	return client.WakeLocation{}, f.refusal
+	return client.WakeLaunchReceipt{}, f.refusal
 }
 func (f *verifiedLaunchFixture) FinishWorkerLaunch(_ context.Context, id, key string, result workerspawn.Finish) error {
 	f.steps = append(f.steps, "finish")

@@ -825,22 +825,86 @@ function validSummary(value: unknown): value is JobSummary {
   return conforms(value, 'JobSummary') && jobStatuses.has(value.status);
 }
 // The full board renders brief previews and checklists; the cards view omits them.
-function validDelivery(value: unknown, project: string, cards: boolean): value is DeliverySnapshot {
-  return (
-    conforms(value, 'DeliverySnapshot') &&
-    validPage(value.workers) &&
-    validPage(value.jobs) &&
-    value.workers.items.every((worker) => worker.project_id === project) &&
-    value.jobs.items.every(
-      (job) =>
-        jobStatuses.has(job.status) &&
-        (job.summary === undefined || job.summary.job_id === job.id) &&
-        (cards ||
-          (job.brief_preview !== undefined &&
-            job.brief_preview_truncated !== undefined &&
-            job.checklist !== undefined)),
+function validDelivery(value: unknown, project: string, options: DeliveryOptions): value is DeliverySnapshot {
+  // Retain the current generated response contract (additive fields are allowed).
+  // The requested page, collection, identity and cross-field facts are not additive.
+  if (!conforms(value, 'DeliverySnapshot') || !validPage(value.workers) || !validPage(value.jobs)) return false;
+  const page = (value: { items: unknown[]; has_more: boolean; cursor?: string }, limit: number, skipped: boolean) =>
+    value.items.length <= limit &&
+    (value.has_more
+      ? value.items.length === limit && !!value.cursor && !/\s/u.test(value.cursor)
+      : value.cursor === undefined) &&
+    (!skipped || (value.items.length === 0 && !value.has_more));
+  if (
+    !page(value.workers, options.worker_limit ?? 20, options.collection === 'jobs') ||
+    !page(value.jobs, options.job_limit ?? 50, options.collection === 'workers')
+  )
+    return false;
+  const workerIDs = new Set<string>(),
+    jobIDs = new Set<string>();
+  const preview = (text: string, truncated: boolean) => contentText(text, 0, true) && (!truncated || text.length > 0);
+  for (const worker of value.workers.items) {
+    if (
+      worker.project_id !== project ||
+      !retainedPrimaryID(worker.id) ||
+      workerIDs.has(worker.id) ||
+      !displayName(worker.name) ||
+      (worker.primary_job_id !== '' && !retainedJobID(worker.primary_job_id)) ||
+      !preview(worker.pause_reason, worker.pause_reason_truncated) ||
+      (!worker.paused && (worker.pause_reason !== '' || worker.pause_reason_truncated))
     )
-  );
+      return false;
+    workerIDs.add(worker.id);
+  }
+  for (const job of value.jobs.items) {
+    if (
+      !retainedJobID(job.id) ||
+      jobIDs.has(job.id) ||
+      !displayName(job.title) ||
+      (job.worker_id === ''
+        ? job.worker_name !== ''
+        : !retainedPrimaryID(job.worker_id) || !displayName(job.worker_name)) ||
+      !['active', 'blocked', 'parked'].includes(job.status) ||
+      job.revision < 1 ||
+      !retainedRouteAnchorTime(job.updated_at) ||
+      !preview(job.progress.summary, job.progress.summary_truncated) ||
+      !preview(job.progress.next, job.progress.next_truncated) ||
+      !preview(job.progress.blocker, job.progress.blocker_truncated)
+    )
+      return false;
+    if (options.view !== 'cards') {
+      if (
+        job.brief_preview === undefined ||
+        job.brief_preview_truncated === undefined ||
+        job.checklist === undefined ||
+        !preview(job.brief_preview, job.brief_preview_truncated)
+      )
+        return false;
+      if (
+        job.checklist &&
+        (job.checklist.revision < 1 ||
+          job.checklist.job_revision < 1 ||
+          job.checklist.job_revision > job.revision ||
+          job.checklist.total < 0 ||
+          job.checklist.done < 0 ||
+          job.checklist.done > job.checklist.total ||
+          !retainedRouteAnchorTime(job.checklist.created_at))
+      )
+        return false;
+      if (
+        job.summary &&
+        (job.summary.job_id !== job.id ||
+          job.summary.job_revision < 1 ||
+          job.summary.job_revision > job.revision ||
+          job.summary.revision < 1 ||
+          !contentText(job.summary.title, 0) ||
+          !contentText(job.summary.body, 0, true))
+      )
+        return false;
+    } else if (job.summary !== undefined && job.summary.job_id !== job.id) return false;
+    jobIDs.add(job.id);
+  }
+  return true;
 }
 function validJob(value: unknown, projectId: string): value is Job {
   return (
@@ -3370,7 +3434,7 @@ export class Api {
       maxBytes,
       assessmentJSON,
     );
-    if (!validDelivery(value, this.projectId, options.view === 'cards'))
+    if (!validDelivery(value, this.projectId, options))
       throw new ApiError('invalid_response', 'The service returned an invalid Delivery overview.');
     return value;
   }

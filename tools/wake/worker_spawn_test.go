@@ -57,10 +57,10 @@ func TestWorkerLaunchHostDelivery(t *testing.T) {
 		name, kind, mode, checkout, id, reason string
 		err                                    error
 	}{
-		{name: "codex", kind: "codex", checkout: root, id: "chat"},
-		{name: "claude", kind: "claude", mode: "acceptEdits", checkout: otherCheckout, id: "session"},
-		{name: "uncertain", kind: "codex", checkout: root, id: "partial-thread", reason: "launch_unconfirmed", err: errors.New("turn response lost")},
-		{name: "other settings", kind: "codex", checkout: root, id: "other-chat", reason: workerspawn.SettingsMismatch, err: errLaunchSettings},
+		{name: "codex", kind: "codex", checkout: root, id: "01a1fb81-dc7a-7f33-bdee-000000000001"},
+		{name: "claude", kind: "claude", mode: "acceptEdits", checkout: otherCheckout, id: "01a1fb81-dc7a-7f33-bdee-000000000002"},
+		{name: "uncertain", kind: "codex", checkout: root, id: "01a1fb81-dc7a-7f33-bdee-000000000003", reason: "launch_unconfirmed", err: errors.New("turn response lost")},
+		{name: "other settings", kind: "codex", checkout: root, id: "01a1fb81-dc7a-7f33-bdee-000000000004", reason: workerspawn.SettingsMismatch, err: errLaunchSettings},
 		{name: "checkout replaced by a symlink", kind: "claude", mode: "plan", checkout: replacedCheckout, reason: "directory_unavailable"},
 		{name: "missing checkout", kind: "codex", reason: workerspawn.ProjectCheckoutMissing},
 	} {

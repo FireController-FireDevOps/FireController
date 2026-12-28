@@ -276,5 +276,5 @@ func (c *Client) RevalidateHostWake(ctx context.Context, host, worker string, ge
 }
 
 func validHostWakeClaim(claim HostWakeClaim) bool {
-	return validID(claim.WorkerID) && (claim.Kind == "codex" || claim.Kind == "claude") && wakeToken(claim.Target, 200) && claim.ClaimGeneration > 0
+	return validID(claim.WorkerID) && (claim.Kind == "codex" || claim.Kind == "claude") && wakeToken(claim.Target, 200) && !strings.HasPrefix(claim.Target, "-") && claim.ClaimGeneration > 0
 }

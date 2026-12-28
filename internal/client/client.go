@@ -23,6 +23,7 @@ import (
 
 	"github.com/FireController-FireDevOps/FireController/internal/profile"
 	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
+	"github.com/FireController-FireDevOps/FireController/internal/workerspawn"
 )
 
 const maxResponseBytes = 4 << 20
@@ -512,6 +513,9 @@ func (c *Client) requestWithResponseBudgets(ctx context.Context, method string, 
 	if method == http.MethodGet && len(segments) == 5 && segments[4] == "changes" {
 		r.Header.Set("X-FC-Job-Closing", "1")
 	}
+	if method == http.MethodPost && len(segments) == 8 && segments[4] == "wake" && segments[5] == "launches" && segments[7] == "register-wake" {
+		r.Header.Set(workerspawn.WakeClaimGenerationHeader, "1")
+	}
 	if method == http.MethodGet && wakeDigestPath(segments) {
 		r.Header.Set("X-FC-Wake-Branches", "1")
 	}
@@ -674,7 +678,13 @@ func (c *Client) requestWithResponseBudgets(ctx context.Context, method string, 
 	media, _, err := mime.ParseMediaType(response.Header.Get("Content-Type"))
 	if wait != nil && (wait.reviewWatch || wait.workerLaunch) && response.StatusCode == http.StatusNotFound && err == nil && media == "text/plain" && response.Header.Get("Content-Encoding") == "" {
 		body, readErr := io.ReadAll(io.LimitReader(response.Body, 64))
-		if readErr == nil && string(body) == "404 page not found\n" {
+		if readErr != nil {
+			if cause := requestContextError(ctx, readErr); cause != nil {
+				return contextError(cause)
+			}
+			return invalidResponse()
+		}
+		if string(body) == "404 page not found\n" {
 			if wait.workerLaunch {
 				return workerLaunchRouteUnavailable()
 			}
