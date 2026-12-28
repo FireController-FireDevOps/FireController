@@ -87,6 +87,8 @@ For redacted per-destination reports, put [offsite-health.json](../examples/offs
 
 The optional `tools/recovery/backup_key.py` places the decryption key, recovery steps and screened setup files in a `how-to-restore` folder beside the backups. Anyone with access to that folder can decrypt the backups. Restrict access to the owner before using it.
 
+The helper follows named rclone aliases before or after one crypt remote and keeps their paths in the recovery configuration. It recognizes OneDrive, Google Drive, Dropbox, MEGA and S3 destinations. Missing, cyclic or unsupported remote chains fail the key check. For ConfigMaps, the helper screens decoded `binaryData` as UTF-8 text and omits the whole object if any entry is unreadable or looks private.
+
 When installing the [recovery drop-in](../tools/recovery/95-backup-key.conf), append `--batch /etc/firecontroller/batch.json` to its `ExecStartPost` command for the example above. Use the same path as `backup-push-batch --config`. Without `--batch`, the helper reads `/etc/firecontroller/offsite-batch.json`.
 
 The drop-in runs the helper when the batch command exits successfully. This includes a deploy cancellation with a phase lease unless the launcher opts into exit 75 as described above. A key copy therefore does not prove the batch finished. The helper reports its own result separately. A nonzero helper exit does not fail the batch. Its bounded retry loop retries remote-operation or subprocess failures, not deterministic local configuration or screened-file refusals. The separate `tools/recovery/server_kit.py` archives private server settings including secrets. Keep that archive private and outside the repository.

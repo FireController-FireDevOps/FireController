@@ -167,3 +167,43 @@ func TestCompactFindingDetailDistinguishesListLayoutFromCode(t *testing.T) {
 		}
 	}
 }
+
+func TestCompactFindingDetailPreservesListFences(t *testing.T) {
+	for _, marker := range []string{"- ", "1. ", "   - "} {
+		indent := strings.Repeat(" ", len(marker))
+		for _, fence := range []string{"~~~", "```"} {
+			want := "Finding:\n\n" + marker + fence + "text\n" + indent + "<!-- literal -->\n" + indent + fence + "\n"
+			if got := CompactFindingDetail(want + "\n<!-- decoration -->"); got != strings.TrimSuffix(want, "\n") {
+				t.Fatalf("list fence = %q, want %q", got, want)
+			}
+		}
+	}
+	want := "- Example:\n  ~~~\n  <!-- literal -->\n  ~~~"
+	if got := CompactFindingDetail(want + "\n<!-- decoration -->"); got != want {
+		t.Fatalf("continuation fence = %q", got)
+	}
+	want = "- ~~~\n  <!-- literal -->"
+	if got := CompactFindingDetail(want + "\n<!-- decoration -->"); got != want {
+		t.Fatalf("outdented decoration after open list fence = %q", got)
+	}
+	want = "1. Example:\n   - ~~~\n     <!-- literal -->\n     ~~~\n   - Next"
+	if got := CompactFindingDetail(want + "\n<!-- decoration -->"); got != want {
+		t.Fatalf("nested list fence = %q", got)
+	}
+	if got := CompactFindingDetail("- Prose ~~~\n<!-- decoration -->"); got != "- Prose ~~~" {
+		t.Fatalf("ordinary prose = %q", got)
+	}
+}
+
+func TestCompactFindingDetailKeepsHTMLListParagraphs(t *testing.T) {
+	for _, tc := range []struct{ input, want string }{
+		{"<li><div>Steps</div><ol><li><div>First</div></li></ol></li>", "Steps\n\n1. First"},
+		{"<li><div>Steps</div><ol><li><div>First</div><div>More</div></li><li><div>Second</div></li></ol></li>", "Steps\n\n1. First\n\n   More\n\n2. Second"},
+		{"<li><div>Steps</div><ul><li><div>First</div><ol><li><div>Nested</div><div>More</div></li></ol><div>Last</div></li></ul></li>", "Steps\n\n- First\n\n  1. Nested\n\n     More\n\n  Last"},
+		{"<li><div>Steps</div><ul><li>First<div>More</div></li></ul></li>", "Steps\n\n- First\n\n  More"},
+	} {
+		if got := CompactFindingDetail(tc.input); got != tc.want {
+			t.Fatalf("list paragraphs = %q, want %q", got, tc.want)
+		}
+	}
+}
