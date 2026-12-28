@@ -9,6 +9,8 @@ import (
 )
 
 type mutationInvocation struct {
+	reviewDecisionBatch      client.ReviewDecisionBatchRequest
+	reviewFixBatch           client.ReviewFixBatchRequest
 	ask                      client.AskJobQuestionRequest
 	file                     client.AddJobFileRequest
 	question                 client.UpdateJobQuestionRequest

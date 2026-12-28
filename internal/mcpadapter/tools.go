@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
 	"io"
 	"log/slog"
 	"strings"
@@ -25,6 +26,16 @@ func actionsReadTool(name string) bool {
 const maxToolWaitSeconds = 900
 
 type arguments struct {
+	decisionBefore             int64
+	following                  client.ConfigureReviewFollowingRequest
+	queuePriority              client.ReviewQueuePriorityChange
+	reviewDecisionBatch        client.ReviewDecisionBatchRequest
+	reviewFixBatch             client.ReviewFixBatchRequest
+	reviewPullScheduling       client.ConfigureReviewPullSchedulingRequest
+	reviewWatch                client.ReviewWatchOptions
+	workStyle                  workStyleArguments
+	setting                    settingsmodel.SetRequest
+	settingProject             string
 	ask                        client.AskJobQuestionRequest
 	file                       client.AddJobFileRequest
 	question                   client.UpdateJobQuestionRequest

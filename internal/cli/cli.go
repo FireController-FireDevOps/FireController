@@ -48,6 +48,8 @@ type options struct {
 }
 
 type invocation struct {
+	reviewFollowing        *reviewFollowingInvocation
+	reviewQueuePriority    *reviewQueuePriorityInvocation
 	clients                *clientsInvocation
 	argumentDiagnostic     *diagnostic
 	roles                  *rolesInvocation

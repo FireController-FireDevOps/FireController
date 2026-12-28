@@ -343,3 +343,11 @@ func reviewExecutionDefinitions() []definition {
 		}, "idempotency_key", "expected_configuration_revision", "pull_number", "channel", "head_sha")},
 	}
 }
+
+func invalidReviewArguments(err error) error {
+	var field *client.Error
+	if errors.As(err, &field) && field.Code == "validation_failed" && field.Details != nil {
+		return &Diagnostic{Code: "invalid_arguments", Message: field.Message, Action: field.Action, Details: field.Details}
+	}
+	return invalidArguments()
+}

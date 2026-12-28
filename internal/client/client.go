@@ -420,6 +420,7 @@ func (c *Client) requestBounded(ctx context.Context, method string, segments []s
 // validates its own limit before transport; ordinary request budgets and shared
 // transport state remain unchanged.
 type sourceWaitOptions struct {
+	reviewWatch, incomingRoutes, ownPendingFixes       bool
 	workerLaunch                                       bool
 	operationWait                                      bool
 	queuedCause                                        *string
@@ -540,6 +541,15 @@ func (c *Client) requestWithResponseBudgets(ctx context.Context, method string, 
 		if wait.hostedObserver && method == http.MethodGet {
 			r.Header.Set("X-FC-Hosted-Observer", "1")
 		}
+		if wait.incomingRoutes {
+			r.Header.Set("X-FC-Incoming-Routes", "1")
+			r.Header.Set("X-FC-Hosted-Running", "1")
+		}
+		if wait.ownPendingFixes {
+			r.Header.Set("X-FC-Subagent-Findings", "1")
+			r.Header.Set("X-FC-Own-Pending-Fixes", "1")
+			r.Header.Set("X-FC-Own-Undecided-Findings", "1")
+		}
 		r.Header.Set("Prefer", "wait="+strconv.Itoa(wait.seconds))
 	}
 	if len(body) != 0 {
@@ -627,7 +637,7 @@ func (c *Client) requestWithResponseBudgets(ctx context.Context, method string, 
 		return failure
 	}
 	media, _, err := mime.ParseMediaType(response.Header.Get("Content-Type"))
-	if wait != nil && wait.workerLaunch && response.StatusCode == http.StatusNotFound && err == nil && media == "text/plain" && response.Header.Get("Content-Encoding") == "" {
+	if wait != nil && (wait.reviewWatch || wait.workerLaunch) && response.StatusCode == http.StatusNotFound && err == nil && media == "text/plain" && response.Header.Get("Content-Encoding") == "" {
 		body, readErr := io.ReadAll(io.LimitReader(response.Body, 64))
 		if readErr != nil {
 			if cause := requestContextError(ctx, readErr); cause != nil {
@@ -636,7 +646,10 @@ func (c *Client) requestWithResponseBudgets(ctx context.Context, method string, 
 			return invalidResponse()
 		}
 		if string(body) == "404 page not found\n" {
-			return workerLaunchRouteUnavailable()
+			if wait.workerLaunch {
+				return workerLaunchRouteUnavailable()
+			}
+			return fail("unsupported_operation", "Review watch is unavailable at this service route.", "Use matching deployed server and client releases; reconnect an older MCP session after installation. No review watch is active. Existing reviews operations and reviews operation reads remain available.", http.StatusNotFound)
 		}
 		return invalidResponse()
 	}
