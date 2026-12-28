@@ -55,7 +55,7 @@ var htmlItemParts = regexp.MustCompile("(?s)```.*?```" +
 	`|<pre><code(?: class="language-([\w-]+)")?>()` +
 	`|<code>` +
 	`|<a href="([^"<>\s]+)">([^<>]*)</a>` +
-	`|\s*</?(?:ol|ul|li)>\s*|<hr>|</?(?:div|details|summary|strong|em|code)>|&(?:#[0-9]+|#[xX][0-9A-Fa-f]+|[A-Za-z][A-Za-z0-9]*);`)
+	`|\s*</?(?:ol|ul|li)>\s*|(?i:(</?(?:ol|ul|li)[\s/>]))|<hr>|</?(?:div|details|summary|strong|em|code)>|&(?:#[0-9]+|#[xX][0-9A-Fa-f]+|[A-Za-z][A-Za-z0-9]*);`)
 
 // unwrapHTMLItem writes only that exact shape as the Markdown CodeRabbit's
 // other findings use. Escaped tags in the prose stay as the text they stand for.
@@ -151,6 +151,11 @@ func unwrapHTMLItem(detail string) (string, bool) {
 			return detail, false
 		}
 		switch part := detail[m[0]:m[1]]; {
+		case m[10] >= 0:
+			// Plain lower-case list tags matched the supported branch above.
+			// An attributed or otherwise unsupported tag must not be
+			// separated from the matching container and item tags.
+			return detail, false
 		case part == "<pre>":
 			write(part)
 		case strings.HasPrefix(part, "```"):
@@ -194,7 +199,7 @@ func unwrapHTMLItem(detail string) (string, bool) {
 			}
 			fence := codeDelimiter(body, 1)
 			if strings.HasPrefix(body, "`") || strings.HasSuffix(body, "`") ||
-				(strings.HasPrefix(body, " ") && strings.HasSuffix(body, " ") && strings.TrimSpace(body) != "") {
+				(strings.HasPrefix(body, " ") && strings.HasSuffix(body, " ") && strings.Trim(body, " ") != "") {
 				body = " " + body + " "
 			}
 			write(fence + body + fence)
@@ -848,6 +853,20 @@ func protectQuotedCode(s string) (string, quotedCodeRestore, bool) {
 			return s, quotedCodeRestore{}, false
 		}
 		rest = rest[pos+2:]
+	}
+	// A tab after a quote marker can contribute more than the one column
+	// the marker consumes. The quote-first scanners cannot represent the
+	// remaining columns reliably. Check the physical lines before any
+	// span can hide an unsupported quote prefix.
+	if strings.Contains(s, ">\t") {
+		for rest := s; rest != ""; {
+			line, next, _ := strings.Cut(rest, "\n")
+			prefix, _ := markdownQuotePrefix(line, -1)
+			if strings.Contains(line[:prefix], ">\t") {
+				return s, quotedCodeRestore{}, false
+			}
+			rest = next
+		}
 	}
 	// HTML conversion may decode a literal lookalike into a marker. Reserve
 	// against both representations before hiding any quoted spans.

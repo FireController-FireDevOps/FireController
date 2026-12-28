@@ -54,8 +54,12 @@ func reviewBatchDefinitions() []definition {
 	id := map[string]any{"type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[!-~]([ -~]{0,126}[!-~])?$"}
 	revision := map[string]any{"type": "integer", "minimum": 0, "maximum": int64(math.MaxInt64 - 1)}
 	finding := map[string]any{"type": "integer", "minimum": 0, "maximum": 99, "description": "Explicit zero-based finding index; no duplicates within a batch."}
-	text := map[string]any{"type": "string", "minLength": 1, "maxLength": 2048, "description": "Explicit nonblank text, at most 2048 UTF-8 bytes."}
-	proofNote := map[string]any{"type": "string", "minLength": 1, "maxLength": 2048, "description": proofNoteDescription + " Nonblank, at most 2048 UTF-8 bytes."}
+	// Match strings.TrimSpace's Unicode White_Space set explicitly rather
+	// than using \S, whose meaning differs between schema regex engines.
+	const nonblank = "[^\t-\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]"
+	const textBounds = " Nonblank. Schema maxLength counts characters; the decoder enforces at most 2048 UTF-8 bytes and rejects control characters other than newline, carriage return and tab."
+	text := map[string]any{"type": "string", "minLength": 1, "maxLength": 2048, "pattern": nonblank, "description": "Explicit text." + textBounds}
+	proofNote := map[string]any{"type": "string", "minLength": 1, "maxLength": 2048, "pattern": nonblank, "description": proofNoteDescription + textBounds}
 	decision := object(map[string]any{"finding": finding, "disposition": decisionDisposition, "reason": text, "expected_route_revision": revision}, "finding", "disposition", "reason")
 	fix := object(map[string]any{"finding": finding, "expected_sha": map[string]any{"type": "string", "pattern": "^(|[a-f0-9]{40})$", "maxLength": 40, "description": expectedFixSHADescription}, "fix_sha": map[string]any{"type": "string", "pattern": "^[a-f0-9]{40}$", "minLength": 40, "maxLength": 40, "description": "Full 40-character lowercase hexadecimal fix commit SHA; abbreviations are rejected."}, "proof_note": proofNote}, "finding", "expected_sha", "fix_sha", "proof_note")
 	fields := func(item map[string]any) map[string]any {
