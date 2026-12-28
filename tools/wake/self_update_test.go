@@ -243,7 +243,7 @@ func TestHelperDoesNotExecAfterCanceledConfirmation(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	confirmed, executed := false, false
-	u := &selfUpdate{managed: true, executable: path, look: time.Millisecond, settle: -time.Second,
+	u := &selfUpdate{managed: true, executable: path, trialID: "fixture-trial", look: time.Millisecond, settle: -time.Second,
 		confirm: func(context.Context, string, string) error {
 			confirmed = true
 			cancel()
@@ -346,7 +346,7 @@ func TestHelperStartAndConfirmWaitCancelWhileTransitionLocked(t *testing.T) {
 				entered := make(chan struct{}, 1)
 				executed := false
 				u := &selfUpdate{installation: installation, managed: true, executable: path,
-					look: time.Millisecond, settle: -time.Second, revision: "trial",
+					look: time.Millisecond, settle: -time.Second, revision: "trial", trialID: "fixture-trial",
 					confirm: func(ctx context.Context, revision, trialID string) error {
 						entered <- struct{}{}
 						return installation.ConfirmHelper(ctx, revision, trialID)
