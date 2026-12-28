@@ -46,8 +46,12 @@ func parseSettings(operation string, args []string) (*settingsInvocation, bool) 
 	values := map[string]string{}
 	var positional []string
 	for i := 0; i < len(args); i++ {
-		// A set value may itself begin with '-' only after the key; flags are
-		// recognized solely by their exact declared names.
+		// Recognize declared options unless an end-of-options marker makes
+		// the remaining arguments literal (including flag-shaped values).
+		if args[i] == "--" {
+			positional = append(positional, args[i+1:]...)
+			break
+		}
 		flag, value, assigned := strings.Cut(args[i], "=")
 		if !allowed[flag] {
 			positional = append(positional, args[i])
@@ -83,9 +87,6 @@ func parseSettings(operation string, args []string) (*settingsInvocation, bool) 
 	}
 	if positions == 2 {
 		in.value = positional[1]
-		if !client.ValidSettingValue(in.value) {
-			return nil, false
-		}
 	}
 	if _, ok := values["--project"]; ok {
 		in.scope = "project"
