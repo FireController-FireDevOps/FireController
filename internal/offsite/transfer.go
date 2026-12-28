@@ -586,8 +586,10 @@ func pushPrepared(ctx context.Context, c Config, t transport, shared *batchPrepa
 		return result, stoppedTransfer(ctx)
 	}
 	duration, _ := time.ParseDuration(c.Timeout)
-	ctx, cancel := context.WithTimeout(ctx, duration)
-	defer cancel()
+	parent := ctx
+	transferDeadline := time.Now().Add(duration)
+	ctx, cancel := context.WithDeadline(parent, transferDeadline)
+	defer func() { cancel() }()
 	var admit func() error
 	if shared != nil {
 		admit = func() error {
@@ -628,7 +630,22 @@ func pushPrepared(ctx context.Context, c Config, t transport, shared *batchPrepa
 		return result, err
 	}
 	if shared != nil && shared.started != nil {
-		shared.started()
+		// The durable running report has its own bounded I/O budget.
+		// Stop the destination timer only for that wait, retaining the
+		// admission time already spent and the original parent's deadline.
+		remaining := time.Until(transferDeadline)
+		if remaining > 0 && ctx.Err() == nil {
+			cancel()
+			// If the old timer or a parent stop won the cancellation race,
+			// preserve it rather than renewing an already-stopped attempt.
+			resume := context.Cause(ctx) == context.Canceled
+			shared.started()
+			if resume {
+				ctx, cancel = context.WithTimeout(parent, remaining)
+			}
+		} else {
+			shared.started()
+		}
 	}
 	discardOnCancel := false
 	defer func() {
@@ -657,6 +674,9 @@ func pushPrepared(ctx context.Context, c Config, t transport, shared *batchPrepa
 			shared.settled = true
 		}
 	}()
+	if shared != nil && shared.started != nil && ctx.Err() != nil {
+		return result, stoppedTransfer(ctx)
+	}
 	archive := filepath.Join(c.StateDir, "pending.tar.gz")
 	if s.state.Pending == nil {
 		if shared == nil {

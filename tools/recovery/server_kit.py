@@ -17,6 +17,7 @@ import stat
 import subprocess
 import sys
 import tarfile
+from itertools import chain
 from pathlib import Path
 
 MAX_FILE = 1 << 20  # configuration is small; a bigger file is a program or a record
@@ -62,7 +63,15 @@ def regular_member(archive, path, name, expected):
                 raise OSError(errno.EIO, "metadata changed during collection")
         except OSError:
             raise SystemExit("a private file changed while preparing its archive metadata; nothing was saved")
-        return member, io.BytesIO(body) if member.isreg() else None, len(body)
+        return member, io.BytesIO(body) if member.isreg() else None
+
+
+def member_charge(archive, member):
+    # Serialize exactly as addfile does, including extended PAX metadata and
+    # long link targets, and account for the actual padded tar payload.
+    header = len(member.tobuf(archive.format, archive.encoding, archive.errors))
+    padded = ((member.size + tarfile.BLOCKSIZE - 1) // tarfile.BLOCKSIZE) * tarfile.BLOCKSIZE
+    return header + padded
 
 
 def folder_files(root):
@@ -142,8 +151,29 @@ def collect(settings, output, systemd=Path("/etc/systemd/system"), host_config=P
     """Runs on the server: write the archive to output."""
     root = Path(settings["data_root"])
     kubectl, namespace = settings["kubectl"], ["-n", settings["namespace"]]
-    skipped, saved, directories, total = [], [], [], 0
+    skipped, saved, directories, mounted, total = [], [], [], [], 0
+    manifest = {"version": 1, "settings": settings, "mounted": mounted,
+                "saved": saved, "directories": directories, "skipped": skipped}
+
+    def charge(size):
+        nonlocal total
+        total += size
+        if total > MAX_TOTAL:
+            raise SystemExit("the private folders hold more than %d MB; nothing was saved" % (MAX_TOTAL >> 20))
+
+    def record(entries, value):
+        # JSON indent=1 adds at most five bytes per string for list whitespace
+        # and separators. Charge before retaining any growing manifest entry.
+        charge(len(json.dumps(value).encode()) + 5)
+        entries.append(value)
+
     with tarfile.open(fileobj=output, mode="w|gz") as archive:
+        # The private-file budget covers the manifest as well as members. Its
+        # empty lists form a fixed scaffold; reserve the kit header and maximum
+        # possible final payload padding. Kubernetes object exports are separate.
+        scaffold = json.dumps(manifest, indent=1).encode()
+        kit_member = tarfile.TarInfo("kit.json")
+        charge(member_charge(archive, kit_member) + len(scaffold) + tarfile.BLOCKSIZE - 1)
         main = objects(kubectl + namespace + ["get", KINDS, "-o", "json"])
         main["items"] = [i for i in main["items"] if i.get("type") not in ("kubernetes.io/tls", "helm.sh/release.v1")]
         add_bytes(archive, "kubernetes/objects.json", json.dumps(main, indent=1).encode())
@@ -152,18 +182,23 @@ def collect(settings, output, systemd=Path("/etc/systemd/system"), host_config=P
                 add_bytes(archive, "kubernetes/" + kind + ".json",
                           json.dumps(objects(kubectl + scope + ["get", kind, "-o", "json"]), indent=1).encode())
             except RuntimeError:
-                skipped.append(kind + ": not on this server or not readable")
+                record(skipped, kind + ": not on this server or not readable")
         folders = []
         for path in sorted(root.glob("operator-*")):
             if path.is_symlink():
-                skipped.append(str(path) + ": operator folder linked; target contents not saved")
+                record(skipped, str(path) + ": operator folder linked; target contents not saved")
             elif path.is_dir():
                 folders.append(path)
         if host_config.is_symlink() or not host_config.is_dir():
-            skipped.append(str(host_config) + ": host settings unavailable or linked; put them back by hand")
+            record(skipped, str(host_config) + ": host settings unavailable or linked; put them back by hand")
         else:
             folders.append(host_config)
-        mounted = sorted(set(host_paths(main)))
+        mounted_seen = set()
+        for path in host_paths(main):
+            if path not in mounted_seen:
+                record(mounted, path)
+                mounted_seen.add(path)
+        mounted.sort()
         protected = (root / "data", root / "managed-backups")
         resolved_root = root.resolve()
         resolved_protected = tuple(p.resolve() for p in protected)
@@ -173,29 +208,30 @@ def collect(settings, output, systemd=Path("/etc/systemd/system"), host_config=P
             try:
                 resolved = path.resolve()
             except (OSError, RuntimeError):
-                skipped.append(str(path) + ": mounted, unresolved; put it back by hand")
+                record(skipped, str(path) + ": mounted, unresolved; put it back by hand")
                 continue
             if (any(p == path or p in path.parents for p in protected)
                     or any(p == resolved or p in resolved.parents for p in resolved_protected)):
-                skipped.append(str(path) + ": mounted, records excluded; recover from backups")
+                record(skipped, str(path) + ": mounted, records excluded; recover from backups")
                 continue
             if (path == root or path in root.parents or resolved == resolved_root
                     or resolved in resolved_root.parents
                     or any(resolved in p.parents for p in resolved_protected)):
-                skipped.append(str(path) + ": mounted, contains data root; put other contents back by hand")
+                record(skipped, str(path) + ": mounted, contains data root; put other contents back by hand")
                 continue
             if path.is_symlink() and path.is_dir():
-                skipped.append(str(path) + ": mounted folder linked; target contents not saved")
+                record(skipped, str(path) + ": mounted folder linked; target contents not saved")
             if any(f == path or f in path.parents for f in folders):
                 continue
             if path.is_dir():
                 folders.append(path)
             else:
-                skipped.append(str(path) + ": mounted, not a folder; put it back by hand")
-        files = [item for folder in folders for item in folder_files(folder)]
-        files += [(p, None) for p in sorted(systemd.glob("firecontroller-*")) if p.is_file()]
-        files += [item for d in sorted(systemd.glob("firecontroller-*.d")) for item in folder_files(d)]
-        files.append((Path(settings["instance_file"]), None))
+                record(skipped, str(path) + ": mounted, not a folder; put it back by hand")
+        files = chain(
+            (item for folder in folders for item in folder_files(folder)),
+            ((p, None) for p in sorted(systemd.glob("firecontroller-*")) if p.is_file()),
+            (item for d in sorted(systemd.glob("firecontroller-*.d")) for item in folder_files(d)),
+            ((Path(settings["instance_file"]), None),))
         # The instance file and a mounted folder can also be in host_config.
         seen = set()
         for path, reason in files:
@@ -212,41 +248,30 @@ def collect(settings, output, systemd=Path("/etc/systemd/system"), host_config=P
                         member = archive.gettarinfo(str(path), arcname=name)
                         if member is None or not member.isdir():
                             raise SystemExit("a private folder changed while preparing its archive metadata; nothing was saved")
-                        # Charge actual directory headers (including PAX) and
-                        # their manifest paths, not filesystem directory sizes.
-                        charge = len(member.tobuf(archive.format, archive.encoding, archive.errors))
-                        charge += len(json.dumps(str(path)).encode()) + 2
                     elif stat.S_ISREG(info.st_mode):
                         if info.st_size > MAX_FILE:
-                            skipped.append(str(path) + ": %d MB file skipped" % (info.st_size >> 20))
+                            record(skipped, str(path) + ": %d MB file skipped" % (info.st_size >> 20))
                             continue
-                        if total + info.st_size > MAX_TOTAL:
-                            raise SystemExit("the private folders hold more than %d MB; nothing was saved" % (MAX_TOTAL >> 20))
-                        member, body, charge = regular_member(archive, path, name, info)
+                        member, body = regular_member(archive, path, name, info)
                     elif stat.S_ISLNK(info.st_mode):
                         member = archive.gettarinfo(str(path), arcname=name)
                         if member is None or not member.issym():
                             raise SystemExit("a private link changed while preparing its archive metadata; nothing was saved")
-                        charge = 0
                     else:
-                        skipped.append(str(path) + ": unsupported file type")
+                        record(skipped, str(path) + ": unsupported file type")
                         continue
                 except OSError as error:
                     reason = "unreadable: " + (error.strerror or "error")
                 else:
-                    total += charge
-                    if total > MAX_TOTAL:
-                        raise SystemExit("the private folders hold more than %d MB; nothing was saved" % (MAX_TOTAL >> 20))
+                    charge(member_charge(archive, member))
+                    record(directories if directory else saved, str(path))
                     # Do not catch a tar write error here. Once a header may
                     # have been emitted, only aborting the whole kit is safe.
                     archive.addfile(member, body)
-                    (directories if directory else saved).append(str(path))
                     continue
-            skipped.append("%s: %s" % (path, reason))
+            record(skipped, "%s: %s" % (path, reason))
         # Last, so an archive cut short is recognised by its absence.
-        add_bytes(archive, "kit.json", json.dumps({"version": 1, "settings": settings, "mounted": mounted,
-                                                   "saved": saved, "directories": directories,
-                                                   "skipped": skipped}, indent=1).encode())
+        add_bytes(archive, "kit.json", json.dumps(manifest, indent=1).encode())
 
 
 def read_kit(path):
