@@ -91,9 +91,13 @@ func copyInventory(ctx context.Context, source, destination string) ([]Artifact,
 			}
 			for _, entry := range batch {
 				entries++
-				if entries > maxArtifacts || checkContext(ctx) != nil {
+				if entries > maxArtifacts {
 					f.Close()
 					return nil, unavailable()
+				}
+				if err := checkContext(ctx); err != nil {
+					f.Close()
+					return nil, err
 				}
 				relative := name + "/" + entry.Name()
 				_, limit, recognized := artifactPath(relative)
@@ -1901,8 +1905,8 @@ func validateSchemaMode(ctx context.Context, db sqlReader, allowInactive, histor
 // ValidateSource is a read-only preflight for operator commands before core.Open.
 // Unlike immutable snapshots, a live source must read its current WAL.
 func ValidateSource(ctx context.Context, dataDir string) error {
-	if checkContext(ctx) != nil {
-		return unavailable()
+	if err := checkContext(ctx); err != nil {
+		return err
 	}
 	if strings.TrimSpace(dataDir) == "" || privateDirectory(dataDir, false) != nil {
 		return invalid()
@@ -1917,7 +1921,7 @@ func ValidateSource(ctx context.Context, dataDir string) error {
 	defer db.Close()
 	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
-		return unavailable()
+		return retentionReadError(err)
 	}
 	defer tx.Rollback()
 	versions, err := validateSchema(ctx, tx, false)
@@ -2049,12 +2053,12 @@ func validateSnapshotContentMode(ctx context.Context, dataDir string, m Manifest
 	defer db.Close()
 	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
-		return unavailable()
+		return retentionReadError(err)
 	}
 	defer tx.Rollback()
 	diagnostics.next(validationSchema)
-	if ctx.Err() != nil {
-		return unavailable()
+	if err := checkContext(ctx); err != nil {
+		return err
 	}
 	versions, err := validateSchemaMode(ctx, tx, allowInactive, historicalOffline, false)
 	if err != nil {
@@ -2087,8 +2091,8 @@ func validateSnapshotContentMode(ctx context.Context, dataDir string, m Manifest
 		return invalid()
 	}
 	diagnostics.next(validationIntegrity)
-	if ctx.Err() != nil {
-		return unavailable()
+	if err := checkContext(ctx); err != nil {
+		return err
 	}
 	integrity, err := tx.QueryContext(ctx, `PRAGMA integrity_check`)
 	if err != nil {

@@ -107,13 +107,13 @@ func (s *Store) backgroundWriteWithCommitStarted(ctx context.Context, fn func(co
 	}
 	tx, err := s.writer.BeginTx(ctx, nil)
 	if err != nil {
-		return mutationError(ctx, err)
+		return backgroundWriteError(ctx, err)
 	}
 	defer tx.Rollback()
 	changes.tx = tx
 	stage = "apply"
 	if err = fn(s.callbackContext(ctx), tx); err != nil {
-		return mutationError(ctx, err)
+		return backgroundWriteError(ctx, err)
 	}
 	if ctx.Err() != nil {
 		return storageError(ctx.Err())
@@ -123,10 +123,58 @@ func (s *Store) backgroundWriteWithCommitStarted(ctx context.Context, fn func(co
 		*commitStarted = true
 	}
 	if err = tx.Commit(); err != nil {
-		return mutationError(ctx, err)
+		return backgroundWriteError(ctx, err)
 	}
 	s.notifyEvents(changes)
 	return nil
+}
+
+// Trusted background writers must not turn an independent callback or driver
+// failure into an observed cancellation just because their deadline raced it.
+// Public mutation normalization remains unchanged.
+func backgroundWriteError(ctx context.Context, err error) error {
+	if cause := ctx.Err(); cause != nil && backgroundErrorOnly(err, func(leaf error) bool {
+		return errors.Is(leaf, cause) || errors.Is(leaf, sql.ErrTxDone) ||
+			errors.Is(cause, context.Canceled) && IsClassifiedStorageCancellation(leaf)
+	}) {
+		return storageError(cause)
+	}
+	for _, cause := range []error{context.Canceled, context.DeadlineExceeded} {
+		if backgroundErrorOnly(err, func(leaf error) bool { return errors.Is(leaf, cause) }) {
+			return storageError(cause)
+		}
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		// A cancellation joined with another failure is not exclusive proof
+		// of cancellation. Retain a safe failure without exposing raw errors.
+		return storageError(nil)
+	}
+	return mutationError(context.WithoutCancel(ctx), err)
+}
+
+func backgroundErrorOnly(err error, leaf func(error) bool) bool {
+	if err == nil {
+		return false
+	}
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		children := joined.Unwrap()
+		if len(children) == 0 {
+			return false
+		}
+		for _, child := range children {
+			if !backgroundErrorOnly(child, leaf) {
+				return false
+			}
+		}
+		return true
+	}
+	if leaf(err) && IsClassifiedStorageCancellation(err) {
+		return true
+	}
+	if wrapped, ok := err.(interface{ Unwrap() error }); ok && wrapped.Unwrap() != nil {
+		return backgroundErrorOnly(wrapped.Unwrap(), leaf)
+	}
+	return leaf(err)
 }
 
 func mutationErrorOrNil(ctx context.Context, err error) error {

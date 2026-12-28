@@ -389,7 +389,7 @@ func (m *Manager) pendingRetention(ctx context.Context, db sqlReader) (bool, err
 			m.config.Destination, m.store.InstanceID()).Scan(&pending)
 	}
 	if err != nil {
-		return false, unavailable()
+		return false, retentionReadError(err)
 	}
 	if pending != 0 && pending != 1 {
 		return false, invalid()
@@ -415,7 +415,7 @@ func (m *Manager) attempt(parent context.Context) error {
 	defer stop()
 	release, leaseErr := backupphase.Acquire(parent, m.phaseLease)
 	if leaseErr != nil {
-		if errors.Is(context.Cause(parent), backupphase.ErrCancelledByDeploy) {
+		if errors.Is(context.Cause(parent), backupphase.ErrCancelledByDeploy) && retentionDeployCancellationOnly(leaseErr) {
 			return errDeployCancelled
 		}
 		return unavailable()
@@ -429,7 +429,7 @@ func (m *Manager) attempt(parent context.Context) error {
 	prior, pending, readErr := func() (*managedRecord, bool, error) {
 		tx, err := m.store.DB().BeginTx(readCtx, &sql.TxOptions{ReadOnly: true})
 		if err != nil {
-			return nil, false, unavailable()
+			return nil, false, retentionReadError(err)
 		}
 		defer tx.Rollback()
 		prior, err := loadManaged(readCtx, tx)
@@ -441,7 +441,7 @@ func (m *Manager) attempt(parent context.Context) error {
 	}()
 	readDone()
 	if readErr != nil {
-		if errors.Is(context.Cause(parent), backupphase.ErrCancelledByDeploy) {
+		if errors.Is(context.Cause(parent), backupphase.ErrCancelledByDeploy) && retentionDeployCancellationOnly(readErr) {
 			return errDeployCancelled
 		}
 		return readErr
@@ -484,7 +484,7 @@ func (m *Manager) attempt(parent context.Context) error {
 		return nil
 	})
 	if err != nil {
-		if errors.Is(context.Cause(ctx), backupphase.ErrCancelledByDeploy) {
+		if errors.Is(context.Cause(ctx), backupphase.ErrCancelledByDeploy) && retentionDeployCancellationOnly(err) {
 			return errDeployCancelled
 		}
 		return err
@@ -513,9 +513,9 @@ func (m *Manager) attempt(parent context.Context) error {
 		state := "failed"
 		if m.publicationHeld {
 			reason = "backup_registration_failed"
-		} else if errors.Is(context.Cause(ctx), backupphase.ErrCancelledByDeploy) {
+		} else if errors.Is(context.Cause(ctx), backupphase.ErrCancelledByDeploy) && retentionDeployCancellationOnly(err) {
 			state, reason = backupphase.CancelledByDeploy, ""
-		} else if ctx.Err() != nil {
+		} else if ctx.Err() != nil && managedContextInterruptionOnly(err, ctx.Err()) {
 			reason = "backup_interrupted"
 			state = "interrupted"
 		} else {
