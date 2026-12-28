@@ -326,6 +326,41 @@ func TestComputerReportsRequestsNotDistinctWorkers(t *testing.T) {
 	}
 }
 
+func TestSupersededHoldLateAcknowledgementCountsOnce(t *testing.T) {
+	for _, told := range []bool{true, false} {
+		t.Run(fmt.Sprint(told), func(t *testing.T) {
+			var r Record
+			step(t, &r, 0, reading(20, 2000), true)
+			hold := r.Pending[0]
+			step(t, &r, 1, reading(50, 300), true)
+			if len(r.Episode.SupersededHoldIDs) != 1 || r.Episode.SupersededHoldIDs[0] != hold.ID {
+				t.Fatal("superseded hold identity lost", r)
+			}
+			answer := reading(50, 300)
+			answer.Answers = []Answer{{ID: hold.ID, Told: told}, {ID: hold.ID, Told: true}, {ID: "unknown", Told: true}}
+			step(t, &r, 2, answer, true)
+			wantCount := 0
+			if told {
+				wantCount = 1
+			}
+			if r.Episode.Told != wantCount || len(r.Episode.SupersededHoldIDs) != 0 {
+				t.Fatal("late hold answer not settled exactly once", r)
+			}
+			for _, ask := range r.Pending {
+				if ask.ID == hold.ID {
+					t.Fatal("superseded hold was replayed", ask)
+				}
+			}
+			step(t, &r, 3, reading(0, 5000), true)
+			notices := step(t, &r, 6, reading(0, 5000), true)
+			if len(notices) != 2 || notices[0].WorkerID != team[0].WorkerID || len(r.Pending) != 1 || r.Pending[0].ChatID != team[1].Target {
+				t.Fatal("recovery recipients changed", r, notices)
+			}
+			want(t, notices[1:], "The helper reported passing on "+requests(wantCount))
+		})
+	}
+}
+
 func TestPendingRecoverySurvivesQuietAndStop(t *testing.T) {
 	var r Record
 	step(t, &r, 0, reading(20, 2000), true)
@@ -650,8 +685,10 @@ func TestFinishPrioritizesBiggestChatOutsideBoundedHoldRoster(t *testing.T) {
 			}
 			chats = append(chats, team[0]) // biggest user is beyond the hold cap.
 			var r Record
+			var displaced Ask
 			if !fresh {
 				r.Apply(start, reading(20, 2000), true, chats)
+				displaced = r.Pending[maxAnswers-1]
 			}
 			r.Apply(start.Add(time.Minute), reading(50, 300), true, chats)
 			if r.Episode.Finish == nil || r.Episode.Finish.WorkerID != team[0].WorkerID ||
@@ -672,7 +709,16 @@ func TestFinishPrioritizesBiggestChatOutsideBoundedHoldRoster(t *testing.T) {
 			if finish.ChatID != team[0].Target {
 				t.Fatal("no stronger request for biggest chat", r.Pending)
 			}
-			r.Apply(start.Add(2*time.Minute), reading(50, 300), true, chats)
+			answer := reading(50, 300)
+			if !fresh {
+				answer.Answers = []Answer{{ID: displaced.ID, Told: true}, {ID: displaced.ID, Told: true}}
+			} else if len(r.Episode.SupersededHoldIDs) != 0 {
+				t.Fatal("unsent holds retained", r)
+			}
+			r.Apply(start.Add(2*time.Minute), answer, true, chats)
+			if !fresh && r.Episode.Told != 1 {
+				t.Fatal("displaced hold answer lost or counted twice", r)
+			}
 			if len(r.Pending) != maxAnswers || r.Pending[len(r.Pending)-1] != finish {
 				t.Fatal("stronger request duplicated", r.Pending)
 			}

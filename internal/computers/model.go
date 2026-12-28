@@ -1,7 +1,6 @@
 // Package computers holds the readings a wake helper sends about the computer
 // it runs on, and decides what FireController does about them. It is shared by
 // the server, its clients and the helper, and does no I/O.
-// See docs/computer-health.md.
 package computers
 
 import (
