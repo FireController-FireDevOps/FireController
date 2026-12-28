@@ -91,7 +91,9 @@ Use a separate report path for each destination. The batch skips report paths th
 
 The optional `tools/recovery/backup_key.py` places the decryption key, recovery steps and screened setup files in a `how-to-restore` folder beside the backups. Anyone with access to that folder can decrypt the backups. Restrict access to the owner before using it.
 
-The helper follows named rclone aliases before or after one crypt remote and keeps their paths in the recovery configuration. It recognizes OneDrive, Google Drive, Dropbox, MEGA and S3 destinations. Missing, cyclic or unsupported remote chains fail the key check. For ConfigMaps, the helper screens decoded `binaryData` as UTF-8 text and omits the whole object if any entry is unreadable or looks private.
+The helper follows named rclone aliases before or after one crypt remote and keeps their paths in the recovery configuration. It recognizes OneDrive, Google Drive, Dropbox, MEGA and S3 destinations. Missing, cyclic or unsupported remote chains fail the key check. For ConfigMaps, the helper screens decoded `binaryData` as UTF-8 text and omits the whole object if any entry is unreadable or looks private. It checks embedded JSON objects and arrays in both `data` and `binaryData`, including environment entries and command arguments. Other formats such as YAML receive text checks only. Keep credentials in Secret references. For Traefik authentication middleware the helper recognizes the Secret name as a reference and still checks its value against known credentials.
+
+The restore note records the OneDrive drive ID when configured. If the stored key file is damaged, the helper saves and verifies its original bytes under a unique history name before replacing it. A destination with invalid settings is reported separately so the others can still run.
 
 Create `/var/lib/firecontroller/operator-health` with mode `0700` and the batch service user and group as owners before enabling the helper. The service allows writes there but does not create the directory.
 

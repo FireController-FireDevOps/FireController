@@ -31,7 +31,7 @@ KEY, NOTE, SETUP = "backup-key.conf", "HOW-TO-RESTORE.txt", "set-up-files.zip"
 # connection's chosen folder at the top of the whole drive instead.
 FOLDER = "how-to-restore"
 # Settings of a cloud connection that say where it points, not who may use it.
-PUBLIC = ("type", "provider", "region", "endpoint", "drive_type", "root_folder_id", "team_drive")
+PUBLIC = ("type", "provider", "region", "endpoint", "drive_type", "drive_id", "root_folder_id", "team_drive")
 ROOT = "/var/lib/firecontroller"
 # How the last run went, for FireController to read.
 RESULT = "var/lib/firecontroller/operator-health/backup-key.json"
@@ -55,7 +55,7 @@ LOOKS_SECRET = (
     ("a GitHub token", r"\b(?:gh[pousr]_[A-Za-z0-9]{30}|github_pat_[A-Za-z0-9_]{30})"),
     ("an AWS key", r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b"),
     ("a login token", r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.|(?i:\bbearer\s+[A-Za-z0-9._~+/-]{16,})"),
-    ("a password in an address", r"[a-z][a-z0-9+.-]*://[^/\s:@\"']+:[^/\s@\"']+@"),
+    ("a password in an address", r"[a-z][a-z0-9+.-]*://[^/\s:@\"']*:[^/\s@\"']+@"),
     ("a token in an address", r"https?://(?:[^/\s\"']*\.)?(?:ntfy\.sh|hc-ping\.com)/[^\s\"']+|https?://[^\s\"'?]+\?[^\s\"']*(?i:token|key|secret|sig|auth)[^\s\"'=]*=[^\s\"'&]+"
                               r"|https?://[^/\s\"']+/(?:[^\s\"']*/)?(?=[A-Za-z0-9_-]*[0-9])(?=[A-Za-z0-9_-]*[A-Za-z])[A-Za-z0-9_-]{20,}"),
     ("a named secret", r"(?i)[\"']?\b[a-z0-9_.-]*(?:password|passwd|secret|token|api[_-]?key|private[_-]?key)[\"']?\s*[:=]\s*[\"']?(?=[^\s\"']*[0-9])[A-Za-z0-9+_=-][A-Za-z0-9+/_=.-]{15,}"),
@@ -219,22 +219,96 @@ def matches_known(value, text):
     return value in text
 
 
-def looks_secret(text, known):
+def looks_secret(text, known, named_view=None):
     """What in this text looks secret, in words, or None. Never the value."""
+    named_text = text
     try:
         data = json.loads(text)
     except ValueError:
-        strings = [text]
+        strings = named_strings = [text]
     else:
+        strings = list(json_text_values(data))
+        if named_view is not None:
+            # The caller has identified exact reference fields in a typed
+            # Kubernetes object. Only the named-field checks exclude them.
+            named_text = json.dumps(named_view)
+            named_strings = list(json_text_values(named_view))
+            data = named_view
+        else:
+            named_strings = strings
         if any(named_secret_values(data)):
             return "a named secret"
-        strings = list(json_text_values(data))
     if any(matches_known(value, candidate) for candidate in [text, *strings] for value in known):
         return "one of this server's own secrets"
-    if any(ASSIGNED_SECRET.search(candidate) or SPACE_SECRET.search(candidate) for candidate in strings):
+    if any(ASSIGNED_SECRET.search(candidate) or SPACE_SECRET.search(candidate) for candidate in named_strings):
         return "a named secret"
     return next((what for what, pattern in LOOKS_SECRET
-                 if any(re.search(pattern, candidate) for candidate in [text, *strings])), None)
+                 if any(re.search(pattern, candidate) for candidate in
+                        ([named_text, *named_strings] if what == "a named secret" else [text, *strings]))), None)
+
+
+def middleware_named_view(item):
+    """Only typed Traefik basic/digest-auth Secret names are references."""
+    if item["kind"] != "Middleware" or item.get("apiVersion") != "traefik.io/v1alpha1":
+        return None
+    spec = item.get("spec")
+    if not isinstance(spec, dict):
+        return None
+    projected = dict(spec)
+    for field in ("basicAuth", "digestAuth"):
+        auth = spec.get(field)
+        reference = auth.get("secret") if isinstance(auth, dict) else None
+        # Kubernetes Secret names are DNS subdomains; do not exempt URLs,
+        # arbitrary literal values, other fields, or another resource kind.
+        if (isinstance(reference, str) and 0 < len(reference) <= 253
+                and all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label)
+                        for label in reference.split("."))):
+            projected[field] = {name: value for name, value in auth.items() if name != "secret"}
+    return dict(item, spec=projected)
+
+
+def unique_json_object(pairs):
+    result = {}
+    for name, value in pairs:
+        if name in result:
+            raise ValueError("duplicate JSON key")
+        result[name] = value
+    return result
+
+
+def embedded_json_problem(text, known, name="", level=0):
+    """Screen ConfigMap JSON files and plausible nested JSON, without a parser dependency."""
+    # Keep other plaintext formats on their existing scanner (for example,
+    # an INI section is not a JSON array). Explicit JSON files must parse.
+    candidate = name.lower().endswith(".json") or re.match(
+        r'\s*(?:\{\s*(?:"|\}|$)|\[\s*(?:["\[{0-9\]-]|true\b|false\b|null\b|$))', text)
+    if not candidate:
+        return None
+    if level >= 8 or len(text) > 1 << 20:
+        return "unreadable structured data"
+    try:
+        data = json.loads(text, object_pairs_hook=unique_json_object)
+        todo, count = [(data, 0)], 0
+        while todo:
+            value, depth = todo.pop()
+            count += 1
+            if depth > 64 or count > 100000:
+                raise ValueError("structured data exceeds limits")
+            if isinstance(value, dict):
+                todo.extend((child, depth + 1) for child in value.values())
+            elif isinstance(value, list):
+                todo.extend((child, depth + 1) for child in value)
+    except (ValueError, RecursionError):
+        return "unreadable structured data"
+    problem = looks_secret(text, known)
+    if problem:
+        return problem
+    if isinstance(data, (dict, list)):
+        for child in json_text_values(data):
+            problem = embedded_json_problem(child, known, level=level + 1)
+            if problem:
+                return problem
+    return None
 
 
 def cluster(kubectl, args, allow_empty=False):
@@ -312,14 +386,27 @@ def binary_data_problem(item, known):
     data = item["binaryData"]
     if not isinstance(data, dict):
         return "unreadable binary data"
-    for encoded in data.values():
+    for name, encoded in data.items():
         try:
             text = base64.b64decode(encoded, validate=True).decode("utf-8")
         except (TypeError, ValueError):
             return "unreadable binary data"
         if "\x00" in text:
             return "unreadable binary data"
-        problem = looks_secret(text, known)
+        problem = embedded_json_problem(text, known, name) or looks_secret(text, known)
+        if problem:
+            return problem
+    return None
+
+
+def configmap_data_problem(item, known):
+    if item["kind"] != "ConfigMap" or "data" not in item:
+        return None
+    data = item["data"]
+    if not isinstance(data, dict) or any(not isinstance(value, str) for value in data.values()):
+        return "unreadable ConfigMap data"
+    for name, text in data.items():
+        problem = embedded_json_problem(text, known, name)
         if problem:
             return problem
     return None
@@ -328,15 +415,17 @@ def binary_data_problem(item, known):
 def setup_files(root, kubectl, namespace):
     """The set-up files as one archive, the same bytes while they are the same, and what was left out."""
     files, left_out, known = {}, [], secrets(root)
+    named_views = {}
     if not known:
         raise Failed("this server's own secrets could not be read, so nothing can be checked against them")
     for item in cluster_inventory(kubectl, namespace):
         name = "kubernetes/%s-%s.json" % (item["kind"].lower(), item["metadata"]["name"])
-        problem = binary_data_problem(item, known)
+        problem = binary_data_problem(item, known) or configmap_data_problem(item, known)
         if problem:
             left_out.append("%s holds %s" % (name, problem))
             continue
         files[name] = json.dumps(item, indent=1, sort_keys=True) + "\n"
+        named_views[name] = middleware_named_view(item)
     for pattern in SETUP_FILES:
         found = [path for path in root.glob(pattern) if path.is_file()]
         if not found:
@@ -344,7 +433,7 @@ def setup_files(root, kubectl, namespace):
         for path in found:
             files["files/" + str(path.relative_to(root))] = path.read_text()
     for name, text in sorted(files.items()):
-        what = looks_secret(text, known)
+        what = looks_secret(text, known, named_views.get(name))
         if what:
             left_out.append("%s holds what looks like %s" % (name, what))
             del files[name]
@@ -479,6 +568,10 @@ class Folder:
 
 def keep(config_path, now, setup=None):
     config = json.loads(Path(config_path).read_text())
+    if (not isinstance(config, dict) or any(not isinstance(config.get(name), str)
+            or not config[name].strip() or "\x00" in config[name]
+            for name in ("rclone_config", "rclone_binary", "remote", "instance_id"))):
+        raise Failed("invalid destination settings")
     text = Path(config["rclone_config"]).read_text()
     found = documents(config, sections(text))
     if found is None:
@@ -490,15 +583,23 @@ def keep(config_path, now, setup=None):
         conf.write_text(text)
         folder = Folder(config["rclone_binary"], conf, base, Path(work))
         names, done = folder.names(), []
-        old = folder.read(KEY).decode() if KEY in names else None
-        if old != key:
-            if old is not None and sections(old) != sections(key):
+        old = folder.read(KEY) if KEY in names else None
+        current = key.encode()
+        if old != current:
+            preserve = False
+            if old is not None:
+                try:
+                    preserve = sections(old.decode()) != sections(key)
+                except (ValueError, configparser.Error):
+                    # Retain the exact damaged bytes before replacing them.
+                    preserve = True
+            if preserve:
                 # Keep names distinct even for same-second rotations or retries;
                 # the suffix is random, not derived from any key material.
                 earlier = "backup-key-until-%s-%s.conf" % (now.strftime("%Y%m%d-%H%M%S"), uuid.uuid4().hex)
-                folder.write(earlier, old.encode(), immutable=True)  # never replace an earlier key
+                folder.write(earlier, old, immutable=True)  # never replace an earlier key
                 done.append("the earlier key kept as " + earlier)
-            folder.write(KEY, key.encode())
+            folder.write(KEY, current)
             done.append("key written")
         for name, body, what in ((NOTE, note.encode(), "note"), (SETUP, setup, "set-up files")):
             if body is not None and (name not in names or folder.read(name) != body):
