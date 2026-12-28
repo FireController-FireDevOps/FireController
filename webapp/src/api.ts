@@ -232,7 +232,9 @@ export interface WorkStyleSave {
 
 type Check<T> = (value: unknown) => value is T;
 
+export type OpeningStep = 'instance' | 'project' | 'session' | 'presentation' | 'worker' | 'storage';
 export class ApiError extends Error {
+  openingStep?: OpeningStep;
   readonly code: string;
   readonly status: number;
   readonly outcomeUnknown: boolean;
@@ -1538,8 +1540,11 @@ export class Api {
       return { project, presentationSnapshot: await this.presentation(signal) };
     }
     const { project, presentation } = await this.connectReads(signal, true);
-    if (!validPresentationSnapshot(presentation, this.projectId))
-      throw new ApiError('invalid_response', 'The service returned an invalid presentation snapshot.');
+    if (!validPresentationSnapshot(presentation, this.projectId)) {
+      const error = new ApiError('invalid_response', 'The service returned an invalid presentation snapshot.');
+      error.openingStep = 'presentation';
+      throw error;
+    }
     return { project, presentationSnapshot: presentation };
   }
 
@@ -1552,6 +1557,7 @@ export class Api {
     this.verifiedInstanceId = undefined;
     this.capabilities = { allow_writes: false, can_edit_presentation: false };
     this.currentSession = undefined;
+    let step: OpeningStep = 'instance';
     let sessionAnswer: Response | undefined;
     const sessionRead = (instanceId: string) =>
       this.getJson(
@@ -1583,6 +1589,7 @@ export class Api {
         throw new ApiError('invalid_response', 'The service returned an invalid instance identity.');
       if (this.expectedInstanceID && value.instance_id !== this.expectedInstanceID)
         throw new ApiError('instance_mismatch', 'The service identity differs from this saved project session.', 409);
+      step = 'project';
       const project = await (reads ? reads[1] : this.getJson(this.projectRoute(''), value.instance_id, budget.signal));
       if (
         !validProject(project, this.projectId) ||
@@ -1593,12 +1600,14 @@ export class Api {
       let capabilities: BrowserCapabilities = { allow_writes: false, can_edit_presentation: false };
       let session: BrowserSessionView | undefined;
       if (this.browserSessionID) {
+        step = 'session';
         const current = await (reads ? reads[2] : sessionRead(value.instance_id));
         if (!browserSessionView(current, this.browserSessionID, value.instance_id, this.projectId))
           throw new ApiError('invalid_response', 'The service returned an invalid browser session.');
         capabilities = { allow_writes: current.allow_writes, can_edit_presentation: current.can_edit_presentation };
         session = copyBrowserSession(current, sessionAnswer);
       }
+      step = 'presentation';
       const presentation = reads ? await reads[3] : undefined;
       if (budget.signal.aborted) throw new ApiError('cancelled', 'The browser connection was cancelled.');
       this.verifiedInstanceId = value.instance_id;
@@ -1607,6 +1616,7 @@ export class Api {
       return { project, presentation };
     } catch (error) {
       const failure = Api.transportError(error, budget.expired(), budget.signal);
+      failure.openingStep = step;
       // Stop outstanding parallel reads before the next connection attempt.
       budget.abort();
       throw failure;
