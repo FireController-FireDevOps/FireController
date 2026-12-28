@@ -34,14 +34,20 @@ func newChangedLinesMemo() *changedLinesMemo {
 	return &changedLinesMemo{lines: map[string]int64{}, asked: map[string]changedLinesAttempt{}}
 }
 
-var changedLines = newChangedLinesMemo()
-
 // admit reserves a slot before contacting GitHub. An active request keeps its
 // slot even past the retry interval; a failed request retains its original
 // attempt time until the cooldown expires.
 func (m *changedLinesMemo) admit(key string, clock func() time.Time) (known int64, cached, admitted bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	// Adapters constructed directly and by NewGitHub use the same zero-value
+	// memo; initialize its maps only on the first admission.
+	if m.lines == nil {
+		m.lines = make(map[string]int64)
+	}
+	if m.asked == nil {
+		m.asked = make(map[string]changedLinesAttempt)
+	}
 	now := clock()
 	if known, ok := m.lines[key]; ok {
 		return known, true, false
@@ -96,9 +102,10 @@ type githubCompareFiles struct {
 }
 
 // ChangedLines counts the lines added and removed between two exact commits.
-// The answer never changes, so it is remembered in a bounded process cache.
+// The answer never changes, so it is remembered in a bounded cache owned by
+// this credential-bound adapter. Results and retry markers cannot cross adapters.
 func (g *GitHub) ChangedLines(ctx context.Context, repository, from, to string) (int64, error) {
-	return changedLines.compare(ctx, g, repository, from, to)
+	return g.changedLines.compare(ctx, g, repository, from, to)
 }
 
 func (m *changedLinesMemo) compare(ctx context.Context, g *GitHub, repository, from, to string) (int64, error) {

@@ -60,7 +60,7 @@ func (w *actionsRunWaits) wake(key actionsRunKey) {
 
 // actionsRunPace spaces the reads of one wait. GitHub's webhook normally ends
 // it; the slow reread covers a missed webhook or a repository without one.
-type actionsRunPace struct{ reread, retry time.Duration }
+type actionsRunPace struct{ reread, retry, readBudget time.Duration }
 
 var defaultActionsRunPace = actionsRunPace{reread: 2 * time.Minute, retry: 5 * time.Second}
 
@@ -84,6 +84,9 @@ func (e *Engine) waitActionsRun(ctx context.Context, scope core.Scope, runID, at
 	if ctx == nil || e == nil || e.store == nil {
 		return ActionsRunDiagnostic{}, invalid()
 	}
+	if pace.readBudget == 0 {
+		pace.readBudget = actionsDiagnosticBudget
+	}
 	deadline := time.Now().Add(wait)
 	binding, _, err := e.actionsBinding(ctx, scope)
 	if err != nil {
@@ -98,7 +101,14 @@ func (e *Engine) waitActionsRun(ctx context.Context, scope core.Scope, runID, at
 	var last *ActionsRunDiagnostic
 	settling := 0
 	for {
-		value, err := e.observeActionsRunDiagnostic(ctx, scope, runID, attempt, limit, &binding)
+		// The shared reader reports the same error for an expired read
+		// and an unavailable binding. Only the former permits a fallback.
+		readCtx, cancel := context.WithTimeout(ctx, pace.readBudget)
+		value, err := e.observeActionsRunDiagnostic(readCtx, scope, runID, attempt, limit, &binding)
+		var failure *core.Error
+		expired := readCtx.Err() == context.DeadlineExceeded && errors.As(err, &failure) &&
+			failure.Code == "actions_diagnostic_unavailable" && failure.Details == nil
+		cancel()
 		if ctx.Err() != nil {
 			return ActionsRunDiagnostic{}, resultWaitCanceled(ctx, "The wait for this Actions run was canceled; the run is unaffected.")
 		}
@@ -114,7 +124,7 @@ func (e *Engine) waitActionsRun(ctx context.Context, scope core.Scope, runID, at
 			}
 		case actionsRunReadPassing(err):
 			delay = pace.retry
-		case last == nil || !actionsRunProviderInterrupted(err):
+		case last == nil || (!expired && !actionsRunProviderInterrupted(err)):
 			return ActionsRunDiagnostic{}, err
 		}
 		remaining := time.Until(deadline)
