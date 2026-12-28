@@ -49,9 +49,11 @@ var (
 
 // htmlItemParts are the pieces of a finding CodeRabbit wrote as one HTML list
 // item with a <div> per paragraph (FireController #236, 24 Dec 2026).
+// Code openers use cached closer searches instead of regex suffix scans.
+// The empty pre-code capture marks the body start; its end is set below.
 var htmlItemParts = regexp.MustCompile("(?s)```.*?```" +
-	`|<pre><code(?: class="language-([\w-]+)")?>(.*?)</code></pre>` +
-	`|<code>.*?</code>` +
+	`|<pre><code(?: class="language-([\w-]+)")?>()` +
+	`|<code>` +
 	`|<a href="([^"<>\s]+)">([^<>]*)</a>` +
 	`|\s*</?(?:ol|ul|li)>\s*|<hr>|</?(?:div|details|summary|strong|em|code)>|&(?:#[0-9]+|#[xX][0-9A-Fa-f]+|[A-Za-z][A-Za-z0-9]*);`)
 
@@ -78,6 +80,7 @@ func unwrapHTMLItem(detail string) (string, bool) {
 		items     int
 		itemStart int // end of the marker for the current open item; -1 otherwise
 	}
+	var inlineCloser, preCloser htmlCloser
 	var lists []htmlList // the open lists, outermost first
 	innerEnd := -1       // where the last list inside another one ended
 	marker := func(list htmlList) string {
@@ -108,12 +111,28 @@ func unwrapHTMLItem(detail string) (string, bool) {
 				m[i] += from
 			}
 		}
+		// Search for paired code closers only once per forward position,
+		// including exhausted searches. Unmatched pre openers leave the
+		// raw <pre> prefix and the following code tag for normal handling.
+		if m[4] >= 0 {
+			if close := preCloser.find(detail, m[1], "</code></pre>"); close >= 0 {
+				m[5], m[1] = close, close+len("</code></pre>")
+			} else {
+				m[4], m[1] = -1, m[0]+len("<pre>")
+			}
+		} else if detail[m[0]:m[1]] == "<code>" {
+			if close := inlineCloser.find(detail, m[1], "</code>"); close >= 0 {
+				m[1] = close + len("</code>")
+			}
+		}
 		write(detail[from:m[0]])
 		from = m[1]
 		if exceeded {
 			return detail, false
 		}
 		switch part := detail[m[0]:m[1]]; {
+		case part == "<pre>":
+			write(part)
 		case strings.HasPrefix(part, "```"):
 			write(part)
 		case m[4] >= 0:
@@ -300,10 +319,11 @@ func markdownFenceEnd(s string, start, end, baseIndent, quoteDepth int) (int, bo
 			// Fences cannot extend past the explicit quote container.
 			return pos - 1, true
 		}
+		quoteColumn := markdownColumns(line[:quoteBytes])
 		line = line[quoteBytes:]
 		contentStart := pos + quoteBytes
 		indent := contentStart + len(line) - len(strings.TrimLeft(line, " \t"))
-		columns := markdownColumns(s[contentStart:indent])
+		columns := advanceMarkdownColumns(quoteColumn, s[contentStart:indent]) - quoteColumn
 		if baseIndent > 0 && columns < baseIndent && strings.Trim(line, " \t\r") != "" {
 			// An outdented nonblank line has left this list container.
 			return pos - 1, true
@@ -376,14 +396,14 @@ func markdownThematicBreakStart(line string) int {
 
 // An empty item has one implicit padding column, regardless of trailing
 // whitespace. Both scanners use the same continuation/content columns.
-func markdownListMarker(line string, indent int) (marker string, contentIndent, continuationIndent int, empty bool) {
+func markdownListMarker(line string, indent, quoteColumn int) (marker string, contentIndent, continuationIndent int, empty bool) {
 	marker = strings.TrimSuffix(markdownListPrefix.FindString(line), "\r")
 	if marker == "" {
 		return
 	}
 	empty = strings.Trim(line[len(marker):], " \t\r") == ""
 	width := indent + len(strings.TrimRight(marker, " \t"))
-	contentIndent = advanceMarkdownColumns(indent, marker)
+	contentIndent = advanceMarkdownColumns(quoteColumn+indent, marker) - quoteColumn
 	continuationIndent = contentIndent
 	if empty {
 		contentIndent = width + 1
@@ -409,8 +429,21 @@ func advanceMarkdownColumns(columns int, prefix string) int {
 	return columns
 }
 
-func markdownIndent(line string) int {
-	return markdownColumns(line[:len(line)-len(strings.TrimLeft(line, " \t"))])
+func markdownIndent(line string, quoteColumn int) int {
+	return advanceMarkdownColumns(quoteColumn, line[:len(line)-len(strings.TrimLeft(line, " \t"))]) - quoteColumn
+}
+
+// Empty items and ordered lists starting at a number other than one
+// cannot interrupt the paragraph of the current container.
+func markdownListInterruptsParagraph(marker string, empty bool) bool {
+	if empty {
+		return false
+	}
+	if marker[0] >= '0' && marker[0] <= '9' {
+		digits := strings.TrimRight(strings.TrimRight(marker, " \t"), ".)")
+		return strings.TrimLeft(digits, "0") == "1"
+	}
+	return true
 }
 
 // An indented example cannot interrupt a paragraph. Headings and thematic
@@ -430,7 +463,7 @@ func indentedCodeEnd(s string, firstEnd, required, quoteDepth int) int {
 		}
 		body := line[prefix:]
 		if strings.Trim(body, " \t\r") != "" {
-			if markdownIndent(body) < required {
+			if markdownIndent(body, markdownColumns(line[:prefix])) < required {
 				break
 			}
 			end = pos + len(line)
@@ -543,10 +576,10 @@ func markdownInlineRuns(s string) map[int]int {
 	next := map[int]int{}
 	type runPosition struct{ offset, block int }
 	last := map[int]runPosition{}
-	block, haveRun := 0, false
+	block, paragraph := 0, false
 	breakBlock := func() {
 		block++
-		haveRun = false
+		paragraph = false
 	}
 	var listIndents []int
 	listIndent, explicitQuote := 0, 0
@@ -563,14 +596,15 @@ func markdownInlineRuns(s string) map[int]int {
 			listIndent = 0
 			explicitQuote = depth
 		}
+		quoteColumn := markdownColumns(line[:quoteBytes])
 		body := line[quoteBytes:]
-		indent := markdownIndent(body)
+		indent := markdownIndent(body, quoteColumn)
 		content := len(body) - len(strings.TrimLeft(body, " \t"))
 		if !rawItem {
-			hadList := len(listIndents) > 0
 			if strings.Trim(body, " \t\r") != "" {
 				for len(listIndents) > 0 && indent < listIndents[len(listIndents)-1] {
 					listIndents = listIndents[:len(listIndents)-1]
+					paragraph = false
 				}
 				listIndent = 0
 				if len(listIndents) > 0 {
@@ -580,17 +614,9 @@ func markdownInlineRuns(s string) map[int]int {
 			// Use the same marker/indent convention as the protection pass.
 			// A new item is a new block, not a paragraph continuation.
 			for thematic := markdownThematicBreakStart(body); indent <= listIndent+3 && content != thematic; {
-				marker, nextIndent, continuation, empty := markdownListMarker(body[content:], indent)
-				if marker == "" || empty && haveRun && !hadList {
+				marker, nextIndent, continuation, empty := markdownListMarker(body[content:], indent, quoteColumn)
+				if marker == "" || paragraph && !markdownListInterruptsParagraph(marker, empty) {
 					break
-				}
-				// An ordered marker starting at a number other than
-				// one cannot interrupt an ordinary paragraph.
-				if haveRun && !hadList && marker[0] >= '0' && marker[0] <= '9' {
-					digits := strings.TrimRight(strings.TrimRight(marker, " \t"), ".)")
-					if strings.TrimLeft(digits, "0") != "1" {
-						break
-					}
 				}
 				breakBlock()
 				explicitQuote = depth
@@ -624,12 +650,13 @@ func markdownInlineRuns(s string) map[int]int {
 				next[previous.offset] = i
 			}
 			last[end-i] = runPosition{i, block}
-			haveRun = true
 			i = end
 		}
 		if singleBlock {
 			breakBlock()
 			explicitQuote = 0
+		} else {
+			paragraph = true
 		}
 		pos = lineEnd + 1
 	}
@@ -714,11 +741,11 @@ func protectQuotedCode(s string) (string, quotedCodeRestore) {
 				listIndents = listIndents[:0]
 			}
 			quoteDepth = depth
+			quoteColumn := markdownColumns(line[:quoteBytes])
 			line = line[quoteBytes:]
-			indent := markdownIndent(line)
+			indent := markdownIndent(line, quoteColumn)
 			content := len(line) - len(strings.TrimLeft(line, " \t"))
 			if !rawItem {
-				hadList := len(listIndents) > 0
 				// Nonblank outdents close only the list containers they leave.
 				// A marker may start up to three columns beyond its parent.
 				if strings.Trim(line, " \t\r") != "" {
@@ -732,8 +759,8 @@ func protectQuotedCode(s string) (string, quotedCodeRestore) {
 					}
 				}
 				for thematic := markdownThematicBreakStart(line); indent <= listIndent+3 && content != thematic; {
-					marker, nextIndent, continuation, empty := markdownListMarker(line[content:], indent)
-					if marker == "" || empty && paragraph && !hadList {
+					marker, nextIndent, continuation, empty := markdownListMarker(line[content:], indent, quoteColumn)
+					if marker == "" || paragraph && !markdownListInterruptsParagraph(marker, empty) {
 						break
 					}
 					paragraph = false
