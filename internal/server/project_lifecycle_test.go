@@ -206,9 +206,9 @@ func TestBrowserSignInWithArchivedProject(t *testing.T) {
 	}
 	active, archived := f.project(t, "owner/one"), f.project(t, "owner/two")
 	base := "/api/v1/projects/" + archived
-	manager, reader := "archived-manager-token-0123456789abcdef", "archived-reader-token-0123456789abcdef"
+	manager, writer := "archived-manager-token-0123456789abcdef", "archived-writer-token-0123456789abcdef"
 	f.grantWith(t, archived, manager, `"permissions":["manage"]`)
-	f.grant(t, archived, reader, false)
+	f.grant(t, archived, writer, true)
 	require(t, request(f.handler, "POST", base+"/archive", f.admin, "archive", "", `{}`), 200)
 
 	// The deployment trial signs into each active project with switching on.
@@ -220,9 +220,9 @@ func TestBrowserSignInWithArchivedProject(t *testing.T) {
 	require(t, browserRequest(f, "GET", session, "", id, "", "localhost", cookie), 200)
 	require(t, serveBrowserAction(f, browserActionRequest(f, "POST", session+"/renew", id, cookie, "", "", `{}`)), 200)
 
-	// A fresh login to the archive keeps its role, but cannot bypass the archive.
+	// Only a manager can restore. Nobody can bypass the archive for ordinary writes.
 	readID, manageID := strings.Repeat("b", 32), strings.Repeat("c", 32)
-	readCookie := browserLogin(t, f, archived, reader, readID, "localhost")
+	readCookie := browserLogin(t, f, archived, writer, readID, "localhost")
 	require(t, serveBrowserAction(f, browserActionRequest(f, "POST", base+"/restore", readID, readCookie, "", "denied", `{}`)), 403)
 	manageCookie := browserActionsLogin(t, f, archived, manager, manageID, true)
 	write := func(path, key, body string, status int) map[string]any {

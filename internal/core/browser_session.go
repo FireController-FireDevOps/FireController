@@ -228,13 +228,22 @@ func (s *Store) browserCapabilities(ctx context.Context, q rowsQuerier, scope Sc
 	if !requested {
 		return false, false, nil
 	}
-	// Read the login's role even while the project is archived. A manager
-	// still needs it to restore the project. Only this copy of the scope
-	// ignores the archive, so ordinary writes still check it.
+	// Probe original authority without widening the caller's read scope.
 	scope.readOnly = false
-	scope.allowArchived = true
 	if err := s.authorize(ctx, q, scope, "write"); err != nil {
 		var e *Error
+		if errors.As(err, &e) && e.Code == "project_archived" {
+			// An archive blocks ordinary writes, not sign-in. Only a manager
+			// can still act (restore or delete). Probe that role on this copy.
+			if !allowPresentation {
+				return false, false, nil
+			}
+			scope.allowArchived = true
+			err = s.authorize(ctx, q, scope, "admin")
+			if err == nil {
+				return true, true, nil
+			}
+		}
 		if errors.As(err, &e) && e.Code == "forbidden" {
 			return false, false, nil
 		}
