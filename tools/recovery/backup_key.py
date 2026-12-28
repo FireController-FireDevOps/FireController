@@ -12,6 +12,7 @@ import argparse
 import base64
 import configparser
 import datetime
+import fcntl
 import io
 import json
 import os
@@ -780,12 +781,16 @@ def indent(text):
 class Folder:
     """The cloud folder, reached with a private copy of the login so the server's own file is never written."""
 
-    def __init__(self, binary, conf, base, work):
+    def __init__(self, binary, conf, base, work, lock_fd=None):
         self.binary, self.conf, self.work = binary, conf, work
+        self.lock_fd = lock_fd
         self.base = (base if base.endswith(":") else base.rstrip("/") + "/") + FOLDER + "/"
 
     def run(self, *args):
-        result = subprocess.run([self.binary, "--config", str(self.conf), *args], capture_output=True, timeout=300)
+        # An in-flight copy must retain the writer lock even if the helper is
+        # hard-killed. Closing the parent's descriptor alone must not free it.
+        result = subprocess.run([self.binary, "--config", str(self.conf), *args], capture_output=True,
+                                timeout=300, pass_fds=() if self.lock_fd is None else (self.lock_fd,))
         if result.returncode == 3 and args[0] == "lsjson":  # the folder is not there yet
             return b"[]"
         if result.returncode:
@@ -806,7 +811,7 @@ class Folder:
             raise RetryableFailed(name + " did not read back as written")
 
 
-def keep(config_path, now, setup=None):
+def keep(config_path, now, setup=None, *, lock_fd=None):
     config = json.loads(Path(config_path).read_text())
     if (not isinstance(config, dict) or any(not isinstance(config.get(name), str)
             or not config[name].strip() or "\x00" in config[name]
@@ -821,7 +826,7 @@ def keep(config_path, now, setup=None):
         conf = Path(work, "rclone.conf")
         conf.touch(0o600)
         conf.write_text(text)
-        folder = Folder(config["rclone_binary"], conf, base, Path(work))
+        folder = Folder(config["rclone_binary"], conf, base, Path(work), lock_fd)
         names, done = folder.names(), []
         old = folder.read(KEY) if KEY in names else None
         current = key.encode()
@@ -871,7 +876,7 @@ def report(root, failed, now):
             raise
 
 
-def attempt(paths, setup_from, tries=1, pause=300):
+def attempt(paths, setup_from, tries=1, pause=300, *, lock_fd=None):
     """Bring each destination up to date; retry only potentially transient failures."""
     failed, terminal, setup = {}, set(), None
     setup_pending = bool(setup_from)
@@ -898,7 +903,7 @@ def attempt(paths, setup_from, tries=1, pause=300):
         for path in pending:
             name = Path(path).parent.name
             try:
-                print("%s: %s" % (name, keep(path, datetime.datetime.now(datetime.timezone.utc), setup)), flush=True)
+                print("%s: %s" % (name, keep(path, datetime.datetime.now(datetime.timezone.utc), setup, lock_fd=lock_fd)), flush=True)
                 failed.pop(path, None)
             except (Failed, OSError, KeyError, ValueError, configparser.Error, subprocess.SubprocessError) as error:
                 failed[path] = name
@@ -925,6 +930,29 @@ def main(argv=None):
     parser.add_argument("--tries", type=int, default=1, help="how often to try transient failures before failing")
     parser.add_argument("--pause", type=float, default=300, help="seconds between tries")
     args = parser.parse_args(argv)
+    # Both entry points use the installed host's existing health directory.
+    # A stable directory inode is shared even with the service's PrivateTmp;
+    # the atomically replaced result file would not be a stable lock object.
+    try:
+        lock_fd = os.open(args.root / Path(RESULT).parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError:
+        print("FAILED: recovery writer lock directory is unavailable", file=sys.stderr, flush=True)
+        return 1
+    try:
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_EX)
+        except OSError:
+            print("FAILED: recovery writer lock could not be acquired", file=sys.stderr, flush=True)
+            return 1
+        # Do not take local configuration snapshots before owning the lock.
+        # A waiting or failed acquisition must not overwrite the owner's result.
+        return run_locked(args, lock_fd)
+    finally:
+        # No LOCK_UN: a surviving rclone child can still hold this description.
+        os.close(lock_fd)
+
+
+def run_locked(args, lock_fd):
     try:
         try:
             paths = [args.only] if args.only else json.loads(args.batch.read_text())["configs"]
@@ -936,7 +964,7 @@ def main(argv=None):
             print("batch settings: FAILED: configuration could not be read", file=sys.stderr, flush=True)
             failed = ["batch settings"]
         else:
-            failed = attempt(paths, (args.root, args.kubectl.split(), args.namespace), args.tries, args.pause)
+            failed = attempt(paths, (args.root, args.kubectl.split(), args.namespace), args.tries, args.pause, lock_fd=lock_fd)
     except InterruptedRun:
         # The signal has already unwound keep() and its private temporary
         # files. Do not leave an earlier successful batch result in place.

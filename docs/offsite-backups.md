@@ -101,7 +101,7 @@ Check `OMITTED.txt` inside the archive before rebuilding. It lists unsupported f
 
 The restore note records the OneDrive drive ID when configured. If the stored key file is damaged, the helper saves and verifies its original bytes under a unique history name before replacing it. A destination with invalid settings is reported separately so the others can still run.
 
-Create `/var/lib/firecontroller/operator-health` with mode `0700` and the batch service user and group as owners before enabling the helper. The service allows writes there but does not create the directory.
+Create `/var/lib/firecontroller/operator-health` with mode `0700` and the batch service user and group as owners before enabling the helper. The service allows writes there but does not create the directory. Both scheduled and manual `--only` runs on the same backup host must use that same directory (the same server root) for exclusive writer locking before reading recovery settings. A missing or unusable directory refuses the run without changing the cloud or the previous result. Do not replace the directory while a helper is running. The host lock does not coordinate independent backup hosts; only one host may write a given recovery folder.
 
 When installing the [recovery drop-in](../tools/recovery/95-backup-key.conf), append `--batch /etc/firecontroller/batch.json` to its `ExecStartPost` command for the example above. Use the same path as `backup-push-batch --config`. Without `--batch`, the helper reads `/etc/firecontroller/offsite-batch.json`.
 
