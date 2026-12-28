@@ -17,7 +17,7 @@ A reading goes out every minute, and every 15 seconds while the computer is shor
 
 ## Levels
 
-The levels are constants in [`internal/computers/record.go`](https://github.com/FireController-FireDevOps/FireController/blob/57be2694c087122c38e0d116543ad55dd02f3300/internal/computers/record.go). They come from one PC in December 2026. When it froze, stall went from 1% to 13% in 20 seconds and to 98% within 9 minutes, with over 5 GB of memory still free: the group holding the chats was at its limit. But stall also reached 14% or more, for up to four minutes, while the chats' own group hardly stalled: one job was held back at its own small limit, or something was read back from swap. So stall counts at once only where memory is short too, and anywhere else when it lasts.
+The levels are constants in [`internal/computers/record.go`](https://github.com/FireController-FireDevOps/FireController/blob/edd762cca1443f0574e847e51956cff359f42c74/internal/computers/record.go). They come from one PC in December 2026. When it froze, stall went from 1% to 13% in 20 seconds and to 98% within 9 minutes, with over 5 GB of memory still free: the group holding the chats was at its limit. But stall also reached 14% or more, for up to four minutes, while the chats' own group hardly stalled: one job was held back at its own small limit, or something was read back from swap. So stall counts at once only where memory is short too, and anywhere else when it lasts.
 
 Stall counts:
 
@@ -44,6 +44,8 @@ The list shows nonzero stalls, including those below 1%, and how often each grou
 1. **Tight:** new workers for that computer wait, and working chats there are asked not to start anything heavy. A waiting launch still ends after its usual hour.
 2. **Very tight:** the worker whose chat uses the most is asked to finish up or stop it. If the biggest user is not a claimed worker's chat, the coordinator is told what it is instead.
 3. **Fine again:** new workers can start, and those who were asked are told to carry on.
+
+Changing the setting to `report` releases the stored launch hold on the next worker-launch poll, even if the computer helper is offline. This does not rewrite its last reading, episode or existing instruction acknowledgments; those still update with computer reports. When the setting cannot be read, launch polling retains the last stored hold decision.
 
 The helper passes a request on only to a chat that is working, so nobody is woken to be told to slow down. Paused and retired workers are not asked. The one exception is the worker asked to stop: it gets the all-clear as an inbox message, which wakes it.
 
@@ -75,11 +77,19 @@ The helper keeps up to 90 days of quarter-hour readings in `~/.local/state/fc-wa
 
 ## Claude usage
 
-When a Claude Code session reports a limit, Health shows how much is left, when it resets and how old the reading is. The CLI and MCP computer list include the same figures under `claude`, with times in Unix seconds. A window disappears at its reset. If neither window is available, the Claude section disappears. A low or zero reading never pauses work or produces a worker warning.
+When Claude Code reports a limit, Health shows how much is left, when it resets and how old the reading is. The CLI and MCP computer list include the same figures under `claude`, with times in Unix seconds. A window disappears at its reset. If neither window is available, the Claude section disappears. A low or zero reading never pauses work or produces a worker warning.
 
-The optional source is [Claude Code’s status line](https://code.claude.com/docs/en/statusline). It can supply a five-hour window, a seven-day window or both after a subscriber’s first API response. Sessions without a status line, including some unattended sessions, may supply nothing. The reader starts no sessions, makes no requests and never reads login credentials. It follows the default local Claude configuration. The last session to report supplies the entire reading. The input does not identify the account, so use this only for a computer with one Claude login.
+Both readers use the default local Claude Code login. They never read the sign-in token. Use them on a computer with one Claude account. A failed read leaves the previous reading to age and expire.
 
-### Enabling the reader on Linux or WSL
+### Scheduled readings on Linux or WSL
+
+With the computer owner’s agreement, set `"claude_usage": true` in the [wake helper configuration](https://github.com/FireController-FireDevOps/FireController/blob/edd762cca1443f0574e847e51956cff359f42c74/tools/wake/README.md#configuration). It defaults to off. Restart the updated helper. At startup and then every 15 minutes it runs only `claude -p "/usage" --output-format stream-json --verbose` with closed input and a 30-second timeout. It never sends a chat prompt. The helper reads the [structured usage report](https://code.claude.com/docs/en/agent-sdk/typescript#sdkusagereport) for the session and all-model weekly meters, subtracts the percentages used from 100 and ignores model-specific rows. It discards the command output.
+
+The command can be rate limited. Missing reports, unsuccessful results and timeouts do not trigger immediate retries. If a run reports tokens or a charge, the helper logs a warning and stops the timer across restarts. Check the installed Claude Code version and confirm the command is free before removing `~/.local/state/fc-wake/claude-usage-stopped` and restarting. Set `claude_usage` to false to disable the timer.
+
+### Optional status line on Linux or WSL
+
+[Claude Code’s status line](https://code.claude.com/docs/en/statusline) can also supply either window after a subscriber’s first API response. Keep it for updates between checks and when the usage command is unavailable. The newest successful source supplies the entire reading.
 
 First install the matching [wake helper](worker-wake.md) and test it with sample input. The following example shows the optional Claude Code setting in `~/.claude/settings.json`.
 
@@ -92,8 +102,8 @@ First install the matching [wake helper](worker-wake.md) and test it with sample
 }
 ```
 
-Only add the `statusLine` key with the computer owner’s agreement. Leave all other settings alone. If a status line already exists, keep it. A wrapper would need to pass the same input to both commands and preserve the original output even if the reader fails. No refresh timer is needed.
+Only add the `statusLine` key with the computer owner’s agreement. Leave all other settings alone. If a status line already exists, keep it. A wrapper would need to pass the same input to both commands and preserve the original output even if the reader fails. This reader works independently of the timer.
 
-The reader prints nothing. If the command is missing, fails or receives no limits, the custom status line remains blank and the session can continue. A failed read leaves the previous observation to age and expire. To disable collection, remove just the added key. The helper can keep reporting any unexpired reading.
+The reader prints nothing. If the command is missing, fails or receives no limits, the custom status line remains blank and the session can continue. A failed read leaves the previous observation to age and expire. To disable this source, remove just the added key. The helper can keep reporting any unexpired reading.
 
 The private file `~/.local/state/fc-wake/claude-usage.json` holds the latest reading and up to 128 local session hashes with cumulative API time. The reader checks for an increase in that time so a redraw of an idle session cannot refresh the reading. Neither the session markers nor the original input go to FireController. The computer’s normal report carries only the observation time, window lengths, percentages left and resets.

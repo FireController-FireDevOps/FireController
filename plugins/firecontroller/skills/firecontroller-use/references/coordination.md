@@ -18,4 +18,6 @@ If the wait returns `resync_required`, take `inbox snapshot` / `inbox_snapshot` 
 
 Bootstrap a new worker with pasteable text containing its bound connection, matching instructions, first reads and reply destination. Once it understands the tool, its actual app reply can prove identity and context checks. An unread app message cannot teach an unonboarded worker how to access its inbox. Report mismatches honestly rather than requiring a positive acceptance reply.
 
-For worker retirement, load `workers retirement --help` and `workers retire --help` only when needed. The preview lists unfinished jobs and pending notes to resolve or reassign. It also lists pending messages that will move to the acting worker’s inbox or to the project coordinator when there is no acting worker.
+Preview with `fc workers retirement WORKER_ID`. It gives exact counts and up to 20 IDs each for unfinished jobs, pending notes and messages to forward. Check assigned jobs even if completed for pending notes. Use `fc workers retire WORKER_ID --key KEY` when clear. Reuse the exact request and key after an uncertain result. For self-retirement or a caller without a worker, forwarding requires a different active coordinator.
+
+Use `fc workers restore WORKER_ID --key KEY` with a new key to restore. The configured PC wake helper restores only chats it archived itself with the same claim. For locations outside its care, the coordinator can archive or restore manually if the client allows. No notice goes out without a wake location or a different active coordinator.

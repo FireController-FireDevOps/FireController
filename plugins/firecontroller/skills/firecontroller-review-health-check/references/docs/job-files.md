@@ -11,6 +11,14 @@
 
 To ask about files, add them first, then pass their IDs with the question: `jobs ask --attach FILE_ID`, or `files` in `job_question_ask`. A file belongs to one question, or to the job itself. The person answers with the question's own buttons, not on the page.
 
+## Comparing files
+
+Open any picture or page. The arrows and the count, such as **2 of 4**, belong to that list of files. Each question has its own list. A single file has no arrows. To make comparisons easy, attach pictures of the same view at the same size in order, then add any comparison page.
+
+Use the left and right keys or swipe across the picture or popup heading. When a page has keyboard focus, use the buttons above it. A zoomed picture takes swipes for panning. The arrows still work and keep the same magnification and position between pictures of equal dimensions. A different size or a page starts at its normal size.
+
+The popup keeps its frame and controls still and loads only the current file and its immediate neighbours at full size. The old file stays visible while the next one loads. The [usual popup rules](behaviour-website.md#b63-pictures-and-agents-pages-open-in-the-same-popup) still apply.
+
 ## Who can open them
 
 Anyone who can read the project: people signed in to the website, and its agents. In their inbox a person also sees files of questions in other projects they can change. Public pages never show them, and there is no link that works without signing in.
