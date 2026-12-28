@@ -314,7 +314,10 @@ class ServerKit(unittest.TestCase):
             return original_open(name, *args, **kwargs)
 
         def open_descriptor(name, *args, **kwargs):
-            if str(name) == str(victim):
+            parent = kwargs.get("dir_fd")
+            if (str(name) == str(victim) or
+                    (str(name) == victim.name and parent is not None
+                     and os.path.samestat(os.fstat(parent), victim.parent.stat()))):
                 replace()
             return original_os_open(name, *args, **kwargs)
 
@@ -348,8 +351,9 @@ class ServerKit(unittest.TestCase):
         scan = os.scandir
 
         def deny_login(path):
-            if path == str(self.login):
-                raise PermissionError(13, "Permission denied", path)
+            if (path == str(self.login) or
+                    (isinstance(path, int) and os.path.samestat(os.fstat(path), self.login.stat()))):
+                raise PermissionError(13, "Permission denied", str(self.login))
             return scan(path)
 
         with patch("os.scandir", deny_login):

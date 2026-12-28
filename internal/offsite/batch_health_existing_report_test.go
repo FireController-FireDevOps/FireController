@@ -1,0 +1,71 @@
+package offsite
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/FireController-FireDevOps/FireController/internal/backuphealth"
+)
+
+func TestBatchHealthInvalidExistingReportDoesNotReserveDestination(t *testing.T) {
+	_, b, cs, ts := batchFixture(t)
+	b.configPath = filepath.Join(filepath.Dir(b.Configs[0]), "batch.json")
+	for i, config := range b.Configs {
+		if err := writeJSON(config, cs[i]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	bad, a, existing := filepath.Join(dir, "invalid.json"), filepath.Join(dir, "a.json"), filepath.Join(dir, "b.json")
+	const invalidBody = "{}\n"
+	if err := os.WriteFile(bad, []byte(invalidBody), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := backuphealth.WriteMirror(existing, backuphealth.Mirror{
+		Version: 1, InstanceID: cs[1].InstanceID, Label: "Previous B",
+		ObservedAt: time.Now().UTC().Add(-time.Minute).Format(time.RFC3339Nano), MaxAgeSeconds: 3600,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	later := filepath.Join(dir, "later.json")
+	reports := []batchHealthReport{
+		{Config: b.Configs[0], Label: "Invalid existing report", File: bad},
+		{Config: b.Configs[0], Label: "Cloud A", File: a},
+		{Config: b.Configs[1], Label: "Cloud B", File: existing},
+		{Config: b.Configs[1], Label: "Later B", File: later},
+	}
+	if err := writeJSON(filepath.Join(filepath.Dir(b.configPath), batchHealthFile), batchHealth{
+		Version: 1, MaxAgeSeconds: 10800, Reports: reports,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	b.health = loadBatchHealth(b)
+	result, err := pushBatch(t.Context(), b, cs, ts)
+	if err != nil || len(result.Destinations) != len(cs) {
+		t.Fatalf("optional reporting changed transfer outcome: %+v %v", result, err)
+	}
+	for i, c := range cs {
+		st := state(t, c)
+		if st.LastSuccess == nil || st.LastAttempt.State != "complete" {
+			t.Errorf("destination %d lacks durable success: %+v", i, st)
+		}
+	}
+	for i, file := range []string{a, existing} {
+		want := []string{"Cloud A", "Cloud B"}[i]
+		mirror, err := backuphealth.ReadMirror(file)
+		if err != nil || mirror.Label != want || mirror.AttemptState != "complete" {
+			t.Errorf("usable report for destination %d lost: %+v %v", i, mirror, err)
+		}
+	}
+	if body, err := os.ReadFile(bad); err != nil || string(body) != invalidBody {
+		t.Fatalf("invalid existing output was overwritten: %q, %v", body, err)
+	}
+	if _, err := os.Lstat(later); !os.IsNotExist(err) {
+		t.Fatalf("later duplicate displaced first usable existing mirror: %v", err)
+	}
+}
