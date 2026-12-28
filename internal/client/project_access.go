@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"unicode"
 )
 
 var (
@@ -58,6 +59,8 @@ type ProjectCredential struct {
 	Permissions   []string `json:"permissions"`
 	WorkerIDs     []string `json:"worker_ids,omitempty"`
 	OAuthClient   string   `json:"oauth_client,omitempty"`
+	CreatedAt     string   `json:"created_at,omitempty"`
+	LastUsedAt    string   `json:"last_used_at,omitempty"`
 	Yours         bool     `json:"yours,omitempty"`
 	OtherProjects []string `json:"other_projects,omitempty"`
 }
@@ -119,7 +122,8 @@ func (c *Client) ListProjects(ctx context.Context, includeArchived bool, options
 		return ProjectList{}, err
 	}
 	for _, p := range v.Items {
-		if !validID(p.ID) || p.Handle == "" {
+		// A listed ID is opaque response data, not a request path segment.
+		if !cleanText(p.ID, 128) || strings.ContainsFunc(p.ID, unicode.IsControl) || p.Handle == "" {
 			return ProjectList{}, invalidResponse()
 		}
 	}
@@ -217,16 +221,28 @@ func (c *Client) ProjectCredentialsPage(ctx context.Context, cursor string) (Pro
 	if err := c.get(ctx, c.projectPath("credentials"), query, true, &v); err != nil {
 		return ProjectCredentialList{}, err
 	}
-	if v.Items == nil || len(v.Items) > 200 || len(v.Cursor) > 4096 ||
-		v.HasMore != (v.Cursor != "") || (v.HasMore && len(v.Items) != 200) {
+	if !validProjectCredentialPage(v, cursor) {
 		return ProjectCredentialList{}, invalidResponse()
 	}
-	for _, item := range v.Items {
-		if !validID(item.ID) || item.Kind != "personal" && item.Kind != "connector" {
-			return ProjectCredentialList{}, invalidResponse()
+	return v, nil
+}
+
+func validProjectCredentialPage(v ProjectCredentialList, cursor string) bool {
+	if v.Items == nil || len(v.Items) > 200 || len(v.Cursor) > 4096 ||
+		v.HasMore != (v.Cursor != "") || (v.HasMore && (len(v.Items) != 200 || v.Cursor == cursor)) {
+		return false
+	}
+	for i, item := range v.Items {
+		if !validID(item.ID) || item.Kind != "personal" && item.Kind != "connector" || i > 0 && v.Items[i-1].ID >= item.ID {
+			return false
+		}
+		for j, handle := range item.OtherProjects {
+			if !handlePattern.MatchString(handle) || j > 0 && item.OtherProjects[j-1] >= handle {
+				return false
+			}
 		}
 	}
-	return v, nil
+	return true
 }
 
 func ValidateAddProjectCredential(id string, r AddProjectCredentialRequest) error {

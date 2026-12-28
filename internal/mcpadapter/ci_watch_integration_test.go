@@ -42,10 +42,10 @@ func TestCIWatchSDKReadRouteResultAndLongCancellation(t *testing.T) {
 		}
 		rawWait, hasWait := strings.CutPrefix(r.Header.Get("Prefer"), "wait=")
 		wait, parseErr := strconv.Atoi(rawWait)
-		cappedPositiveWait := hasWait && parseErr == nil && wait > 0 && wait <= 180
+		cappedPositiveWait := hasWait && parseErr == nil && wait > 0 && wait <= 90
 		if terminalForLongWait.Load() {
 			if !cappedPositiveWait {
-				t.Error("terminal long CI wait did not send a positive wait capped at 180 seconds")
+				t.Error("terminal long CI wait did not send a positive wait capped at 90 seconds")
 			}
 		} else if cappedPositiveWait {
 			entered <- struct{}{}
@@ -157,7 +157,7 @@ func TestCIWatchSDKReadRouteResultAndLongCancellation(t *testing.T) {
 		} `json:"wait_capped"`
 	}
 	decodeResult(t, call(t, session, "wait_for_ci", map[string]any{"targets": pins, "wait_seconds": 900}), &capped)
-	if capped.WaitCapped.Requested != 900 || capped.WaitCapped.Applied != 180 ||
+	if capped.WaitCapped.Requested != 900 || capped.WaitCapped.Applied != 90 ||
 		!reflect.DeepEqual(capped.CIWatchOutput, result) || posts.Load() != 4 {
 		t.Fatal("capped SDK result lost retained facts or notice", capped, posts.Load())
 	}

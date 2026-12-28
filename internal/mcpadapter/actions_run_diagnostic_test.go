@@ -28,7 +28,7 @@ func TestActionsDispatchBudgetAndAdmissionPools(t *testing.T) {
 	remote := &remoteMCP{waits: make(chan struct{}, remoteWaits), actionsReads: make(chan struct{}, remoteActionsReads)}
 	for _, name := range []string{"actions_liveness_read", "actions_run_read", "actions_job_log_read"} {
 		before := time.Now()
-		ctx, cancel, budget := toolDispatchContext(context.Background(), name, 0)
+		ctx, cancel, budget := toolDispatchContext(context.Background(), nil, name, 0)
 		after := time.Now()
 		deadline, ok := ctx.Deadline()
 		cancel()
@@ -89,7 +89,7 @@ func TestActionsRunWaitKeepsDispatchAllowance(t *testing.T) {
 		t.Fatal(args, err)
 	}
 	timeout, _ := toolWaitBudgets("actions_run_read", args)
-	_, cancel, budget := toolDispatchContext(t.Context(), "actions_run_read", timeout)
+	_, cancel, budget := toolDispatchContext(t.Context(), nil, "actions_run_read", timeout)
 	defer cancel()
 	if budget != client.ActionsRunBudget(70)+10*time.Second {
 		t.Fatal(budget)

@@ -6,6 +6,8 @@ This document owns the Streamable HTTP, worker-bound credential and OAuth sign-i
 
 ## Resource and connector
 
+A remote request has 110 seconds in total. Authentication, project selection and identity checks count toward that time. The tool leaves two seconds for the final access check and ten for delivery. The server can shorten a quiet wait to fit the remaining time. Event subscriptions use the same response deadline so a slow callback can still return its subscription ID. See the [MCP wait limits](mcp.md).
+
 Mount `/mcp` on the existing FireController daemon and publish it on the installation's canonical HTTPS origin. Keep the daemon loopback-only behind the existing proxy. Enable the route explicitly and keep it disabled on installations that have not selected it. On the hosted installation the connector URL is `https://controller.firedevops.net/mcp`.
 
 Use a dedicated worker-bound bearer credential in the standard `Authorization` header. A custom connector that offers Request headers selects No sign-in for OAuth and adds a required `Authorization` value of `Bearer <connector token>`. FireController authenticates each request. A connector can have one project binding or an explicitly granted set of projects, with an acting worker selected from each project's [authorized worker set](#several-workers). Use the same connector URL in both cases. Share a connector only with people intended to exercise its grants. Verify fixed header availability and connector enrollment on the intended account. [Claude custom connector documentation](https://claude.com/docs/connectors/custom/add-unlisted#authenticate-with-request-headers).

@@ -34,8 +34,10 @@ const (
 	remoteWaits        = 8
 	remotePagePictures = 8
 	remoteActionsReads = 2
-	remoteLifetime     = 930 * time.Second
-	remoteWriteBudget  = 10 * time.Second
+	// Leave room before the host ends a request at 120 seconds.
+	remoteLifetime    = 110 * time.Second
+	remoteAuthBudget  = 2 * time.Second
+	remoteWriteBudget = 10 * time.Second
 )
 
 var remoteProtocolVersions = []string{"2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26"}
@@ -245,7 +247,7 @@ func NewRemoteHandler(lifetime context.Context, store *core.Store, c RemoteConfi
 		defer cancel()
 		stop := context.AfterFunc(lifetime, cancel)
 		defer stop()
-		authCtx, cancelAuth := context.WithTimeout(ctx, 2*time.Second)
+		authCtx, cancelAuth := context.WithTimeout(ctx, remoteAuthBudget)
 		access, token, err := store.AuthenticateConnector(r.WithContext(authCtx))
 		cancelAuth()
 		if err == nil && (len(access.Bindings) == 0 || !access.MultiProject && len(access.Bindings) != 1) {
@@ -284,7 +286,8 @@ func NewRemoteHandler(lifetime context.Context, store *core.Store, c RemoteConfi
 		if err := controller.SetWriteDeadline(time.Time{}); err != nil && !errors.Is(err, http.ErrNotSupported) {
 			return
 		}
-		w = privateRemoteResponse{w}
+		deadline, _ := ctx.Deadline()
+		w = privateRemoteResponse{w, deadline}
 		if strings.HasPrefix(method, "events/") {
 			remote.events.serveEvents(w, ctx, method, body, token, access.ExpectedIdentity(), r.Header.Get("Mcp-Protocol-Version"))
 			return
@@ -302,7 +305,7 @@ func NewRemoteHandler(lifetime context.Context, store *core.Store, c RemoteConfi
 		r.Header.Del("Authorization")
 		if method == "initialize" || method == "server/discover" {
 			capture := &capabilityWriter{header: http.Header{}}
-			streamable.ServeHTTP(privateRemoteResponse{capture}, r)
+			streamable.ServeHTTP(privateRemoteResponse{capture, deadline}, r)
 			capture.finish(w)
 			return
 		}
@@ -316,12 +319,19 @@ func NewRemoteHandler(lifetime context.Context, store *core.Store, c RemoteConfi
 
 // The SDK sets cache directives for event streams. Preserve no-store for
 // both its protocol responses and streams carrying private tool results.
-type privateRemoteResponse struct{ http.ResponseWriter }
+type privateRemoteResponse struct {
+	http.ResponseWriter
+	deadline time.Time
+}
 
 func (w privateRemoteResponse) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 func (w privateRemoteResponse) startWrite() error {
 	w.Header().Set("Cache-Control", "no-store, no-transform")
-	err := http.NewResponseController(w.ResponseWriter).SetWriteDeadline(time.Now().Add(remoteWriteBudget))
+	deadline := time.Now().Add(remoteWriteBudget)
+	if w.deadline.Before(deadline) {
+		deadline = w.deadline
+	}
+	err := http.NewResponseController(w.ResponseWriter).SetWriteDeadline(deadline)
 	if errors.Is(err, http.ErrNotSupported) {
 		return nil
 	}

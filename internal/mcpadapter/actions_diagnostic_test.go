@@ -31,7 +31,7 @@ func TestActionsDispatchContextIncludesBootstrapAndRead(t *testing.T) {
 	for _, tool := range []string{"actions_liveness_read", "actions_run_read", "actions_job_log_read"} {
 		t.Run(tool, func(t *testing.T) {
 			start := time.Now()
-			ctx, cancel, limit := toolDispatchContext(context.Background(), tool, 5*time.Second)
+			ctx, cancel, limit := toolDispatchContext(context.Background(), nil, tool, 5*time.Second)
 			defer cancel()
 			deadline, ok := ctx.Deadline()
 			want := client.ActionsDiagnosticCommandBudget()
@@ -40,7 +40,7 @@ func TestActionsDispatchContextIncludesBootstrapAndRead(t *testing.T) {
 			}
 			parent, parentCancel := context.WithTimeout(context.Background(), time.Second)
 			defer parentCancel()
-			child, childCancel, _ := toolDispatchContext(parent, tool, 5*time.Second)
+			child, childCancel, _ := toolDispatchContext(parent, nil, tool, 5*time.Second)
 			defer childCancel()
 			parentDeadline, _ := parent.Deadline()
 			if childDeadline, ok := child.Deadline(); !ok || childDeadline != parentDeadline {

@@ -286,7 +286,7 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 			}
 			timeout, admissionBudget := toolWaitBudgets(tool.name, args)
 			// Identity recovery gets up to ten seconds; operations keep their own limits.
-			ctx, cancel, _ := toolDispatchContext(ctx, tool.name, timeout)
+			ctx, cancel, _ := toolDispatchContext(ctx, connector, tool.name, timeout)
 			defer cancel()
 			var service *client.Client
 			if connector == nil {
