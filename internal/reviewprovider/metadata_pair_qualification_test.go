@@ -30,7 +30,7 @@ func qualificationMetadataREST(n int64) map[string]any {
 }
 
 func TestMetadataQualificationCompleteNormalizedComparison(t *testing.T) {
-	for _, mode := range []string{"matched", "title", "head", "head_ref", "base", "base_ref", "files", "additions", "deletions", "draft", "mergeability", "merge_state", "default_branch", "head_repository", "missing_optional", "after_movement"} {
+	for _, mode := range []string{"matched", "auto_merge", "viewer", "title", "head", "head_ref", "base", "base_ref", "files", "additions", "deletions", "draft", "mergeability", "merge_state", "default_branch", "head_repository", "missing_optional", "after_movement"} {
 		t.Run(mode, func(t *testing.T) {
 			var calls atomic.Int64
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -42,6 +42,10 @@ func TestMetadataQualificationCompleteNormalizedComparison(t *testing.T) {
 					f := metadataPairFixture()
 					p := f["data"].(map[string]any)["repository"].(map[string]any)["p0"].(map[string]any)
 					switch mode {
+					case "auto_merge":
+						p["autoMergeRequest"] = map[string]any{"enabledAt": "2026-12-11T08:00:00Z", "mergeMethod": "SQUASH", "enabledBy": map[string]any{"login": "octo-cat"}}
+					case "viewer":
+						f["data"].(map[string]any)["repository"].(map[string]any)["viewerPermission"] = "READ"
 					case "title":
 						p["title"] = "Moved title"
 					case "head":
@@ -101,7 +105,7 @@ func TestMetadataQualificationCompleteNormalizedComparison(t *testing.T) {
 			}
 			got, err := g.QualifyMetadataPair(t.Context(), 20, "owner/repo", [2]int64{7, 8})
 			want := "inconclusive"
-			if mode == "matched" {
+			if mode == "matched" || mode == "auto_merge" || mode == "viewer" {
 				want = "matched"
 			}
 			if err != nil || got.State != want || got.Requests != 5 || calls.Load() != 5 || gates.Load() != 5 || got.Bucket != g.quota.bucket || g.httpClient != original {

@@ -124,3 +124,34 @@ func TestActionsRunWaitStopsForRefusalsCancellationAndCapacity(t *testing.T) {
 		t.Fatal("wait above 900 seconds accepted")
 	}
 }
+
+func TestActionsRunWaitRechecksRetainedObservation(t *testing.T) {
+	for _, kind := range []string{"repository", "configuration", "read_removed", "revoked", "restore_hold"} {
+		t.Run(kind, func(t *testing.T) {
+			f, scope, r := runDiagnosticSetup(t)
+			binding, _, err := f.e.actionsBinding(t.Context(), scope)
+			if err != nil {
+				t.Fatal(err)
+			}
+			stop, done := refreshStart(t, f, r)
+			defer refreshStop(t, stop, done)
+			last, err := f.e.ObserveActionsRunDiagnostic(t.Context(), scope, 50, 2, 10)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, err := f.e.actionsRunTimeout(t.Context(), scope, binding, last); err != nil || !got.TimedOut || got.Run.ID != 50 {
+				t.Fatal("unchanged binding lost the observation", got, err)
+			}
+			mutate, _ := diagnosticBindingMutation(t, f, kind, "test-capability")
+			if err := mutate(); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := f.e.actionsRunTimeout(t.Context(), scope, binding, last); err == nil || got.Run.ID != 0 || got.TimedOut {
+				t.Fatal("returned a stale observation", got, err)
+			}
+			if _, err := f.e.observeActionsRunDiagnostic(t.Context(), scope, 50, 2, 10, &binding); err == nil || r.runCalls.Load() != 1 {
+				t.Fatal("continued polling after a binding change", err, r.runCalls.Load())
+			}
+		})
+	}
+}

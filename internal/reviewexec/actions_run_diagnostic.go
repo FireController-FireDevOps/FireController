@@ -20,10 +20,14 @@ type actionsRunDiagnosticReader interface {
 }
 
 func (e *Engine) ObserveActionsRunDiagnostic(ctx context.Context, scope core.Scope, runID, attempt int64, limit int) (ActionsRunDiagnostic, error) {
+	return e.observeActionsRunDiagnostic(ctx, scope, runID, attempt, limit, nil)
+}
+
+func (e *Engine) observeActionsRunDiagnostic(ctx context.Context, scope core.Scope, runID, attempt int64, limit int, expected *actionsDiagnosticBinding) (ActionsRunDiagnostic, error) {
 	if ctx == nil || e == nil || e.store == nil || runID <= 0 || attempt <= 0 || limit < 1 || limit > 20 {
 		return ActionsRunDiagnostic{}, invalid()
 	}
-	answer, err := e.observeActionsRead(ctx, scope, &actionsDiagnosticRequest{limit: limit, runID: runID, attempt: attempt})
+	answer, err := e.observeActionsRead(ctx, scope, &actionsDiagnosticRequest{limit: limit, runID: runID, attempt: attempt, expectedBinding: expected})
 	return answer.run, err
 }
 func actionsRunTime(value time.Time) string {
