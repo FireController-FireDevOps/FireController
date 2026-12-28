@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
@@ -33,6 +34,19 @@ type batchHealthReport struct {
 // loadBatchHealth returns nil without the file. Reporting never decides whether
 // the copies are made, so a wrong file is logged and the batch goes on.
 func loadBatchHealth(b BatchConfig) *batchHealth {
+	b.Configs = slices.Clone(b.Configs)
+	var h *batchHealth
+	if err := healthSlots.run(context.Background(), healthTimeout, func(context.Context) error {
+		h = readBatchHealth(b)
+		return nil
+	}); err != nil {
+		slog.Error("Offsite status settings unavailable", "error", err)
+		return nil
+	}
+	return h
+}
+
+func readBatchHealth(b BatchConfig) *batchHealth {
 	path := filepath.Join(filepath.Dir(b.configPath), batchHealthFile)
 	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -60,18 +74,39 @@ func (h *batchHealth) forBatch(b BatchConfig, configs []Config) *batchHealth {
 	if h == nil {
 		return nil
 	}
+	mutable, inputs := batchPaths(b, configs)
+	reserved := append(mutable, inputs...)
+	reserved = append(reserved, b.PhaseLease)
+	if b.configPath != "" {
+		reserved = append(reserved, filepath.Join(filepath.Dir(b.configPath), batchHealthFile))
+	}
 	filtered := *h
 	filtered.Reports = nil
-	for _, report := range h.Reports {
-		conflict := pathsOverlap(report.File, b.StateDir)
-		for _, c := range configs {
-			conflict = conflict || pathsOverlap(report.File, c.StateDir)
+	reports := slices.Clone(h.Reports)
+	members := slices.Clone(b.Configs)
+	source := configs[0].SourceRoot
+	err := healthSlots.run(context.Background(), healthTimeout, func(ctx context.Context) error {
+		for _, report := range reports {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if slices.ContainsFunc(filtered.Reports, func(r batchHealthReport) bool { return r.Config == report.Config }) {
+				continue // Only the first usable entry per destination is used.
+			}
+			if !absolute(report.File) || !slices.Contains(members, report.Config) ||
+				sourcePathOverlaps(source, report.File) ||
+				slices.ContainsFunc(reserved, func(path string) bool { return pathsOverlap(report.File, path) }) {
+				slog.Error("Offsite status output conflicts with batch paths or another report; skipping report")
+				continue
+			}
+			filtered.Reports = append(filtered.Reports, report)
+			reserved = append(reserved, report.File)
 		}
-		if conflict {
-			slog.Error("Offsite status output overlaps private batch or destination state; skipping report")
-			continue
-		}
-		filtered.Reports = append(filtered.Reports, report)
+		return nil
+	})
+	if err != nil {
+		slog.Error("Offsite status output checks unavailable", "error", err)
+		return nil
 	}
 	return &filtered
 }
@@ -86,7 +121,57 @@ func (h *batchHealth) report(ctx context.Context, destination int) {
 		return
 	}
 	target := h.Reports[at]
-	if _, err := ReadStatusAndWriteHealth(context.WithoutCancel(ctx), target.Config, target.File, target.Label, time.Duration(h.MaxAgeSeconds)*time.Second); err != nil {
+	maxAge := time.Duration(h.MaxAgeSeconds) * time.Second
+	err := writeBatchHealth(ctx, target.File, func(writeCtx context.Context) error {
+		_, err := ReadStatusAndWriteHealth(writeCtx, target.Config, target.File, target.Label, maxAge)
+		return err
+	})
+	if err != nil {
 		slog.Error("Offsite status could not be written", "destination", destination, "error", err)
+	}
+}
+
+// Retain exclusive use of each report path until even a stalled rename
+// returns. Another destination can still report through its own path.
+var activeHealthWrites sync.Map
+
+func writeBatchHealth(ctx context.Context, path string, write func(context.Context) error) error {
+	return healthSlots.run(ctx, healthTimeout, func(writeCtx context.Context) error {
+		if _, busy := activeHealthWrites.LoadOrStore(path, struct{}{}); busy {
+			return failure("offsite_health_unavailable")
+		}
+		defer activeHealthWrites.Delete(path)
+		return write(writeCtx)
+	})
+}
+
+// A filesystem call can outlive its deadline. Stop waiting without giving a
+// stalled mount an unlimited number of workers across batches. Each worker
+// keeps its slot until the underlying I/O returns.
+type healthIO chan struct{}
+
+const healthTimeout = 2 * time.Second
+
+var healthSlots = make(healthIO, 8)
+
+func (slots healthIO) run(parent context.Context, timeout time.Duration, work func(context.Context) error) error {
+	select {
+	case slots <- struct{}{}:
+	default:
+		return failure("offsite_health_unavailable")
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), timeout)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		err := work(ctx)
+		<-slots
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 }

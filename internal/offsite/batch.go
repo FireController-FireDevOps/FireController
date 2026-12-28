@@ -385,6 +385,19 @@ func legacyBatchPendingOwner(paths []string, first Config) string {
 	return binding(first)
 }
 
+func batchPaths(b BatchConfig, configs []Config) (mutable, protected []string) {
+	mutable = []string{b.StateDir}
+	protected = append([]string{}, b.Configs...)
+	if b.configPath != "" {
+		protected = append(protected, b.configPath)
+	}
+	for _, c := range configs {
+		mutable = append(mutable, c.StateDir)
+		protected = append(protected, c.RcloneConfig, c.RcloneBinary)
+	}
+	return mutable, protected
+}
+
 // validateBatchConfiguration is shared by read-only inspection and execution.
 func validateBatchConfiguration(b BatchConfig, configs []Config) error {
 	if len(configs) == 0 || len(configs) > 8 || len(configs) != len(b.Configs) || !absolute(b.StateDir) || b.MinFreeBytes <= 0 || b.MinFreeBytes > maxBundleBytes {
@@ -403,15 +416,7 @@ func validateBatchConfiguration(b BatchConfig, configs []Config) error {
 	// Every mutable workspace must be disjoint from every protected input,
 	// not just its own configuration. A provider can otherwise reclaim another
 	// provider's credentials (or the top-level batch config) before using them.
-	mutable := []string{b.StateDir}
-	protected := append([]string{}, b.Configs...)
-	if b.configPath != "" {
-		protected = append(protected, b.configPath)
-	}
-	for _, c := range configs {
-		mutable = append(mutable, c.StateDir)
-		protected = append(protected, c.RcloneConfig, c.RcloneBinary)
-	}
+	mutable, protected := batchPaths(b, configs)
 	for _, dir := range mutable {
 		for _, path := range protected {
 			if pathsOverlap(dir, path) {
