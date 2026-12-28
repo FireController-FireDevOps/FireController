@@ -19,6 +19,7 @@ import sys
 import tarfile
 from itertools import chain
 from pathlib import Path
+from types import SimpleNamespace
 
 MAX_FILE = 1 << 20  # configuration is small; a bigger file is a program or a record
 MAX_TOTAL = 64 << 20
@@ -41,10 +42,11 @@ def regular_snapshot(info):
             info.st_size, info.st_mtime_ns, info.st_ctime_ns)
 
 
-def regular_member(archive, path, name, expected):
+def regular_member(archive, path, name, expected, opener=None):
     # The collector runs on Linux. Do not follow a last-component symlink or
     # block on a FIFO that replaced the directory entry before opening it.
-    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as source:
+    descriptor = opener() if opener else os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(descriptor, "rb") as source:
         before = os.fstat(source.fileno())
         if not stat.S_ISREG(before.st_mode) or regular_snapshot(before) != regular_snapshot(expected):
             raise OSError(errno.EIO, "file changed during collection")
@@ -147,7 +149,124 @@ def host_paths(value):
             yield from host_paths(item)
 
 
-def collect(settings, output, systemd=Path("/etc/systemd/system"), host_config=Path("/etc/firecontroller")):
+def open_without_links(path, flags):
+    """Open an absolute canonical path without following any directory symlink."""
+    if not path.is_absolute() or ".." in path.parts or path == Path("/"):
+        raise OSError(errno.EINVAL, "noncanonical dependency path")
+    directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    parent = os.open("/", directory_flags)
+    try:
+        for name in path.parts[1:-1]:
+            child = os.open(name, directory_flags, dir_fd=parent)
+            os.close(parent)
+            parent = child
+        return os.open(path.name, flags | os.O_NOFOLLOW, dir_fd=parent)
+    finally:
+        os.close(parent)
+
+
+def strict_config(body):
+    def unique(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("duplicate key")
+            result[key] = value
+        return result
+    value = json.loads(body, object_pairs_hook=unique)
+    if not isinstance(value, dict) or type(value.get("version")) is not int or value["version"] != 1:
+        raise ValueError("unsupported configuration")
+    return value
+
+
+def offsite_credentials(configs, seen, host_config, offsite_root, skip):
+    """Only select references from the saved, documented host settings."""
+    def read(path):
+        if path not in configs:
+            skip(path, "offsite configuration unavailable; credential dependency not collected")
+            return None
+        try:
+            return strict_config(configs[path])
+        except (ValueError, RecursionError):
+            skip(path, "invalid offsite configuration; credential dependency not collected")
+            return None
+
+    def literal(value):
+        if not isinstance(value, str) or not value or len(value) > 4096 or any(ord(c) < 32 for c in value):
+            return None
+        path = Path(value)
+        if not path.is_absolute() or str(path) != value or ".." in path.parts:
+            return None
+        return path
+
+    destinations = {host_config / "offsite.json"} & seen
+    for batch in (host_config / "batch.json", host_config / "offsite-batch.json"):
+        if batch not in seen:
+            continue
+        value = read(batch)
+        if value is None:
+            continue
+        members = value.get("configs")
+        if not isinstance(members, list) or not 1 <= len(members) <= 8:
+            skip(batch, "invalid offsite batch dependencies")
+            continue
+        for member in members:
+            path = literal(member)
+            if path is None or path.parent != host_config or path.suffix != ".json":
+                skip(batch, "destination configuration outside documented host settings; put it back by hand")
+                continue
+            destinations.add(path)
+    for destination in sorted(destinations):
+        value = read(destination)
+        if value is None:
+            continue
+        path = literal(value.get("rclone_config"))
+        if path == offsite_root / "rclone.conf" or (path is not None
+                and path.parent == offsite_root / "rclone-configs"
+                and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}[.]conf", path.name)):
+            yield path
+        else:
+            skip(destination, "rclone_config outside documented private configuration paths; put it back by hand")
+
+
+def credential_members(archive, path, offsite_root):
+    """Archive explicit private credentials and parent metadata, never a directory walk."""
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    root_fd = open_without_links(offsite_root, flags)
+    parent_fd = root_fd
+    try:
+        if path.parent != offsite_root:
+            parent_fd = os.open("rclone-configs", flags, dir_fd=root_fd)
+        folders = [(offsite_root, root_fd)]
+        if parent_fd != root_fd:
+            folders.append((path.parent, parent_fd))
+        expected = os.stat(path.name, dir_fd=parent_fd, follow_symlinks=False)
+        if (not stat.S_ISREG(expected.st_mode) or expected.st_mode & 0o077
+                or expected.st_nlink != 1 or expected.st_size > MAX_FILE):
+            raise OSError(errno.EINVAL, "credential is not a bounded private regular file")
+        for folder, descriptor in folders:
+            info = os.fstat(descriptor)
+            if info.st_mode & 0o077 or info.st_uid != expected.st_uid:
+                raise OSError(errno.EACCES, "credential directory is not private and owned")
+            member = archive.gettarinfo(arcname="files" + str(folder),
+                                        fileobj=SimpleNamespace(name=str(folder), fileno=lambda: descriptor))
+            if member is None or not member.isdir():
+                raise OSError(errno.EIO, "credential directory changed")
+            yield folder, member, None
+        member, body = regular_member(archive, path, "files" + str(path), expected,
+                                      lambda: os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                                                      dir_fd=parent_fd))
+        if not member.isreg():
+            raise OSError(errno.EINVAL, "credential alias not collected")
+        yield path, member, body
+    finally:
+        if parent_fd != root_fd:
+            os.close(parent_fd)
+        os.close(root_fd)
+
+
+def collect(settings, output, systemd=Path("/etc/systemd/system"), host_config=Path("/etc/firecontroller"),
+            offsite_root=Path("/var/lib/firecontroller-offsite")):
     """Runs on the server: write the archive to output."""
     root = Path(settings["data_root"])
     kubectl, namespace = settings["kubectl"], ["-n", settings["namespace"]]
@@ -233,7 +352,7 @@ def collect(settings, output, systemd=Path("/etc/systemd/system"), host_config=P
             (item for d in sorted(systemd.glob("firecontroller-*.d")) for item in folder_files(d)),
             ((Path(settings["instance_file"]), None),))
         # The instance file and a mounted folder can also be in host_config.
-        seen = set()
+        seen, regular_paths, configs = set(), set(), {}
         for path, reason in files:
             if path in seen:
                 continue
@@ -252,7 +371,13 @@ def collect(settings, output, systemd=Path("/etc/systemd/system"), host_config=P
                         if info.st_size > MAX_FILE:
                             record(skipped, str(path) + ": %d MB file skipped" % (info.st_size >> 20))
                             continue
-                        member, body = regular_member(archive, path, name, info)
+                        source_config = path.parent == host_config and path.suffix == ".json"
+                        opener = (lambda: open_without_links(path, os.O_RDONLY | os.O_NONBLOCK)) if source_config else None
+                        member, body = regular_member(archive, path, name, info, opener)
+                        if source_config and body is not None:
+                            configs[path] = body.getvalue()
+                        if member.isreg():
+                            regular_paths.add(path)
                     elif stat.S_ISLNK(info.st_mode):
                         member = archive.gettarinfo(str(path), arcname=name)
                         if member is None or not member.issym():
@@ -270,6 +395,31 @@ def collect(settings, output, systemd=Path("/etc/systemd/system"), host_config=P
                     archive.addfile(member, body)
                     continue
             record(skipped, "%s: %s" % (path, reason))
+        def dependency_skip(path, reason):
+            record(skipped, "%s: %s" % (path, reason))
+
+        for path in sorted(set(offsite_credentials(configs, seen, host_config, offsite_root, dependency_skip))):
+            if path in regular_paths:
+                continue
+            parents = {offsite_root, path.parent}
+            if (path in seen or any(p in seen and str(p) not in directories for p in parents)
+                    or any(p == path or p in path.parents for p in protected + resolved_protected)):
+                dependency_skip(path, "credential dependency not saved as a private regular file")
+                continue
+            try:
+                # Build all members before writing so metadata/open refusals
+                # report the dependency without partially adding it.
+                members = list(credential_members(archive, path, offsite_root))
+            except OSError as error:
+                dependency_skip(path, "credential dependency unreadable: " + (error.strerror or "error"))
+                continue
+            for member_path, member, body in members:
+                if member_path in seen:
+                    continue
+                seen.add(member_path)
+                charge(member_charge(archive, member))
+                record(directories if member.isdir() else saved, str(member_path))
+                archive.addfile(member, body)
         # Last, so an archive cut short is recognised by its absence.
         add_bytes(archive, "kit.json", json.dumps(manifest, indent=1).encode())
 

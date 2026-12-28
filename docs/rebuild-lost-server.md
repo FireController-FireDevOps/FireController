@@ -18,7 +18,7 @@ Make a new kit after changing anything in that list:
 python3 tools/recovery/server_kit.py
 ```
 
-It uses the [deploy settings](../tools/deploy/deploy.py), reads the server over SSH, changes nothing there, and writes `~/.config/firecontroller/recovery/server-kit-DATE.tar.gz`. It lists everything it left out. The 64 MiB private-file collection limit includes file and directory tar metadata, padded file payloads and the manifest, even for empty files, links and skipped paths. Kubernetes object exports are separate. If the limit is exceeded, no kit is saved. The archive holds secrets.
+It uses the [deploy settings](../tools/deploy/deploy.py), reads the server over SSH, changes nothing there, and writes `~/.config/firecontroller/recovery/server-kit-DATE.tar.gz`. It lists everything it left out. The 64 MiB private-file collection limit includes file and directory tar metadata, padded file payloads and the manifest, even for empty files, links and skipped paths. Kubernetes object exports are separate. If the limit is exceeded, no kit is saved. For offsite credentials, the collector follows the saved standard `/etc/firecontroller/offsite.json`, `batch.json` and `offsite-batch.json` settings and explicit destination JSON files in that same directory to the default `/var/lib/firecontroller-offsite/rclone.conf` or named `.conf` files directly in its private `rclone-configs` directory. It reports unavailable, linked or unsupported dependencies instead of walking other credential directories. Save any custom configuration or credential paths separately in private custody. The archive holds secrets.
 
 Check the selected verified snapshot timestamp before restoring: failed or delayed transfers can leave an older recovery point than the normal schedule suggests.
 
