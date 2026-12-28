@@ -443,7 +443,7 @@ function mutationKey(value: unknown): value is string {
   );
 }
 
-type RequestBudget = { signal: AbortSignal; expired: () => boolean; close: () => void };
+type RequestBudget = { abort: () => void; signal: AbortSignal; expired: () => boolean; close: () => void };
 function requestBudget(parents: Array<AbortSignal | undefined>, milliseconds: number): RequestBudget {
   const controller = new AbortController();
   let expired = false;
@@ -460,6 +460,7 @@ function requestBudget(parents: Array<AbortSignal | undefined>, milliseconds: nu
     controller.abort();
   }, milliseconds);
   return {
+    abort: () => controller.abort(),
     signal: controller.signal,
     expired: () => expired,
     close: () => {
@@ -1417,6 +1418,8 @@ export class Api {
         (a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }) || a.id.localeCompare(b.id),
       );
       return projects[0].id;
+    } catch (error) {
+      throw Api.transportError(error, budget.expired(), budget.signal);
     } finally {
       budget.close();
     }
@@ -1539,7 +1542,10 @@ export class Api {
       this.currentSession = session;
       return { project, presentation };
     } catch (error) {
-      throw this.transportError(error, budget.expired(), budget.signal);
+      const failure = Api.transportError(error, budget.expired(), budget.signal);
+      // Stop outstanding parallel reads before the next connection attempt.
+      budget.abort();
+      throw failure;
     } finally {
       budget.close();
     }
@@ -1592,7 +1598,7 @@ export class Api {
       this.currentSession = copyBrowserSession(value, response);
       return copyBrowserSession(this.currentSession);
     } catch (error) {
-      throw this.transportError(error, budget.expired(), budget.signal);
+      throw Api.transportError(error, budget.expired(), budget.signal);
     } finally {
       budget.close();
     }
@@ -1670,7 +1676,7 @@ export class Api {
       if (budget.signal.aborted || this.closed) throw new DOMException('Aborted', 'AbortError');
       return copyBrowserSession(value, response);
     } catch (error) {
-      const failure = this.transportError(error, budget.expired(), budget.signal);
+      const failure = Api.transportError(error, budget.expired(), budget.signal);
       throw new ApiError(failure.code, failure.message, failure.status, dispatched && !knownRefusal);
     } finally {
       budget.close();
@@ -1768,7 +1774,7 @@ export class Api {
       this.capabilities = { allow_writes: false, can_edit_presentation: false };
       this.currentSession = undefined;
     } catch (error) {
-      throw this.transportError(error, budget.expired(), budget.signal);
+      throw Api.transportError(error, budget.expired(), budget.signal);
     } finally {
       budget.close();
     }
@@ -1823,7 +1829,7 @@ export class Api {
       // Set-Cookie can succeed before its response body is lost. Reopen using
       // the actual cookie instead of trusting an old connection's expiry.
       if (dispatched && !knownRefusal) this.retireStreamConnections();
-      throw this.transportError(error, budget.expired(), budget.signal);
+      throw Api.transportError(error, budget.expired(), budget.signal);
     } finally {
       budget.close();
     }
@@ -2562,7 +2568,7 @@ export class Api {
         throw new ApiError('invalid_response', 'The action result could not be verified.', response.status);
       return value;
     } catch (error) {
-      const failure = this.transportError(error, budget.expired(), budget.signal);
+      const failure = Api.transportError(error, budget.expired(), budget.signal);
       throw new ApiError(failure.code, failure.message, failure.status, dispatched && !knownRefusal);
     } finally {
       budget.close();
@@ -4321,7 +4327,7 @@ export class Api {
         try {
           return await readFailure(response, request.signal);
         } catch (error) {
-          throw this.transportError(error, request.expired(), request.signal);
+          throw Api.transportError(error, request.expired(), request.signal);
         } finally {
           request.close();
         }
@@ -4375,7 +4381,7 @@ export class Api {
         operationWait,
       );
     } catch (error) {
-      throw this.transportError(error, request.expired(), request.signal);
+      throw Api.transportError(error, request.expired(), request.signal);
     } finally {
       request.close();
     }
@@ -4521,10 +4527,10 @@ export class Api {
       this.streamConnections.delete(controller);
       const reason = controller.signal.reason;
       if (controller.signal.aborted && reason instanceof ApiError && reason.code === 'stream_retired') throw reason;
-      throw this.transportError(error, expired, controller.signal);
+      throw Api.transportError(error, expired, controller.signal);
     }
   }
-  private transportError(error: unknown, timedOut: boolean, signal: AbortSignal): ApiError {
+  private static transportError(error: unknown, timedOut: boolean, signal: AbortSignal): ApiError {
     if (error instanceof ApiError) return error;
     if (timedOut) return new ApiError('deadline_exceeded', 'The service request exceeded its five-second deadline.');
     if (signal.aborted) return new ApiError('cancelled', 'The service request was cancelled.');

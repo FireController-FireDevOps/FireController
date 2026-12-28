@@ -1,6 +1,15 @@
+import { QueryClient, QueryObserver } from '@tanstack/react-query';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ApiError } from './api';
-import { recoverOverloaded, refreshEvery, retryDelay, retryOverloaded } from './read-retry';
+import {
+  isRecoverableRead,
+  openingRead,
+  retryOnReconnect,
+  recoverOverloaded,
+  refreshEvery,
+  retryDelay,
+  retryOverloaded,
+} from './read-retry';
 
 const refused = new ApiError('overloaded', 'Busy', 503);
 const restarting = new ApiError('service_restarting', 'Restarting', 502);
@@ -34,4 +43,80 @@ it('keeps trying after the last retry, and never sooner than a shorter refresh',
   expect(refreshEvery(300_000)(failed(refused))).toBe(15_000);
   expect(refreshEvery(300_000)({ state: { status: 'success', error: null } })).toBe(300_000);
   expect(refreshEvery(10_000)(failed(refused))).toBe(10_000);
+});
+
+it.each(['deadline_exceeded', 'connection_failed'])('recovers a %s read once and on reconnect', async (code) => {
+  const failure = new ApiError(code, 'Lost');
+  const client = new QueryClient({
+    defaultOptions: {
+      queries: { retry: retryOverloaded, retryDelay: 0, refetchOnReconnect: retryOnReconnect, staleTime: Infinity },
+    },
+  });
+  const key = ['session-a', 'job'];
+  client.setQueryData(key, 'previous');
+  const read = vi.fn().mockRejectedValueOnce(failure).mockRejectedValueOnce(failure).mockResolvedValue('updated');
+  const observer = new QueryObserver(client, { queryKey: key, queryFn: read });
+  const stop = observer.subscribe(() => {});
+  try {
+    await observer.refetch();
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(observer.getCurrentResult()).toMatchObject({ data: 'previous', error: failure });
+    expect(isRecoverableRead(failure)).toBe(true);
+    expect(recoverOverloaded(failed(failure))).toBe(false);
+    expect(refreshEvery(300000)(observer.getCurrentQuery())).toBe(15000);
+    expect(client.getQueryData(['session-b', 'job'])).toBeUndefined();
+    client.getQueryCache().onOnline();
+    await vi.waitFor(() => expect(observer.getCurrentResult().data).toBe('updated'));
+    client.getQueryCache().onOnline();
+    expect(read).toHaveBeenCalledTimes(3);
+  } finally {
+    stop();
+    client.clear();
+  }
+});
+
+it('leaves cancellation, denied access, uncertain actions and malformed responses alone', () => {
+  for (const error of [
+    new ApiError('cancelled', ''),
+    new ApiError('forbidden', '', 403),
+    new ApiError('connection_failed', '', 0, true),
+    new ApiError('deadline_exceeded', '', 503),
+    new ApiError('invalid_response', ''),
+  ]) {
+    expect(retryOverloaded(0, error)).toBe(false);
+    expect(retryOnReconnect(failed(error))).toBe(false);
+    expect(isRecoverableRead(error)).toBe(false);
+  }
+});
+
+it.each([refused, restarting, new ApiError('deadline_exceeded', ''), new ApiError('connection_failed', '')])(
+  'opens after a temporary $code failure with a fresh read',
+  async (error) => {
+    vi.useFakeTimers();
+    try {
+      const read = vi.fn().mockRejectedValueOnce(error).mockResolvedValue('open');
+      const result = openingRead(new AbortController().signal, read);
+      await vi.advanceTimersByTimeAsync(374);
+      expect(read).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(751);
+      await expect(result).resolves.toBe('open');
+      expect(read).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
+it('cancels a pending opening retry and never retries refused access', async () => {
+  const controller = new AbortController();
+  const read = vi.fn().mockRejectedValue(refused);
+  const result = openingRead(controller.signal, read);
+  await Promise.resolve();
+  controller.abort();
+  await expect(result).rejects.toMatchObject({ name: 'AbortError' });
+  expect(read).toHaveBeenCalledTimes(1);
+  const denied = new ApiError('forbidden', '', 403);
+  const access = vi.fn().mockRejectedValue(denied);
+  await expect(openingRead(new AbortController().signal, access)).rejects.toBe(denied);
+  expect(access).toHaveBeenCalledTimes(1);
 });

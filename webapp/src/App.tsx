@@ -84,6 +84,7 @@ import {
   terminalBrowserSession,
   type BrowserSessionBinding,
 } from './browser-session';
+import { openingRead, isRecoverableRead, refreshEvery } from './read-retry';
 import { useSessionLookup } from './session-lookup';
 import { BrowserSessionRenewal, listenForSessionActivity } from './session-renewal';
 import { applyPresentationRoot } from './presentation';
@@ -189,7 +190,7 @@ async function verifyProjectSwitchLocked(
     // recover that result; a definite refusal never initiates target reads.
     if (!(error instanceof ApiError && error.outcomeUnknown) || signal.aborted) throw error;
   }
-  return target.connectWithPresentation(signal);
+  return openingRead(signal, () => target.connectWithPresentation(signal));
 }
 
 // A project switch belongs to this document even after connection state clears
@@ -337,6 +338,7 @@ function PrivateApp() {
   const choosing = useRef<{ controller: AbortController; routeKey: string } | null>(null);
   const saved = useRef<BrowserSessionBinding | null>(null);
   const [resumable, setResumable] = useState<BrowserSessionBinding | null>(null);
+  const [retryBinding, setRetryBinding] = useState<BrowserSessionBinding>();
   const [reconnect, setReconnect] = useState(0);
   const [notice, setNotice] = useState('');
   const [connecting, setConnecting] = useState(false);
@@ -371,6 +373,7 @@ function PrivateApp() {
         clearBrowserSession();
         setSignIn(true);
       }
+      setRetryBinding(undefined);
       saved.current = null;
       setResumable(null);
       pending.current?.controller.abort();
@@ -469,6 +472,15 @@ function PrivateApp() {
     },
     [queryClient],
   );
+  useEffect(() => {
+    if (!retryBinding || resumable !== retryBinding) return;
+    const retry = () => {
+      if (saved.current === retryBinding && !current.current && !pending.current && !signedOut.current)
+        void connect(retryBinding.projectID, undefined, retryBinding);
+    };
+    window.addEventListener('online', retry);
+    return () => window.removeEventListener('online', retry);
+  }, [retryBinding, resumable]);
   const checked = useSessionLookup(routeProject, reconnect, () => {
     // Retained actions need a deliberate connection with changes enabled, not
     // an automatic restore of a possibly read-only session.
@@ -520,6 +532,7 @@ function PrivateApp() {
     }
   }
   async function connect(projectId: string, token?: string, restored?: BrowserSessionBinding) {
+    setRetryBinding(undefined);
     if (!restored) clear();
     if (token) signedOut.current = false;
     if (!restored && !projectId) {
@@ -529,7 +542,7 @@ function PrivateApp() {
       choosing.current = { controller, routeKey };
       setConnecting(true);
       try {
-        const first = await Api.firstProject(token ?? '', controller.signal);
+        const first = await openingRead(controller.signal, () => Api.firstProject(token ?? '', controller.signal));
         if (choosing.current?.controller !== controller || route.current.key !== routeKey) return;
         choosing.current = null;
         await connect(first, token);
@@ -565,8 +578,12 @@ function PrivateApp() {
     const connectAndAdopt = async (lease?: BrowserCookieLease) => {
       try {
         // A restored tab reads the presentation alongside its connection checks.
-        const resumed = restored ? await api.connectWithPresentation(controller.signal) : undefined;
-        const project = resumed ? resumed.project : await api.connect(controller.signal);
+        const resumed = restored
+          ? await openingRead(controller.signal, () => api.connectWithPresentation(controller.signal))
+          : undefined;
+        const project = resumed
+          ? resumed.project
+          : await openingRead(controller.signal, () => api.connect(controller.signal));
         if (!active()) return;
         if (!api.instanceId) throw new ApiError('invalid_response', 'The service identity is unavailable.');
         let binding = restored;
@@ -589,10 +606,13 @@ function PrivateApp() {
             ...(started.login ? { login: started.login } : {}),
           };
         }
-        const presentationSnapshot = resumed ? resumed.presentationSnapshot : await api.presentation(controller.signal);
+        const presentationSnapshot = resumed
+          ? resumed.presentationSnapshot
+          : await openingRead(controller.signal, () => api.presentation(controller.signal));
         if (!active()) return;
-        const worker = binding.selectedworkerID
-          ? await restoredWorker(api, binding.selectedworkerID, controller.signal)
+        const workerID = binding.selectedworkerID;
+        const worker = workerID
+          ? await openingRead(controller.signal, () => restoredWorker(api, workerID, controller.signal))
           : null;
         if (!active()) return;
         binding = {
@@ -647,6 +667,7 @@ function PrivateApp() {
         if (pending.current === attempt) {
           if (terminal(error)) restored ? refused(error) : clear(errorText(error));
           else {
+            if (restored && isRecoverableRead(error)) setRetryBinding(restored);
             pending.current = null;
             setConnecting(false);
             setRestoring(false);
@@ -1905,7 +1926,7 @@ export function JobDetail() {
   const [search] = useSearchParams();
   const returnSearch = jobFilterSearch(readJobFilters(search));
   const { home } = useWorkspace();
-  const query = useRecord(records.job, jobId, { refetchInterval: workRefresh });
+  const query = useRecord(records.job, jobId, { refetchInterval: refreshEvery(workRefresh) });
   const job = query.data;
   return (
     <>

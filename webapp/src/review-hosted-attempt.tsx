@@ -63,7 +63,6 @@ export function hostedAttemptReadOptions(
     retry: retryOverloaded,
     retryOnMount: false,
     refetchOnMount: false,
-    refetchOnReconnect: false,
     refetchOnWindowFocus: false,
   });
 }
