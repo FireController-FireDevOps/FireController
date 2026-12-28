@@ -60,8 +60,16 @@ func TestSettingsListsRequireOneJSONValue(t *testing.T) {
 			if !ok || !desc.ValidValue(tc.list) || !desc.ValidValue("") {
 				t.Fatal("expected a valid list and the empty reset value")
 			}
-			if err := tc.parse(tc.list + " \t\r\n"); err != nil {
-				t.Fatal(err)
+			for _, value := range []string{
+				tc.list + " \t\r\n",
+				"\n[\r\n\t" + tc.list[1:len(tc.list)-1] + "\n]\t",
+			} {
+				if err := tc.parse(value); err != nil {
+					t.Fatal(err)
+				}
+				if !desc.ValidValue(value) {
+					t.Errorf("descriptor refused valid structural JSON whitespace: %q", value)
+				}
 			}
 			for _, suffix := range []string{"]", "}", " }", " null", " []", " {"} {
 				if tc.parse(tc.list+suffix) == nil || desc.ValidValue(tc.list+suffix) {
@@ -77,6 +85,51 @@ func TestReviewPolicyWriteAuthority(t *testing.T) {
 		d, ok := Lookup(key)
 		if !ok || d.Store != StorePolicy || d.WriteAuthority["project"] != "project_admin" {
 			t.Errorf("policy setting %s has write authority %v", key, d.WriteAuthority)
+		}
+	}
+}
+
+func TestJSONSettingWhitespacePreservesTextSafety(t *testing.T) {
+	for _, tc := range []struct {
+		key, list string
+		limit     int
+	}{
+		{FullCIMore, `[{"workflow":"ci.yml","label":"run-ci","status":"CI"}]`, 240},
+		{AutoEnroll, `[{"author_id":1,"login":"bot","rounds":{"cli":{"closed":true}}}]`, MaxTextBytes},
+	} {
+		t.Run(tc.key, func(t *testing.T) {
+			desc, _ := Lookup(tc.key)
+			atLimit := tc.list + strings.Repeat(" ", tc.limit-len(tc.list))
+			if !desc.ValidValue(atLimit) || desc.ValidValue(atLimit+" ") {
+				t.Fatal("JSON setting byte limit changed")
+			}
+			for _, invalid := range []string{"\v", "\f", "\x00", "\x7f", "\u0085", "\xff"} {
+				if desc.ValidValue(tc.list + invalid) {
+					t.Errorf("accepted invalid JSON whitespace %q", invalid)
+				}
+			}
+			// A raw newline, tab or carriage return within a JSON string
+			// is not structural whitespace. Invalid UTF-8 and literal C1
+			// controls must remain rejected even if JSON can decode them.
+			var marker string
+			if tc.key == FullCIMore {
+				marker = "run-ci"
+			} else {
+				marker = "bot"
+			}
+			for _, invalid := range []string{"\n", "\t", "\r", "\u0085", "\xff"} {
+				if desc.ValidValue(strings.Replace(tc.list, marker, "a"+invalid+"b", 1)) {
+					t.Errorf("accepted unsafe string content %q", invalid)
+				}
+			}
+		})
+	}
+	for _, key := range []string{FullCILabel, FullCIStatus, WatchedBranches} {
+		desc, _ := Lookup(key)
+		for _, c := range []string{"\t", "\r", "\n", "\u0085", "\xff"} {
+			if desc.ValidValue("a" + c + "b") {
+				t.Errorf("%s accepted control or invalid UTF-8 %q", key, c)
+			}
 		}
 	}
 }

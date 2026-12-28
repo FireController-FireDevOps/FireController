@@ -39,7 +39,7 @@ class ServerKitMountExclusions(unittest.TestCase):
         visited = []
 
         def record(path):
-            visited.append(path)
+            visited.append(str(path))
             return walk(path)
 
         with patch.object(server_kit, "folder_files", record):
@@ -50,7 +50,8 @@ class ServerKitMountExclusions(unittest.TestCase):
             self.assertFalse(any("synthetic-runtime-record" in n or "synthetic-backup-record" in n for n in names))
             for protected in (captures, backup, aliased_capture):
                 self.assertNotIn("files" + str(protected), names)
-                self.assertNotIn(protected, visited)
+                self.assertNotIn(str(protected), visited)
+        self.assertIn(str(allowed), visited)
         manifest = server_kit.read_kit(kit)
         for protected in (captures, backup, aliased_capture):
             self.assertIn(str(protected) + ": mounted, records excluded; recover from backups",
