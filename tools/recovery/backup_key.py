@@ -277,7 +277,7 @@ def unique_json_object(pairs):
 
 
 def embedded_json_problem(text, known, name="", level=0):
-    """Screen ConfigMap JSON files and plausible nested JSON, without a parser dependency."""
+    """Screen setup JSON files and plausible nested JSON, without a parser dependency."""
     # Keep other plaintext formats on their existing scanner (for example,
     # an INI section is not a JSON array). Explicit JSON files must parse.
     candidate = name.lower().endswith(".json") or re.match(
@@ -303,7 +303,7 @@ def embedded_json_problem(text, known, name="", level=0):
     problem = looks_secret(text, known)
     if problem:
         return problem
-    if isinstance(data, (dict, list)):
+    if isinstance(data, (dict, list, str)):
         for child in json_text_values(data):
             problem = embedded_json_problem(child, known, level=level + 1)
             if problem:
@@ -433,7 +433,12 @@ def setup_files(root, kubectl, namespace):
         for path in found:
             files["files/" + str(path.relative_to(root))] = path.read_text()
     for name, text in sorted(files.items()):
-        what = looks_secret(text, known, named_views.get(name))
+        if name.startswith("files/") and name.lower().endswith(".json"):
+            # These are explicit JSON setup files, just like JSON stored
+            # inside a ConfigMap. Keep the same bounds and fail-closed scan.
+            what = embedded_json_problem(text, known, name)
+        else:
+            what = looks_secret(text, known, named_views.get(name))
         if what:
             left_out.append("%s holds what looks like %s" % (name, what))
             del files[name]
@@ -501,7 +506,8 @@ You need: this cloud account, the FireController repository, and a Linux machine
 4. Save this as /PRIVATE/offsite.json:
 
 {indent(fetch)}
-   Then fetch the newest backup and restore it:
+   Then fetch the newest backup and restore it (make the configuration private first):
+       chmod 600 /PRIVATE/offsite.json
        fcd backup-fetch --config /PRIVATE/offsite.json --destination /PRIVATE/fetched
        fcd restore --bundle /PRIVATE/fetched/BACKUP_ID --data-dir /PRIVATE/data --timeout 45m
 

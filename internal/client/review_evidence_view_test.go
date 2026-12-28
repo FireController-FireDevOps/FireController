@@ -170,7 +170,7 @@ func TestCompactFindingDetailDistinguishesListLayoutFromCode(t *testing.T) {
 }
 
 func TestCompactFindingDetailPreservesListFences(t *testing.T) {
-	for _, marker := range []string{"- ", "1. ", "   - "} {
+	for _, marker := range []string{"- ", "1. ", "   - ", "- - ", "1. + 2) "} {
 		indent := strings.Repeat(" ", len(marker))
 		for _, fence := range []string{"~~~", "```"} {
 			want := "Finding:\n\n" + marker + fence + "text\n" + indent + "<!-- literal -->\n" + indent + fence + "\n"

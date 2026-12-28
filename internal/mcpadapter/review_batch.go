@@ -41,7 +41,7 @@ func reviewBatchArguments(name string, data json.RawMessage) (arguments, error) 
 }
 
 // decisionDisposition is shared by every finding and route decision tool.
-var decisionDisposition = map[string]any{"type": "string", "enum": []string{"accepted", "rejected", "deferred"}, "description": "accepted: fix it. rejected: we won't fix it, because it's wrong, already handled, far-fetched or not worth it; the reason says which. deferred: real, but for later; it waits on its own list and blocks nothing. A major (high) finding is never deferred, and never rejected as not worth it. A finding that needs fixing elsewhere is routed (review_finding_route, unassigned is fine)."}
+var decisionDisposition = map[string]any{"type": "string", "enum": []string{"accepted", "rejected"}, "description": "accepted: fix it. rejected: we won't fix it, because it's wrong, already handled, far-fetched or not worth it; the reason says which. Never reject a major (high) finding as not worth it. A finding that needs fixing elsewhere is routed (review_finding_route, unassigned is fine)."}
 
 const proofNoteDescription = "What the fix changes, and any test you ran."
 

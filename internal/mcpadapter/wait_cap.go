@@ -32,7 +32,7 @@ func capParsedToolWait(name string, args arguments) (arguments, int) {
 	}
 	switch name {
 	case "review_start", "review_selection_read", "review_request", "review_operation_read",
-		"review_source_refresh", "review_checkpoint_publish", "review_checkpoint_recover", "wait_for_ci":
+		"review_source_refresh", "review_checkpoint_publish", "review_checkpoint_recover", "wait_for_ci", "wait_for_reviews":
 	default:
 		return args, 0
 	}

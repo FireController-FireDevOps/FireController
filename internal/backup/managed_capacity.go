@@ -408,13 +408,19 @@ func (m *Manager) firstMissingRetainedRoot(ctx context.Context, destinations str
 		WHERE destination IN (SELECT value FROM json_each(?)) AND source_instance_id=? AND state='retained'
 		ORDER BY sequence DESC`, destinations, m.store.InstanceID())
 	if err != nil {
-		return "", unavailable()
+		return "", retentionReadError(err)
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var id string
-		if err := rows.Scan(&id); err != nil || !backupID.MatchString(id) || ctx.Err() != nil {
+		if err := rows.Scan(&id); err != nil {
+			return "", retentionReadError(err)
+		}
+		if !backupID.MatchString(id) {
 			return "", unavailable()
+		}
+		if err := checkContext(ctx); err != nil {
+			return "", err
 		}
 		info, err := os.Lstat(filepath.Join(m.config.Destination, id))
 		if errors.Is(err, os.ErrNotExist) {
@@ -424,8 +430,11 @@ func (m *Manager) firstMissingRetainedRoot(ctx context.Context, destinations str
 			return "", unavailable()
 		}
 	}
-	if rows.Err() != nil || ctx.Err() != nil {
-		return "", unavailable()
+	if err := rows.Err(); err != nil {
+		return "", retentionReadError(err)
+	}
+	if err := checkContext(ctx); err != nil {
+		return "", err
 	}
 	return "", nil
 }
@@ -457,7 +466,7 @@ func (m *Manager) admitSnapshotGrowth(ctx context.Context, requireRetainedBudget
 	 AND b.manifest_sha256=u.manifest_sha256 AND b.state='retained'
 	WHERE u.destination IN (SELECT value FROM json_each(?)) AND u.source_instance_id=?)`, destinations, m.store.InstanceID()).Scan(&setAside)
 	if err != nil {
-		return nil, unavailable()
+		return nil, retentionReadError(err)
 	}
 	if !setAside && !requireRetainedBudget {
 		// Check receipt paths, not the byte threshold: ordinary retention

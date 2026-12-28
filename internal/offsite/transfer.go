@@ -574,6 +574,14 @@ func push(ctx context.Context, c Config, t transport) (Result, error) {
 }
 
 func pushPrepared(ctx context.Context, c Config, t transport, shared *batchPreparation) (result Result, err error) {
+	if shared != nil {
+		// Record the first cause on the destination context even when
+		// admission fails before there is a durable attempt. A subsequent
+		// deploy may cancel the parent after this destination timed out.
+		defer func() {
+			shared.deployStop = !shared.settled && ctx != nil && deployInterrupted(ctx, err)
+		}()
+	}
 	if ctx == nil || ctx.Err() != nil {
 		return result, failure("offsite_cancelled")
 	}
