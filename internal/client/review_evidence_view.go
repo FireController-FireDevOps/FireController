@@ -83,6 +83,11 @@ func unwrapHTMLItem(detail string) (string, bool) {
 	var inlineCloser, preCloser htmlCloser
 	var lists []htmlList // the open lists, outermost first
 	innerEnd := -1       // where the last list inside another one ended
+	blockEnded := false
+	strongOpen, emOpen := false, false
+	unsafeEmphasisText := func(text string) bool {
+		return strongOpen && strings.ContainsRune(text, '*') || emOpen && strings.ContainsRune(text, '_')
+	}
 	marker := func(list htmlList) string {
 		if list.ordered {
 			return fmt.Sprintf("%d. ", list.items)
@@ -125,6 +130,21 @@ func unwrapHTMLItem(detail string) (string, bool) {
 				m[1] = close + len("</code>")
 			}
 		}
+		// Bare inline content after a block inside an open item has no
+		// supported continuation indentation. Preserve the original shape
+		// rather than assigning it to the wrong list item.
+		if blockEnded {
+			part := strings.TrimSpace(detail[m[0]:m[1]])
+			if strings.TrimSpace(detail[from:m[0]]) != "" ||
+				(part != "<div>" && part != "</div>" && part != "<li>" && part != "</li>" &&
+					part != "<ul>" && part != "</ul>" && part != "<ol>" && part != "</ol>" && m[4] < 0) {
+				return detail, false
+			}
+			blockEnded = false
+		}
+		if unsafeEmphasisText(detail[from:m[0]]) {
+			return detail, false
+		}
 		write(detail[from:m[0]])
 		from = m[1]
 		if exceeded {
@@ -155,6 +175,7 @@ func unwrapHTMLItem(detail string) (string, bool) {
 			write(fence + language + "\n" + indent)
 			write(strings.ReplaceAll(body, "\n", "\n"+indent))
 			write("\n" + indent + fence + "\n\n")
+			blockEnded = indent != ""
 		case strings.HasPrefix(part, "<code>") && strings.HasSuffix(part, "</code>"):
 			body := html.UnescapeString(part[len("<code>") : len(part)-len("</code>")])
 			if body == "" {
@@ -168,7 +189,7 @@ func unwrapHTMLItem(detail string) (string, bool) {
 			// Adjacent inline delimiters would become one Markdown run.
 			// Retain the original HTML rather than inserting visible
 			// whitespace or changing the code text.
-			if out.Len() > 0 && out.String()[out.Len()-1] == '`' {
+			if (out.Len() > 0 && out.String()[out.Len()-1] == '`') || markdownEscaped(out.String(), out.Len()) {
 				return detail, false
 			}
 			fence := codeDelimiter(body, 1)
@@ -204,6 +225,7 @@ func unwrapHTMLItem(detail string) (string, bool) {
 					}
 				case len(lists) > 1:
 					lists, innerEnd = lists[:len(lists)-1], m[1]
+					blockEnded = lists[len(lists)-1].itemStart >= 0
 					continue
 				default:
 					lists = nil
@@ -227,6 +249,9 @@ func unwrapHTMLItem(detail string) (string, bool) {
 					lists[len(lists)-1].itemStart = out.Len()
 				}
 			case "div":
+				if part == "</div>" && len(lists) > 0 && lists[len(lists)-1].itemStart >= 0 {
+					blockEnded = true
+				}
 				if part == "<div>" && len(lists) > 0 {
 					item := &lists[len(lists)-1]
 					if item.itemStart >= 0 {
@@ -240,10 +265,21 @@ func unwrapHTMLItem(detail string) (string, bool) {
 					}
 				}
 				write("\n\n")
-			case "strong":
-				write("**")
-			case "em":
-				write("_")
+			case "strong", "em":
+				// Literal delimiter punctuation in HTML text must not
+				// become Markdown syntax or join the new emphasis run.
+				delimiter, open := "**", &strongOpen
+				if tag == "em" {
+					delimiter, open = "_", &emOpen
+				}
+				if *open == (part[1] != '/') ||
+					(out.Len() > 0 && out.String()[out.Len()-1] == delimiter[0]) ||
+					(from < len(detail) && detail[from] == delimiter[0]) ||
+					markdownEscaped(out.String(), out.Len()) {
+					return detail, false
+				}
+				*open = part[1] != '/'
+				write(delimiter)
 			case "code":
 				// Complete supported pairs were consumed above. A
 				// standalone closer may belong to an unsupported
@@ -258,6 +294,9 @@ func unwrapHTMLItem(detail string) (string, bool) {
 				write("\n\n")
 			}
 		}
+	}
+	if blockEnded && strings.TrimSpace(detail[from:]) != "" || unsafeEmphasisText(detail[from:]) {
+		return detail, false
 	}
 	write(detail[from:])
 	if exceeded {
@@ -605,6 +644,9 @@ func markdownInlineRuns(s string) map[int]int {
 	}
 	var listIndents []int
 	listIndent, explicitQuote := 0, 0
+	var commentCloser htmlCloser
+	commentEnd, commentLineEnd := -1, -1
+	standaloneComment := false
 	rawItem := strings.HasPrefix(strings.TrimSpace(s), "<li><div>")
 	for pos := 0; pos < len(s); {
 		line, _, _ := strings.Cut(s[pos:], "\n")
@@ -648,6 +690,29 @@ func markdownInlineRuns(s string) map[int]int {
 			}
 		}
 		body = strings.TrimRight(body[content:], " \t\r")
+		if !rawItem && indent >= listIndent && indent <= listIndent+3 && strings.HasPrefix(body, "<!--") {
+			start := pos + quoteBytes + content + len("<!--")
+			if close := commentCloser.find(s, start, "-->"); close >= 0 {
+				if close != commentEnd {
+					commentEnd = close
+					end := close + len("-->")
+					tail, _, _ := strings.Cut(s[end:], "\n")
+					commentLineEnd = end + len(tail)
+					standaloneComment = strings.Trim(tail, " \t\r") == ""
+				}
+				// A standalone comment interrupts the paragraph. Do not
+				// index its backticks or pair spans across that boundary.
+				// A closing line with following content may instead be a
+				// literal example inside multiline inline code; retain
+				// the existing handling of those supported examples.
+				if standaloneComment {
+					breakBlock()
+					explicitQuote = 0
+					pos = commentLineEnd + 1
+					continue
+				}
+			}
+		}
 		singleBlock := body == ""
 		if indent >= listIndent && indent <= listIndent+3 && body != "" {
 			singleBlock = markdownBlockEnd.MatchString(body)
@@ -729,10 +794,45 @@ type quotedCodeRestore struct {
 	prefix                   string
 	markdown, html           *strings.Replacer
 	markdownCount, htmlCount int
+	inlineMarkers            map[string]bool
 }
 
 func (r quotedCodeRestore) intact(s string, count int) bool {
 	return strings.Count(s, r.prefix) == count
+}
+
+// joinedMarkers detects delimiter-boundary changes caused by removing decoration
+// or converting HTML next to a protected Markdown span. Marker text is uniquely
+// reserved and intactness is checked separately. Scan each marker once.
+func (r quotedCodeRestore) joinedMarkers(s string) bool {
+	if len(r.inlineMarkers) == 0 {
+		return false
+	}
+	previousInlineEnd := -1
+	for from := 0; from < len(s); {
+		pos := strings.Index(s[from:], r.prefix)
+		if pos < 0 {
+			break
+		}
+		start := from + pos
+		end := start + len(r.prefix)
+		for end < len(s) && s[end] >= '0' && s[end] <= '9' {
+			end++
+		}
+		if end >= len(s) || s[end] != ';' {
+			return true
+		}
+		end++
+		if r.inlineMarkers[s[start:end]] {
+			if previousInlineEnd == start || (start > 0 && s[start-1] == '`') ||
+				markdownEscaped(s, start) || (end < len(s) && s[end] == '`') {
+				return true
+			}
+			previousInlineEnd = end
+		}
+		from = end
+	}
+	return false
 }
 
 func protectQuotedCode(s string) (string, quotedCodeRestore, bool) {
@@ -759,6 +859,7 @@ func protectQuotedCode(s string) (string, quotedCodeRestore, bool) {
 	}
 	prefix := quotedCodePrefix(prefixSource)
 	var markdown, htmlCode []string
+	var inlineMarkers map[string]bool
 	var out strings.Builder
 	nextRun := markdownInlineRuns(s)
 	from, listIndent := 0, 0
@@ -769,6 +870,7 @@ func protectQuotedCode(s string) (string, quotedCodeRestore, bool) {
 	var delimiters htmlDelimiters
 	for i := 0; i < len(s); {
 		end := i
+		inline := false
 		replacements := &markdown
 		// HTML wrappers use indentation for layout. In a Markdown list,
 		// code needs four columns beyond the item's continuation indent.
@@ -895,6 +997,7 @@ func protectQuotedCode(s string) (string, quotedCodeRestore, bool) {
 			} else if s[i] == '`' {
 				if close, ok := nextRun[i]; ok && !markdownEscaped(s, i) {
 					end = close + runEnd - i
+					inline = true
 				}
 			}
 			if end == i {
@@ -909,13 +1012,19 @@ func protectQuotedCode(s string) (string, quotedCodeRestore, bool) {
 		out.WriteString(s[from:i])
 		marker := fmt.Sprintf("%s%d;", prefix, len(markdown)+len(htmlCode))
 		out.WriteString(marker)
+		if inline {
+			if inlineMarkers == nil {
+				inlineMarkers = make(map[string]bool)
+			}
+			inlineMarkers[marker] = true
+		}
 		*replacements = append(*replacements, marker, s[i:end])
 		from, i = end, end
 	}
 	out.WriteString(s[from:])
 	return out.String(), quotedCodeRestore{
 		prefix: prefix, markdown: strings.NewReplacer(markdown...), html: strings.NewReplacer(htmlCode...),
-		markdownCount: len(markdown) / 2, htmlCount: len(htmlCode) / 2,
+		markdownCount: len(markdown) / 2, htmlCount: len(htmlCode) / 2, inlineMarkers: inlineMarkers,
 	}, true
 }
 
@@ -946,7 +1055,7 @@ func CompactFindingDetail(detail string) string {
 	// A refused conversion or synthesized marker must never corrupt the
 	// original finding. In particular, preserve the unmodified detail even
 	// if provider decoration was already removed before conversion failed.
-	if !ok || !original.intact(out, remaining) {
+	if !ok || !original.intact(out, remaining) || original.joinedMarkers(out) {
 		return detail
 	}
 	// The HTML converter emits Markdown code blocks too. Protect those before
@@ -960,7 +1069,7 @@ func CompactFindingDetail(detail string) string {
 		return detail
 	}
 	out = converted.html.Replace(converted.markdown.Replace(strings.TrimSpace(out)))
-	if !original.intact(out, remaining) {
+	if !original.intact(out, remaining) || original.joinedMarkers(out) {
 		return detail
 	}
 	return original.markdown.Replace(out)
