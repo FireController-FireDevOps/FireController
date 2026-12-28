@@ -440,10 +440,14 @@ func (i Installation) move(ctx context.Context, revision string, binding *Bindin
 		current, err := i.readStateLocked()
 		helper := i.HelperRevision()
 		unchanged := helper == "" || helper == revision
-		if unchanged {
-			_, _, trialErr := i.activeHelperTrial()
+		if err == nil && unchanged {
+			trial, found, trialErr := i.activeHelperTrial()
 			if trialErr != nil {
+				// The verified manual repair path must still perform its
+				// full trial on a damaged journal, not shortcut as unchanged.
 				unchanged = false
+			} else if found && trial.Rollback {
+				err = errPendingHelperRollback
 			}
 		}
 		if err == nil && unchanged && !(automatic && current.exhausted(revision)) {

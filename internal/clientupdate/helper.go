@@ -33,6 +33,7 @@ type helperTrial struct {
 	BeforeRevision       string         `json:"before_revision,omitempty"`
 	BeforeStarts         int            `json:"before_starts,omitempty"`
 	BeforeStartsByHelper map[string]int `json:"before_starts_by_helper,omitempty"`
+	BeforeRollback       bool           `json:"before_rollback,omitempty"`
 	Rollback             bool           `json:"rollback,omitempty"`
 }
 
@@ -129,7 +130,8 @@ func (i Installation) readHelperTrial() (helperTrial, bool, error) {
 	}
 	if !clientbundlemodel.ValidRevision(trial.Revision) || trial.Starts < 0 || trial.Starts > helperStarts ||
 		trial.BeforeRevision != "" && (!clientbundlemodel.ValidRevision(trial.BeforeRevision) || trial.BeforeStarts < 0 || trial.BeforeStarts > helperStarts) ||
-		trial.BeforeRevision == "" && (trial.BeforeStarts != 0 || trial.BeforeID != "" || len(trial.BeforeStartsByHelper) != 0) ||
+		trial.BeforeRevision == "" && (trial.BeforeStarts != 0 || trial.BeforeID != "" || len(trial.BeforeStartsByHelper) != 0 || trial.BeforeRollback) ||
+		trial.BeforeRollback && trial.BeforeStarts != helperStarts ||
 		!validHelperCounts(trial.Starts, trial.StartsByHelper) || !validHelperCounts(trial.BeforeStarts, trial.BeforeStartsByHelper) ||
 		len(trial.StartsByHelper) != 0 && trial.ID == "" || len(trial.BeforeStartsByHelper) != 0 && trial.BeforeID == "" ||
 		!validHelperTrialID(trial.ID) || !validHelperTrialID(trial.BeforeID) || trial.ID != "" && trial.ID == trial.BeforeID ||
@@ -155,7 +157,7 @@ func (i Installation) activeHelperTrial() (helperTrial, bool, error) {
 		return helperTrial{Revision: trial.Revision, Starts: trial.Starts, StartsByHelper: trial.StartsByHelper, ID: trial.ID, Rollback: trial.Rollback}, true, nil
 	}
 	if trial.BeforeRevision != "" && trial.BeforeRevision == installed {
-		return helperTrial{Revision: trial.BeforeRevision, Starts: trial.BeforeStarts, StartsByHelper: trial.BeforeStartsByHelper, ID: trial.BeforeID}, true, nil
+		return helperTrial{Revision: trial.BeforeRevision, Starts: trial.BeforeStarts, StartsByHelper: trial.BeforeStartsByHelper, ID: trial.BeforeID, Rollback: trial.BeforeRollback}, true, nil
 	}
 	return helperTrial{}, false, nil
 }
@@ -171,6 +173,10 @@ func (i Installation) installHelperForUpdate(ctx context.Context, release, revis
 // repair an uncertain helper journal, and only by retaining a usable settled
 // rollback. A direct transition must still refuse uncertain trial evidence.
 func (i Installation) installHelperTransition(ctx context.Context, release, revision string, automatic, verifiedRepair bool, working *State) (bool, error) {
+	return i.installHelperTransitionWithRename(ctx, release, revision, automatic, verifiedRepair, working, os.Rename)
+}
+
+func (i Installation) installHelperTransitionWithRename(ctx context.Context, release, revision string, automatic, verifiedRepair bool, working *State, rename func(string, string) error) (bool, error) {
 	unlock, err := i.lockHelperContext(ctx)
 	if err != nil {
 		return false, err
@@ -181,13 +187,17 @@ func (i Installation) installHelperTransition(ctx context.Context, release, revi
 	if err != nil {
 		return false, err
 	}
+	// Re-read both the installed helper and trial under their transition lock.
+	// A rejected helper still at the requested revision is not an unchanged
+	// success: its durable rollback must finish before that revision can retry.
+	installed := i.HelperRevision()
+	open, unproven, err := i.activeHelperTrial()
+	if err == nil && installed == revision && unproven && open.Rollback {
+		return false, errPendingHelperRollback
+	}
 	if automatic && state.exhausted(revision) {
 		return false, nil // No remedy: the final writer must preserve this rollback.
 	}
-	// Re-read the installed helper under its transition lock rather than
-	// trust a revision sampled before downloading and trialing the bundle.
-	installed := i.HelperRevision()
-	open, unproven, err := i.activeHelperTrial()
 	if err != nil {
 		if !i.usablePreviousHelper() {
 			return false, fmt.Errorf("%w. No usable previous fc-wake. See helper recovery in docs/client-updates.md", err)
@@ -220,12 +230,12 @@ func (i Installation) installHelperTransition(ctx context.Context, release, revi
 	trial := helperTrial{Revision: revision, ID: rand.Text()}
 	if unproven {
 		trial.BeforeRevision, trial.BeforeStarts, trial.BeforeID = open.Revision, open.Starts, open.ID
-		trial.BeforeStartsByHelper = open.StartsByHelper
+		trial.BeforeStartsByHelper, trial.BeforeRollback = open.StartsByHelper, open.Rollback
 	}
 	if err := writeJSON(i.helperTrialPath(), trial); err != nil {
 		return false, err
 	}
-	err = os.Rename(next, i.helper())
+	err = rename(next, i.helper())
 	if err == nil {
 		// All earlier rollbacks are superseded by this successful selection.
 		// A rollback after unlocking must remain a distinct generation.
@@ -403,6 +413,8 @@ func (i Installation) rollbackHelper(trial helperTrial, rename func(string, stri
 	return true, errors.Join(trialErr, os.Remove(i.helperTrialPath()))
 }
 
+var errPendingHelperRollback = errors.New("the wake helper rollback is still pending; retry after the previous helper is restored")
+
 // recoverHelperRollback runs under .helper.lock before state may be consumed
 // or changed. The previous pathname being absent distinguishes a completed
 // rollback rename from a prepared transition. An exhausted legacy journal
@@ -417,9 +429,17 @@ func (i Installation) recoverHelperRollback() error {
 			return nil
 		}
 		if i.HelperRevision() == trial.Revision {
-			return nil
+			// A replacement may have the same revision as the settled
+			// rollback binary. Only the absent previous pathname proves
+			// the earlier rollback rename happened instead of selection.
+			if !trial.BeforeRollback {
+				return nil
+			}
+			if _, err := os.Lstat(i.previousHelper()); !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
 		}
-		trial = helperTrial{Revision: trial.BeforeRevision, ID: trial.BeforeID, Starts: trial.BeforeStarts, StartsByHelper: trial.BeforeStartsByHelper}
+		trial = helperTrial{Revision: trial.BeforeRevision, ID: trial.BeforeID, Starts: trial.BeforeStarts, StartsByHelper: trial.BeforeStartsByHelper, Rollback: trial.BeforeRollback}
 	}
 	installed := i.HelperRevision()
 	if installed == "" || installed == "unknown" {
