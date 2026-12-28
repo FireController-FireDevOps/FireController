@@ -124,6 +124,9 @@ func (e *Engine) HintGitHub(ctx context.Context, hint githubhook.Hint) error {
 	if err != nil {
 		return lifecycleHintUnavailable()
 	}
+	if hint.CI && hint.CompletedRunID > 0 {
+		e.actionsRunWaits.wake(actionsRunKey{hint.RepositoryID, hint.CompletedRunID})
+	}
 	e.lifecycleMu.RLock()
 	defer e.lifecycleMu.RUnlock()
 	s := e.lifecycleSchedule

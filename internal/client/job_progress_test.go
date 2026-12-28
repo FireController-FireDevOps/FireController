@@ -477,3 +477,12 @@ func TestJobHistoryRetainsTypedProgress(t *testing.T) {
 		t.Fatal("retained progress did not round trip", got, err)
 	}
 }
+
+func TestChecklistHistoryRetainsOpaqueWorkerAttribution(t *testing.T) {
+	entry := client.ChecklistHistoryEntry{Revision: 2, JobRevision: 1, ActorID: "actor", WorkerID: "worker:retained", Items: []client.ChecklistItem{}, CreatedAt: "2026-10-15T00:00:00Z"}
+	c, _ := progressResponseClient(t, progressJSON(t, client.Page[client.ChecklistHistoryEntry]{Items: []client.ChecklistHistoryEntry{entry}}))
+	result, err := c.JobChecklistHistory(t.Context(), "job-one", client.PageOptions{})
+	if err != nil || len(result.Items) != 1 || result.Items[0].WorkerID != entry.WorkerID {
+		t.Fatalf("retained checklist worker lost: %+v, %v", result, err)
+	}
+}

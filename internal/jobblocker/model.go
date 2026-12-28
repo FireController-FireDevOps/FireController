@@ -2,6 +2,7 @@
 package jobblocker
 
 import (
+	"regexp"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -89,3 +90,11 @@ func (c Clear) Valid() bool {
 func (e Entry) Valid() bool {
 	return validID(e.ID) && e.Target().Valid()
 }
+
+// ValidCommandID accepts plain IDs only. A machine passes one as an argument to
+// its own lookup command, so it can never be an option or a path.
+func ValidCommandID(id string) bool {
+	return len(id) <= 128 && commandID.MatchString(id)
+}
+
+var commandID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)

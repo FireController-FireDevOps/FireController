@@ -315,3 +315,22 @@ func TestCIHintWithoutPullNumbers(t *testing.T) {
 		t.Fatalf("unexpected normalized hint %+v status=%d", got, w.Code)
 	}
 }
+
+func TestOnlyCompletedWorkflowRunSelectsWaiters(t *testing.T) {
+	for _, tc := range []struct {
+		event, action, id string
+		want              int64
+	}{
+		{"workflow_run", "completed", "9007199254740993", 9007199254740993},
+		{"workflow_run", "in_progress", "51", 0},
+		{"check_run", "completed", "51", 0},
+		{"workflow_run", "completed", "-1", 0},
+		{"workflow_run", "completed", "null", 0},
+	} {
+		body := `{"repository":{"id":42},"action":"` + tc.action + `","` + tc.event + `":{"id":` + tc.id + `,"head_sha":"` + testSHA + `","pull_requests":[{"number":7}]}}`
+		got, ignored, err := normalize(tc.event, []byte(body))
+		if err != nil || ignored || !got.CI || got.CompletedRunID != tc.want {
+			t.Fatal(tc, got, ignored, err)
+		}
+	}
+}

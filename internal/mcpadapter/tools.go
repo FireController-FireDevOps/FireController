@@ -25,6 +25,10 @@ func actionsReadTool(name string) bool {
 const maxToolWaitSeconds = 900
 
 type arguments struct {
+	ask                        client.AskJobQuestionRequest
+	file                       client.AddJobFileRequest
+	question                   client.UpdateJobQuestionRequest
+	itemID                     string
 	pagePicture                pagepicturemodel.Request
 	roleBrief                  client.ReplaceRoleBriefRequest
 	projectRole                client.SetProjectRoleRequest
@@ -262,7 +266,7 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 			}
 			var cappedWait int
 			args, cappedWait = capParsedToolWait(tool.name, args)
-			defer func() { response = noteWaitCap(response, cappedWait) }()
+			defer func() { response = noteToolWaitCap(tool.name, response, cappedWait) }()
 			if tool.name == "context" {
 				return result(struct {
 					profile.Context
@@ -600,6 +604,9 @@ func toolWaitBudgets(name string, args arguments) (dispatch, admission time.Dura
 	admission = 5 * time.Second
 	setup := time.Duration(0)
 	switch {
+	case name == "actions_run_read":
+		admission = client.ActionsRunBudget(args.actionsRunDiagnostic.WaitSeconds)
+		setup = 10 * time.Second
 	case name == pagePictureTool:
 		admission = pagepicturemodel.RequestBudget
 		setup = 10 * time.Second

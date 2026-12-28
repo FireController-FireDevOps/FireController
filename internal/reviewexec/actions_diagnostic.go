@@ -5,10 +5,10 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"github.com/FireController-FireDevOps/FireController/internal/cimodel"
 	"sort"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
@@ -17,33 +17,9 @@ import (
 const actionsDiagnosticBytes = 8 << 10
 const actionsDiagnosticBudget = 20 * time.Second
 
-type ActionsDiagnosticRun struct {
-	ID           int64  `json:"id"`
-	CheckSuiteID int64  `json:"check_suite_id"`
-	WorkflowID   int64  `json:"workflow_id"`
-	RunNumber    int64  `json:"run_number"`
-	RunAttempt   int64  `json:"run_attempt"`
-	HeadSHA      string `json:"head_sha"`
-	Event        string `json:"event"`
-	Status       string `json:"status"`
-	CreatedAt    string `json:"created_at"`
-	UpdatedAt    string `json:"updated_at"`
-}
+type ActionsDiagnosticRun = cimodel.ActionsDiagnosticRun
 
-type ActionsDiagnostic struct {
-	ProjectID    string                 `json:"project_id"`
-	Repository   string                 `json:"repository"`
-	RepositoryID int64                  `json:"repository_id"`
-	ObservedAt   string                 `json:"observed_at"`
-	AgeHours     int                    `json:"age_hours"`
-	Limit        int                    `json:"limit"`
-	Scanned      int                    `json:"scanned"`
-	Aged         int                    `json:"aged"`
-	Omitted      int                    `json:"omitted"`
-	Capacity     string                 `json:"capacity"`
-	Completeness string                 `json:"completeness"`
-	Runs         []ActionsDiagnosticRun `json:"runs"`
-}
+type ActionsDiagnostic = cimodel.ActionsDiagnostic
 
 type actionsDiagnosticBinding struct {
 	project, repository, capability, fingerprint, account string
@@ -403,7 +379,7 @@ func projectActionsDiagnostic(request *actionsDiagnosticRequest, facts reviewpro
 	seen := map[int64]bool{}
 	numbers := map[[2]int64]bool{}
 	for _, run := range facts.Runs {
-		if run.RepositoryID != b.repositoryID || !strings.EqualFold(run.Repository, b.repository) || run.ID <= 0 || seen[run.ID] || numbers[[2]int64{run.WorkflowID, run.RunNumber}] || !actionsDiagnosticEvent(run.Event) || run.CheckSuiteID <= 0 || run.WorkflowID <= 0 || run.RunNumber <= 0 || run.RunAttempt <= 0 || !sha.MatchString(run.HeadSHA) || run.Capacity != "unknown" || run.Conclusion != "" || run.CreatedAt.IsZero() || run.UpdatedAt.Before(run.CreatedAt) || run.UpdatedAt.After(facts.ObservedAt) {
+		if run.RepositoryID != b.repositoryID || !strings.EqualFold(run.Repository, b.repository) || run.ID <= 0 || seen[run.ID] || numbers[[2]int64{run.WorkflowID, run.RunNumber}] || !cimodel.ValidDiagnosticEvent(run.Event) || run.CheckSuiteID <= 0 || run.WorkflowID <= 0 || run.RunNumber <= 0 || run.RunAttempt <= 0 || !sha.MatchString(run.HeadSHA) || run.Capacity != "unknown" || run.Conclusion != "" || run.CreatedAt.IsZero() || run.UpdatedAt.Before(run.CreatedAt) || run.UpdatedAt.After(facts.ObservedAt) {
 			return ActionsDiagnostic{}, actionsDiagnosticUnavailable()
 		}
 		switch run.Status {
@@ -449,18 +425,6 @@ func projectActionsDiagnostic(request *actionsDiagnosticRequest, facts reviewpro
 		}
 		out.Runs = out.Runs[:len(out.Runs)-1]
 	}
-}
-
-func actionsDiagnosticEvent(value string) bool {
-	if len(value) == 0 || len(value) > 64 || !utf8.ValidString(value) {
-		return false
-	}
-	for _, r := range value {
-		if r < 0x21 || r == 0x7f {
-			return false
-		}
-	}
-	return true
 }
 
 func actionsDiagnosticProviderFailure(err error) error {

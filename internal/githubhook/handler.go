@@ -28,13 +28,14 @@ const deliveryTTL = 10 * time.Minute
 // never observed outcomes. Missing PR numbers are not a complete
 // repository/PR inventory. The receiver owns scope, coalescing and fresh reads.
 type Hint struct {
-	RepositoryID int64
-	Metadata     bool
-	CI           bool
-	PullNumbers  []int64
-	HeadSHA      string
-	BaseRef      string
-	BranchRef    string
+	CompletedRunID int64
+	RepositoryID   int64
+	Metadata       bool
+	CI             bool
+	PullNumbers    []int64
+	HeadSHA        string
+	BaseRef        string
+	BranchRef      string
 }
 type Callback func(context.Context, Hint) error
 
