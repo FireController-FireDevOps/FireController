@@ -19,6 +19,9 @@ func TestHelperVerificationDoesNotCreateStateOrContactService(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Chmod(root, 0700); err != nil {
+		t.Fatal(err)
+	}
 	state := filepath.Join(root, "not-created")
 	t.Setenv("XDG_STATE_HOME", state)
 	if err := verifyHostConfiguration("", ""); err != nil {
@@ -115,8 +118,6 @@ func TestHelperMovesOnlyWhenNothingIsInHand(t *testing.T) {
 }
 
 func TestHelperRetriesFailedConfirmation(t *testing.T) {
-	previous := reached.Swap(true)
-	t.Cleanup(func() { reached.Store(previous) })
 	root := t.TempDir()
 	path := filepath.Join(root, "fc-wake")
 	if err := os.WriteFile(path, []byte("old"), 0o755); err != nil {
@@ -138,6 +139,7 @@ func TestHelperRetriesFailedConfirmation(t *testing.T) {
 			return nil
 		}}
 	ctx, cancel := context.WithCancel(t.Context())
+	u.connection.observe(ctx, time.Now())
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -234,8 +236,6 @@ func TestHelperFailedExecKeepsOnlyAttemptedFileIdentity(t *testing.T) {
 }
 
 func TestHelperDoesNotExecAfterCanceledConfirmation(t *testing.T) {
-	previous := reached.Swap(true)
-	t.Cleanup(func() { reached.Store(previous) })
 	path := filepath.Join(t.TempDir(), "fc-wake")
 	if err := os.WriteFile(path, []byte("new"), 0o755); err != nil {
 		t.Fatal(err)
@@ -253,6 +253,7 @@ func TestHelperDoesNotExecAfterCanceledConfirmation(t *testing.T) {
 			executed = true
 			return os.ErrPermission
 		}}
+	u.connection.observe(ctx, time.Now())
 	u.run(ctx)
 	if !confirmed || executed {
 		t.Fatalf("confirmed=%v executed=%v", confirmed, executed)
@@ -314,8 +315,6 @@ func TestHelperRetriesTemporaryExecButNotPermanentFailure(t *testing.T) {
 }
 
 func TestHelperStartAndConfirmWaitCancelWhileTransitionLocked(t *testing.T) {
-	previous := reached.Swap(true)
-	t.Cleanup(func() { reached.Store(previous) })
 	for _, confirm := range []bool{false, true} {
 		name := "start"
 		if confirm {
@@ -355,6 +354,7 @@ func TestHelperStartAndConfirmWaitCancelWhileTransitionLocked(t *testing.T) {
 						executed = true
 						return os.ErrPermission
 					}}
+				u.connection.observe(ctx, time.Now())
 				go func() {
 					defer close(done)
 					if confirm {

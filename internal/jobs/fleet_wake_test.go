@@ -151,6 +151,11 @@ func TestFleetWakeReportDuplicateTuplesPreserveMetadataAndSample(t *testing.T) {
 		insert("message_new", olderTime, source)
 	}
 	insert("message_other", newerTime, worker)
+	// Raw payloads that differ in whitespace must still contribute to the
+	// same decoded report group, without changing any identity or time.
+	if _, err := a.store.DB().Exec(`UPDATE events SET payload_json=' '||payload_json WHERE sequence=(SELECT min(sequence) FROM events WHERE project_id=? AND resource_id='message_old')`, p); err != nil {
+		t.Fatal(err)
+	}
 	base := "/api/v1/projects/" + p + "/wake/report?worker_id=" + url.QueryEscape(worker)
 	r := a.call("GET", base, manager, "", nil)
 	progressOK(t, r, 200)
@@ -190,6 +195,20 @@ func TestFleetWakeReportDuplicateTuplesPreserveMetadataAndSample(t *testing.T) {
 			t.Fatal("private attention reached reader", item)
 		}
 	}
+	// Distinct malformed raw payloads are never mistaken for a valid tuple;
+	// even repeated invalid JSON must fail closed for a manager. Readers
+	// must neither parse nor disclose the private events.
+	if _, err := a.store.DB().Exec(`DELETE FROM events WHERE project_id=? AND resource_id='message_bad'`, p); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		if _, err := a.store.DB().Exec(`INSERT INTO events(project_id,event_type,resource_id,revision,actor_id,payload_json,created_at)
+ VALUES(?,'message.sent','message_json_bad',1,'synthetic','{',?)`, p, newerTime); err != nil {
+			t.Fatal(err)
+		}
+	}
+	progressOK(t, a.call("GET", base, manager, "", nil), 500)
+	progressOK(t, a.call("GET", base, reader, "", nil), 200)
 }
 
 func TestFleetWakeReportBoundedSuffixAndTimeWindow(t *testing.T) {

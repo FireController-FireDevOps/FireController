@@ -8,7 +8,6 @@ import (
 	"log"
 	"os"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -30,9 +29,6 @@ const (
 // are merely waiting keep their saved position and are picked up again.
 var activity sync.RWMutex
 
-// reached is set once any profile has connected to its service.
-var reached atomic.Bool
-
 // selfUpdate checks for new clients and moves this process to a newly
 // installed helper.
 type selfUpdate struct {
@@ -49,6 +45,7 @@ type selfUpdate struct {
 	trialID      string
 	look         time.Duration
 	settle       time.Duration
+	connection   wakeConnection
 }
 
 func newSelfUpdate() *selfUpdate {
@@ -144,7 +141,6 @@ func (u *selfUpdate) run(ctx context.Context) {
 		return
 	}
 	go clientupdate.Watch(ctx)
-	settled := time.Now().Add(u.settle)
 	confirmed := false
 	for {
 		select {
@@ -152,11 +148,15 @@ func (u *selfUpdate) run(ctx context.Context) {
 			return
 		case <-time.After(u.look):
 		}
-		if !confirmed && u.trialID != "" && time.Now().After(settled) && reached.Load() {
-			if err := u.confirm(ctx, u.revision, u.trialID); err != nil {
-				log.Printf("client update: %v", err)
-			} else {
-				confirmed = true
+		if !confirmed && u.trialID != "" {
+			if live, cancel, ok := u.connection.settlement(time.Now(), u.settle); ok {
+				err := u.confirm(live, u.revision, u.trialID)
+				cancel()
+				if err != nil {
+					log.Printf("client update: %v", err)
+				} else {
+					confirmed = true
+				}
 			}
 		}
 		if ctx.Err() != nil {
