@@ -22,8 +22,13 @@ type ReviewQueuePriorityChange struct {
 
 func (c *Client) ReadReviewQueuePriority(ctx context.Context) (ReviewQueuePriority, error) {
 	var out ReviewQueuePriority
-	err := c.get(ctx, c.projectPath("reviews", "queue-priority"), nil, true, &out)
-	return out, err
+	if err := c.get(ctx, c.projectPath("reviews", "queue-priority"), nil, true, &out); err != nil {
+		return ReviewQueuePriority{}, err
+	}
+	if !validReviewQueuePriority(out, c.identity.ProjectID) {
+		return ReviewQueuePriority{}, invalidResponse()
+	}
+	return out, nil
 }
 
 func (c *Client) SetReviewQueuePriority(ctx context.Context, key string, change ReviewQueuePriorityChange) (ReviewQueuePriority, error) {
@@ -32,8 +37,27 @@ func (c *Client) SetReviewQueuePriority(ctx context.Context, key string, change 
 	if err != nil {
 		return out, err
 	}
-	err = c.request(ctx, http.MethodPost, c.projectPath("reviews", "queue-priority"), nil, true, key, body, http.StatusOK, true, &out)
-	return out, queuePriorityError(err)
+	if err := c.request(ctx, http.MethodPost, c.projectPath("reviews", "queue-priority"), nil, true, key, body, http.StatusOK, true, &out); err != nil {
+		return ReviewQueuePriority{}, queuePriorityError(err)
+	}
+	if !validReviewQueuePriority(out, c.identity.ProjectID) {
+		return ReviewQueuePriority{}, unknownMutation("invalid_response", "The service returned invalid queue priority facts; its outcome is unknown.", http.StatusOK)
+	}
+	return out, nil
+}
+
+// Match the service's bounded, sorted and unique priority list contract.
+// An unconfigured project has revision zero and an explicitly empty list.
+func validReviewQueuePriority(value ReviewQueuePriority, project string) bool {
+	if value.ProjectID != project || value.Revision < 0 || value.PriorityPulls == nil || len(value.PriorityPulls) > 100 {
+		return false
+	}
+	for i, pull := range value.PriorityPulls {
+		if !validPullNumber(pull) || i > 0 && pull <= value.PriorityPulls[i-1] {
+			return false
+		}
+	}
+	return true
 }
 
 // queuePriorityError adds the next step to a confirmed refusal.
