@@ -319,9 +319,15 @@ def newest_green(candidates, passed, exact):
 
 def gated_commits():
     """Commits that passed `make batch-gate` on this machine."""
-    spec = importlib.util.spec_from_file_location("fc_batch_gate", REPO / "tools" / "ci" / "batch_gate.py")
+    ci = REPO / "tools" / "ci"
+    spec = importlib.util.spec_from_file_location("fc_batch_gate", ci / "batch_gate.py")
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    # Loading by filename alone does not expose the gate's sibling modules.
+    sys.path.insert(0, str(ci))
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.path.pop(0)
     return module.passed()
 
 

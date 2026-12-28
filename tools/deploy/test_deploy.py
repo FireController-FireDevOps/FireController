@@ -2684,6 +2684,18 @@ class PluginPublication(unittest.TestCase):
 
 
 class ScriptEntry(unittest.TestCase):
+    def test_deploy_reads_gate_receipts_without_a_ci_import_path(self):
+        with tempfile.TemporaryDirectory() as home:
+            receipt = Path(home) / ".local/state/firecontroller/batch-gate.json"
+            receipt.parent.mkdir(parents=True)
+            receipt.write_text(json.dumps([NEW, OLD]))
+            # A new process avoids inheriting modules loaded by the CI tests.
+            output = subprocess.check_output(
+                [sys.executable, "-E", "-s", "-B", "-c",
+                 "import deploy, json; print(json.dumps(deploy.gated_commits()))"],
+                cwd=Path(deploy.__file__).parent, env={**os.environ, "HOME": home}, text=True)
+            self.assertEqual(json.loads(output), [NEW, OLD])
+
     def test_main_guard_runs_after_every_definition(self):
         # Run as a script, main() can call only names defined above the guard.
         import ast
