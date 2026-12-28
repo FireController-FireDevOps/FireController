@@ -342,8 +342,20 @@ func (w *runWriteDeadline) SetWriteDeadline(deadline time.Time) error {
 }
 
 func TestActionsRunWaitBudgetStartsAfterSetup(t *testing.T) {
-	f, _, reader := runDiagnosticSetup(t)
+	f, scope, reader := runDiagnosticSetup(t)
+	const worker = "diagnostic-wait-worker"
+	if _, err := f.store.DB().Exec("INSERT INTO workers(project_id,id,name) VALUES(?,?,?)", attemptProject, worker, "Diagnostic wait worker"); err != nil {
+		t.Fatal(err)
+	}
+	checkContact := func(want bool) {
+		t.Helper()
+		view, err := f.store.ReadWorkerPresence(t.Context(), scope, []string{worker})
+		if err != nil || len(view.Items) != 1 || !view.Complete || view.Items[0].Attached != want {
+			t.Errorf("worker attached should be %t, got %+v (%v)", want, view, err)
+		}
+	}
 	reader.readRun = func(_ context.Context, repo string, id, runID, attempt int64) (reviewprovider.ActionsRunObservation, error) {
+		checkContact(true) // The setup context has already been canceled.
 		return endedRunFacts(repo, id, runID, attempt), nil
 	}
 	stop, done := refreshStart(t, f, reader)
@@ -351,8 +363,11 @@ func TestActionsRunWaitBudgetStartsAfterSetup(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"run_id":50,"run_attempt":2,"limit":10,"wait_seconds":1}`))
 	req.SetPathValue("project_id", attemptProject)
 	req.Header.Set("Authorization", "Bearer "+f.reader)
+	req.Header.Set("X-FC-Worker", worker)
+	req.Header.Set("X-FC-Session", strings.Repeat("a", 32))
 	w := &runWriteDeadline{ResponseRecorder: httptest.NewRecorder()}
 	f.e.actionsRunDiagnosticHTTP(w, req)
+	checkContact(false)
 	if w.Code != http.StatusOK || w.firstSet.IsZero() || w.deadline.Sub(w.firstSet) < time.Second+actionsDiagnosticBudget+5*time.Second {
 		t.Fatalf("wait lost setup time: HTTP %d, write budget %s", w.Code, w.deadline.Sub(w.firstSet))
 	}

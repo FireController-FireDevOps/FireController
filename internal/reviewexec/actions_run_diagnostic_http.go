@@ -19,7 +19,7 @@ func (e *Engine) actionsRunDiagnosticHTTP(w http.ResponseWriter, r *http.Request
 	ctx, cancel := context.WithDeadline(lifetime, started.Add(actionsDiagnosticBudget))
 	defer cancel()
 	r = r.WithContext(ctx)
-	scope, err := e.store.Scope(r, "read")
+	scope, err := e.store.ScopeWithLifetime(r, "read", lifetime)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -57,6 +57,8 @@ func (e *Engine) actionsRunDiagnosticHTTP(w http.ResponseWriter, r *http.Request
 		}
 		waitCtx, cancelWait := context.WithDeadline(lifetime, finalRead.Add(2*time.Second))
 		defer cancelWait()
+		// End setup now. Worker contact lasts until the handler returns or is canceled.
+		cancel()
 		r = r.WithContext(waitCtx)
 	}
 	result, err := e.WaitActionsRunDiagnostic(r.Context(), scope, *input.RunID, *input.RunAttempt, *input.Limit, input.Wait)
