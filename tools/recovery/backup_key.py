@@ -37,7 +37,6 @@ ROOT = "/var/lib/firecontroller"
 RESULT = "var/lib/firecontroller/operator-health/backup-key.json"
 # The set-up files, relative to the server's root folder. Nothing else is copied.
 SETUP_FILES = ("etc/systemd/system/firecontroller-*", "etc/systemd/system/firecontroller-*.d/*.conf", "etc/firecontroller/*.json",
-               "var/lib/firecontroller/operator-hosted-v1/catalog.json", "var/lib/firecontroller/operator-hosted-v1/merge-gate.json",
                "var/lib/firecontroller/operator-offsite-v1/*/offsite.json")
 KINDS = "deployments,services,ingresses,configmaps,networkpolicies,persistentvolumeclaims"
 OPTIONAL_KINDS = ("certificates.cert-manager.io", "ingressroutes.traefik.io", "middlewares.traefik.io")
@@ -602,24 +601,53 @@ def supported_setup(name, text, omitted):
     return None
 
 
+def hosted_settings(root, items):
+    """A missing file is optional only with explicit evidence from the controller's arguments."""
+    deployments = [item for item in items if item["kind"] == "Deployment" and item["metadata"]["name"] == "firecontroller"]
+    args = None
+    if len(deployments) == 1:
+        try:
+            containers = deployments[0]["spec"]["template"]["spec"]["containers"]
+            controller, = [c for c in containers if c["name"] == "controller"]
+            values = controller["args"]
+            if (isinstance(values, list) and values and all(isinstance(v, str) and "$(" not in v for v in values)
+                    and not controller.get("command")):
+                args = {v.split("=", 1)[0].lstrip("-") for v in values if v.startswith("-")}
+        except (KeyError, TypeError, ValueError):
+            pass  # An unknown deployment keeps the required-file check.
+    for flag, filename in (("review-catalog", "catalog.json"), ("merge-gate-config", "merge-gate.json")):
+        name = "var/lib/firecontroller/operator-hosted-v1/" + filename
+        try:
+            (root / name).lstat()
+        except FileNotFoundError:
+            if args is not None and flag not in args:
+                continue
+            raise Failed("no set-up file matches " + name) from None
+        yield name
+
+
 def setup_files(root, kubectl, namespace):
     """The set-up files as one archive, the same bytes while they are the same, and what was left out."""
     files, left_out, known = {}, [], secrets(root)
-    named_views, omitted = {}, []
+    named_views, omitted, labels = {}, [], {}
     if not known:
         raise Failed("this server's own secrets could not be read, so nothing can be checked against them")
-    for index, item in enumerate(cluster_inventory(kubectl, namespace), 1):
+    items = cluster_inventory(kubectl, namespace)
+    for index, item in enumerate(items, 1):
         if item["kind"] not in spec_fields or not identifier(item["metadata"]["name"]):
             omitted.append(f"Kubernetes resource #{index}")
             continue
         name = "kubernetes/%s-%s.json" % (item["kind"].lower(), item["metadata"]["name"])
+        labels[name] = f"Kubernetes resource #{index}"
         problem = (binary_data_problem(item, known) or configmap_data_problem(item, known)
                    or kubernetes_embedded_json_problem(item, known))
         if problem:
-            left_out.append("%s holds %s" % (name, problem))
+            left_out.append("%s holds %s" % (labels[name], problem))
             continue
         files[name] = json.dumps(item, indent=1, sort_keys=True) + "\n"
         named_views[name] = middleware_named_view(item)
+    for relative in hosted_settings(root, items):
+        files["files/" + relative] = (root / relative).read_text()
     for pattern in SETUP_FILES:
         found = [path for path in root.glob(pattern) if path.is_file()]
         if not found:
@@ -634,7 +662,7 @@ def setup_files(root, kubectl, namespace):
         else:
             what = looks_secret(text, known, named_views.get(name))
         if what:
-            left_out.append("%s holds what looks like %s" % (name, what))
+            left_out.append("%s holds what looks like %s" % (labels.get(name, name), what))
             del files[name]
             continue
         projected = supported_setup(name, text, omitted)

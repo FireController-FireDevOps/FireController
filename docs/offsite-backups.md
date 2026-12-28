@@ -95,6 +95,8 @@ The helper follows named rclone aliases before or after one crypt remote and kee
 
 The setup archive is a partial reference for rebuilding the server. It copies supported settings such as batch limits, paths, catalog channels, timer intervals, volume mounts and Kubernetes Secret references. It skips unrecognized settings, free-form ConfigMap contents, annotations, literal environment values and most commands. It also checks the inputs for private values. A suspected secret excludes the whole file or object and raises a setup warning.
 
+If the `firecontroller` Deployment has explicit arguments for its `controller` container, the helper can omit a missing catalog or merge gate file when its flag is absent. It still screens any file present. A missing configured file or an uncertain deployment with missing files leaves the previous setup archive in place. Rejected Kubernetes objects appear by number in diagnostics so a private name stays out of the journal.
+
 Check `OMITTED.txt` inside the archive before rebuilding. It lists unsupported fields and lines by location without printing their values or arbitrary keys. These omissions alone do not trigger a backup failure. The archive cannot replace the private server kit. Recreate the missing settings before installing files or applying objects.
 
 The restore note records the OneDrive drive ID when configured. If the stored key file is damaged, the helper saves and verifies its original bytes under a unique history name before replacing it. A destination with invalid settings is reported separately so the others can still run.
