@@ -91,8 +91,14 @@ def values(text):
 # File/Ref suffixes name references, not secret values.
 SECRET_NAME = r"[a-z0-9_.-]*(?:password[0-9]*|passwd|secret|token|api[_-]?key|private[_-]?key|access[_-]?key(?:[_-]?id)?)"
 NAMED_SECRET = re.compile(SECRET_NAME, re.IGNORECASE)
+SECRET_OPTION_NAME = r"-{1,2}" + SECRET_NAME
+SECRET_OPTION = re.compile(SECRET_OPTION_NAME, re.IGNORECASE)
+SECRET_VALUE = r"(?:\"[^\"\r\n]+\"|'[^'\r\n]+'|[^\s\"'{}\[\],]+)"
 ASSIGNED_SECRET = re.compile(
-    r"(?i)(?<![a-z0-9_.-])" + SECRET_NAME + r"[\"']?[ \t]*[:=][ \t]*(?:\"[^\"\r\n]+\"|'[^'\r\n]+'|[^\s\"'{}\[\],]+)"
+    r"(?i)(?<![a-z0-9_.-])" + SECRET_NAME + r"[\"']?[ \t]*[:=][ \t]*" + SECRET_VALUE
+)
+SPACE_SECRET = re.compile(
+    r"(?i)(?<![a-z0-9_.-])" + SECRET_OPTION_NAME + r"[\"']?[ \t]+" + SECRET_VALUE
 )
 
 
@@ -108,6 +114,11 @@ def named_secret_values(data):
         if isinstance(name, str) and NAMED_SECRET.fullmatch(name) and isinstance(value, str) and value.strip():
             yield value
     elif isinstance(data, list):
+        # Kubernetes command/args arrays contain separate option and value
+        # strings; a file selector has a different name, not a secret suffix.
+        for option, value in zip(data, data[1:]):
+            if isinstance(option, str) and SECRET_OPTION.fullmatch(option) and isinstance(value, str) and value.strip():
+                yield value
         for value in data:
             yield from named_secret_values(value)
 
@@ -205,7 +216,7 @@ def looks_secret(text, known):
         strings = list(json_text_values(data))
     if any(matches_known(value, candidate) for candidate in [text, *strings] for value in known):
         return "one of this server's own secrets"
-    if any(ASSIGNED_SECRET.search(candidate) for candidate in strings):
+    if any(ASSIGNED_SECRET.search(candidate) or SPACE_SECRET.search(candidate) for candidate in strings):
         return "a named secret"
     return next((what for what, pattern in LOOKS_SECRET
                  if any(re.search(pattern, candidate) for candidate in [text, *strings])), None)
@@ -265,9 +276,14 @@ def documents(config, settings):
     cloud = base.split(":", 1)[0]
     key = "# Opens the FireController backups beside this folder. HOW-TO-RESTORE.txt says how.\n" + section_text(crypt, dict(settings[crypt]))
     where = section_text(cloud, {k: v for k, v in settings[cloud].items() if k in PUBLIC})
+    # Preserve the actual transfer/recovery bound. Older minimal key-helper
+    # metadata did not carry this field; keep its previous default only then.
+    limit = config.get("max_bundle_bytes", 16 << 30)
+    if type(limit) is not int or not 1024 <= limit <= 1 << 40:
+        raise Failed("invalid recovery size limit")
     fetch = json.dumps({"version": 1, "source_root": "/PRIVATE/none", "instance_id": config["instance_id"], "state_dir": "/PRIVATE/state",
                         "rclone_binary": "/PRIVATE/rclone", "rclone_config": "/PRIVATE/rclone.conf", "remote": config["remote"],
-                        "keep": 1, "timeout": "60m", "max_bundle_bytes": 17179869184}, indent=2)
+                        "keep": 1, "timeout": "60m", "max_bundle_bytes": limit}, indent=2)
     note = f"""How to restore FireController from these backups
 ===============================================
 
