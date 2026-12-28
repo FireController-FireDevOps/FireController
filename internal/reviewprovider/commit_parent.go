@@ -1,6 +1,9 @@
 package reviewprovider
 
-import "context"
+import (
+	"context"
+	"strings"
+)
 
 // FirstParent reads one commit's first parent, or "" for a root commit.
 func (g *GitHub) FirstParent(ctx context.Context, repository, sha string) (string, error) {
@@ -16,7 +19,7 @@ func (g *GitHub) FirstParent(ctx context.Context, repository, sha string) (strin
 	if err := g.getJSON(ctx, "/repos/"+repository+"/git/commits/"+sha, nil, &raw); err != nil {
 		return "", err
 	}
-	if raw.SHA != sha {
+	if !validSHA(raw.SHA) || !strings.EqualFold(raw.SHA, sha) {
 		return "", invalidResponse(false, 200)
 	}
 	if len(raw.Parents) == 0 {

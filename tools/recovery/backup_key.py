@@ -59,6 +59,10 @@ class Failed(Exception):
     pass
 
 
+class RetryableFailed(Failed):
+    """A remote operation or verification failed and can be tried again."""
+
+
 def sections(text):
     parser = configparser.RawConfigParser()
     parser.optionxform = str
@@ -106,7 +110,7 @@ def looks_secret(text, known):
 def cluster(kubectl, args):
     result = subprocess.run([*kubectl, *args, "-o", "json"], capture_output=True, timeout=60)
     if result.returncode:
-        raise Failed("the Kubernetes objects could not be read (exit %d)" % result.returncode)
+        raise RetryableFailed("the Kubernetes objects could not be read (exit %d)" % result.returncode)
     items = []
     for item in json.loads(result.stdout)["items"]:
         meta = item["metadata"]
@@ -229,7 +233,7 @@ class Folder:
         if result.returncode == 3 and args[0] == "lsjson":  # the folder is not there yet
             return b"[]"
         if result.returncode:
-            raise Failed("rclone %s failed (exit %d)" % (args[0], result.returncode))  # its message can hold private details
+            raise RetryableFailed("rclone %s failed (exit %d)" % (args[0], result.returncode))  # its message can hold private details
         return result.stdout
 
     def names(self):
@@ -243,7 +247,7 @@ class Folder:
         path.write_bytes(body)
         self.run("copyto", str(path), self.base + name, "--ignore-times")
         if self.read(name) != body:
-            raise Failed(name + " did not read back as written")
+            raise RetryableFailed(name + " did not read back as written")
 
 
 def keep(config_path, now, setup=None):
@@ -297,27 +301,48 @@ def report(root, failed, now):
             raise
 
 
-def attempt(paths, setup_from):
-    """Bring each destination up to date. Returns the names of what failed."""
-    failed, setup = [], None
-    if setup_from:
-        try:
-            setup, left_out = setup_files(*setup_from)
-            if left_out:
-                failed.append("set-up files")
-            for line in left_out:
-                print("LEFT OUT: " + line, file=sys.stderr, flush=True)
-        except (Failed, OSError, KeyError, ValueError, configparser.Error, subprocess.SubprocessError) as error:
-            failed.append("set-up files")  # the key and note still go; the last good copy of the set-up files stays
-            print("set-up files: FAILED: %s" % (error if isinstance(error, Failed) else type(error).__name__), file=sys.stderr, flush=True)
-    for path in paths:
-        name = Path(path).parent.name
-        try:
-            print("%s: %s" % (name, keep(path, datetime.datetime.now(datetime.timezone.utc), setup)), flush=True)
-        except (Failed, OSError, KeyError, ValueError, configparser.Error, subprocess.SubprocessError) as error:
-            failed.append(name)
-            print("%s: FAILED: %s" % (name, error if isinstance(error, Failed) else type(error).__name__), file=sys.stderr, flush=True)
-    return failed
+def attempt(paths, setup_from, tries=1, pause=300):
+    """Bring each destination up to date; retry only potentially transient failures."""
+    failed, terminal, setup = {}, set(), None
+    setup_pending = bool(setup_from)
+    pending = list(paths)
+    for left in reversed(range(max(1, tries))):
+        if setup_pending:
+            setup_pending = False
+            try:
+                setup, left_out = setup_files(*setup_from)
+                if left_out:
+                    failed[None] = "set-up files"
+                else:
+                    failed.pop(None, None)
+                for line in left_out:
+                    print("LEFT OUT: " + line, file=sys.stderr, flush=True)
+                # A recovered setup archive must also reach destinations whose keys/notes
+                # succeeded on an earlier attempt. Never retry a deterministic local failure.
+                pending = [path for path in paths if path not in terminal]
+            except (Failed, OSError, KeyError, ValueError, configparser.Error, subprocess.SubprocessError) as error:
+                failed[None] = "set-up files"  # keys/notes still go; last good setup stays
+                setup_pending = isinstance(error, (RetryableFailed, subprocess.SubprocessError))
+                print("set-up files: FAILED: %s" % (error if isinstance(error, Failed) else type(error).__name__), file=sys.stderr, flush=True)
+        retry = []
+        for path in pending:
+            name = Path(path).parent.name
+            try:
+                print("%s: %s" % (name, keep(path, datetime.datetime.now(datetime.timezone.utc), setup)), flush=True)
+                failed.pop(path, None)
+            except (Failed, OSError, KeyError, ValueError, configparser.Error, subprocess.SubprocessError) as error:
+                failed[path] = name
+                if isinstance(error, (RetryableFailed, subprocess.SubprocessError)):
+                    retry.append(path)
+                else:
+                    terminal.add(path)
+                print("%s: FAILED: %s" % (name, error if isinstance(error, Failed) else type(error).__name__), file=sys.stderr, flush=True)
+        pending = retry
+        if not setup_pending and not pending:
+            break
+        if left:
+            time.sleep(pause)
+    return [failed[path] for path in (None, *paths) if path in failed]
 
 
 def main(argv=None):
@@ -327,16 +352,11 @@ def main(argv=None):
     parser.add_argument("--root", type=Path, default="/", help="the folder that holds the server's etc and var")
     parser.add_argument("--kubectl", default="/usr/local/bin/k3s kubectl")
     parser.add_argument("--namespace", default="firecontroller")
-    parser.add_argument("--tries", type=int, default=1, help="how often to try before failing")
+    parser.add_argument("--tries", type=int, default=1, help="how often to try transient failures before failing")
     parser.add_argument("--pause", type=float, default=300, help="seconds between tries")
     args = parser.parse_args(argv)
     paths = [args.only] if args.only else json.loads(args.batch.read_text())["configs"]
-    for left in reversed(range(max(1, args.tries))):
-        failed = attempt(paths, (args.root, args.kubectl.split(), args.namespace))
-        if not failed:
-            break
-        if left:
-            time.sleep(args.pause)
+    failed = attempt(paths, (args.root, args.kubectl.split(), args.namespace), args.tries, args.pause)
     if not args.only:
         report(args.root, failed, datetime.datetime.now(datetime.timezone.utc))
     return 1 if failed else 0

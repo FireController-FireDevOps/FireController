@@ -586,6 +586,14 @@ func (m *Manager) maintain(parent context.Context, budget time.Duration, carryKe
 	err := m.retainObserved(retentionCtx, &outcome)
 	deployCancelled := err != nil && errors.Is(context.Cause(retentionCtx), backupphase.ErrCancelledByDeploy)
 	cancelRetention()
+	if deployCancelled {
+		// Cancellation can race an unlink or its ledger settlement. Only
+		// report a retryable stop if deletion custody is known to be clear.
+		check, done := context.WithTimeout(context.WithoutCancel(parent), managedSettlementTimeout)
+		held, checkErr := m.deletionCustodyHeld(check)
+		done()
+		deployCancelled = checkErr == nil && !held && outcome.setAside == 0
+	}
 	// A stalled diagnostic sink must not prevent the status update below.
 	defer outcome.log(retentionCtx)
 	if errors.Is(err, errManagedRetentionSafetyFloor) {

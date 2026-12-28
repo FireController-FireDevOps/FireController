@@ -53,6 +53,18 @@ func TestPullCounts(t *testing.T) {
 			repo["open"] = map[string]int{}
 		case "merged total":
 			delete(repo["merged"].(map[string]any), "totalCount")
+		case "missing nodes":
+			delete(repo["merged"].(map[string]any), "nodes")
+		case "null nodes":
+			repo["merged"].(map[string]any)["nodes"] = nil
+		case "empty positive nodes":
+			repo["merged"].(map[string]any)["nodes"] = []any{}
+		case "missing zero nodes":
+			repo["merged"] = map[string]any{"totalCount": 0}
+		case "zero with nodes":
+			repo["merged"].(map[string]any)["totalCount"] = 0
+		case "fewer merges than nodes":
+			repo["merged"].(map[string]any)["totalCount"] = 1
 		case "zeros":
 			repo["open"] = map[string]int{"totalCount": 0}
 			repo["merged"] = map[string]any{"totalCount": 0, "nodes": []any{}}
@@ -71,14 +83,14 @@ func TestPullCounts(t *testing.T) {
 		len(got.Weeks) != 12 || got.Weeks[11].Merged != 11 || got.Weeks[11].Monday.Format(time.DateOnly) != "2026-12-21" {
 		t.Fatalf("counts %+v", got)
 	}
-	for _, name := range []string{"missing week", "null week", "empty week", "empty month", "missing open", "missing merged", "open total", "merged total"} {
+	for _, name := range []string{"missing week", "null week", "empty week", "empty month", "missing open", "missing merged", "open total", "merged total", "missing nodes", "null nodes", "empty positive nodes", "missing zero nodes", "zero with nodes", "fewer merges than nodes"} {
 		broken.Store(name)
 		if _, err := g.PullCounts(t.Context(), "owner/repo", now); err == nil {
 			t.Fatal(name, "was counted as none")
 		}
 	}
 	broken.Store("zeros")
-	if got, err := g.PullCounts(t.Context(), "owner/repo", now); err != nil || got.Open != 0 || got.Merged != 0 || got.Month != 0 {
+	if got, err := g.PullCounts(t.Context(), "owner/repo", now); err != nil || got.Open != 0 || got.Merged != 0 || got.Month != 0 || !got.FirstMergeAt.IsZero() {
 		t.Fatal("explicit zeros", got, err)
 	}
 	if _, err := g.PullCounts(t.Context(), `owner/repo" is:open`, now); err == nil {

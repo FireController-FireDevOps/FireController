@@ -13,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -122,19 +123,11 @@ func TestMetadataQualificationCompleteNormalizedComparison(t *testing.T) {
 }
 
 func TestMetadataQualificationFailureStopsWithoutFallback(t *testing.T) {
-	for _, mode := range []string{"first_429", "pair_429", "after_429", "pair_partial", "rest_wrong_repo", "pair_malformed", "gate", "cancelled", "deadline", "parent_timeout"} {
+	for _, mode := range []string{"first_429", "pair_429", "after_429", "pair_partial", "rest_wrong_repo", "pair_malformed", "gate", "cancelled", "deadline"} {
 		t.Run(mode, func(t *testing.T) {
 			var calls atomic.Int64
-			release := make(chan struct{})
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				c := calls.Add(1)
-				if mode == "parent_timeout" {
-					select {
-					case <-r.Context().Done():
-					case <-release:
-					}
-					return
-				}
 				if (mode == "first_429" && c == 1) || (mode == "pair_429" && c == 3) || (mode == "after_429" && c == 4) {
 					w.Header().Set("Retry-After", "60")
 					w.WriteHeader(429)
@@ -160,7 +153,6 @@ func TestMetadataQualificationFailureStopsWithoutFallback(t *testing.T) {
 				json.NewEncoder(w).Encode(p)
 			}))
 			defer server.Close()
-			defer close(release)
 			g := testGitHub(server, "synthetic")
 			g.quota = NewGitHubQuota()
 			ctx := t.Context()
@@ -174,10 +166,6 @@ func TestMetadataQualificationFailureStopsWithoutFallback(t *testing.T) {
 			case "deadline":
 				var cancel context.CancelFunc
 				ctx, cancel = context.WithDeadline(ctx, time.Now().Add(-time.Second))
-				defer cancel()
-			case "parent_timeout":
-				var cancel context.CancelFunc
-				ctx, cancel = context.WithTimeout(ctx, 20*time.Millisecond)
 				defer cancel()
 			}
 			got, err := g.QualifyMetadataPair(ctx, 20, "owner/repo", [2]int64{7, 8})
@@ -297,4 +285,23 @@ func TestMetadataQualificationHonorsSharedGraphQLFloor(t *testing.T) {
 	if err == nil || got.State != "refused" || got.Requests != 2 || calls.Load() != 2 {
 		t.Fatalf("qualification bypassed shared quota floor: %+v err=%v calls=%d", got, err, calls.Load())
 	}
+}
+
+func TestMetadataQualificationParentTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		calls := 0
+		transport := qualificationTestRoundTripper(func(r *http.Request) (*http.Response, error) {
+			calls++
+			<-r.Context().Done()
+			return nil, r.Context().Err()
+		})
+		g := &GitHub{token: "synthetic", baseURL: "https://api.github.com", httpClient: &http.Client{Transport: transport}, quota: NewGitHubQuota()}
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		start := time.Now()
+		got, err := g.QualifyMetadataPair(ctx, 20, "owner/repo", [2]int64{7, 8})
+		if err == nil || got.State != "refused" || got.Requests != 1 || calls != 1 || time.Since(start) != time.Second {
+			t.Fatalf("result=%+v calls=%d elapsed=%v err=%v", got, calls, time.Since(start), err)
+		}
+	})
 }

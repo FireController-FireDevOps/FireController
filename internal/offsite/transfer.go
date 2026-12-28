@@ -497,19 +497,24 @@ func newest(ctx context.Context, c Config) (backup.Summary, error) {
 }
 
 func newestEntries(ctx context.Context, c Config, entries []os.DirEntry) (backup.Summary, error) {
+	source, err := inspectNewest(ctx, c, entries)
+	return source.Summary, err
+}
+
+func inspectNewest(ctx context.Context, c Config, entries []os.DirEntry) (backup.InspectedSource, error) {
 	if ctx.Err() != nil {
-		return backup.Summary{}, failure("offsite_cancelled")
+		return backup.InspectedSource{}, failure("offsite_cancelled")
 	}
 	var selected backup.Manifest
 	for _, entry := range entries {
 		if ctx.Err() != nil {
-			return backup.Summary{}, failure("offsite_cancelled")
+			return backup.InspectedSource{}, failure("offsite_cancelled")
 		}
 		if !bundleID.MatchString(entry.Name()) {
 			continue
 		}
 		if !entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
-			return backup.Summary{}, failure("offsite_source_invalid")
+			return backup.InspectedSource{}, failure("offsite_source_invalid")
 		}
 		path := filepath.Join(c.SourceRoot, entry.Name())
 		b, err := privateRead(filepath.Join(path, "manifest.json"), 64<<20)
@@ -519,18 +524,18 @@ func newestEntries(ctx context.Context, c Config, entries []os.DirEntry) (backup
 			if _, statErr := os.Lstat(path); errors.Is(statErr, os.ErrNotExist) {
 				continue
 			}
-			return backup.Summary{}, failure("offsite_source_invalid")
+			return backup.InspectedSource{}, failure("offsite_source_invalid")
 		}
 		var m backup.Manifest
 		if strictjson.Decode(b, &m) != nil || m.ID != entry.Name() {
-			return backup.Summary{}, failure("offsite_source_invalid")
+			return backup.InspectedSource{}, failure("offsite_source_invalid")
 		}
 		if m.SourceInstanceID != c.InstanceID {
 			continue
 		}
 		at, e := time.Parse(time.RFC3339Nano, m.SnapshotFinishedAt)
 		if e != nil {
-			return backup.Summary{}, failure("offsite_source_invalid")
+			return backup.InspectedSource{}, failure("offsite_source_invalid")
 		}
 		previous, _ := time.Parse(time.RFC3339Nano, selected.SnapshotFinishedAt)
 		if selected.ID == "" || m.EventSequence > selected.EventSequence || m.EventSequence == selected.EventSequence && (at.After(previous) || at.Equal(previous) && m.ID > selected.ID) {
@@ -538,12 +543,12 @@ func newestEntries(ctx context.Context, c Config, entries []os.DirEntry) (backup
 		}
 	}
 	if ctx.Err() != nil {
-		return backup.Summary{}, failure("offsite_cancelled")
+		return backup.InspectedSource{}, failure("offsite_cancelled")
 	}
 	if selected.ID == "" {
-		return backup.Summary{}, failure("offsite_source_empty")
+		return backup.InspectedSource{}, failure("offsite_source_empty")
 	}
-	s, err := backup.Inspect(ctx, filepath.Join(c.SourceRoot, selected.ID))
+	s, err := backup.InspectSource(ctx, filepath.Join(c.SourceRoot, selected.ID))
 	if err != nil {
 		return s, cancelOrFailure(ctx, "offsite_source_invalid")
 	}
@@ -704,7 +709,7 @@ func pushPrepared(ctx context.Context, c Config, t transport, shared *batchPrepa
 			}
 			r, e = packVerified(ctx, selected, prepared, c)
 		} else {
-			r, e = shared.linkArchive(ctx, selected, prepared, c)
+			r, e = shared.linkArchive(ctx, *shared.selected, prepared, c)
 		}
 		if e != nil {
 			return result, e
