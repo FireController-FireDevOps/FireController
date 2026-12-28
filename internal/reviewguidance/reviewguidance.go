@@ -3,7 +3,7 @@
 package reviewguidance
 
 // FixTheClass stops one-case-at-a-time fixes from feeding the next round.
-const FixTheClass = "When findings look related, or one stems from an earlier fix, consider fixing the shared cause with the smallest change that covers the whole class, plus a test for the class."
+const FixTheClass = "Before fixing, compare the last three completed reviews of this PR (review_runs and review_run). If a file or kind of fault recurs, check prior fixes, fix the shared cause and test the whole class. Decide each finding independently. Use draft for a substantial rebuild or scope change. Ordinary fixes stay ready."
 
 // RouteOrDefer separates work to do (a route) from work that can wait (a
 // deferral) and from what we won't do (a rejection). Unassigned routes are

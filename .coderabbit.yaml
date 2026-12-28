@@ -34,6 +34,11 @@ reviews:
     base_branches:
       - main
   path_instructions:
+    - path: '**/*'
+      instructions: |
+        When several faults share a cause, explain it once and identify every
+        affected file and line. Check earlier findings against this change as
+        leads only. Report every current issue, even if previously reported.
     - path: docs/**
       instructions: |
         Check contracts for inconsistent authority, missing failure modes,

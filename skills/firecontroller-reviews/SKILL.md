@@ -39,7 +39,9 @@ A file limit changes how work is split, never where code belongs or what the cha
 
 ## Fixing related findings
 
-When findings look related, or one comes from an earlier fix on the same PR, consider the smallest shared fix plus one test covering the class, without refactoring inside the PR. Record a known gap you won't fix now: route its finding, or if it has none, add a route entry with `reviews route-add` / `review_route_create`, naming the PR that should fix it if that's known.
+Before fixing a review, compare it with the last three completed reviews of this PR across CLI and Hosted. Use `reviews runs PR` / `review_runs`, then `reviews run RUN_ID` / `review_run` for the findings. If a file or kind of fault comes up again, check earlier fixes and look for the same cause elsewhere. Fix the shared cause and add a test that catches the whole class. Decide each finding on its own merits.
+
+Ordinary fixes stay ready for review. If the shared fix requires a substantial rebuild or a change of scope, put the PR in draft before starting it. Route work that belongs elsewhere. For a gap without a finding, use `reviews route-add` / `review_route_create` and name the receiving PR if known.
 
 ## Stack updates
 
