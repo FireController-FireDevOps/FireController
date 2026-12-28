@@ -1,8 +1,10 @@
 package offsite
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"github.com/FireController-FireDevOps/FireController/internal/backupphase"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -62,5 +64,19 @@ exit %d
 				t.Fatal("upload failure lost safe diagnostic or original pending work", s)
 			}
 		})
+	}
+}
+
+func TestOffsiteDeployRequestDoesNotMaskTransferFailure(t *testing.T) {
+	ctx, cancel := context.WithCancelCause(t.Context())
+	cancel(backupphase.ErrCancelledByDeploy)
+	if deployInterrupted(ctx, failure("offsite_transport_failed")) || deployInterrupted(ctx, failure("offsite_storage_unavailable")) || deployInterrupted(ctx, nil) {
+		t.Fatal("unrelated failure classified as cancellation")
+	}
+	if !deployInterrupted(ctx, context.Canceled) || !deployInterrupted(ctx, failure("offsite_cancelled")) {
+		t.Fatal("deploy cancellation not recognized")
+	}
+	if deployInterrupted(t.Context(), context.Canceled) {
+		t.Fatal("caller cancellation classified as deploy")
 	}
 }

@@ -66,7 +66,7 @@ func (o managedRetentionOutcome) log(ctx context.Context) {
 	if o.phase == "" {
 		return
 	}
-	slog.InfoContext(context.WithoutCancel(ctx), "Managed backup retention phase outcome", "phase", o.phase, "duration_ms", o.elapsed.Milliseconds(), "keepers_verified", o.keepers, "candidates_verified", o.candidates, "bundles_deleted", o.deleted, "keepers_set_aside", o.setAside, "failed", o.result != nil && !errors.Is(o.result, errManagedRetentionSafetyFloor), "safety_floor_over_budget", o.safetyFloorOverBudget, "deferred", errors.Is(o.result, errManagedRetentionDeferred), "deadline_exceeded", errors.Is(o.contextErr, context.DeadlineExceeded), "cancelled", errors.Is(o.contextErr, context.Canceled))
+	emitManagedBackupDiagnostic(ctx, slog.LevelInfo, "Managed backup retention phase outcome", "phase", o.phase, "duration_ms", o.elapsed.Milliseconds(), "keepers_verified", o.keepers, "candidates_verified", o.candidates, "bundles_deleted", o.deleted, "keepers_set_aside", o.setAside, "failed", o.result != nil && !errors.Is(o.result, errManagedRetentionSafetyFloor), "safety_floor_over_budget", o.safetyFloorOverBudget, "deferred", errors.Is(o.result, errManagedRetentionDeferred), "deadline_exceeded", errors.Is(o.contextErr, context.DeadlineExceeded), "cancelled", errors.Is(o.contextErr, context.Canceled))
 }
 
 func (m *Manager) retain(ctx context.Context) error {

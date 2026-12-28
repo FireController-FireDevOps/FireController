@@ -3,6 +3,7 @@ package offsite
 import (
 	"context"
 	"errors"
+	"github.com/FireController-FireDevOps/FireController/internal/backupphase"
 	"io"
 	"os"
 	"path/filepath"
@@ -206,6 +207,9 @@ func openSessionWithAdmission(ctx context.Context, c Config, t transport, admit 
 	if err != nil {
 		s.close()
 		return nil, err
+	}
+	if r, ok := t.(*rclone); ok {
+		r.custody = s.lockFile
 	}
 	s.transport = t
 	return s, nil
@@ -610,7 +614,18 @@ func pushPrepared(ctx context.Context, c Config, t transport, shared *batchPrepa
 	if err = s.save(); err != nil {
 		return result, err
 	}
+	if shared != nil && shared.started != nil {
+		shared.started()
+	}
+	discardOnCancel := false
 	defer func() {
+		if deployInterrupted(ctx, err) {
+			err = s.finishDeployCancellation(discardOnCancel)
+			if err == nil {
+				result.State = backupphase.CancelledByDeploy
+				result.SourceInstanceID = c.InstanceID
+			}
+		}
 		s.state.LastAttempt.FinishedAt = time.Now().UTC().Format(time.RFC3339Nano)
 		if err != nil {
 			err = publicFailure(err)
@@ -716,6 +731,7 @@ func pushPrepared(ctx context.Context, c Config, t transport, shared *batchPrepa
 		if err = s.save(); err != nil {
 			return result, err
 		}
+		discardOnCancel = true
 	}
 	// Persisted pending work also keeps this bound: never publish another
 	// receipt that cannot be added to the supported ownership inventory.
@@ -747,6 +763,9 @@ func pushPrepared(ctx context.Context, c Config, t transport, shared *batchPrepa
 	if e == nil && remote != r {
 		return result, failure("offsite_remote_conflict")
 	}
+	if e == nil {
+		discardOnCancel = false
+	}
 	if errors.Is(e, notFound) {
 		if err = s.transport.put(ctx, archive, s.object(r, "archive.tar.gz")); err != nil {
 			return result, err
@@ -760,6 +779,7 @@ func pushPrepared(ctx context.Context, c Config, t transport, shared *batchPrepa
 		if err = writeJSON(receiptPath, r); err != nil {
 			return result, err
 		}
+		discardOnCancel = false // Receipt publication may have succeeded even on error.
 		if err = s.transport.put(ctx, receiptPath, s.object(r, "receipt.json")); err != nil {
 			return result, err
 		}
@@ -1213,4 +1233,48 @@ func (s *session) downloadArchive(ctx context.Context, r Receipt, path string) e
 		}
 	}
 	return s.transport.get(ctx, s.object(r, "archive.tar.gz"), path, r.ArchiveBytes)
+}
+
+func deployInterrupted(ctx context.Context, err error) bool {
+	var cause *core.Error
+	return errors.Is(context.Cause(ctx), backupphase.ErrCancelledByDeploy) &&
+		(errors.Is(err, context.Canceled) || errors.As(err, &cause) && cause.Code == "offsite_cancelled")
+}
+
+// An attempt that has never published a receipt can set aside only its own
+// fresh preparation. The reservation can be recovered on either side of the
+// ledger write. No remote deletion is implied by cancellation.
+func (s *session) discardUnpublishedPreparation() error {
+	pending := filepath.Join(s.c.StateDir, "pending.tar.gz")
+	prepared := filepath.Join(s.c.StateDir, "prepare.tar.gz")
+	if _, err := os.Lstat(pending); err == nil {
+		if _, err := os.Lstat(prepared); !errors.Is(err, os.ErrNotExist) {
+			return failure("offsite_state_invalid")
+		}
+		if os.Rename(pending, prepared) != nil || syncDir(s.c.StateDir) != nil {
+			return failure("offsite_storage_unavailable")
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return failure("offsite_storage_unavailable")
+	}
+	receipt := s.state.Pending
+	s.state.Pending = nil
+	if err := s.save(); err != nil {
+		s.state.Pending = receipt
+		return err
+	}
+	return s.reclaimUncommittedPreparation(true)
+}
+
+func (s *session) finishDeployCancellation(discard bool) error {
+	if discard {
+		if err := s.discardUnpublishedPreparation(); err != nil {
+			return err
+		}
+	}
+	if err := removeWorkspace(s.work); err != nil {
+		return err
+	}
+	s.work = ""
+	return nil
 }

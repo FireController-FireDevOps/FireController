@@ -155,3 +155,21 @@ func TestManagedHealthUsesOnlyCurrentInstanceAndConfiguredSchedule(t *testing.T)
 		})
 	}
 }
+
+func TestOffsiteCancellationCannotHideStaleCopyOrReporter(t *testing.T) {
+	m, now := healthFixture()
+	m.AttemptState = "cancelled_by_deploy"
+	for _, tc := range []struct {
+		age    time.Duration
+		reason string
+	}{{0, ""}, {ReporterMaxAge, "report_stale"}} {
+		row := Offsite(m, m.InstanceID, now.Add(tc.age))
+		if row.Reason != tc.reason || row.LastSuccessAt != m.LastSnapshotAt {
+			t.Fatal(row)
+		}
+	}
+	m.LastSnapshotAt = now.Add(-4 * time.Hour).Format(time.RFC3339Nano)
+	if row := Offsite(m, m.InstanceID, now); row.State == "healthy" {
+		t.Fatal(row)
+	}
+}

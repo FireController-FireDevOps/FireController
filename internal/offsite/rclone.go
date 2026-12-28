@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -40,8 +41,10 @@ type receiptAbsenceProbe interface {
 var notFound = errors.New("offsite object absent")
 
 type rclone struct {
-	c    Config
-	work string
+	// Inherit the destination lease until the helper exits, even if its parent dies.
+	custody *os.File
+	c       Config
+	work    string
 }
 type boundedOutput struct {
 	buffer   bytes.Buffer
@@ -100,6 +103,9 @@ func (r *rclone) command(ctx context.Context, mode rcloneTransferMode, args ...s
 	cmd.Dir = r.work
 	cmd.WaitDelay = 2 * time.Second
 	processGroup(cmd)
+	if r.custody != nil {
+		inheritCustody(cmd, r.custody)
+	}
 	// Provider options, alternate remotes and interactive password commands are
 	// not inherited from unrelated agent/session environment variables.
 	for _, key := range []string{"PATH", "SystemRoot", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy", "SSL_CERT_FILE", "SSL_CERT_DIR"} {
@@ -118,7 +124,7 @@ func (r *rclone) runCommand(ctx context.Context, mode rcloneTransferMode, args .
 	cmd := r.command(child, mode, args...)
 	out := &boundedOutput{limit: 32 << 10, stop: cancel}
 	cmd.Stdout = out
-	err := cmd.Run()
+	err := runOffsiteChild(cmd)
 	if out.exceeded {
 		return nil, failure("offsite_output_limit")
 	}
@@ -345,7 +351,7 @@ func (r *rclone) getReceiptBounded(ctx context.Context, name, destination string
 	}()
 	out := &receiptDownloadWriter{file: file, remaining: limit, cancel: cancel}
 	cmd.Stdout = out
-	err = cmd.Run()
+	err = runOffsiteChild(cmd)
 	if out.exceeded {
 		return failure("offsite_size_limit")
 	}
@@ -438,4 +444,11 @@ func (r *rclone) remove(ctx context.Context, name string) error {
 		return failure("offsite_remote_conflict")
 	}
 	return nil
+}
+
+// Linux delivers the parent-death signal when the starting thread exits.
+func runOffsiteChild(cmd *exec.Cmd) error {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	return cmd.Run()
 }

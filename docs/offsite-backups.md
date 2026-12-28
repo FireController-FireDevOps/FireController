@@ -74,3 +74,15 @@ Publish into a dedicated existing private directory. The resulting owner-private
 Report freshness is separate from snapshot freshness: consumers classify reports observed more than five minutes ago as `report_stale`, even when the backup satisfies `--health-max-age`. Run the status command above on a separate recurring schedule, for example a systemd timer with `OnActiveSec=1s` and `OnUnitActiveSec=1min`, to start after activation and refresh comfortably within that window. `OnUnitActiveSec` alone has no initial activation to schedule from. The hourly example `backup-push` timer does not publish or refresh health reports.
 
 If a valid retained snapshot or attempt timestamp is ahead of the current reporting clock, status publication returns `offsite_health_clock_ahead` and preserves the previous report. This distinguishes a possible clock rollback from an invalid ledger without rewriting retained timestamps or publishing a fresh healthy report. Malformed timestamps and ledger corruption still return `offsite_state_invalid`.
+
+## Coordinated destinations
+
+Run `fcd backup-installation-inspect --config /etc/firecontroller/batch.json` to check installation dependencies. Drain independent timers before running `fcd backup-push-batch --config /etc/firecontroller/batch.json`. The [example batch](../examples/offsite/batch.json) uses three destinations. Its state directory and each destination's state directory must support hard links on the same filesystem.
+
+The batch checks the selected bundle against the packed bytes and repeats the database and inventory checks on the captured archive. Every destination verifies the downloaded bytes. A failed batch reports the destination index and a reason code. An interrupted attempt keeps the last verified copy. With a configured phase lease, a deploy can request cancellation. Set `FC_OFFSITE_BATCH_RETRY_ON_DEPLOY_CANCEL=1` only for a launcher that retries exit 75. A destination whose last attempt was cancelled by a deploy and whose copy is over two hours old gets an uninterrupted retry.
+
+For redacted per-destination reports, put [offsite-health.json](../examples/offsite/offsite-health.json) beside the batch settings and pre-create its private output directory. The batch reports at each attempt's start and end. Keep the recurring reporter above for freshness between batches.
+
+### Recovery files
+
+The optional `tools/recovery/backup_key.py` places the decryption key, recovery steps and screened setup files in a `how-to-restore` folder beside the backups. Anyone with access to that folder can decrypt the backups. Restrict access to the owner before using it. The separate `tools/recovery/server_kit.py` archives private server settings including secrets. Keep that archive private and outside the repository.

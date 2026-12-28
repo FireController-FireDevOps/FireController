@@ -15,3 +15,5 @@ func unlock(f *os.File) error {
 func busy(e error) bool { return errors.Is(e, windows.ERROR_LOCK_VIOLATION) }
 
 func trustedParentOwner(os.FileInfo) bool { return true }
+
+func deployRequested(*os.File) (bool, error) { return false, nil }

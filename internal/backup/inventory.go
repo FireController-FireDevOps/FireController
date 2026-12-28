@@ -2053,6 +2053,9 @@ func validateSnapshotContentMode(ctx context.Context, dataDir string, m Manifest
 	}
 	defer tx.Rollback()
 	diagnostics.next(validationSchema)
+	if ctx.Err() != nil {
+		return unavailable()
+	}
 	versions, err := validateSchemaMode(ctx, tx, allowInactive, historicalOffline, false)
 	if err != nil {
 		return err
@@ -2084,6 +2087,9 @@ func validateSnapshotContentMode(ctx context.Context, dataDir string, m Manifest
 		return invalid()
 	}
 	diagnostics.next(validationIntegrity)
+	if ctx.Err() != nil {
+		return unavailable()
+	}
 	integrity, err := tx.QueryContext(ctx, `PRAGMA integrity_check`)
 	if err != nil {
 		return invalid()
@@ -2103,6 +2109,9 @@ func validateSnapshotContentMode(ctx context.Context, dataDir string, m Manifest
 		return invalid()
 	}
 	diagnostics.next(validationForeignKeys)
+	if ctx.Err() != nil {
+		return unavailable()
+	}
 	foreign, err := tx.QueryContext(ctx, `PRAGMA foreign_key_check`)
 	if err != nil {
 		return invalid()
@@ -2642,6 +2651,9 @@ func retainedReviewInventoryError(ctx context.Context, err error) error {
 }
 
 func validateEvidenceReferences(ctx context.Context, db sqlReader, refs map[string]Artifact, released captureReleases) error {
+	if ctx.Err() != nil {
+		return unavailable()
+	}
 	rows, err := db.QueryContext(ctx, `SELECT id,project_id,attempt_id,operation_id,CASE WHEN length(CAST(body_json AS BLOB))<=2105344 THEN body_json ELSE NULL END,fingerprint FROM review_execution_evidence`)
 	if err != nil {
 		return invalid()
@@ -2749,6 +2761,9 @@ func validateCLIEvidenceRecoveryReferences(ctx context.Context, db sqlReader) er
 }
 
 func validateObservationReferences(ctx context.Context, db sqlReader, refs map[string]Artifact, released captureReleases) error {
+	if ctx.Err() != nil {
+		return unavailable()
+	}
 	rows, err := db.QueryContext(ctx, `SELECT id,project_id,attempt_id,operation_id,position,capture_sha256,capture_bytes,CASE WHEN length(CAST(body_json AS BLOB))<=24576 THEN body_json ELSE NULL END FROM review_hosted_observations`)
 	if err != nil {
 		return invalid()

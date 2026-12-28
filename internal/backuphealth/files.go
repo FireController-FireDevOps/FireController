@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 
@@ -72,6 +73,47 @@ func ReadMirror(path string) (Mirror, error) {
 	return result, nil
 }
 
+// DeployWait is the host runner's bounded, redacted custody wait record.
+type DeployWait struct {
+	Version     int    `json:"version"`
+	InstanceID  string `json:"instance_id"`
+	ObservedAt  string `json:"observed_at"`
+	Lease       string `json:"lease"`
+	WaitSeconds int64  `json:"wait_seconds"`
+	PID         int    `json:"pid"`
+	Unit        string `json:"unit"`
+}
+
+func ReadDeployWait(path string) (DeployWait, error) {
+	var result DeployWait
+	body, err := readPrivate(path)
+	if err != nil || strictjson.Decode(body, &result) != nil {
+		return DeployWait{}, ErrInvalid
+	}
+	return result, nil
+}
+
+// KeyCopy is the last result of the host job that keeps the backup key beside
+// the offsite copies (tools/recovery/backup_key.py). FailingSince is empty
+// while it works.
+type KeyCopy struct {
+	Version      int    `json:"version"`
+	ObservedAt   string `json:"observed_at"`
+	FailingSince string `json:"failing_since"`
+	Problem      string `json:"problem"`
+}
+
+var keyCopyProblemPattern = regexp.MustCompile(`^[a-z0-9 ,_-]{0,100}$`)
+
+func ReadKeyCopy(path string) (KeyCopy, error) {
+	var result KeyCopy
+	body, err := readPrivate(path)
+	if err != nil || strictjson.Decode(body, &result) != nil || result.Version != 1 || !keyCopyProblemPattern.MatchString(result.Problem) {
+		return KeyCopy{}, ErrInvalid
+	}
+	return result, nil
+}
+
 // WriteMirror atomically replaces only a private regular output in an existing
 // private real directory. Symlinks and arbitrary existing output types refuse.
 func WriteMirror(path string, value Mirror) error {
@@ -104,6 +146,9 @@ func WriteMirror(path string, value Mirror) error {
 	defer os.Remove(file.Name())
 	defer file.Close()
 	if _, err = file.Write(append(body, '\n')); err != nil {
+		return ErrInvalid
+	}
+	if keepOwner(file, info) != nil {
 		return ErrInvalid
 	}
 	if file.Sync() != nil || file.Close() != nil {

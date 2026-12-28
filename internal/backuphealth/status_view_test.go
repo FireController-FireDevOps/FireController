@@ -19,6 +19,7 @@ func TestBackupStatusSeparatesTransferAndSourceSnapshot(t *testing.T) {
 		{"ordinary later transfer", "complete", instance, m.ObservedAt, transfer, transfer, snapshot},
 		{"clock stepped backward", "complete", instance, m.ObservedAt, "2026-12-15T09:40:00Z", "2026-12-15T09:40:00Z", snapshot},
 		{"unchanged", "unchanged", instance, m.ObservedAt, transfer, "", snapshot},
+		{"cancelled during deploy", "cancelled_by_deploy", instance, m.ObservedAt, transfer, "", snapshot},
 		{"failed", "failed", instance, m.ObservedAt, transfer, "", snapshot},
 		{"running", "running", instance, m.ObservedAt, transfer, "", snapshot},
 		{"foreign", "complete", "foreign", m.ObservedAt, transfer, "", ""},

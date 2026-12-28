@@ -1,4 +1,4 @@
-from contextlib import redirect_stdout
+from contextlib import redirect_stdout, redirect_stderr
 import datetime
 import fcntl
 import io
@@ -111,6 +111,25 @@ else:
 
 
 class RestoreProofLocalIO(unittest.TestCase):
+    def test_failed_integrity_check_logs_what_sqlite_found(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "firecontroller.sqlite"
+            db = sqlite3.connect(path)
+            try:
+                db.executescript("""
+                    CREATE TABLE jobs (id, title);
+                    INSERT INTO jobs VALUES (1, 2);
+                    CREATE INDEX jobs_by_id ON jobs (id);
+                    PRAGMA writable_schema = 1;
+                    UPDATE sqlite_schema SET sql = 'CREATE INDEX jobs_by_id ON jobs (title)' WHERE name = 'jobs_by_id';
+                """)
+            finally:
+                db.close()
+            errors = io.StringIO()
+            with redirect_stderr(errors), self.assertRaisesRegex(restore_proof.Failure, "integrity_check_failed"):
+                restore_proof.check_database(path)
+            self.assertIn("missing from index jobs_by_id", errors.getvalue())
+
     def test_mirror_syncs_metadata_and_parent_directory_in_order(self):
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / "mirror.json"

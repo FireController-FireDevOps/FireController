@@ -13,8 +13,8 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
-func TestManagedPhaseLeaseBlocksGrowthAndReleases(t *testing.T) {
-	f, m := newManagedFixture(t, 1)
+func managedTestLeasePath(t *testing.T) string {
+	t.Helper()
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -24,13 +24,18 @@ func TestManagedPhaseLeaseBlocksGrowthAndReleases(t *testing.T) {
 	if err := os.Chmod(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	p := filepath.Join(dir, "phase.lock")
+	return filepath.Join(dir, "phase.lock")
+}
+
+func TestManagedPhaseLeaseBlocksGrowthAndReleases(t *testing.T) {
+	f, m := newManagedFixture(t, 1)
+	p := managedTestLeasePath(t)
 	if e := os.WriteFile(p, nil, 0600); e != nil {
 		t.Fatal(e)
 	}
 	cfg := m.config
 	cfg.PhaseLease = p
-	m, err = NewManager(f.store, f.dir, cfg)
+	m, err := NewManager(f.store, f.dir, cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,4 +102,26 @@ func TestManagedPhaseLeaseBlocksGrowthAndReleases(t *testing.T) {
 		t.Fatal(e)
 	}
 	r()
+}
+
+func TestManagedPhaseCancelledBeforeCustodyNeverStartsCreation(t *testing.T) {
+	_, m := newManagedFixture(t, 1)
+	m.phaseLease = managedTestLeasePath(t)
+	if err := os.WriteFile(m.phaseLease, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	m.create = func(context.Context, *core.Store, string, string) (createdBundle, error) {
+		t.Fatal("creation started")
+		return createdBundle{}, nil
+	}
+	ctx, cancel := context.WithCancelCause(t.Context())
+	cancel(backupphase.ErrCancelledByDeploy)
+	if err := m.attempt(ctx); !errors.Is(err, errDeployCancelled) {
+		t.Fatal(err)
+	}
+	release, err := backupphase.TryAcquire(t.Context(), m.phaseLease)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release()
 }
