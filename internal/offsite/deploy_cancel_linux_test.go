@@ -235,3 +235,43 @@ func TestDeployCancelsOffsiteAtSafePoint(t *testing.T) {
 		})
 	}
 }
+
+func TestDeployBeforeLeaseAllowsOneStarvedRetry(t *testing.T) {
+	f, b, configs, providers := batchFixture(t)
+	b.PhaseLease = batchTestLeasePath(t)
+	lease, err := os.OpenFile(b.PhaseLease, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lease.Close()
+	if _, err := pushBatch(t.Context(), b, configs, providers); err != nil {
+		t.Fatal(err)
+	}
+	next := f.bundle(t)
+	request := unix.Flock_t{Type: unix.F_WRLCK, Len: 1}
+	if err := unix.FcntlFlock(lease.Fd(), unix.F_OFD_SETLK, &request); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().Add(3 * time.Hour)
+	batchNow = func() time.Time { return now }
+	defer func() { batchNow = time.Now }()
+	for _, cancelled := range []bool{true, false, true} {
+		result, err := pushBatch(t.Context(), b, configs, providers)
+		if err != nil || (result.State == backupphase.CancelledByDeploy) != cancelled {
+			t.Fatalf("cancelled=%v, got %+v err=%v", cancelled, result, err)
+		}
+		if cancelled && len(result.Destinations) != 0 {
+			t.Fatal("expected interruption before lease acquisition")
+		}
+		if !cancelled {
+			if len(result.Destinations) != len(configs) {
+				t.Fatal(result)
+			}
+			for _, c := range configs {
+				if got := state(t, c).LastSuccess; got == nil || got.ID != next.ID {
+					t.Fatal("starved destination did not advance", got)
+				}
+			}
+		}
+	}
+}

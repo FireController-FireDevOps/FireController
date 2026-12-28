@@ -92,18 +92,49 @@ func wakeStateBase() (string, error) {
 func run(file, name string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	// Capture the running image before reading configuration. Count a live
-	// start (never --verify) against the stable local project binding before
-	// a configuration or connection failure can stop the trial.
+	// Capture the running image before reading configuration.
 	updates := newSelfUpdate()
+	return runWithUpdate(ctx, file, name, updates, updates.start)
+}
+
+func runWithUpdate(ctx context.Context, file, name string, updates *selfUpdate, startTrial func(context.Context, string) error) error {
 	host, hostErr := os.Hostname()
 	host = strings.ToLower(host)
 	cfg, configErr := profile.LoadBinding(file, name)
 	key := wakeHelperKey(cfg.Context.InstanceID, cfg.Context.ProjectID, host)
+	var path string
 	if hostErr != nil || configErr != nil {
+		// There is no trusted project binding to lock. Still count genuine
+		// configuration failures against the stable launcher selection.
 		key = unboundWakeHelperKey(file, name, host)
+	} else {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		base, err := wakeStateBase()
+		if err != nil {
+			return err
+		}
+		dir, err := preparePrivateWakeDirectory(base)
+		if err != nil {
+			return err
+		}
+		// A locally validated binding supplies the same consumer key as
+		// the instance-verified client. Acquire its exclusive ownership
+		// before counting a trial start (or connecting). Manager profile
+		// and credential changes do not make another consumer.
+		path = filepath.Join(dir, key+".json")
+		closeLock, err := lockState(path + ".lock")
+		if err != nil {
+			return err
+		}
+		// Keep custody through trial rollback and self-update. A successful
+		// exec closes the lock's close-on-exec file descriptor; on failed
+		// exec it remains held until this process exits.
+		defer closeLock()
 	}
-	if err := updates.start(ctx, key); err != nil {
+	// Count the live start before a connection failure can stop the trial.
+	if err := startTrial(ctx, key); err != nil {
 		return err
 	}
 	if err := ctx.Err(); err != nil {
@@ -123,26 +154,10 @@ func run(file, name string) error {
 	}
 	defer fc.Close()
 	id := fc.Identity()
-	if id.InstanceID == "" || id.ProjectID == "" {
-		return errors.New("host wake requires a bound instance and a single project")
+	if id.InstanceID != cfg.Context.InstanceID || id.ProjectID != cfg.Context.ProjectID {
+		return errors.New("host wake connection does not match the locked project")
 	}
-	base, err := wakeStateBase()
-	if err != nil {
-		return err
-	}
-	dir, err := preparePrivateWakeDirectory(base)
-	if err != nil {
-		return err
-	}
-	// One consumer per instance/project/host regardless of which manager profile
-	// was used. A changed bearer gets a fresh head if its signed cursor is refused.
-	path := filepath.Join(dir, wakeHelperKey(id.InstanceID, id.ProjectID, host)+".json")
-	closeLock, e := lockState(path + ".lock")
-	if e != nil {
-		return e
-	}
-	defer closeLock()
-	if e = ensureWakeJournalParentDurable(path, syncWakeDirectory); e != nil {
+	if e := ensureWakeJournalParentDurable(path, syncWakeDirectory); e != nil {
 		return e
 	}
 	state, e := readState(path)

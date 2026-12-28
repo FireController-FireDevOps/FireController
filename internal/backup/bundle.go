@@ -390,13 +390,31 @@ func inspectBundleIntegrity(ctx context.Context, bundleDir string) (Manifest, er
 	return m, nil
 }
 func Inspect(ctx context.Context, bundleDir string) (Summary, error) {
+	source, err := InspectSource(ctx, bundleDir)
+	return source.Summary, err
+}
+
+// InspectedSource binds a local transfer to the canonical manifest inspected
+// along with the database and all artifacts. Summary remains the public report.
+type InspectedSource struct {
+	Summary
+	ManifestSHA256 string `json:"-"`
+}
+
+func InspectSource(ctx context.Context, bundleDir string) (InspectedSource, error) {
 	m, err := inspectManifest(ctx, bundleDir)
 	if err != nil {
-		return Summary{}, err
+		return InspectedSource{}, err
 	}
 	absolute, _ := filepath.Abs(bundleDir)
-	return summary(m, absolute, "verified")
+	s, err := summary(m, absolute, "verified")
+	if err != nil {
+		return InspectedSource{}, err
+	}
+	hash, err := manifestHash(m)
+	return InspectedSource{Summary: s, ManifestSHA256: hash}, err
 }
+
 func within(path, parent string) bool {
 	// These callers use containment only to refuse overlapping source/output
 	// paths. Resolve stable aliases before comparison; unresolved paths fail

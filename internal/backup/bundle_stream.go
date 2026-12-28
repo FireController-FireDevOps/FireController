@@ -54,21 +54,22 @@ func (v *StreamVerifier) Add(ctx context.Context, name string, r io.Reader) erro
 }
 
 // Finish requires exactly the files the bundle's own manifest names.
-func (v *StreamVerifier) Finish(id string) (Summary, error) {
+func (v *StreamVerifier) Finish(id string) (InspectedSource, error) {
 	var m Manifest
 	if len(v.sidecar) != 65 || v.sidecar[64] != '\n' || string(v.sidecar[:64]) != v.files["manifest.json"].SHA256 {
-		return Summary{}, invalid()
+		return InspectedSource{}, invalid()
 	}
 	if strictjson.Decode(v.manifest, &m) != nil || !validManifest(m) || m.ID != id || len(v.files) != len(m.Artifacts)+3 {
-		return Summary{}, invalid()
+		return InspectedSource{}, invalid()
 	}
 	if canonical, err := canonicalManifest(m); err != nil || !bytes.Equal(canonical, v.manifest) {
-		return Summary{}, invalid()
+		return InspectedSource{}, invalid()
 	}
 	for _, a := range append([]Artifact{m.Database}, m.Artifacts...) {
 		if got := v.files[a.Path]; got.SHA256 != a.SHA256 || got.Bytes != a.Bytes {
-			return Summary{}, invalid()
+			return InspectedSource{}, invalid()
 		}
 	}
-	return summary(m, "", "verified")
+	s, err := summary(m, "", "verified")
+	return InspectedSource{Summary: s, ManifestSHA256: v.files["manifest.json"].SHA256}, err
 }
