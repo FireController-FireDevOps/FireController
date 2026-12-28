@@ -454,6 +454,13 @@ add('Every kind of review result', (n) => {
     run(at, n, 'manual', { minutesAgo: 4 * hours, found: 1, accepted: 1, source: 'manual' }),
   ];
   const decisions = items[0].findings;
+  // These decisions show the rating before correction alongside the current one.
+  decisions[0].original_severity = 'medium';
+  decisions[1].original_severity = 'high';
+  decisions[1].severity_reason = 'Only an empty feed is affected. Saved articles are still available.';
+  decisions[2].original_severity = 'unknown';
+  decisions[4].original_severity = 'low';
+  decisions[5].original_severity = 'info';
   decisions[5] = { ...decisions[5], disposition: 'deferred', decision_reason: 'Worth doing later.' };
   decisions[6] = {
     ...decisions[6],
