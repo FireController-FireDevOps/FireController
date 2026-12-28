@@ -18,7 +18,7 @@ Make a new kit after changing anything in that list:
 python3 tools/recovery/server_kit.py
 ```
 
-It uses the [deploy settings](../tools/deploy/deploy.py), reads the server over SSH, changes nothing there, and writes `~/.config/firecontroller/recovery/server-kit-DATE.tar.gz`. It lists everything it left out. The archive holds secrets.
+It uses the [deploy settings](../tools/deploy/deploy.py), reads the server over SSH, changes nothing there, and writes `~/.config/firecontroller/recovery/server-kit-DATE.tar.gz`. It lists everything it left out. The 64 MiB private-file collection limit includes file and directory tar metadata, padded file payloads and the manifest, even for empty files, links and skipped paths. Kubernetes object exports are separate. If the limit is exceeded, no kit is saved. The archive holds secrets.
 
 Check the selected verified snapshot timestamp before restoring: failed or delayed transfers can leave an older recovery point than the normal schedule suggests.
 
@@ -40,7 +40,7 @@ In a real loss, make sure the old server can't come back and act beside the new 
 
 ## 2. Get the programs
 
-On Linux amd64, use a fresh directory accessible only to you in place of both `/private` here and `/PRIVATE` in the cloud note. Clone the repository, then build [`fcd` and `fc`](development.md#build-and-checks) from the newest `develop`:
+On Linux amd64, use a fresh directory accessible only to you in place of both `/private` here and `/PRIVATE` in the cloud note. Clone the repository, then build [`fcd` and `fc`](development.md#build-and-checks) from the newest `develop`. Record its full commit; the image in step 6 must use the exact source release that completed migration and passed step 5, not whatever `develop` happens to contain later:
 
 ```sh
 npm --prefix webapp ci --ignore-scripts --no-audit --no-fund
@@ -101,7 +101,51 @@ Stop the step 5 daemon cleanly. Keep the old server fenced, the replacement Depl
 1. Inspect the saved Deployment's `/data` volume mount and trace it to the host path or persistent volume. Install the **entire** stopped `/private/data` directory in a fresh, empty volume there, or point the mount at the restored directory. Include the database, any SQLite sidecar files and the review captures. Never overlay a previous installation. Keep an untouched copy until the checks pass.
 2. Set the restored directory and contents to the controller's UID and GID (`65532:65532` in the supplied image). Preserve private permissions. Check that the controller can read and write the mounted directory.
 3. Restore the kit's `files/` with their owners and modes, including the saved directory entries; unpack into private staging first and install only the reviewed paths. Check `kit.json` for skipped paths and its `directories` list. For an older kit or directories without saved metadata, recreate the intended ownership and permissions explicitly. Verify that numeric owners map to the intended accounts on the new machine and that each service can update its own private credential files and directories before enabling it. Restore or recreate the offsite batch and destination settings under `/etc/firecontroller` before enabling timers. Check for custom paths in each unit and rebuild any settings stored elsewhere. Remove server-generated fields such as `status`, `uid` and `resourceVersion` from the objects in `kubernetes/` before applying them. Keep replicas at zero and leave ingress disabled. Certificates will be issued again. Without a kit, use `set-up-files.zip` from the cloud folder as a reference. Read [the omissions list](offsite-backups.md#recovery-files) if present. Recreate missing settings, including service commands, ConfigMaps and network rules, before applying any objects or starting services. Restore file ownership and recreate the logins as the cloud note describes.
-4. Start one isolated replica with the provider hold in place. Confirm that [`GET /api/v1/instance`](local-api.md#project-and-worker-setup) returns the new instance ID from step 3 and that the job checked in step 5 is present. If either check fails, stop the replica and check the mount before continuing.
+4. Provision the controller image on the replacement host **before scaling up**. The kit does not contain the image and `make build` only produces standalone programs. Use a retained, verified image archive for the exact release that passed step 5, or build it from that full commit using the same Linux amd64 archive context, image label and digest checks as [the release builder](../tools/deploy/deploy.py). Leave the deployment stopped. If the reviewed setup needs the private managed CodeRabbit image, add `--target runtime-managed-cli` to the build; otherwise use the default target. Use Docker's containerd image store, not the classic store.
+
+   On the build machine, in the repository:
+
+   ```sh
+   (
+     set -eu
+     umask 077
+     SOURCE=FULL_STEP_5_SOURCE_COMMIT
+     TAG="localhost/firecontroller:$SOURCE"
+     git --no-replace-objects archive --output /private/image-context.tar "$SOURCE" \
+       Dockerfile .dockerignore go.mod go.sum LICENSE NOTICE cmd internal webapp \
+       skills/firecontroller-use/SKILL.md skills/firecontroller-use/mcp_guidance.go
+     docker buildx build --platform linux/amd64 --load --provenance=false \
+       --metadata-file /private/image.json -t "$TAG" \
+       --label "org.opencontainers.image.revision=$SOURCE" \
+       --label "org.opencontainers.image.source=https://github.com/FireController-FireDevOps/FireController" \
+       - </private/image-context.tar
+     DIGEST=$(jq -er '.["containerimage.digest"] | select(test("^sha256:[0-9a-f]{64}$"))' /private/image.json)
+     test "$DIGEST" != "$(jq -r '.["containerimage.config.digest"]' /private/image.json)"
+     docker save --output /private/image.tar "$TAG"
+     printf '%s %s\n' "$SOURCE" "$DIGEST"
+   )
+   ```
+
+   Transfer the archive and its recorded source and manifest digest privately to the replacement host. For the supplied k3s setup, follow [the host image import](../tools/deploy/deploy_host.py): import the archive, compare the imported tag's digest with the recorded digest, and install the explicit digest alias. These commands only provision the image; they do not start a replica.
+
+   ```sh
+   (
+     set -eu
+     SOURCE=FULL_STEP_5_SOURCE_COMMIT
+     DIGEST=RECORDED_SHA256_MANIFEST_DIGEST
+     TAG="localhost/firecontroller:$SOURCE"
+     IMAGE="localhost/firecontroller@$DIGEST"
+     k3s ctr -n k8s.io images import - </private/image.tar
+     test "$(k3s ctr -n k8s.io images ls | awk -v tag="$TAG" '$1 == tag {print $3}')" = "$DIGEST"
+     k3s ctr -n k8s.io images tag --force "$TAG" "$IMAGE"
+     test "$(k3s ctr -n k8s.io images ls | awk -v image="$IMAGE" '$1 == image {print $3}')" = "$DIGEST"
+     printf '%s\n' "$IMAGE"
+   )
+   ```
+
+   Stop on a digest mismatch or an unqualified source; do not substitute the old image reference from the kit or a mutable tag. Set the restored controller container's `image` to the printed digest reference with `imagePullPolicy: IfNotPresent`, keeping zero replicas. Verify the image and reviewed isolation settings before starting it. Normal `deploy.py` performs a rollout; it is not the initial image import for this recovery.
+
+5. Start one isolated replica with the provider hold in place. Confirm that [`GET /api/v1/instance`](local-api.md#project-and-worker-setup) returns the new instance ID from step 3 and that the job checked in step 5 is present. If either check fails, stop the replica and check the mount before continuing.
 
 | Part | Where to start |
 | --- | --- |

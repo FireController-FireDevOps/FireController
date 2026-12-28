@@ -802,9 +802,11 @@ def valid_note_selector(remote):
 def shared_note(previous, note, config, settings, base, key):
     """Keep generated selector records, never previous remote prose or commands."""
     current = recovery_fetch(config)
+    invalid = "existing recovery note selectors could not be validated; previous note retained"
+    if len(note.encode()) > MAX_NOTE_BYTES:
+        raise Failed("generated recovery note exceeds the size limit")
     if previous is None or previous == note.encode():
         return note
-    invalid = "existing recovery note selectors could not be validated; previous note retained"
     try:
         if len(previous) > MAX_NOTE_BYTES or not valid_note_selector(current["remote"]):
             raise ValueError()
@@ -886,6 +888,11 @@ class Folder:
         return {item["Name"] for item in json.loads(self.run("lsjson", self.base, "--files-only", "--max-depth", "1"))}
 
     def read(self, name):
+        # A note has an explicit validation bound. Request one extra byte so a
+        # valid-looking truncated prefix cannot be accepted as the entire note.
+        # Other documents (including exact damaged key history) have no such limit.
+        if name == NOTE:
+            return self.run("cat", self.base + name, "--head", str(MAX_NOTE_BYTES + 1))
         return self.run("cat", self.base + name)
 
     def write(self, name, body, *, immutable=False):
