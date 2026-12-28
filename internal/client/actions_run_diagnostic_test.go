@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/client"
 )
@@ -358,6 +359,14 @@ func TestActionsRunDiagnosticClientSendsWaitAndAcceptsTimeoutOnlyForOne(t *testi
 	for _, wait := range []int{-1, 901} {
 		if _, err := c.ActionsRun(t.Context(), client.ActionsRunDiagnosticOptions{RunID: 50, RunAttempt: 2, WaitSeconds: wait}); err == nil {
 			t.Fatal("wait outside 0-900 accepted", wait)
+		}
+	}
+}
+
+func TestActionsRunBudgetIncludesSetupOnlyForWaits(t *testing.T) {
+	for _, tc := range []struct{ wait, seconds int }{{0, 25}, {1, 46}, {70, 115}, {900, 945}} {
+		if got := client.ActionsRunBudget(tc.wait); got != time.Duration(tc.seconds)*time.Second {
+			t.Errorf("wait %d got %v, want %ds", tc.wait, got, tc.seconds)
 		}
 	}
 }

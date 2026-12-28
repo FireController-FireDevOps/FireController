@@ -22,7 +22,13 @@ type ActionsRunDiagnosticJob = cimodel.ActionsRunDiagnosticJob
 type ActionsRunDiagnostic = cimodel.ActionsRunDiagnostic
 
 func ActionsRunBudget(waitSeconds int) time.Duration {
-	return ActionsDiagnosticBudget + time.Duration(max(waitSeconds, 0))*time.Second
+	if waitSeconds <= 0 {
+		return ActionsDiagnosticBudget
+	}
+	// actionsRunDiagnosticHTTP starts the wait after setup. Keep the full
+	// diagnostic budget for the final read and response after that wait.
+	const setup = 20 * time.Second
+	return setup + time.Duration(waitSeconds)*time.Second + ActionsDiagnosticBudget
 }
 
 func ValidateActionsRunDiagnosticOptions(o ActionsRunDiagnosticOptions) error {

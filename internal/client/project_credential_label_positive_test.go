@@ -26,8 +26,10 @@ func TestCredentialLabelReceiptsConfirmSetClearAndUnchanged(t *testing.T) {
 				if r.Method != http.MethodPut || r.URL.Path != "/api/v1/projects/project-one/credentials/credential-one/label" {
 					t.Errorf("unexpected label request %s %s", r.Method, r.URL.Path)
 				}
-				var body map[string]string
-				if err := json.NewDecoder(r.Body).Decode(&body); err != nil || len(body) != 1 || body["label"] != tc.label {
+				var body map[string]*string
+				err := json.NewDecoder(r.Body).Decode(&body)
+				label, present := body["label"]
+				if err != nil || len(body) != 1 || !present || label == nil || *label != tc.label {
 					t.Errorf("unexpected label body %+v, %v", body, err)
 				}
 				write(w, http.StatusOK, client.CredentialLabelReceipt{ID: credentialID, Outcome: tc.outcome, Label: tc.label})
