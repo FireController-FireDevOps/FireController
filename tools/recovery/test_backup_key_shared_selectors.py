@@ -125,7 +125,12 @@ class BackupKeySharedSelectors(unittest.TestCase):
         config = json.loads(self.first.read_text())
         settings = backup_key.sections(f.conf.read_text())
         base, key, note = backup_key.documents(config, settings)
-        oversized = b"x" * (backup_key.MAX_NOTE_BYTES + 1)
+        # The parser accepts this padding as discarded historical prose. The
+        # records and formatting are otherwise identical at the byte boundary.
+        valid = note.encode() + b"x" * (backup_key.MAX_NOTE_BYTES - len(note.encode()))
+        self.assertEqual(len(valid), backup_key.MAX_NOTE_BYTES)
+        self.assertEqual(backup_key.shared_note(valid, note, config, settings, base, key), note)
+        oversized = valid + b"x"
         with self.assertRaises(backup_key.Failed):
             backup_key.shared_note(oversized, note, config, settings, base, key)
         records = [backup_key.recovery_fetch(dict(config, remote="locked:selector" + str(i)))
