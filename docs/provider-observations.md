@@ -4,6 +4,8 @@ This boundary covers bounded GitHub reads, normalized history and parent facts, 
 
 ## GitHub source reads
 
+A comparison between commits reports a total only for a complete file list with usable counts. A changed file with zero additions and zero deletions could be a rename, a binary change or a missing count. In that case the total stays unavailable and the adapter keeps only a retry marker. Identical commits and an empty file list still give zero.
+
 Observation requests retain explicit selectors, bounded response bodies, pagination and collection deadlines. Incomplete inventories, changing selectors, malformed identities and exceeded limits remain errors or unproven facts. Transport interruption differs from invalid completed JSON; safe error classes preserve provider status and retry guidance without exposing raw response bodies or credentials.
 
 This revision's GitHub adapter disables HTTP keep-alives, so successive metadata reads do not reuse an idle connection pool. Each read still uses the explicit authenticated adapter, existing request deadlines and redirect refusal; it neither skips fresh requests nor replays an uncertain mutation.

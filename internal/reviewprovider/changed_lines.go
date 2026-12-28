@@ -138,6 +138,12 @@ func (m *changedLinesMemo) compare(ctx context.Context, g *GitHub, repository, f
 		return 0, err
 	}
 	for _, file := range raw.Files {
+		// A zero pair can be a binary change or rename, but GitHub also
+		// returns it for files beyond the response's diff budget. There
+		// is no completeness flag. Keep only the retry marker in this case.
+		if file.Additions == 0 && file.Deletions == 0 {
+			return 0, invalidResponse(false, http.StatusOK)
+		}
 		for _, count := range []int64{file.Additions, file.Deletions} {
 			if count < 0 || count > math.MaxInt64-total {
 				return 0, invalidResponse(false, http.StatusOK)

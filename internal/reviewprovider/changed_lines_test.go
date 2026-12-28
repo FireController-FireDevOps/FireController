@@ -326,3 +326,26 @@ func TestChangedLinesCanceledBeforeAdmissionAllowsLiveComparison(t *testing.T) {
 		t.Fatalf("live comparison got %d, %v after %d calls", got, err, calls.Load())
 	}
 }
+
+func TestChangedLinesAmbiguousFileDoesNotCachePartialTotal(t *testing.T) {
+	var calls atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		_, _ = w.Write([]byte(`{"files":[{"additions":20,"deletions":1},{"additions":0,"deletions":0}]}`))
+	}))
+	defer server.Close()
+	g := testGitHub(server, "synthetic-secret")
+	repo := changedLinesTestRepository("missing-count")
+	from, to := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	for i := 0; i < 2; i++ {
+		if n, err := g.ChangedLines(t.Context(), repo, from, to); n != 0 || err == nil {
+			t.Fatal("partial total accepted", n, err)
+		}
+	}
+	if calls.Load() != 1 {
+		t.Fatal("retry marker was lost", calls.Load())
+	}
+	if n, err := g.ChangedLines(t.Context(), repo, from, from); n != 0 || err != nil {
+		t.Fatal("identical commits", n, err)
+	}
+}
