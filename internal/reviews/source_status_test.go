@@ -155,6 +155,15 @@ func TestSourceStatusAutoMergeKeepsEnabledTimeAndClears(t *testing.T) {
 	if got := read(); got == nil || *got != graphQL {
 		t.Fatal("a status publication that did not read auto-merge cleared it", got)
 	}
+	anonymous := PullAutoMerge{Method: "rebase", EnabledAt: "2026-12-12T08:00:00Z"}
+	publish(&anonymous)
+	publish(&PullAutoMerge{Method: "rebase"})
+	if got := read(); got == nil || *got != anonymous {
+		t.Fatal("lost auto-merge details without an actor", got)
+	}
+	if (&PullAutoMerge{Method: "rebase", EnabledBy: " "}).valid("open") {
+		t.Fatal("whitespace is not a missing name")
+	}
 	publish(nil)
 	if got := read(); got != nil {
 		t.Fatal("disabled auto-merge still shown", got)

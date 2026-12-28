@@ -65,7 +65,7 @@ func (a *PullAutoMerge) valid(state string) bool {
 	if a == nil {
 		return true
 	}
-	if state != "open" || !oneOf(a.Method, "merge", "squash", "rebase") || !validText(a.EnabledBy, 64, true) {
+	if state != "open" || !oneOf(a.Method, "merge", "squash", "rebase") || (a.EnabledBy != "" && !validText(a.EnabledBy, 64, true)) {
 		return false
 	}
 	if a.EnabledAt != "" {

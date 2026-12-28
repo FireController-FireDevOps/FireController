@@ -197,7 +197,8 @@ func TestRESTPullAutoMergeIsDisplayOnly(t *testing.T) {
 		{map[string]any{"enabled_by": map[string]any{"login": "octo-cat", "id": 1}, "merge_method": "rebase", "commit_title": "x"}, &AutoMerge{Method: "rebase", EnabledBy: "octo-cat"}},
 		// An unusable request is dropped; the PR read itself still succeeds.
 		{map[string]any{"enabled_by": map[string]any{"login": "octo-cat"}, "merge_method": "fast_forward"}, nil},
-		{map[string]any{"enabled_by": nil, "merge_method": "merge"}, nil},
+		{map[string]any{"enabled_by": map[string]any{"login": "bad login"}, "merge_method": "merge"}, nil},
+		{map[string]any{"enabled_by": nil, "merge_method": "merge"}, &AutoMerge{Method: "merge"}},
 	} {
 		fixture := candidatePullFixture()
 		fixture["auto_merge"] = c.raw
@@ -210,5 +211,26 @@ func TestRESTPullAutoMergeIsDisplayOnly(t *testing.T) {
 		if err != nil || !reflect.DeepEqual(got.AutoMerge, c.want) {
 			t.Fatalf("%v: %+v %v", c.raw, got.AutoMerge, err)
 		}
+	}
+}
+
+func TestMetadataPairAutoMergeWithoutActor(t *testing.T) {
+	f := metadataPairFixture()
+	repo := f["data"].(map[string]any)["repository"].(map[string]any)
+	first := repo["p0"].(map[string]any)
+	first["autoMergeRequest"] = map[string]any{
+		"mergeMethod": "SQUASH", "enabledBy": nil, "enabledAt": "2026-12-11T08:00:00Z",
+	}
+	body, err := json.Marshal(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := decodeMetadataPair(body, 20, "owner/repo", [2]int64{7, 8})
+	want := AutoMerge{Method: "squash", EnabledAt: "2026-12-11T08:00:00Z"}
+	if got[0].Err != nil || got[0].Pull.AutoMerge == nil || *got[0].Pull.AutoMerge != want {
+		t.Fatalf("missing actor changed the request: %+v, %v", got[0].Pull.AutoMerge, got[0].Err)
+	}
+	if got[1].Err != nil || got[1].Pull.AutoMerge != nil {
+		t.Fatalf("absent request: %+v, %v", got[1].Pull.AutoMerge, got[1].Err)
 	}
 }

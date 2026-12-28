@@ -662,9 +662,13 @@ export function reviewCIDisplay(pull: ReviewPullSummary) {
   return { state: 'unknown', label: 'Checking CI', detail: 'Waiting for the first check of this PR revision.' };
 }
 const autoMergeMethods = { merge: 'merge commit', squash: 'squash', rebase: 'rebase' };
+function autoMergeAttribution(value: ReviewAutoMerge): string {
+  if (value.enabled_by) return `, enabled by ${value.enabled_by}`;
+  return value.enabled_at ? ', enabled' : '';
+}
 export function autoMergeSummary(autoMerge: ReviewAutoMerge, now = Date.now()): string {
   const when = autoMerge.enabled_at ? ` ${relativeAge(autoMerge.enabled_at, now)}` : '';
-  return `Auto-Merge on: ${autoMergeMethods[autoMerge.method]}, enabled by ${autoMerge.enabled_by}${when}`;
+  return `Auto-Merge on: ${autoMergeMethods[autoMerge.method]}${autoMergeAttribution(autoMerge)}${when}`;
 }
 /**
  * `reviewClosed` is the same fact the queue merge control is gated on. When it
@@ -2190,7 +2194,8 @@ function ReviewAutoMergeDetail({ value }: { value: ReviewAutoMerge }) {
   const method = autoMergeMethods[value.method];
   return (
     <>
-      {method[0].toUpperCase() + method.slice(1)}, enabled by {value.enabled_by}
+      {method[0].toUpperCase() + method.slice(1)}
+      {autoMergeAttribution(value)}
       {value.enabled_at && (
         <>
           {' '}

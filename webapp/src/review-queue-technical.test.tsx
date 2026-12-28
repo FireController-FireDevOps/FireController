@@ -2,9 +2,15 @@ import { describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter, Route, Routes } from 'react-router';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { ReviewPullView, ReviewQueueView, reviewQueueQuery, reviewSnapshotKey } from './review-workspace';
+import {
+  ReviewPullView,
+  ReviewQueueView,
+  autoMergeSummary,
+  reviewQueueQuery,
+  reviewSnapshotKey,
+} from './review-workspace';
 import { WorkspaceContext, type Session } from './workspace';
-import type { ReviewPull, ReviewQueue } from './types';
+import type { ReviewAutoMerge, ReviewPull, ReviewQueue } from './types';
 
 vi.mock('./review-routed-findings', () => ({
   ReviewRoutedFindings: ({ number }: { number?: number }) => <p>Routed findings for {number ?? 'queue'}</p>,
@@ -88,7 +94,7 @@ describe('queue-only technical details control', () => {
   });
 });
 
-function pullMarkup(path: string, loaded = false) {
+function pullMarkup(path: string, loaded = false, auto_merge?: ReviewAutoMerge) {
   const key = ['pull-panels'];
   const session = {
     api: { reviewPull: vi.fn(), nextReviews: vi.fn() },
@@ -113,6 +119,7 @@ function pullMarkup(path: string, loaded = false) {
         base_sha: 'b'.repeat(40),
         ci_state: 'success',
         mergeability: 'mergeable',
+        ...(auto_merge && { merge_status: { state: 'ready' as const, reason: 'github_clean', auto_merge } }),
         complete: true,
         run_count: 0,
         run_counts: { hosted: 0, cli: 0, subagent: 0, manual: 0 },
@@ -151,6 +158,20 @@ describe('review workspace actionable panels', () => {
     const html = pullMarkup('/reviews/pulls/7');
     expect(html).toContain('Routed findings for 7');
     expect(html).toContain('Obligations for 7');
+  });
+
+  it('keeps auto-merge details when GitHub omits the actor', () => {
+    const request = { method: 'squash' as const, enabled_by: '' };
+    expect(autoMergeSummary(request)).toBe('Auto-Merge on: squash');
+    const html = pullMarkup('/reviews/pulls/7?snapshot=old', true, request);
+    expect(html).toContain('<dt>Auto-Merge</dt><dd>Squash</dd>');
+    expect(html).not.toContain('enabled by');
+    const timed = { ...request, enabled_at: '2026-12-11T08:00:00Z' };
+    const now = Date.parse('2026-12-11T08:45:00Z');
+    expect(autoMergeSummary(timed, now)).toBe('Auto-Merge on: squash, enabled 45m ago');
+    expect(autoMergeSummary({ ...timed, enabled_by: 'fixture' }, now)).toBe(
+      'Auto-Merge on: squash, enabled by fixture 45m ago',
+    );
   });
 
   it('places both snapshot links above a single PR card without a queue group or scheduling column', () => {
