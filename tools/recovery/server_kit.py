@@ -36,7 +36,8 @@ def add_bytes(archive, name, body):
 
 def folder_files(root):
     """Yield (path, reason): reason is None for a file to save."""
-    for directory, names, files in os.walk(root):
+    unreadable = []
+    for directory, names, files in os.walk(root, onerror=unreadable.append):
         for name in sorted(names):
             if name in SKIP_DIRS:
                 yield Path(directory, name), "folder skipped"
@@ -56,6 +57,8 @@ def folder_files(root):
                 yield path, "%d MB file skipped" % (info.st_size >> 20)
             else:
                 yield path, None
+    for error in unreadable:
+        yield Path(error.filename or root), "unreadable folder"
 
 
 def objects(command):

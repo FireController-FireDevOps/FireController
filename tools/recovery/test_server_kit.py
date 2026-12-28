@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).parent))
 import server_kit
@@ -68,6 +69,20 @@ class ServerKit(unittest.TestCase):
             items = json.load(archive.extractfile("kubernetes/objects.json"))["items"]
             self.assertEqual([i.get("type") for i in items if i["kind"] == "Secret"], ["Opaque"])
             self.assertFalse([n for n in archive.getnames() if "firecontroller.sqlite" in n])
+
+    def test_directory_scan_error_is_listed_in_the_kit(self):
+        scan = os.scandir
+
+        def deny_login(path):
+            if path == str(self.login):
+                raise PermissionError(13, "Permission denied", path)
+            return scan(path)
+
+        with patch("os.scandir", deny_login):
+            kit = server_kit.read_kit(self.collect())
+        self.assertIn(str(self.login) + ": unreadable folder", kit["skipped"])
+        self.assertNotIn(str(self.login / "auth.json"), kit["saved"])
+        self.assertIn(str(self.root / "operator-hosted-v1/merge-gate.pem"), kit["saved"])
 
     def run_main(self, ssh_body):
         ssh = self.top / "bin/ssh"
