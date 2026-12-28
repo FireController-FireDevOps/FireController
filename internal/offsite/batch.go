@@ -462,6 +462,7 @@ func pushBatchWithSpace(ctx context.Context, b BatchConfig, configs []Config, tr
 	if err := validateBatchConfiguration(b, configs); err != nil {
 		return result, err
 	}
+	b.health = b.health.forBatch(b, configs)
 	// One group owns preparation and serial verification. Old independent timer
 	// units must be drained before enabling this command; their per-destination
 	// locks remain an additional guard, not a global resource reservation.

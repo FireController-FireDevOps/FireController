@@ -52,6 +52,30 @@ func loadBatchHealth(b BatchConfig) *batchHealth {
 	return &h
 }
 
+// forBatch filters unsafe reporting outputs before any destination starts.
+// A report must not create a file in another destination's private ledger
+// or spool, or the shared batch workspace. Invalid reporting never refuses
+// the backup itself; other reports remain available.
+func (h *batchHealth) forBatch(b BatchConfig, configs []Config) *batchHealth {
+	if h == nil {
+		return nil
+	}
+	filtered := *h
+	filtered.Reports = nil
+	for _, report := range h.Reports {
+		conflict := pathsOverlap(report.File, b.StateDir)
+		for _, c := range configs {
+			conflict = conflict || pathsOverlap(report.File, c.StateDir)
+		}
+		if conflict {
+			slog.Error("Offsite status output overlaps private batch or destination state; skipping report")
+			continue
+		}
+		filtered.Reports = append(filtered.Reports, report)
+	}
+	return &filtered
+}
+
 // report writes one destination's status, also when the batch was cancelled.
 func (h *batchHealth) report(ctx context.Context, destination int) {
 	if h == nil {
