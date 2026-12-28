@@ -6,6 +6,8 @@ import (
 	"errors"
 	"io"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // FullCISet is one more workflow, label and status for full CI on review
@@ -41,5 +43,6 @@ func ParseFullCISets(value string) ([]FullCISet, error) {
 }
 
 func validFullCIName(value string) bool {
-	return value != "" && len(value) <= 100 && strings.TrimSpace(value) == value
+	return value != "" && len(value) <= 100 && strings.TrimSpace(value) == value &&
+		utf8.ValidString(value) && !strings.ContainsFunc(value, unicode.IsControl)
 }
