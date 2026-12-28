@@ -770,14 +770,14 @@ func pushPrepared(ctx context.Context, c Config, t transport, shared *batchPrepa
 	if e == nil && remote != r {
 		return result, failure("offsite_remote_conflict")
 	}
-	if e == nil {
-		discardOnCancel = false
-	}
 	if errors.Is(e, notFound) {
 		if err = s.transport.put(ctx, archive, s.object(r, "archive.tar.gz")); err != nil {
 			return result, err
 		}
 	}
+	// The remote archive exists. If a deploy interrupts verification, keep
+	// the local bytes and intent so a newer snapshot cannot strand it.
+	discardOnCancel = false
 	if err = s.verifyRemote(ctx, r); err != nil {
 		return result, err
 	}
@@ -786,7 +786,6 @@ func pushPrepared(ctx context.Context, c Config, t transport, shared *batchPrepa
 		if err = writeJSON(receiptPath, r); err != nil {
 			return result, err
 		}
-		discardOnCancel = false // Receipt publication may have succeeded even on error.
 		if err = s.transport.put(ctx, receiptPath, s.object(r, "receipt.json")); err != nil {
 			return result, err
 		}
