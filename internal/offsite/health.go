@@ -108,7 +108,7 @@ func ReadStatusAndWriteHealth(ctx context.Context, configPath, output, label str
 	if ctx.Err() != nil {
 		return Report{}, failure("offsite_cancelled")
 	}
-	if err := backuphealth.WriteMirror(output, m); err != nil {
+	if err := backuphealth.WriteMirrorContext(ctx, output, m); err != nil {
 		return Report{}, failure("offsite_health_unavailable")
 	}
 	return Report{Version: 1, LastAttempt: s.LastAttempt, LastSuccess: s.LastSuccess, Pending: s.Pending, Retained: len(s.Owned), RetentionReason: s.RetentionReason}, nil

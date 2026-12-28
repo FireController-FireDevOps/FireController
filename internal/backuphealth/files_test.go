@@ -1,6 +1,7 @@
 package backuphealth
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -84,5 +85,30 @@ func TestHealthMirrorAtomicReplacementAndBoundedPrivateReads(t *testing.T) {
 	}
 	if err := ValidateFiles(files); err == nil {
 		t.Fatal("unbounded paths accepted")
+	}
+}
+
+func TestHealthMirrorExpiredWriteKeepsPreviousResult(t *testing.T) {
+	m, _ := healthFixture()
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "health.json")
+	if err := WriteMirror(path, m); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	late := m
+	late.Label = "Expired"
+	if err := WriteMirrorContext(ctx, path, late); err == nil {
+		t.Fatal("expired report published")
+	}
+	if got, err := ReadMirror(path); err != nil || got != m {
+		t.Fatal(got, err)
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 1 {
+		t.Fatal(entries, err)
 	}
 }

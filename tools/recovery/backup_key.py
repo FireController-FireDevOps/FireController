@@ -39,8 +39,11 @@ RESULT = "var/lib/firecontroller/operator-health/backup-key.json"
 SETUP_FILES = ("etc/systemd/system/firecontroller-*", "etc/systemd/system/firecontroller-*.d/*.conf", "etc/firecontroller/*.json",
                "var/lib/firecontroller/operator-hosted-v1/catalog.json", "var/lib/firecontroller/operator-hosted-v1/merge-gate.json",
                "var/lib/firecontroller/operator-offsite-v1/*/offsite.json")
-KINDS = "deployments,services,ingresses,configmaps,networkpolicies,persistentvolumeclaims,certificates.cert-manager.io,middlewares.traefik.io"
-CLUSTER_KINDS = "clusterissuers.cert-manager.io"
+KINDS = "deployments,services,ingresses,configmaps,networkpolicies,persistentvolumeclaims"
+OPTIONAL_KINDS = ("certificates.cert-manager.io", "ingressroutes.traefik.io", "middlewares.traefik.io")
+CLUSTER_KINDS = ("clusterissuers.cert-manager.io",)
+BUILTIN_RESOURCES = {"deployments.apps", "services", "ingresses.networking.k8s.io", "configmaps",
+                     "networkpolicies.networking.k8s.io", "persistentvolumeclaims"}
 # Made by the cluster, different after every change and useless on another server.
 SERVER_MADE = ("creationTimestamp", "generation", "managedFields", "resourceVersion", "uid")
 SERVER_NOTES = ("kubectl.kubernetes.io/last-applied-configuration", "deployment.kubernetes.io/revision")
@@ -71,6 +74,10 @@ class RetryableFailed(Failed):
     """A remote operation or verification failed and can be tried again."""
 
 
+class KubernetesQueryFailed(RetryableFailed):
+    """A kubectl GET exited unsuccessfully, distinct from invalid returned data."""
+
+
 def sections(text):
     parser = configparser.RawConfigParser()
     parser.optionxform = str
@@ -94,7 +101,10 @@ def values(text):
 
 # A literal with a secret name is private regardless of its alphabet or size.
 # File/Ref suffixes name references, not secret values.
-SECRET_NAME = r"[a-z0-9_.-]*(?:password[0-9]*|passwd|secret|token|api[_-]?key|private[_-]?key|access[_-]?key(?:[_-]?id)?)"
+# Short "pass" names need a component boundary, unlike a compound password
+# name, so ordinary names such as "bypass" and "compass" remain usable.
+SECRET_NAME = (r"(?:[a-z0-9_.-]*(?:password[0-9]*|passwd|secret|token|api[_-]?key|private[_-]?key|access[_-]?key(?:[_-]?id)?)"
+               r"|(?:[a-z0-9_.-]*[_.-])?pass(?:phrase)?)")
 NAMED_SECRET = re.compile(SECRET_NAME, re.IGNORECASE)
 SECRET_OPTION_NAME = r"-{1,2}" + SECRET_NAME
 SECRET_OPTION = re.compile(SECRET_OPTION_NAME, re.IGNORECASE)
@@ -227,24 +237,72 @@ def looks_secret(text, known):
                  if any(re.search(pattern, candidate) for candidate in [text, *strings])), None)
 
 
-def cluster(kubectl, args):
+def cluster(kubectl, args, allow_empty=False):
     result = subprocess.run([*kubectl, *args, "-o", "json"], capture_output=True, timeout=60)
     if result.returncode:
-        raise RetryableFailed("the Kubernetes objects could not be read (exit %d)" % result.returncode)
+        raise KubernetesQueryFailed("the Kubernetes objects could not be read (exit %d)" % result.returncode)
     items = []
-    for item in json.loads(result.stdout)["items"]:
-        meta = item["metadata"]
-        if item["kind"] == "Secret" or meta["name"] == "kube-root-ca.crt":
-            continue
-        item.pop("status", None)
-        for name in SERVER_MADE:
-            meta.pop(name, None)
-        for name in SERVER_NOTES:
-            (meta.get("annotations") or {}).pop(name, None)
-        items.append(item)
-    if not items:
+    try:
+        raw = json.loads(result.stdout)["items"]
+        if not isinstance(raw, list):
+            raise ValueError("invalid object list")
+        for item in raw:
+            meta = item["metadata"]
+            if not isinstance(item["kind"], str) or not isinstance(meta["name"], str):
+                raise ValueError("invalid object identity")
+            if item["kind"] == "Secret" or meta["name"] == "kube-root-ca.crt":
+                continue
+            item.pop("status", None)
+            for name in SERVER_MADE:
+                meta.pop(name, None)
+            for name in SERVER_NOTES:
+                (meta.get("annotations") or {}).pop(name, None)
+            items.append(item)
+    except (ValueError, KeyError, TypeError, AttributeError):
+        raise RetryableFailed("the Kubernetes objects could not be read (invalid response)") from None
+    if not items and not allow_empty:
         raise Failed("there were no Kubernetes objects to copy")
     return sorted(items, key=lambda item: (item["kind"], item["metadata"]["name"]))
+
+
+def available_resources(kubectl):
+    # api-resources defaults to fresh, unfiltered server discovery. Do not
+    # mistake a failed/partial/malformed response for an absent optional CRD.
+    result = subprocess.run([*kubectl, "api-resources", "-o", "name"], capture_output=True, timeout=60)
+    try:
+        names = result.stdout.decode("utf-8").splitlines()
+        if (result.returncode or not BUILTIN_RESOURCES.issubset(names)
+                or len(set(names)) != len(names)
+                or any(not re.fullmatch(r"[a-z0-9]+(?:[.-][a-z0-9]+)*", name) for name in names)):
+            raise ValueError("invalid resource discovery")
+    except ValueError:
+        raise RetryableFailed("the Kubernetes resource types could not be discovered") from None
+    return set(names)
+
+
+def cluster_inventory(kubectl, namespace):
+    scope = ["-n", namespace]
+    items = cluster(kubectl, [*scope, "get", KINDS])
+    available = None
+    for kind, where in [(k, scope) for k in OPTIONAL_KINDS] + [(k, []) for k in CLUSTER_KINDS]:
+        if available is not None and kind not in available:
+            continue
+        try:
+            items.extend(cluster(kubectl, [*where, "get", kind], allow_empty=True))
+        except KubernetesQueryFailed:
+            # A failed GET is harmless only when fresh discovery confirms
+            # that this optional type is absent. Present-kind errors fail.
+            if available is None:
+                available = available_resources(kubectl)
+            if kind in available:
+                raise
+    distinct = {}
+    for item in items:
+        identity = (item["kind"], item["metadata"]["name"])
+        if identity in distinct and distinct[identity] != item:
+            raise RetryableFailed("the Kubernetes object inventory was inconsistent")
+        distinct[identity] = item
+    return [distinct[key] for key in sorted(distinct)]
 
 
 def binary_data_problem(item, known):
@@ -272,7 +330,7 @@ def setup_files(root, kubectl, namespace):
     files, left_out, known = {}, [], secrets(root)
     if not known:
         raise Failed("this server's own secrets could not be read, so nothing can be checked against them")
-    for item in cluster(kubectl, ["-n", namespace, "get", KINDS]) + cluster(kubectl, ["get", CLUSTER_KINDS]):
+    for item in cluster_inventory(kubectl, namespace):
         name = "kubernetes/%s-%s.json" % (item["kind"].lower(), item["metadata"]["name"])
         problem = binary_data_problem(item, known)
         if problem:
@@ -526,9 +584,18 @@ def main(argv=None):
     parser.add_argument("--tries", type=int, default=1, help="how often to try transient failures before failing")
     parser.add_argument("--pause", type=float, default=300, help="seconds between tries")
     args = parser.parse_args(argv)
-    paths = [args.only] if args.only else json.loads(args.batch.read_text())["configs"]
     try:
-        failed = attempt(paths, (args.root, args.kubectl.split(), args.namespace), args.tries, args.pause)
+        try:
+            paths = [args.only] if args.only else json.loads(args.batch.read_text())["configs"]
+            if not args.only and (not isinstance(paths, list) or not paths or
+                                  any(not isinstance(path, str) or not path.strip() or "\x00" in path for path in paths)):
+                raise ValueError("invalid batch settings")
+        except (OSError, ValueError, KeyError, TypeError):
+            # Do not expose malformed configuration or leave an old success.
+            print("batch settings: FAILED: configuration could not be read", file=sys.stderr, flush=True)
+            failed = ["batch settings"]
+        else:
+            failed = attempt(paths, (args.root, args.kubectl.split(), args.namespace), args.tries, args.pause)
     except InterruptedRun:
         # The signal has already unwound keep() and its private temporary
         # files. Do not leave an earlier successful batch result in place.

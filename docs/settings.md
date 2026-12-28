@@ -10,6 +10,8 @@ The [operator configuration reference](design/operations/settings.md) explains t
 
 ## Access and tools
 
+When validating additional full CI workflows, the Go settings model compares labels without regard to case and does the same for status names. It preserves the spelling of distinct names. This validation does not enable a workflow or register a settings control.
+
 Use only the feature-specific commands and registered MCP tools advertised by the matching client and connected instance. The owning contract defines the required access, exact request and idempotency behavior.
 
 ## Storage and restore

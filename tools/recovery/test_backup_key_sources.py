@@ -57,7 +57,7 @@ class RecoverySources(unittest.TestCase):
                 "malformed": "***"}
         items = [{"kind": "ConfigMap", "metadata": {"name": name}, "binaryData": {"file": value}}
                  for name, value in data.items()]
-        with mock.patch.object(backup_key, "cluster", side_effect=[items, []]):
+        with mock.patch.object(backup_key, "cluster_inventory", return_value=items):
             body, omitted = backup_key.setup_files(self.fixture.host, [], "example")
         with zipfile.ZipFile(io.BytesIO(body)) as archive:
             maps = [name for name in archive.namelist() if name.startswith("kubernetes/")]

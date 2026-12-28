@@ -8,6 +8,8 @@ An explicit source refresh reads the selected GitHub PR and only the repository 
 
 In stacked mode, parent identity comes from a unique open same-repository PR whose published head branch matches the selected base branch. Queue position supplies no repository dependency identity. A complete empty parent inventory holds as `parent_unavailable`; an ambiguous bounded candidate inventory holds as `parent_ambiguous`, including a valid partial candidate page. Neither case causes an extra fetch or a queue-order fallback. A moving parent or a parent head different from the observed base remains held. Native execution additionally refuses draft PRs; explicit source observation remains available for them.
 
+For a `parent_moved` hold, check the selected parent, the published branch and the effective `settings.review.base_repair` value. The `hold` setting disables automatic repair. A hold alone does not establish whether anyone tried to reapply the base.
+
 The observed-policy assessment applies current local channel requirements and finding obligations to that stored source comparison. Its source observation time and policy evaluation time are separate. It is an as-of assessment, not a guarantee that GitHub has remained unchanged, a required-CI result or a merge-readiness verdict. The [captured-comparison assessment](review-controls.md#captured-comparison-assessment) remains available for inspecting a particular historical native capture.
 
 ## Request and recovery
