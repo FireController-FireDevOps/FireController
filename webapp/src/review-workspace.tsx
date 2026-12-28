@@ -610,19 +610,27 @@ export function reviewCIDisplay(pull: ReviewPullSummary) {
   if (attempted || observation?.ci_gate_state === 'unknown' || pull.state !== 'open') {
     const state = 'unknown';
     const gate = observation?.ci_gate_ref;
+    const validate = reason === 'ci_validate_passed_gate_missing' || reason === 'ci_validate_passed_base_moved';
     if (
       pull.state === 'open' &&
       gate &&
       gate !== pull.base_ref &&
       observation?.ci_gate_state === 'unknown' &&
-      (reason === 'ci_head_passed_gate_missing' || reason === 'ci_head_passed_base_moved')
+      (validate || reason === 'ci_head_passed_gate_missing' || reason === 'ci_head_passed_base_moved')
     ) {
-      const moved = pull.parent_base_moved || reason === 'ci_head_passed_base_moved';
+      const moved = pull.parent_base_moved || reason.endsWith('_base_moved');
+      const passed = validate ? 'validate passed' : 'Run passed';
+      const result = validate
+        ? `validate, the check required for ${pull.base_ref}, passed on this commit.`
+        : 'A workflow passed on this commit.';
+      const update = moved
+        ? `The ${pull.base_ref} branch has moved. Check the new comparison before relying on CI. `
+        : '';
       return {
         state,
-        label: moved ? 'Base moved' : 'Run passed',
-        scope: moved ? `Run passed, ${gate} unverified` : `${gate} unverified`,
-        detail: `A workflow passed on this commit. ${moved ? `The ${pull.base_ref} branch has moved. Check the new comparison before relying on CI. ` : ''}A check required for ${gate} is missing. Merge shows whether GitHub allows merging into ${pull.base_ref}.`,
+        label: moved ? 'Base moved' : passed,
+        scope: moved ? `${passed}, ${gate} unverified` : `${gate} unverified`,
+        detail: `${result} ${update}A check required for ${gate} is missing. Merge shows whether GitHub allows merging into ${pull.base_ref}.`,
       };
     }
     if (reason === 'ci_required_check_missing' && pull.state === 'open' && pull.mergeability === 'conflicting') {

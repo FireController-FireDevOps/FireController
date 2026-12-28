@@ -1793,6 +1793,8 @@ describe('retained CI explanation', () => {
   );
 
   it.each([
+    ['ci_validate_passed_gate_missing', 'validate passed'],
+    ['ci_validate_passed_base_moved', 'Base moved'],
     ['ci_head_passed_gate_missing', 'Run passed'],
     ['ci_head_passed_base_moved', 'Base moved'],
   ])('separates a successful head run from missing checks on the final branch (%s)', (ci_error, label) => {
@@ -1808,7 +1810,8 @@ describe('retained CI explanation', () => {
     expect(html).toContain('main unverified');
     expect(html).toContain('Merge: Ready');
     expect(html).toContain('A check required for main is missing');
-    expect(html.includes('The develop branch has moved')).toBe(ci_error === 'ci_head_passed_base_moved');
+    expect(html.includes('The develop branch has moved')).toBe(ci_error.endsWith('_base_moved'));
+    expect(html.includes('the check required for develop')).toBe(ci_error.startsWith('ci_validate_'));
     expect(reviewCITone(reviewCIDisplay(value))).toBe('waiting');
     expect(reviewCIDisplay({ ...value, base_ref: 'main' }).label).toBe('CI unverified');
   });

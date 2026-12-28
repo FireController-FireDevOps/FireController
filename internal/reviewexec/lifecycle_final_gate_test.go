@@ -141,16 +141,27 @@ func TestLifecycleCIReasonForMissingFinalBranchCheck(t *testing.T) {
 	run := headCIRun(1, 2, "completed", "success", 1)
 	run.HeadSHA = target.HeadSHA
 	o.Actions.Runs = []reviewprovider.ActionsHeadRun{run}
+	provider := &pullMergeFixture{}
 	check := func(want string) {
 		t.Helper()
-		if got := lifecycleCIReason(o, missing); got != want {
+		if got, err := lifecycleCIReason(t.Context(), provider, o); err != nil || got != want {
 			t.Fatalf("got %s, want %s", got, want)
 		}
 	}
 	check("ci_head_passed_gate_missing")
-	if got := lifecycleCIReason(o, "ci_observation_changed"); got != "ci_observation_changed" {
-		t.Fatal(got)
-	}
+	provider.required = []reviewprovider.RequiredCheck{{Context: "validate", AppID: actionsAppID}}
+	check("ci_head_passed_gate_missing") // an unrelated workflow is not validate
+	o.Assessment.Checks = []reviewprovider.RequiredCIAssessmentCheck{{Context: "validate", AppID: actionsAppID, State: "satisfied", RunID: run.ID, RunAttempt: run.RunAttempt, CheckRunID: 9}}
+	o.Results.Checks = []reviewprovider.CICheckRun{{ID: 9, HeadSHA: target.HeadSHA, Name: "validate", AppID: actionsAppID, Status: "completed", Conclusion: "skipped"}}
+	check("ci_head_passed_gate_missing")
+	o.Results.Checks[0].Conclusion = "success"
+	check("ci_validate_passed_gate_missing")
+	provider.required[0].AppID++
+	check("ci_head_passed_gate_missing")
+	provider.required[0].AppID--
+	provider.required = append(provider.required, reviewprovider.RequiredCheck{Context: "another"})
+	check("ci_head_passed_gate_missing")
+	provider.required = provider.required[:1]
 	o.Authority.Branch = "develop"
 	check(missing)
 	o.Authority.Branch = "main"
@@ -158,7 +169,7 @@ func TestLifecycleCIReasonForMissingFinalBranchCheck(t *testing.T) {
 	o.Candidate.MergeState = "unproven"
 	o.Candidate.Reason = "ci_merge_base_mismatch"
 	o.Candidate.MergeBaseMismatch = &reviewprovider.CIMergeBaseMismatch{PRBaseSHA: target.BaseSHA, MergeBaseParentSHA: target.BaseSHA, LiveBaseSHA: strings.Repeat("c", 40), MergeSHA: strings.Repeat("d", 40)}
-	check("ci_head_passed_base_moved")
+	check("ci_validate_passed_base_moved")
 	for _, status := range []string{"failure", "skipped", "neutral", "cancelled", ""} {
 		newer := headCIRun(2, 2, "completed", status, 2)
 		newer.HeadSHA = target.HeadSHA

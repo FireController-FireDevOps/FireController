@@ -258,7 +258,7 @@ func (e *Engine) observeLifecycle(ctx context.Context, target lifecycleTarget, s
 			target.due.ciGateRef = repo.DefaultBranch
 			target.due.ciCommit = observation.SelectedCommitSHA
 			summary := summarizeSourceCI(observation)
-			ciReason = lifecycleCIReason(observation, summary.Reason)
+			ciReason = summary.Reason
 			target.due.ciRequiredChecks, target.due.ciFailedChecks = summary.Required, summary.Failed
 			target.due.ciReviewCheck = ciReviewCheck(observation, pull.BaseRef)
 			if observation.Authority.State == "complete" && observation.Authority.Checks != nil {
@@ -278,6 +278,13 @@ func (e *Engine) observeLifecycle(ctx context.Context, target lifecycleTarget, s
 			}
 			if CIWaitingForRequiredWorkflow(observation) {
 				ciState, ciReason = "pending", "ci_required_check_awaiting_workflow"
+			}
+			if ciReason == "ci_required_check_missing" && mergeability != "conflicting" {
+				next, err := lifecycleCIReason(ciCtx, e.pullMergeProviders[target.configuration.CapabilityID], observation)
+				if reviewprovider.GitHubBackoffEligible(err) {
+					providerErr = err
+				}
+				ciReason = next
 			}
 			target.due.ciGateState = ciState
 			if ciState == "pending" || observation.State == "satisfied" {
@@ -514,26 +521,69 @@ func (e *Engine) lifecycleBinding(ctx context.Context, tx *sql.Tx, target lifecy
 	return visible, nil
 }
 
-// On a PR into develop, GitHub may allow a merge even when a check only
-// required on main is absent. Explain the two scopes without changing either
-// verdict. A skipped workflow alone is not a successful PR run.
-func lifecycleCIReason(o reviewprovider.CIObservation, reason string) string {
-	if reason != "ci_required_check_missing" || o.State != "unproven" ||
-		o.Authority.State != "complete" || o.Authority.Branch == "" || o.Authority.Branch == o.Target.BaseRef ||
-		o.Selection != "head" || o.SelectedCommitSHA != o.Target.HeadSHA || o.Actions == nil ||
-		o.Actions.HeadSHA != o.Target.HeadSHA || IntegrationHeadCI(o.Actions.Runs) != "green" {
-		return reason
+// A successful head workflow may coexist with a missing check on the
+// default branch. Name validate only when the target branch actually
+// requires that exact check and App. Neither result gives merge credit.
+func lifecycleCIReason(ctx context.Context, provider pullMergeProvider, o reviewprovider.CIObservation) (string, error) {
+	const missing = "ci_required_check_missing"
+	if o.State != "unproven" || o.Authority.State != "complete" || o.Authority.Branch == "" ||
+		o.Authority.Branch == o.Target.BaseRef || o.Selection != "head" || o.SelectedCommitSHA != o.Target.HeadSHA ||
+		o.Actions == nil || o.Actions.HeadSHA != o.Target.HeadSHA || IntegrationHeadCI(o.Actions.Runs) != "green" {
+		return missing, nil
 	}
+	var validation reviewprovider.RequiredCIAssessmentCheck
+	for _, check := range o.Assessment.Checks {
+		if check.Context == "validate" && check.AppID == actionsAppID && check.State == "satisfied" {
+			validation = check
+		}
+	}
+	passed, validate := false, false
 	for _, run := range latestHeadRuns(o.Actions.Runs) {
 		if run.HeadSHA != o.Target.HeadSHA || run.Event != "pull_request" || run.Conclusion != "success" {
 			continue
 		}
-		if o.Candidate != nil && reviewprovider.NonstrictHeadCICandidate(*o.Candidate, o.Target, o.Authority) {
-			return "ci_head_passed_base_moved"
+		passed = true
+		if validation.RunID == run.ID && validation.RunAttempt == run.RunAttempt && validation.CheckRunID > 0 {
+			validate = true
 		}
-		return "ci_head_passed_gate_missing"
 	}
-	return reason
+	if !passed {
+		return missing, nil
+	}
+	moved := o.Candidate != nil && reviewprovider.NonstrictHeadCICandidate(*o.Candidate, o.Target, o.Authority)
+	reason := "ci_head_passed_gate_missing"
+	if moved {
+		reason = "ci_head_passed_base_moved"
+	}
+	if !validate || provider == nil || !successfulValidation(o, validation.CheckRunID) {
+		return reason, nil
+	}
+	// Only a rules lookup, never another workflow scan. Keep it inside
+	// the observation budget and preserve the head facts if it fails.
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	base, err := provider.RequiredCheckAuthority(ctx, o.Target.Repository, o.Target.BaseRef)
+	if err != nil || base.State != "complete" || base.Reason != "" || !strings.EqualFold(base.Repository, o.Target.Repository) ||
+		base.Branch != o.Target.BaseRef || len(base.Checks) != 1 || base.Checks[0] != (reviewprovider.RequiredCheck{Context: "validate", AppID: actionsAppID}) {
+		return reason, err
+	}
+	if moved {
+		return "ci_validate_passed_base_moved", nil
+	}
+	return "ci_validate_passed_gate_missing", nil
+}
+
+// Skipped and neutral checks can satisfy GitHub's rules. Only a
+// successful check justifies saying that validate passed.
+func successfulValidation(o reviewprovider.CIObservation, id int64) bool {
+	if o.Results != nil {
+		for _, check := range o.Results.Checks {
+			if check.ID == id && check.HeadSHA == o.Target.HeadSHA && check.Name == "validate" && check.AppID == actionsAppID {
+				return check.Status == "completed" && check.Conclusion == "success"
+			}
+		}
+	}
+	return false
 }
 
 func observeLifecycleCIGateWithCohort(ctx context.Context, reader TargetReader, plan SourcePlan, cohort *reviewprovider.CIGateCohort) (reviewprovider.CIObservation, string, error) {
