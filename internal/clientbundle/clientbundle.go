@@ -1,6 +1,7 @@
-// Package clientbundle serves the client bundles built with this service, so
-// every machine can install the fc, fcmcp and fc-wake that match it. See
-// docs/client-updates.md.
+// Package clientbundle implements serving the client bundles built with this
+// service, so every machine can install matching fc, fcmcp and fc-wake.
+// The canonical contract is in the develop branch's docs/client-updates.md;
+// documentation and daemon registration are supplied by later slices.
 package clientbundle
 
 import (

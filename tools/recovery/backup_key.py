@@ -15,6 +15,7 @@ import io
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -362,5 +363,13 @@ def main(argv=None):
     return 1 if failed else 0
 
 
+def terminate(signum, _frame):
+    # timeout/systemd may signal both the process and its group. Unwind once
+    # without allowing another TERM to interrupt removal of the private copy.
+    signal.signal(signum, signal.SIG_IGN)
+    raise SystemExit(128 + signum)
+
+
 if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, terminate)
     sys.exit(main())

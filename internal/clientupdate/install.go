@@ -1,6 +1,7 @@
 // Package clientupdate keeps one machine's installed fc, fcmcp and fc-wake
 // matched to the service it uses. A new release is downloaded, checked, tried
-// out and only then selected; docs/client-updates.md owns the contract.
+// out and only then selected. The canonical contract is in the develop branch's
+// docs/client-updates.md, not yet included in this staged slice.
 package clientupdate
 
 import (

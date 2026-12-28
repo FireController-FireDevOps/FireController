@@ -43,6 +43,7 @@ type BatchResult struct {
 
 type batchPreparation struct {
 	started     func()
+	settled     bool // this destination's terminal attempt was saved
 	destination int
 	work        string
 	archive     string
@@ -529,20 +530,23 @@ func pushBatchWithSpace(ctx context.Context, b BatchConfig, configs []Config, tr
 	if lock(f) != nil {
 		return result, failure("offsite_busy")
 	}
+	durableDestinations := 0
 	if b.PhaseLease != "" {
 		defer func() {
-			if err == nil && result.State == backupphase.CancelledByDeploy && len(result.Destinations) == 0 {
-				err = rememberInterruption(marker)
-			} else if !stopped.IsZero() && len(result.Destinations) > 0 {
-				// Destination ledgers now carry the result of this attempt.
-				if removeErr := os.Remove(interruptionPath(marker)); removeErr == nil {
-					removeErr = syncDir(marker.StateDir)
-					if err == nil {
-						err = removeErr
-					}
-				} else if err == nil && !errors.Is(removeErr, os.ErrNotExist) {
-					err = failure("offsite_storage_unavailable")
-				}
+			var markerErr error
+			if durableDestinations == len(configs) {
+				// Every destination ledger now carries a terminal attempt,
+				// including any durable per-destination deploy cancellation.
+				markerErr = clearInterruption(marker)
+			} else if errors.Is(context.Cause(ctx), backupphase.ErrCancelledByDeploy) {
+				// A deployment can leave later destinations unvisited or
+				// cancel before an attempt is durably written. Keep the
+				// earliest interruption even when an earlier destination
+				// completed or failed for a separate reason.
+				markerErr = rememberInterruption(marker)
+			}
+			if err == nil {
+				err = markerErr
 			}
 		}()
 	}
@@ -604,9 +608,13 @@ func pushBatchWithSpace(ctx context.Context, b BatchConfig, configs []Config, tr
 			tr = transports[i]
 		}
 		shared.destination = i
+		shared.settled = false
 		shared.started = func() { b.health.report(ctx, i) }
 		finish := beginBatchPhase(ctx, i, "destination")
 		r, e := pushPrepared(ctx, c, tr, shared)
+		if shared.settled {
+			durableDestinations++
+		}
 		finish(e)
 		b.health.report(ctx, i)
 		item := BatchDestinationResult{Index: i, Result: r}
@@ -744,8 +752,9 @@ const offsiteStarvationBound = 2 * time.Hour
 
 var batchNow = time.Now
 
-// An interruption before admission must not overwrite any destination's
-// success, failure, or pending transfer. Bind it to this destination set.
+// An interruption before all destinations durably settle must not overwrite
+// any destination's success, failure, or pending transfer. Bind it to this
+// destination set.
 func interruptionPath(marker Config) string {
 	return filepath.Join(marker.StateDir, "interrupted-"+binding(marker)+".json")
 }
@@ -771,6 +780,20 @@ func rememberInterruption(marker Config) error {
 		return err
 	}
 	return writeJSON(interruptionPath(marker), batchNow().UTC())
+}
+
+// The caller holds the batch lock. Re-read the marker because another batch
+// may have recorded an interruption while this one was waiting for the lease.
+func clearInterruption(marker Config) error {
+	if stopped, err := interruptedBatch(marker); err != nil || stopped.IsZero() {
+		return err
+	}
+	if err := os.Remove(interruptionPath(marker)); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return failure("offsite_storage_unavailable")
+	}
+	return syncDir(marker.StateDir)
 }
 
 func starvedByDeploys(configs []Config, stopped time.Time) bool {
