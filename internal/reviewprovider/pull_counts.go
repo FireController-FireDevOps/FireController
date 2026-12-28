@@ -34,14 +34,14 @@ type githubPullCounts struct {
 type githubPullCountRepository struct {
 	ID   string `json:"fullDatabaseId"`
 	Open struct {
-		Total int `json:"totalCount"`
-	} `json:"open"`
+		Total int `json:"totalCount,required"`
+	} `json:"open,required"`
 	Merged struct {
-		Total int `json:"totalCount"`
+		Total int `json:"totalCount,required"`
 		Nodes []struct {
 			MergedAt string `json:"mergedAt"`
 		} `json:"nodes"`
-	} `json:"merged"`
+	} `json:"merged,required"`
 }
 
 // PullCounts counts a repository's pull requests in one request.
@@ -100,10 +100,10 @@ func (g *GitHub) PullCounts(ctx context.Context, repository string, now time.Tim
 		}
 	}
 	read := func(alias string, into *int) {
-		var found struct {
-			Count int `json:"issueCount"`
+		var found *struct {
+			Count int `json:"issueCount,required"`
 		}
-		if decodeProviderJSON(response.Data[alias], &found) != nil || found.Count < 0 {
+		if decodeProviderJSON(response.Data[alias], &found) != nil || found == nil || found.Count < 0 {
 			err = invalidResponse(false, status)
 			return
 		}
