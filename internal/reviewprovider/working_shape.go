@@ -2,12 +2,10 @@ package reviewprovider
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"net/url"
 	"strconv"
-	"strings"
 )
 
 // WorkingShape is what a repository shows about how its work reaches the
@@ -80,7 +78,7 @@ func (g *GitHub) ReadWorkingShape(ctx context.Context, repositoryID int64) (Work
 			Ref string `json:"ref"`
 		} `json:"base"`
 	}
-	if json.Unmarshal(body, &pulls) != nil {
+	if decodeProviderJSON(body, &pulls) != nil || pulls == nil {
 		return WorkingShape{}, invalidResponse(false, status)
 	}
 	heads := map[string]bool{}
@@ -93,6 +91,17 @@ func (g *GitHub) ReadWorkingShape(ctx context.Context, repositoryID int64) (Work
 	for _, pull := range pulls {
 		shape.StackedPulls = shape.StackedPulls || heads[pull.Base.Ref]
 	}
-	shape.AllPulls = !strings.Contains(headers.Get("Link"), `rel="next"`)
+	shape.AllPulls = true
+	for _, header := range headers.Values("Link") {
+		links, err := parseLinkHeader(header)
+		if err != nil {
+			return WorkingShape{}, invalidResponse(false, status)
+		}
+		for _, link := range links {
+			if link.next {
+				shape.AllPulls = false
+			}
+		}
+	}
 	return shape, nil
 }

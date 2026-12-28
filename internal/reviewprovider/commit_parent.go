@@ -11,7 +11,7 @@ func (g *GitHub) FirstParent(ctx context.Context, repository, sha string) (strin
 		SHA     string `json:"sha"`
 		Parents []struct {
 			SHA string `json:"sha"`
-		} `json:"parents"`
+		} `json:"parents,required"`
 	}
 	if err := g.getJSON(ctx, "/repos/"+repository+"/git/commits/"+sha, nil, &raw); err != nil {
 		return "", err
