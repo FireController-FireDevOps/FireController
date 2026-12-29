@@ -83,7 +83,7 @@ func explainInvalidArguments(err error, schema map[string]any, raw json.RawMessa
 	switch {
 	case len(path) > 0:
 		names := make([]string, 0, len(path))
-		property := map[string]any(schema)
+		property := schema
 		for _, match := range path {
 			next, _ := property["properties"].(map[string]any)
 			if items, ok := property["items"].(map[string]any); ok && next == nil {
@@ -134,6 +134,10 @@ func explainInvalidArguments(err error, schema map[string]any, raw json.RawMessa
 // describeSchemaField states one declared property's constraints in words.
 func describeSchemaField(p map[string]any) string {
 	kind, _ := p["type"].(string)
+	article := "a"
+	if kind == "integer" || kind == "object" || kind == "array" {
+		article = "an"
+	}
 	parts := []string{}
 	switch kind {
 	case "integer", "number":
@@ -141,18 +145,18 @@ func describeSchemaField(p map[string]any) string {
 		max, hasMax := p["maximum"]
 		switch {
 		case hasMin && hasMax:
-			parts = append(parts, fmt.Sprintf("an %s from %v through %v", kind, min, max))
+			parts = append(parts, fmt.Sprintf("%s %s from %v through %v", article, kind, min, max))
 		case hasMin:
-			parts = append(parts, fmt.Sprintf("an %s of at least %v", kind, min))
+			parts = append(parts, fmt.Sprintf("%s %s of at least %v", article, kind, min))
 		case hasMax:
-			parts = append(parts, fmt.Sprintf("an %s of at most %v", kind, max))
+			parts = append(parts, fmt.Sprintf("%s %s of at most %v", article, kind, max))
 		default:
-			parts = append(parts, "an "+kind)
+			parts = append(parts, article+" "+kind)
 		}
 	case "":
 		parts = append(parts, "a valid value")
 	default:
-		parts = append(parts, "a "+kind)
+		parts = append(parts, article+" "+kind)
 	}
 	if values, ok := p["enum"].([]string); ok {
 		parts = append(parts, "one of "+strings.Join(values, ", "))
