@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"math"
 	"net/http"
-
 	"strings"
 	"unicode"
 	"unicode/utf8"

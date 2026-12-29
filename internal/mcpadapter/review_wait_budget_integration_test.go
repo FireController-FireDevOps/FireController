@@ -41,12 +41,19 @@ func TestReviewWaitSDKFitsAfterSetupAndPreservesErrors(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]string{"instance_id": "instance-one"})
 			return
 		}
-		if r.URL.Path == "/api/v1/projects/project-one/workers/worker-one" {
+		if r.URL.Path == "/api/v1/projects/project-one/workers/worker-one/role-brief" {
+			if r.Header.Get("Prefer") != "" {
+				t.Error("role read gained wait preference")
+			}
+			_ = json.NewEncoder(w).Encode(client.RoleBrief{WorkerID: "worker-one"})
+			return
+		}
+		if r.URL.Path == "/api/v1/projects/project-one/workers/worker-one/pause" {
 			ordinary.Add(1)
 			if r.Header.Get("Prefer") != "" {
 				t.Error("ordinary read gained wait preference")
 			}
-			_ = json.NewEncoder(w).Encode(client.Worker{ID: "worker-one", ProjectID: "project-one", Name: "Fixture worker"})
+			_ = json.NewEncoder(w).Encode(client.WorkerPause{WorkerID: "worker-one"})
 			return
 		}
 		reads.Add(1)
@@ -151,10 +158,12 @@ func TestReviewWaitSDKFitsAfterSetupAndPreservesErrors(t *testing.T) {
 	beforeIdentity := identities.Load()
 	var got struct {
 		profile.Context
-		Verified bool `json:"verified"`
+		Verified    bool               `json:"verified"`
+		WorkerPause client.WorkerPause `json:"worker_pause"`
+		Role        client.RoleBrief   `json:"role_brief"`
 	}
 	decodeResult(t, call(t, session, "doctor", nil), &got)
-	if !got.Verified || got.WorkerID != "worker-one" || ordinary.Load() != 1 || identities.Load() != beforeIdentity+1 || mutations.Load() != 0 {
+	if !got.Verified || got.WorkerID != "worker-one" || got.WorkerPause.WorkerID != "worker-one" || got.Role.WorkerID != "worker-one" || ordinary.Load() != 1 || identities.Load() != beforeIdentity+1 || mutations.Load() != 0 {
 		t.Fatal("unrelated read changed", got)
 	}
 }

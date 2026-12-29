@@ -32,7 +32,7 @@ By default these commands and tools target the worker in your profile. Use `--wo
 
 Typed client operations read, replace and page history. CLI commands are `workers pause-state`, `workers pause-history`, `workers pause --reason TEXT --expect-revision N --key KEY`, and `workers resume --expect-revision N --key KEY`. `--reason` is explicit for pause, including an empty string. MCP tools are `worker_pause_read`, `worker_pause_replace` and `worker_pause_history`; replacement requires the same full state as the API. Strict validation precedes credential/network access, the existing five-second total budget applies, and uncertain responses recover with the original key. Reads perform no provider work, durable writes, automatic history reads or message acknowledgments.
 
-CLI and MCP `doctor` verify the instance and read the bound worker through the existing worker read. In this checkout, the result does not include the retained worker pause. Read it explicitly with `workers pause-state` (CLI) or `worker_pause_read` (MCP). A pause is coordination information and does not make a successful doctor result permission to resume.
+CLI and MCP `doctor` verify the instance and read the bound worker’s current pause, including its revision and private reason. Keep this output private. The role brief is included when available. A pause is coordination information and does not make a successful doctor result permission to resume.
 
 The explicit [worker-details browser view](browser-coordination.md) reads pause and its reason without inferring agent presence or changing job presentation. History is deliberately opened and cursor-paged. Routine project and worker lists do not add one automatic pause request per worker.
 

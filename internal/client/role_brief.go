@@ -78,3 +78,13 @@ func (c *Client) ReplaceRoleBrief(ctx context.Context, key string, request Repla
 	}
 	return value, nil
 }
+
+// DoctorRoleBrief returns the bound worker's role brief for doctor, or nil
+// when it cannot be read (an older service, for example).
+func (c *Client) DoctorRoleBrief(ctx context.Context) *RoleBrief {
+	brief, err := c.RoleBrief(ctx)
+	if err != nil {
+		return nil
+	}
+	return &brief
+}

@@ -117,31 +117,6 @@ func validSummaryRevision(v SummaryRevision, currentJobRevision int64) bool {
 	return validPrimaryID(v.JobID) && v.JobRevision > 0 && v.JobRevision <= currentJobRevision && v.Revision > 0 && validSummary(v.Title, v.Body) && validPrimaryID(v.ActorID) && ValidSummaryWorkerID(v.WorkerID) && contextTime(v.CreatedAt)
 }
 
-func getSummary(store *core.Store) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		scope, err := store.Scope(r, "read")
-		if err != nil {
-			core.WriteError(w, err)
-			return
-		}
-		if _, err = core.QueryKeys(r, "invalid_query"); err != nil {
-			core.WriteError(w, err)
-			return
-		}
-		var out Summary
-		err = store.Read(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
-			var err error
-			out, err = ReadSummary(ctx, tx, scope.ProjectID, r.PathValue("job_id"))
-			return err
-		})
-		if err != nil {
-			core.WriteError(w, err)
-			return
-		}
-		core.WriteJSON(w, 200, out)
-	}
-}
-
 func replaceSummary(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		scope, err := store.Scope(r, "write")

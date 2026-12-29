@@ -98,33 +98,15 @@ func readChecklist(ctx context.Context, tx *sql.Tx, project, job string) (int64,
 	}
 	return revision, items, nil
 }
-func getChecklist(store *core.Store) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		scope, err := store.Scope(r, "read")
-		if err != nil {
-			core.WriteError(w, err)
-			return
-		}
-		if _, err = core.QueryKeys(r, "invalid_query"); err != nil {
-			core.WriteError(w, err)
-			return
-		}
-		result := checklistResponse{JobID: r.PathValue("job_id")}
-		err = store.Read(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
-			current, err := readJob(ctx, tx, scope.ProjectID, result.JobID)
-			if err != nil {
-				return err
-			}
-			result.JobRevision = current.Revision
-			result.Revision, result.Items, err = readChecklist(ctx, tx, scope.ProjectID, result.JobID)
-			return err
-		})
-		if err != nil {
-			core.WriteError(w, err)
-			return
-		}
-		writeProgressJSON(w, result, maxCurrentChecklist)
+func getChecklist(ctx context.Context, tx *sql.Tx, project, id string) (checklistResponse, error) {
+	result := checklistResponse{JobID: id}
+	current, err := readJob(ctx, tx, project, id)
+	if err != nil {
+		return result, err
 	}
+	result.JobRevision = current.Revision
+	result.Revision, result.Items, err = readChecklist(ctx, tx, project, id)
+	return result, err
 }
 func replaceChecklist(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {

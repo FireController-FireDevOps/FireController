@@ -61,25 +61,26 @@ Startup validates configuration without opening the credential or contacting the
 | `review_transfer_preview` | Project management or instance administration; preview a bounded native [review-history transfer](review-import.md#additive-mixed-producer-transfer). |
 | `review_transfer_apply` | Project management or instance administration; apply exact native [review-history transfer](review-import.md#additive-mixed-producer-transfer), preview_sha256 and key. |
 | `presentation_read` | Explicit bound-project appearance snapshot and project-metadata watermark; no provider work or mutation. |
-| `doctor` | No fields; verified instance/project/worker identity. |
+| `doctor` | Returns the verified identity, current pause and role brief when available. Keep the output private. |
 | `workers_list` | Optional limit/cursor/include_retired; one compact active or explicitly historical worker page. |
 | `worker_role_read` | Optional worker_id; read exact revision and role brief. |
 | `worker_role_replace` | Expected revision, body, explicit idempotency key and optional worker_id. Context only, never authorization. |
 | `project_roles_list` | Current bounded project role roster. |
 | `project_role_set` | Role, expected revision, exact active worker ID or empty vacancy, explicit key. |
 | `project_role_history` | Role and optional limit/cursor; one retained newest-first page. |
-| `worker_pause_read` | No fields; bound worker’s explicit pause, reason and independent revision. |
+| `worker_pause_read` | Optional worker_id selects a same-project worker’s explicit pause, reason and independent revision. |
 | `worker_wake_location_read` | No fields; read only the [bound worker’s own Codex chat enrollment](worker-wake.md). |
 | `fleet_wake_report` | Optional `hours` (1-168), `limit` (1-100), `worker_id`; bounded [retained wake cause report](worker-wake.md). Peer attention and destinations require project management; delivery counts and timing are unknown. |
-| `worker_pause_history` | Optional limit/cursor; one explicit newest-first pause-history page. |
+| `worker_pause_history` | Optional worker_id, limit and cursor for one newest-first pause history page. |
 | `jobs_list` | Optional worker_id/status/limit/cursor; one compact job page. |
 | `jobs_assigned` | Optional status/limit/cursor; one compact page assigned to the bound worker. |
 | `job_read` | Required job_id; current brief/progress, remaining checklist and counts, blockers, and pending exact-job notes. |
 | `job_status_read` | Required job_id; compact current progress, next and blocker previews without private brief or history. |
 | `job_summary_read` | Required job_id; independently authored summary, revision zero and empty prose when absent; never copies private brief. |
+| `job_revision_read` | Read one retained revision by job_id and revision, including the standing brief at that time. |
 | `job_history` | Required job_id and optional limit/cursor; explicit full-state history page. |
-| `job_primary_read` | No fields; bound worker’s optional primary job and independent focus revision. |
-| `job_primary_history` | Optional limit/cursor; one page of the bound worker’s focus history. |
+| `job_primary_read` | Optional worker_id selects a same-project worker’s primary job and independent focus revision. |
+| `job_primary_history` | Optional worker_id, limit and cursor for one focus history page. |
 | `job_progress_history` | Required job_id and optional limit/cursor; one explicit unified progress archive page. |
 | `job_checklist_read` | Required job_id; current ordered checklist, its independent checklist revision and current job revision. |
 | `job_checklist_history` | Required job_id and optional limit/cursor; one newest-first full checklist revision page. |
@@ -167,10 +168,12 @@ Startup validates configuration without opening the credential or contacting the
 | `job_update` | Required job_id/expected_revision/idempotency_key and an editable field (including progress or what_changed). Progress may include summary, next, blocker and evidence. An explicit what_changed contains both title (up to 240 bytes) and body (up to 2000 bytes), and an optional independent summary expected_revision (read via summary API/CLI) to prevent replacing a newer summary; omission retains legacy last-write-wins summary replacement under the required job revision. Both empty withdraws the notes. It is authored separately from private progress and does not publish a project card. One guarded atomic update and compact receipt. |
 | `project_search` | Project read access; required query, optional kind (job, note, finding), limit and cursor with the same query and kind. Read matching retained jobs, progress, notes and findings, without provider work or mutations. |
 | `job_changes_list` | Project read access; optional days (1–30, default 14). Read explicitly authored What changed entries by descending retained date, with corrections and withdrawals reflected; at most 300 items. An uncertain date is a latest-possible start, not necessarily the true creation date. See [What changed](job-summaries.md#what-changed). |
-| `worker_pause_replace` | Required idempotency_key/expected_revision/paused/reason; guarded bound-worker pause, with empty reason required for resume. |
+| `worker_pause_replace` | Required idempotency_key/expected_revision/paused/reason; optional worker_id selects the target, with empty reason required for resume. |
 | `worker_wake_location_claim` | Required idempotency_key/kind/host/target; enroll the bound worker’s existing Codex chat using its own host and thread. An identical claim does not replay history. See [wake delivery](worker-wake.md). |
 | `worker_wake_location_clear` | Required idempotency_key; clear the bound worker’s own enrollment, invalidating later checks for its former generation. Does not recall a wake already handed off. |
-| `job_primary_replace` | Required idempotency_key/expected_revision/job_id; bound worker’s guarded focus replacement, empty job ID clears. |
+| `job_summary_set` | Supply job_id, expected_job_revision, expected_revision, title, body and idempotency_key. Saves the summary without publishing it. |
+| `job_primary_replace` | Required idempotency_key/expected_revision/job_id; optional worker_id selects the target, empty job ID clears. |
+| `job_checklist_item_update` | Supply job_id, item_id, expected_revision, done and idempotency_key. Only the checklist revision guards this edit. |
 | `job_checklist_replace` | Required idempotency_key/job_id/expected_job_revision/expected_revision/items; guarded ordered replacement and compact changed/unchanged receipt. |
 | `note_create` | Required idempotency_key/body; optional worker_id/job_id/phase/kind; compact creation receipt. |
 | `note_update` | Required idempotency_key/note_id/expected_revision plus selected scope/kind/body/status/status_reason fields; compact changed/unchanged receipt. |

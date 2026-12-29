@@ -6,7 +6,6 @@ import (
 	"errors"
 	"math"
 	"net/http"
-
 	"strings"
 	"unicode"
 	"unicode/utf8"

@@ -376,14 +376,17 @@ func RunContext(ctx context.Context, args []string, env map[string]string, stdou
 	switch {
 	case call.command == "doctor":
 		identity := service.Identity()
-		if _, err = service.Worker(requestCtx); err != nil {
+		pause, err := service.WorkerPause(requestCtx)
+		if err != nil {
 			return reportClientError(stderr, err, ctx)
 		}
 		value = struct {
 			profile.Context
 			Verified bool `json:"verified"`
 			buildinfo.Connection
-		}{identity, true, buildinfo.ConnectionInfo(Version)}
+			WorkerPause client.WorkerPause `json:"worker_pause"`
+			RoleBrief   *client.RoleBrief  `json:"role_brief,omitempty"`
+		}{identity, true, buildinfo.ConnectionInfo(Version), pause, service.DoctorRoleBrief(requestCtx)}
 	case call.fleetWakeReport != nil:
 		value, err = service.FleetWakeReport(requestCtx, *call.fleetWakeReport)
 	case call.roleRead != nil:
