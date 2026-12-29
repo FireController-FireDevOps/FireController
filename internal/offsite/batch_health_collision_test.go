@@ -78,6 +78,9 @@ func TestBatchHealthCannotPopulateOtherDestinationState(t *testing.T) {
 func TestBatchHealthProtectsInputsAndReservesFirstReport(t *testing.T) {
 	_, b, cs, _ := batchFixture(t)
 	dir := filepath.Dir(b.Configs[0])
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
 	b.PhaseLease = filepath.Join(dir, "phase.lock")
 	b.configPath = filepath.Join(dir, "batch.json")
 	safe := filepath.Join(dir, "mirror.json")

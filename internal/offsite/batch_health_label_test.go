@@ -60,6 +60,9 @@ func TestBatchHealthInvalidLabelDoesNotReserveDestinationOrOutput(t *testing.T) 
 func TestBatchHealthUsesSharedLabelContract(t *testing.T) {
 	_, b, cs, _ := batchFixture(t)
 	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
 	report := batchHealthReport{Config: b.Configs[0], File: filepath.Join(dir, "mirror.json"), Label: "Valid é"}
 	for _, label := range []string{"", " trailing ", "bad\nlabel", "\xff", strings.Repeat("é", 41)} {
 		t.Run(label, func(t *testing.T) {

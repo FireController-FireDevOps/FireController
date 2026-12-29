@@ -34,6 +34,8 @@ NOTE_SHARED_FETCH = "4. Choose exactly one backup selector below and save that o
 NOTE_FETCH_END = "   Then fetch the newest backup and restore it (make the configuration private first):\n"
 MAX_NOTE_BYTES, MAX_NOTE_SELECTORS = 1 << 20, 64
 MAX_KEY_BYTES = 1 << 20
+MAX_LOCAL_BYTES = 4 << 20
+MAX_OUTPUT_BYTES = 16 << 20
 # A folder of its own: rclone puts a new file meant for the top of a OneDrive
 # connection's chosen folder at the top of the whole drive instead.
 FOLDER = "how-to-restore"
@@ -256,11 +258,24 @@ def rclone_secret_values(text):
     return found
 
 
-def read_destination(path):
+def read_local(path):
+    """Bound encoded bytes before decoding, preserving universal newlines."""
+    with Path(path).open("rb") as source:
+        body = source.read(MAX_LOCAL_BYTES + 1)
+    if len(body) > MAX_LOCAL_BYTES:
+        raise Failed("local recovery input exceeds the supported size")
+    return body.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+
+
+def read_local_json(path):
     try:
-        config = json.loads(Path(path).read_text())
+        return json.loads(read_local(path), object_pairs_hook=unique_json_object)
     except RecursionError:
-        raise Failed("invalid destination settings: JSON nesting too deep") from None
+        raise Failed("invalid settings: JSON nesting too deep") from None
+
+
+def read_destination(path):
+    config = read_local_json(path)
     if (not isinstance(config, dict) or any(not isinstance(config.get(name), str)
             or not config[name].strip() or "\x00" in config[name]
             for name in ("rclone_config", "rclone_binary", "remote", "instance_id"))):
@@ -277,7 +292,7 @@ def secrets(root, paths=()):
     for path in paths:
         try:
             config = read_destination(path)
-            text = Path(config["rclone_config"]).read_text()
+            text = read_local(config["rclone_config"])
         except (OSError, Failed, KeyError, ValueError, configparser.Error):
             raise SelectedDestinationUnavailable(path) from None
         here = rclone_secret_values(text)
@@ -286,7 +301,7 @@ def secrets(root, paths=()):
         found |= here
     for pattern in SECRET_FILES:
         for path in (root / ROOT[1:]).glob(pattern):
-            here = secret_file_values(path, path.read_text())
+            here = secret_file_values(path, read_local(path))
             if not here:
                 raise Failed("found nothing to check for in " + path.name)
             found |= here
@@ -415,13 +430,43 @@ def embedded_json_problem(text, known, name="", level=0):
     return None
 
 
+def bounded_output(command, *, limit, timeout, description, pass_fds=()):
+    # Bound local buffering even if the remote command returns more than
+    # requested. Stderr can contain private data and is never retained.
+    deadline = time.monotonic() + timeout
+    body = bytearray()
+    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                          pass_fds=pass_fds) as process:
+        try:
+            with selectors.DefaultSelector() as selector:
+                selector.register(process.stdout, selectors.EVENT_READ)
+                while True:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0 or not selector.select(remaining):
+                        raise subprocess.TimeoutExpired(command, timeout)
+                    part = os.read(process.stdout.fileno(), min(65536, limit + 1 - len(body)))
+                    if not part:
+                        break
+                    body.extend(part)
+                    if len(body) > limit:
+                        raise Failed(description + " exceeds the supported size")
+            process.wait(timeout=max(0, deadline - time.monotonic()))
+        except BaseException:
+            # Includes timeout and orderly SIGTERM/SIGHUP. Keep lock
+            # inheritance until the child has stopped.
+            process.kill()
+            process.wait()
+            raise
+        return process.returncode, bytes(body)
+
 def cluster(kubectl, args, allow_empty=False):
-    result = subprocess.run([*kubectl, *args, "-o", "json"], capture_output=True, timeout=60)
-    if result.returncode:
-        raise KubernetesQueryFailed("the Kubernetes objects could not be read (exit %d)" % result.returncode)
+    code, body = bounded_output([*kubectl, *args, "-o", "json"], limit=MAX_OUTPUT_BYTES,
+                                timeout=60, description="Kubernetes object list")
+    if code:
+        raise KubernetesQueryFailed("the Kubernetes objects could not be read (exit %d)" % code)
     items = []
     try:
-        raw = json.loads(result.stdout)["items"]
+        raw = json.loads(body, object_pairs_hook=unique_json_object)["items"]
         if not isinstance(raw, list):
             raise ValueError("invalid object list")
         for item in raw:
@@ -446,10 +491,11 @@ def cluster(kubectl, args, allow_empty=False):
 def available_resources(kubectl):
     # api-resources defaults to fresh, unfiltered server discovery. Do not
     # mistake a failed/partial/malformed response for an absent optional CRD.
-    result = subprocess.run([*kubectl, "api-resources", "-o", "name"], capture_output=True, timeout=60)
+    code, body = bounded_output([*kubectl, "api-resources", "-o", "name"], limit=MAX_OUTPUT_BYTES,
+                                timeout=60, description="Kubernetes resource types")
     try:
-        names = result.stdout.decode("utf-8").splitlines()
-        if (result.returncode or not BUILTIN_RESOURCES.issubset(names)
+        names = body.decode("utf-8").splitlines()
+        if (code or not BUILTIN_RESOURCES.issubset(names)
                 or len(set(names)) != len(names)
                 or any(not re.fullmatch(r"[a-z0-9]+(?:[.-][a-z0-9]+)*", name) for name in names)):
             raise ValueError("invalid resource discovery")
@@ -727,6 +773,9 @@ def setup_files(root, kubectl, namespace, *, paths=()):
             continue
         name = "kubernetes/%s-%s.json" % (item["kind"].lower(), item["metadata"]["name"])
         labels[name] = f"Kubernetes resource #{index} ({item['kind']})"
+        if looks_secret(item["metadata"]["name"], known) or looks_secret(name, known):
+            left_out.append(labels[name] + " has a private or unsafe filename")
+            continue
         problem = (binary_data_problem(item, known) or configmap_data_problem(item, known)
                    or kubernetes_embedded_json_problem(item, known))
         if problem:
@@ -743,7 +792,8 @@ def setup_files(root, kubectl, namespace, *, paths=()):
         name = "files/" + str(relative)
         # A selected filename can itself contain a credential. Screen it
         # before it can enter an archive name, projection path or diagnostic.
-        if (not name.isprintable() or "\\" in name or looks_secret(name, known)
+        if (not re.fullmatch(r"files/(?:[a-zA-Z0-9_.@-]+/)*[a-zA-Z0-9_.@-]+", name)
+                or looks_secret(name, known)
                 or any(looks_secret(part, known) for part in relative.parts)):
             if name.startswith("files/etc/systemd/") or local_setup_rule(name) is not None:
                 label = f"Local setup file #{local_index}"
@@ -752,7 +802,7 @@ def setup_files(root, kubectl, namespace, *, paths=()):
             else:
                 omitted.append(f"unsupported local setup file (name withheld) #{local_index}")
             return
-        files[name] = path.read_text()
+        files[name] = read_local(path)
 
     for relative in hosted_settings(root, items):
         add_local(root / relative)
@@ -787,6 +837,8 @@ def setup_files(root, kubectl, namespace, *, paths=()):
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as archive:
         for name in sorted(files):
             archive.writestr(zipfile.ZipInfo(name, (2000, 1, 1, 0, 0, 0)), files[name], zipfile.ZIP_DEFLATED)
+    if out.tell() > MAX_OUTPUT_BYTES:
+        raise Failed("generated setup archive exceeds the supported size")
     return out.getvalue(), left_out
 
 
@@ -973,47 +1025,20 @@ class Folder:
     def key_document(name):
         return name == KEY or (name.startswith("backup-key-until-") and name.endswith(".conf"))
 
-    @staticmethod
-    def bounded_key_read(command, pass_fds):
-        # Bound local buffering even if the remote command returns more than
-        # requested. Stderr can contain private data and is never retained.
-        timeout = 300
-        deadline = time.monotonic() + timeout
-        body = bytearray()
-        with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                              pass_fds=pass_fds) as process:
-            try:
-                with selectors.DefaultSelector() as selector:
-                    selector.register(process.stdout, selectors.EVENT_READ)
-                    while True:
-                        remaining = deadline - time.monotonic()
-                        if remaining <= 0 or not selector.select(remaining):
-                            raise subprocess.TimeoutExpired(command, timeout)
-                        part = os.read(process.stdout.fileno(), min(65536, MAX_KEY_BYTES + 1 - len(body)))
-                        if not part:
-                            break
-                        body.extend(part)
-                        if len(body) > MAX_KEY_BYTES:
-                            raise Failed("remote recovery key exceeds the supported size")
-                process.wait(timeout=max(0, deadline - time.monotonic()))
-            except BaseException:
-                # Includes timeout and orderly SIGTERM/SIGHUP. Keep lock
-                # inheritance until the child has stopped.
-                process.kill()
-                process.wait()
-                raise
-            return process.returncode, bytes(body)
-
     def run(self, *args):
         # An in-flight copy must retain the writer lock even if the helper is
         # hard-killed. Closing the parent's descriptor alone must not free it.
         command = [self.binary, "--config", str(self.conf), *args]
         pass_fds = () if self.lock_fd is None else (self.lock_fd,)
-        if args[0] == "cat" and self.key_document(args[1].removeprefix(self.base)):
-            returncode, body = self.bounded_key_read(command, pass_fds)
-        else:
-            result = subprocess.run(command, capture_output=True, timeout=300, pass_fds=pass_fds)
-            returncode, body = result.returncode, result.stdout
+        limit, description = MAX_OUTPUT_BYTES, "rclone response"
+        if args[0] == "cat":
+            name = args[1].removeprefix(self.base)
+            if self.key_document(name):
+                limit, description = MAX_KEY_BYTES, "remote recovery key"
+            elif name == NOTE:
+                limit, description = MAX_NOTE_BYTES, "remote recovery note"
+        returncode, body = bounded_output(command, limit=limit, timeout=300,
+                                          description=description, pass_fds=pass_fds)
         if returncode == 3 and args[0] == "lsjson":  # the folder is not there yet
             return b"[]"
         if returncode:
@@ -1050,7 +1075,7 @@ class Folder:
 
 def keep(config_path, now, setup=None, *, lock_fd=None):
     config = read_destination(config_path)
-    text = Path(config["rclone_config"]).read_text()
+    text = read_local(config["rclone_config"])
     settings = sections(text)
     found = documents(config, settings)
     if found is None:
@@ -1099,8 +1124,8 @@ def report(root, failed, now):
     result = {"version": 1, "observed_at": stamp}
     if failed:
         try:
-            since = json.loads(path.read_text()).get("failing_since")
-        except (OSError, ValueError, AttributeError, RecursionError):
+            since = read_local_json(path).get("failing_since")
+        except (OSError, ValueError, AttributeError, Failed):
             since = None
         if not isinstance(since, str):
             since = None
@@ -1212,11 +1237,11 @@ def main(argv=None):
 def run_locked(args, lock_fd):
     try:
         try:
-            paths = [args.only] if args.only else json.loads(args.batch.read_text())["configs"]
+            paths = [args.only] if args.only else read_local_json(args.batch)["configs"]
             if not args.only and (not isinstance(paths, list) or not paths or
                                   any(not isinstance(path, str) or not path.strip() or "\x00" in path for path in paths)):
                 raise ValueError("invalid batch settings")
-        except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        except (OSError, ValueError, KeyError, TypeError, Failed):
             # Do not expose malformed configuration or leave an old success.
             print("batch settings: FAILED: configuration could not be read", file=sys.stderr, flush=True)
             failed = ["batch settings"]
