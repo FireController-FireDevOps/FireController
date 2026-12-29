@@ -88,17 +88,20 @@ class BackupKeySelectedSources(unittest.TestCase):
         unused = f.host / "etc/firecontroller/offsite-unused.json"
         forbidden = self.login.with_name("unselected.conf")
         unused.write_text(json.dumps(dict(json.loads(self.config.read_text()), rclone_config=str(forbidden))))
-        original = Path.read_text
+        opened = set()
+        original = Path.open
         def read(path, *args, **kwargs):
+            opened.add(path)
             self.assertNotEqual(path, forbidden)
             return original(path, *args, **kwargs)
-        with patch.object(Path, "read_text", read), patch.object(backup_key, "cluster_inventory", return_value=[]):
+        with patch.object(Path, "open", read), patch.object(backup_key, "cluster_inventory", return_value=[]):
             # Keep mocks explicit: the hosted flags from the real fake kubectl
             # prove these files are optional in the subprocess tests above.
             f.catalog.write_text("{}")
             (f.catalog.parent / "merge-gate.json").write_text("{}")
             result, omitted = backup_key.setup_files(f.host, [], "fixture", paths=[self.config])
             self.assertTrue(result)
+            self.assertIn(self.login, opened)
             self.assertFalse(omitted)
         self.login.unlink()
         f.run_tool(code=1)
