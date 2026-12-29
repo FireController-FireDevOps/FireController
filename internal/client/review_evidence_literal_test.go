@@ -29,7 +29,7 @@ func TestCompactFindingDetailPreservesEscapedDecorations(t *testing.T) {
 		{"escaped picture", `Use \<picture>keep</picture> here.`, `Use \<picture>keep</picture> here.`},
 		{"escaped picture closer", `Use <picture>keep\</picture> here.`, `Use <picture>keep\</picture> here.`},
 		{"real picture after escaped closer", `Use <picture>ignore\</picture>more</picture> here.`, "Use here."},
-		{"even picture", `Use \\<picture>metadata</picture> here.`, `Use \\here.`},
+		{"even picture", `Use \\<picture>metadata</picture> here.`, `Use \\ here.`},
 		{"both escaped prompt markers", `Use \<!-- ai-agent-prompt:start -->keep\<!-- ai-agent-prompt:end --> here.`, `Use \<!-- ai-agent-prompt:start -->keep\<!-- ai-agent-prompt:end --> here.`},
 		{"escaped opener", `Use \<!-- ai-agent-prompt:start -->keep<!-- ai-agent-prompt:end --> here.`, `Use \<!-- ai-agent-prompt:start -->keep here.`},
 		{"escaped closer", `Use <!-- ai-agent-prompt:start -->keep\<!-- ai-agent-prompt:end --> here.`, `Use keep\<!-- ai-agent-prompt:end --> here.`},

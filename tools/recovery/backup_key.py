@@ -13,12 +13,14 @@ import base64
 import configparser
 import datetime
 import fcntl
+import fnmatch
 import io
 import json
 import os
 import re
 import selectors
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -314,6 +316,36 @@ def read_destination(path):
     return config
 
 
+def matching_files(folder, pattern):
+    """Walk the fixed recovery patterns without hiding directory read errors."""
+    component, _, rest = pattern.partition("/")
+    if "*" not in component:
+        path = folder / component
+        try:
+            mode = path.stat().st_mode
+        except FileNotFoundError:
+            return  # Optional directory or filename absent.
+        if rest and stat.S_ISDIR(mode):
+            yield from matching_files(path, rest)
+        elif not rest and stat.S_ISREG(mode):
+            yield path
+        return
+
+    recursive = component == "**"
+    if recursive:
+        yield from matching_files(folder, rest)
+    with os.scandir(folder) as entries:
+        for entry in entries:
+            if not fnmatch.fnmatchcase(entry.name, component):
+                continue
+            path = folder / entry.name
+            if rest:
+                if entry.is_dir(follow_symlinks=not recursive):
+                    yield from matching_files(path, pattern if recursive else rest)
+            elif entry.is_file():
+                yield path
+
+
 def secrets(root, paths=()):
     """Every recognized secret value on this server, to look for in the set-up files."""
     found = set()
@@ -331,7 +363,7 @@ def secrets(root, paths=()):
             raise Failed("no comparison values found in a selected destination's credential file")
         found |= here
     for pattern in SECRET_FILES:
-        for path in (root / ROOT[1:]).glob(pattern):
+        for path in matching_files(root, ROOT[1:] + "/" + pattern):
             here = secret_file_values(path, read_local(path))
             if not here:
                 raise Failed("found nothing to check for in a comparison file")
@@ -886,7 +918,7 @@ def setup_files(root, kubectl, namespace, *, paths=()):
     for relative in hosted_settings(root, items):
         add_local(root / relative)
     for pattern in (*SETUP_FILES, LEGACY_DESTINATIONS):
-        found = sorted(path for path in root.glob(pattern) if path.is_file())
+        found = sorted(matching_files(root, pattern))
         if not found and pattern not in (SYSTEMD_DROP_INS, LEGACY_DESTINATIONS):
             raise Failed("no set-up file matches " + pattern)
         for path in found:
