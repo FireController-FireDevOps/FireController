@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
-	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -118,14 +118,16 @@ func TestBatchRunningHealthWaitDoesNotSpendTransferBudget(t *testing.T) {
 // destination timer before the independent running report starts.
 type slowDetachParent struct {
 	context.Context
-	done  chan struct{}
-	first sync.Once
+	done    chan struct{}
+	delayed atomic.Bool
 }
 
 func (p *slowDetachParent) Done() <-chan struct{} { return p.done }
 func (p *slowDetachParent) AfterFunc(func()) func() bool {
 	return func() bool {
-		p.first.Do(func() { time.Sleep(200 * time.Millisecond) })
+		if !p.delayed.Swap(true) {
+			time.Sleep(200 * time.Millisecond)
+		}
 		return true
 	}
 }
@@ -152,6 +154,32 @@ func TestBatchRunningHealthChargesTimerStop(t *testing.T) {
 		got, err := pushPrepared(parent, c, transports[0], shared)
 		if !delayed || backupphase.RecordedStop(err) != backupphase.TimeoutStop {
 			t.Fatalf("timer stop plus transfer exceeded one second: delayed=%v result=%+v err=%v", delayed, got, err)
+		}
+	})
+}
+
+func TestBatchRunningHealthExhaustionBeforeDeploy(t *testing.T) {
+	_, _, configs, transports := batchFixture(t)
+	c := configs[0]
+	c.Timeout = "100ms"
+	work := t.TempDir()
+	synctest.Test(t, func(t *testing.T) {
+		ctx, stop := context.WithCancelCause(t.Context())
+		defer stop(nil)
+		parent := &slowDetachParent{Context: ctx, done: make(chan struct{})}
+		shared := &batchPreparation{
+			work:  work,
+			space: func(string) (uint64, error) { return 1 << 40, nil },
+			started: func() {
+				stop(backupphase.ErrCancelledByDeploy)
+				close(parent.done)
+			},
+		}
+		got, err := pushPrepared(parent, c, transports[0], shared)
+		st := state(t, c)
+		if parent.Err() == nil || backupphase.RecordedStop(err) != backupphase.TimeoutStop ||
+			!shared.settled || st.LastAttempt == nil || st.LastAttempt.State != "failed" {
+			t.Fatalf("later deploy masked timeout: %+v, %v, %+v", got, err, st.LastAttempt)
 		}
 	})
 }
