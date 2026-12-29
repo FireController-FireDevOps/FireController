@@ -147,7 +147,7 @@ func waitForReading(ctx context.Context, wait time.Duration, source computerSour
 		if reported && codexUsageGate != nil && codexUsageGate.reporter.latest.Load() != sentUsage {
 			break
 		}
-		if wait == computerEvery && waited+computerPeek >= computerEveryTight && source.rising() {
+		if reported && wait == computerEvery && waited+computerPeek >= computerEveryTight && source.rising() {
 			break
 		}
 	}

@@ -208,3 +208,74 @@ func TestHostWakeLedgerDeltaNamesTheClaimBehindPendingWork(t *testing.T) {
 		t.Fatalf("event behind pending work cannot be signaled: %+v", got)
 	}
 }
+
+func TestHostLedgerRetryAfterNewerClaimDrained(t *testing.T) {
+	l, err := openHostWakeLedger(openCursorStore(filepath.Join(t.TempDir(), "state")), "host")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var first hostWakeWork
+	for i := int64(1); i <= 2; i++ {
+		e := client.HostWakeAttentionItem{WorkerID: "one", Kind: "codex", Target: "chat", ClaimGeneration: i, Sequence: i, EventType: "job.ready", JobID: "a"}
+		d, err := l.accept("cursor", []client.HostWakeAttentionItem{e}, nil, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := d["one"]
+		if i == 1 {
+			first = w
+		}
+		if err := l.acknowledge(w.Claim, w.batch()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := l.retryJobs(first.Claim, first.batch()); err != nil || len(l.snapshot().Claims) != 0 {
+		t.Fatal("superseded claim restored", err)
+	}
+}
+func TestHostMessageAckRetryAndHeldJobSurviveRestart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state")
+	store := openCursorStore(path)
+	l, err := openHostWakeLedger(store, "host")
+	if err != nil {
+		t.Fatal(err)
+	}
+	add := func(seq int64, job string) hostWakeWork {
+		e := client.HostWakeAttentionItem{WorkerID: "one", Kind: "codex", Target: "chat", ClaimGeneration: 1, Sequence: seq, EventType: "message.sent"}
+		if job != "" {
+			e.EventType = "job.ready"
+			e.JobID = job
+		}
+		d, err := l.accept("cursor", []client.HostWakeAttentionItem{e}, nil, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d["one"]
+	}
+	a := add(1, "")
+	add(2, "")
+	store.loadErr = errors.New("write failure")
+	if err := l.acknowledge(a.Claim, a.batch()); err == nil {
+		t.Fatal("write succeeded")
+	}
+	store.loadErr = nil
+	if err := l.acknowledge(a.Claim, a.batch()); err != nil {
+		t.Fatal(err)
+	}
+	w := add(3, "held")
+	n := &notifier{hostReady: func(context.Context, []string) (bool, error) { return false, errors.New("offline") }}
+	ready, held := n.recheckHostBatch(t.Context(), w.batch())
+	if !ready.empty() || held.jobs != 1 {
+		t.Fatal(ready, held)
+	}
+	if err := l.acknowledge(w.Claim, ready); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := openHostWakeLedger(openCursorStore(path), "host")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reopened.snapshot().Claims["one"]; got.Messages != 1 || got.Jobs["held"] != 3 {
+		t.Fatal(got)
+	}
+}

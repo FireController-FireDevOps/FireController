@@ -49,6 +49,9 @@ func TestCodexUsageReportMatchesLoginAndSpendPolicy(t *testing.T) {
 	if read("a@example.org", "b@example.org", false).Codex != nil || read("", "", false).Codex != nil {
 		t.Fatal("reported an ambiguous login")
 	}
+	if recovered := read("a@example.org", "a@example.org", false); recovered.Session != a.Session {
+		t.Fatal("unavailable reading rotated same login")
+	}
 	if b := read("b@example.org", "b@example.org", false); b.Session == "" || b.Session == a.Session {
 		t.Fatal("mixed logins")
 	}

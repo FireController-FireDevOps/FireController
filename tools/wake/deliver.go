@@ -88,11 +88,14 @@ func deliverCodex(ctx context.Context, thread, text string) error {
 		log.Printf("codex: steered wake into the running turn of %s", thread)
 		return nil
 	}
+	if errors.Is(err, errSteerUnknown) {
+		return err
+	}
 	if !errors.Is(err, errNotSteered) {
 		log.Printf("codex steer: %v", err)
 	}
 	if waiting, err := codexWakeWaiting(ctx, thread); err != nil {
-		log.Printf("codex queue check: %v", err)
+		return fmt.Errorf("codex queue check: %w", err)
 	} else if waiting {
 		// The chat may have been unloaded or never opened since that wake
 		// was queued: load it so the queued wake runs.
@@ -146,7 +149,10 @@ func codexWakeWaiting(ctx context.Context, thread string) (bool, error) {
 	}
 	path := filepath.Join(home, "queue_1.sqlite")
 	if _, err := os.Stat(path); err != nil {
-		return false, nil
+		if os.IsNotExist(err) {
+			return false, nil
+		}
+		return false, err
 	}
 	db, err := sql.Open("sqlite", "file:"+path+"?mode=ro&_pragma=busy_timeout(2000)")
 	if err != nil {
@@ -254,10 +260,23 @@ func deliverClaude(ctx context.Context, sessionID, text string) error {
 	if err := encoder.Encode(map[string]any{"type": "user", "message": map[string]any{"role": "user", "content": text}}); err != nil {
 		return err
 	}
-	// Read any immediate reply so a rejected auth shows in the log.
-	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
-	if line, err := bufio.NewReader(conn).ReadString('\n'); err == nil && strings.Contains(line, "error") {
-		return fmt.Errorf("%w: Claude Code session %d rejected the wake", errPermanent, session.PID)
+	// This socket can be silent on success. Check every immediate reply:
+	// an auth acknowledgement can precede a rejected user message.
+	if err := conn.SetReadDeadline(minTime(deadline, time.Now().Add(2*time.Second))); err != nil {
+		return err
+	}
+	return checkClaudeReplies(conn, session.PID)
+}
+
+func checkClaudeReplies(input io.Reader, pid int) error {
+	scanner := bufio.NewScanner(input)
+	for scanner.Scan() {
+		if strings.Contains(scanner.Text(), "error") {
+			return fmt.Errorf("%w: Claude Code session %d rejected the wake", errPermanent, pid)
+		}
+	}
+	if err := scanner.Err(); err != nil && !os.IsTimeout(err) {
+		return fmt.Errorf("Claude Code reply: %w", err)
 	}
 	return nil
 }

@@ -72,11 +72,10 @@ func (r *Record) applyUsage(now time.Time, report Report) {
 		r.CodexResets = nil
 		return
 	}
-	if n := len(r.History); n > 0 && r.History[n-1].Sampled > u.Sampled {
-		return
-	}
 	if r.Session != report.Session {
 		r.History = nil
+	} else if n := len(r.History); n > 0 && r.History[n-1].Sampled > u.Sampled {
+		return
 	}
 	r.Session = report.Session
 	r.Codex = u

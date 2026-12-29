@@ -293,6 +293,7 @@ func coordinatorChats(ctx context.Context, bindings []profile.Binding) ([]outage
 	defer cancel()
 	var chats []outageChat
 	var refusal error
+	var incomplete bool
 	seen := map[string]bool{}
 	read := func(binding profile.Binding) error {
 		c, err := client.New(ctx, binding)
@@ -304,6 +305,7 @@ func coordinatorChats(ctx context.Context, bindings []profile.Binding) ([]outage
 		if err != nil {
 			return err
 		}
+		incomplete = true
 		for _, project := range projects {
 			if seen[project.ID] {
 				continue
@@ -324,7 +326,11 @@ func coordinatorChats(ctx context.Context, bindings []profile.Binding) ([]outage
 		return nil
 	}
 	for _, binding := range bindings {
+		incomplete = false
 		if err := read(binding); err != nil {
+			if incomplete {
+				return nil, err
+			}
 			var ce *client.Error
 			if !errors.As(err, &ce) || ce.Status != 401 && ce.Status != 403 && ce.Status != 404 {
 				return nil, err
