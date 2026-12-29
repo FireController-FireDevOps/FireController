@@ -205,6 +205,34 @@ func ValidateReviewProgressPulls(numbers []int64) error {
 	return nil
 }
 
+// validReviewProgressAllowance checks only the allowance facts exposed by
+// the progress projection. Imported origin and initial streak fields are
+// absent here, so do not infer a new streak or apply scheduling policy.
+func validReviewProgressAllowance(lane ReviewProgressChannel) bool {
+	if !lane.Configured {
+		// The absent control projects zero facts. A separately observed wait
+		// can still be present and is checked independently.
+		return lane.Revision == 0 && lane.Epoch == 0 && !lane.Closed &&
+			lane.Minimum == 0 && lane.Maximum == 0 && !lane.MaximumUnbounded &&
+			lane.Taper == 0 && lane.Used == 0 && lane.Dry == 0 && !lane.Tapered && lane.Pending == 0
+	}
+	if lane.Revision < 1 || lane.Epoch < 1 || lane.Epoch > lane.Revision {
+		return false
+	}
+	const safe = 1<<53 - 1 // same retained counter bound as ReviewRoundControl
+	if lane.Minimum < 0 || lane.Minimum > safe || lane.Taper < 1 || lane.Taper > 1000 ||
+		lane.Used < 0 || lane.Used > safe || lane.Dry < 0 || lane.Dry > safe ||
+		lane.Pending < 0 || lane.Pending > safe {
+		return false
+	}
+	if lane.MaximumUnbounded {
+		return lane.Maximum == 0
+	}
+	// A bounded imported allowance may legitimately have a zero maximum.
+	return lane.Maximum >= 0 && lane.Maximum <= safe &&
+		lane.Minimum <= lane.Maximum && lane.Used <= lane.Maximum
+}
+
 // ReviewProgress reads the lanes of 1 to 100 distinct PRs with the same query
 // the website sends, so both show the same waits. It is provider-free.
 func (c *Client) ReviewProgress(ctx context.Context, numbers []int64) (ReviewProgress, error) {
@@ -244,8 +272,8 @@ func (c *Client) ReviewProgress(ctx context.Context, numbers []int64) (ReviewPro
 			if lane.Place < 0 || (lane.Place > 1) != (lane.PlaceBehind != 0) || lane.PlaceBehind != 0 && !validPullNumber(lane.PlaceBehind) {
 				return ReviewProgress{}, invalidResponse()
 			}
-			if lane.Channel != []string{"hosted", "cli"}[j] || lane.Used < 0 || lane.Pending < 0 || lane.PendingExecution == nil || lane.PendingAdjudication == nil ||
-				*lane.PendingExecution+*lane.PendingAdjudication != lane.Pending || !validReviewOperationWait(wait, lane.Channel, "queued", "") {
+			if lane.Channel != []string{"hosted", "cli"}[j] || !validReviewProgressAllowance(lane) || lane.PendingExecution == nil || lane.PendingAdjudication == nil ||
+				*lane.PendingExecution < 0 || *lane.PendingExecution > lane.Pending || *lane.PendingAdjudication != lane.Pending-*lane.PendingExecution || !validReviewOperationWait(wait, lane.Channel, "queued", "") {
 				return ReviewProgress{}, invalidResponse()
 			}
 		}
