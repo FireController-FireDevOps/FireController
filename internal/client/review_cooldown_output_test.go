@@ -27,8 +27,14 @@ func TestAgentCooldownStatusExplainsOnlyKnownHostedHold(t *testing.T) {
 				t.Fatal("missing retry identity or safety distinction", out)
 			}
 		} else if v.Reason == "hosted_allowance_unproven" {
-			if out.Diagnostic == nil || !strings.Contains(out.Diagnostic.Explanation, "the detailed cause was not retained") || !strings.Contains(out.Diagnostic.NextAction, "No retry deadline was established") || !reflect.DeepEqual(out.Diagnostic, hostedAllowanceFailureDiagnostic(v.Channel, v.State, v.Reason)) {
-				t.Fatal("unproven allowance must retain the generic diagnostic", out)
+			generic := hostedAllowanceFailureDiagnostic(v.Channel, v.State, v.Reason)
+			if generic == nil || !strings.Contains(generic.Explanation, "the detailed cause was not retained") || !strings.Contains(generic.NextAction, "No retry deadline was established") {
+				t.Fatal("unproven allowance must retain the generic diagnostic", generic)
+			}
+			expected := *generic
+			expected.NextAction = "Read this same operation with diagnostics:true (CLI --diagnostics) for its original hosted_query link and retained source handles when available. Preserve the original request/key; do not reset limits or blindly repost."
+			if !reflect.DeepEqual(out.Diagnostic, &expected) {
+				t.Fatal("unproven allowance must retain the generic explanation and compact readback guidance", out)
 			}
 		} else if out.Diagnostic != nil {
 			t.Fatal("invented a proven cooldown", out)
