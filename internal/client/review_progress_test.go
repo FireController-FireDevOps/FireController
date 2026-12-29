@@ -1,9 +1,12 @@
 package client_test
 
 import (
-	"github.com/FireController-FireDevOps/FireController/internal/client"
+	"encoding/json"
 	"net/http/httptest"
+	"reflect"
 	"testing"
+
+	"github.com/FireController-FireDevOps/FireController/internal/client"
 )
 
 func TestReviewProgressUsesStoredStageCounts(t *testing.T) {
@@ -28,5 +31,60 @@ func TestReviewProgressUsesStoredStageCounts(t *testing.T) {
 		if client.ValidateReviewProgressPulls(ns) == nil {
 			t.Fatal("invalid pull selection accepted", ns)
 		}
+	}
+}
+
+func TestReviewProgressValidatesAllowanceDisplayCounters(t *testing.T) {
+	const safe = int64(1<<53 - 1)
+	for _, tc := range []struct {
+		name   string
+		change func(*client.ReviewProgressChannel, *client.ReviewProgressChannel)
+		bad    bool
+	}{
+		{"configured and unconfigured", func(_, _ *client.ReviewProgressChannel) {}, false},
+		{"unconfigured independent wait", func(_, lane *client.ReviewProgressChannel) { lane.Wait = &client.ReviewOperationWait{Paused: true} }, false},
+		{"imported zero maximum and initial dry", func(lane, _ *client.ReviewProgressChannel) {
+			lane.Minimum, lane.Maximum, lane.Used, lane.Dry, lane.Tapered = 0, 0, 0, 2, true
+		}, false},
+		{"unbounded", func(lane, _ *client.ReviewProgressChannel) {
+			lane.Maximum, lane.MaximumUnbounded, lane.Dry = 0, true, 3
+		}, false},
+		{"negative dry", func(lane, _ *client.ReviewProgressChannel) { lane.Dry = -1 }, true},
+		{"dry beyond safe integer", func(lane, _ *client.ReviewProgressChannel) { lane.Dry = safe + 1 }, true},
+		{"negative minimum", func(lane, _ *client.ReviewProgressChannel) { lane.Minimum = -1 }, true},
+		{"negative maximum", func(lane, _ *client.ReviewProgressChannel) { lane.Maximum = -1 }, true},
+		{"negative taper", func(lane, _ *client.ReviewProgressChannel) { lane.Taper = -1 }, true},
+		{"minimum exceeds maximum", func(lane, _ *client.ReviewProgressChannel) { lane.Minimum = lane.Maximum + 1 }, true},
+		{"used exceeds maximum", func(lane, _ *client.ReviewProgressChannel) { lane.Used = lane.Maximum + 1 }, true},
+		{"unbounded nonzero maximum", func(lane, _ *client.ReviewProgressChannel) { lane.MaximumUnbounded = true }, true},
+		{"unconfigured dry", func(_, lane *client.ReviewProgressChannel) { lane.Dry = 1 }, true},
+		{"unconfigured nonzero allowance", func(_, lane *client.ReviewProgressChannel) { lane.Maximum = 1 }, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			zero := int64(0)
+			configured := client.ReviewProgressChannel{
+				Channel: "hosted", Configured: true, Revision: 1, Epoch: 1,
+				Minimum: 0, Maximum: 10, Taper: 3, Used: 2, Dry: 1,
+				PendingExecution: &zero, PendingAdjudication: &zero,
+			}
+			unconfigured := client.ReviewProgressChannel{Channel: "cli", PendingExecution: &zero, PendingAdjudication: &zero}
+			tc.change(&configured, &unconfigured)
+			want := client.ReviewProgress{ProjectID: "project-one", EvaluatedAt: "2026-01-01T00:00:00Z",
+				Items: []client.ReviewProgressItem{{PullNumber: 2, Channels: []client.ReviewProgressChannel{configured, unconfigured}}}}
+			body, err := json.Marshal(want)
+			if err != nil {
+				t.Fatal(err)
+			}
+			mock := newReviewMock(t, string(body), "/api/v1/projects/project-one/reviews/rounds/progress")
+			got, err := mock.client.ReviewProgress(t.Context(), []int64{2})
+			if tc.bad {
+				checkError(t, err, "invalid_response")
+				if !reflect.DeepEqual(got, client.ReviewProgress{}) {
+					t.Fatal("invalid allowance display returned data")
+				}
+			} else if err != nil || !reflect.DeepEqual(got, want) {
+				t.Fatalf("valid allowance display changed: %+v, %v", got, err)
+			}
+		})
 	}
 }
