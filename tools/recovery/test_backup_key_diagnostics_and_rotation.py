@@ -24,10 +24,31 @@ class BackupKeyDiagnosticsAndRotation(unittest.TestCase):
         f.batch.write_text(json.dumps({"configs": list(map(str, paths))}))
         (f.root / "down").touch()
         said = f.run_tool(code=1)
-        self.assertIn("offsite-s3: FAILED:", said)
-        self.assertIn("offsite-google: FAILED:", said)
+        self.assertIn("destination-1: FAILED:", said)
+        self.assertIn("destination-2: FAILED:", said)
         result = json.loads(f.result.read_text())
-        self.assertEqual(result["problem"], "offsite-s3, offsite-google")
+        self.assertEqual(result["problem"], "destination-1, destination-2")
+        for path in paths:
+            self.assertNotIn(path.stem, said + f.result.read_text())
+
+    def test_batch_and_only_keep_private_names_out_of_results(self):
+        f = self.fixture
+        good = f.root / "private_Cloud7.json"
+        good.write_bytes((f.root / "offsite.json").read_bytes())
+        bad = f.root / "private_Bucket9" / "offsite.json"
+        f.batch.write_text(json.dumps({"configs": [str(good), str(bad)]}))
+        said = f.run_tool(code=1)
+        self.assertIn("destination-1: key written", said)
+        self.assertIn("destination-2: FAILED: FileNotFoundError", said)
+        report = f.result.read_text()
+        self.assertEqual(json.loads(report)["problem"], "destination-2")
+        success = f.run_tool("--only", str(good))
+        failure = f.run_tool("--only", str(bad), code=1)
+        self.assertIn("destination-1: ", success)
+        self.assertIn("destination-1: FAILED: FileNotFoundError", failure)
+        self.assertEqual(f.result.read_text(), report)
+        for private in (good.stem, bad.parent.name):
+            self.assertNotIn(private.lower(), (said + report + success + failure).lower())
 
     def test_unsafe_filename_cannot_inject_diagnostic_line(self):
         f = self.fixture
@@ -35,7 +56,8 @@ class BackupKeyDiagnosticsAndRotation(unittest.TestCase):
         path.write_bytes((f.root / "offsite.json").read_bytes())
         (f.root / "down").touch()
         said = f.run_tool("--only", str(path), code=1)
-        self.assertIn("unsafe-label: FAILED:", said)
+        self.assertIn("destination-1: FAILED:", said)
+        self.assertNotIn("unsafe-label", said)
         self.assertNotIn("unsafe\nlabel", said)
 
     def test_safe_kind_reported_but_private_resource_name_withheld(self):
