@@ -11,6 +11,33 @@ import test_backup_key
 import test_server_kit
 
 
+# Step 4 from the batch 45 writer (7a3a2b203) with synthetic settings.
+# Keep the original whitespace and commands independent of today's writer.
+PRIOR_NOTE = """How to restore FireController from these backups
+Discard this historical prose.
+
+4. Save this as /PRIVATE/offsite.json:
+
+       {
+         "version": 1,
+         "source_root": "/PRIVATE/none",
+         "instance_id": "instance_1",
+         "state_dir": "/PRIVATE/state",
+         "rclone_binary": "/PRIVATE/rclone",
+         "rclone_config": "/PRIVATE/rclone.conf",
+         "remote": "locked:bundles",
+         "keep": 1,
+         "timeout": "60m",
+         "max_bundle_bytes": 17179869184
+       }
+
+   Then fetch the newest backup and restore it:
+       fcd backup-fetch --config /PRIVATE/offsite.json --destination /PRIVATE/fetched
+       fcd restore --bundle /PRIVATE/fetched/BACKUP_ID --data-dir /PRIVATE/data --timeout 45m
+
+"""
+
+
 class RecoveryInputs(unittest.TestCase):
     def setUp(self):
         self.fixture = f = test_backup_key.BackupKey()
@@ -18,6 +45,45 @@ class RecoveryInputs(unittest.TestCase):
         self.addCleanup(f.doCleanups)
         self.config = f.root / "offsite.json"
         self.now = datetime.datetime.now(datetime.timezone.utc)
+
+    def test_prior_single_selector_is_upgraded_without_reusing_instructions(self):
+        f = self.fixture
+        self.config.write_text(json.dumps(dict(json.loads(self.config.read_text()), max_bundle_bytes=32 << 20)))
+        folder = f.cloud / "place" / backup_key.FOLDER
+        folder.mkdir()
+        note = folder / backup_key.NOTE
+        note.write_text(PRIOR_NOTE)
+        self.assertIn("note written", f.run_tool())
+        upgraded = note.read_text()
+        self.assertNotIn("Discard this historical prose", upgraded)
+        self.assertIn("chmod 600 /PRIVATE/offsite.json", upgraded)
+        self.assertIn('"max_bundle_bytes": 33554432', upgraded)
+        self.assertIn("up to date", f.run_tool())
+
+    def test_old_delimiter_preserves_only_verified_selectors(self):
+        config = dict(json.loads(self.config.read_text()), remote="locked:other")
+        settings = backup_key.sections(self.fixture.conf.read_text())
+        base, key, note = backup_key.documents(config, settings)
+
+        def merge(old):
+            return backup_key.shared_note(old.encode(), note, config, settings, base, key)
+
+        combined = merge(PRIOR_NOTE)
+        self.assertIn('"remote": "locked:bundles"', combined)
+        self.assertIn('"remote": "locked:other"', combined)
+        self.assertNotIn("Discard this historical prose", combined)
+        old_end = "   Then fetch the newest backup and restore it:\n"
+        for invalid in (
+            PRIOR_NOTE.replace("instance_1", "instance_2"),
+            PRIOR_NOTE.replace("locked:bundles", "locked:bad//path"),
+            PRIOR_NOTE.replace("/PRIVATE/state", "/another/path"),
+            PRIOR_NOTE.replace(old_end, "   Then fetch the newest backup:\n"),
+            PRIOR_NOTE + old_end,
+            PRIOR_NOTE + backup_key.NOTE_FETCH_END,
+            combined.replace(backup_key.NOTE_FETCH_END, old_end),
+        ):
+            with self.assertRaises(backup_key.Failed):
+                merge(invalid)
 
     def test_bound_before_filtering_unrecognized_local_files(self):
         f = self.fixture

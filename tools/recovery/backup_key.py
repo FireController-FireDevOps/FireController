@@ -32,6 +32,7 @@ KEY, NOTE, SETUP = "backup-key.conf", "HOW-TO-RESTORE.txt", "set-up-files.zip"
 NOTE_SINGLE_FETCH = "4. Save this as /PRIVATE/offsite.json:\n\n"
 NOTE_SHARED_FETCH = "4. Choose exactly one backup selector below and save that object as /PRIVATE/offsite.json:\n\n"
 NOTE_FETCH_END = "   Then fetch the newest backup and restore it (make the configuration private first):\n"
+PRIOR_SINGLE_FETCH_END = "   Then fetch the newest backup and restore it:\n"
 MAX_NOTE_BYTES, MAX_NOTE_SELECTORS = 1 << 20, 64
 MAX_KEY_BYTES = 1 << 20
 MAX_LOCAL_BYTES = 4 << 20
@@ -1046,7 +1047,16 @@ def shared_note(previous, note, config, settings, base, key):
         if len(headings) != 1 or old.count(headings[0]) != 1:
             raise ValueError()
         heading = headings[0]
-        body, separator, _ = old.split(heading, 1)[1].partition(NOTE_FETCH_END)
+        # The previous writer used a shorter line after the single JSON
+        # object. Accept only that exact alternative, never ambiguous notes.
+        if old.count(NOTE_FETCH_END) + old.count(PRIOR_SINGLE_FETCH_END) != 1:
+            raise ValueError()
+        end_marker = NOTE_FETCH_END
+        if PRIOR_SINGLE_FETCH_END in old:
+            if heading != NOTE_SINGLE_FETCH:
+                raise ValueError()
+            end_marker = PRIOR_SINGLE_FETCH_END
+        body, separator, _ = old.split(heading, 1)[1].partition(end_marker)
         if not separator:
             raise ValueError()
         parsed = json.loads(body, object_pairs_hook=unique_json_object)
