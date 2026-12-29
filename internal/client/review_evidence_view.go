@@ -60,7 +60,7 @@ var htmlItemParts = regexp.MustCompile("(?s)```.*?```" +
 	`|<pre><code(?: class="language-([\w-]+)")?>()` +
 	`|<code>` +
 	`|<a href="([^"<>\s]+)">([^<>]*)</a>` +
-	`|\s*</?(?:ol|ul|li)>\s*|<hr>|</?(?:div|details|summary|strong|em|code)>|(?i:(</?(?:ol|ul|li|div|details|summary|strong|em)[\s/>]))|&(?:#[0-9]+|#[xX][0-9A-Fa-f]+|[A-Za-z][A-Za-z0-9]*);`)
+	`|\s*</?(?:ol|ul|li)>\s*|<hr>|</?(?:div|details|summary|strong|em|code)>|(?i:(</?(?:ol|ul|li|div|details|summary|strong|em|pre)[\s/>]))|&(?:#[0-9]+|#[xX][0-9A-Fa-f]+|[A-Za-z][A-Za-z0-9]*);`)
 
 // unwrapHTMLItem writes only that exact shape as the Markdown CodeRabbit's
 // other findings use. Escaped tags in the prose stay as the text they stand for.
@@ -118,7 +118,20 @@ func unwrapHTMLItem(detail, protectedPrefix string) (string, bool) {
 		if strings.ContainsRune(protectedPrefix, '_') {
 			text = strings.ReplaceAll(text, protectedPrefix, "")
 		}
-		return strings.ContainsAny(text, "*_[]")
+		if strings.ContainsAny(text, "*_[]") {
+			return true
+		}
+		// Raw prose must not turn into a Markdown block after the HTML
+		// wrapper is removed. Generated markup and quoted code do not
+		// pass through this raw-text check.
+		for line := range strings.SplitSeq(text, "\n") {
+			body := strings.TrimSpace(line)
+			if markdownBlockEnd.MatchString(body) || markdownListPrefix.MatchString(body) ||
+				strings.HasPrefix(body, ">") || strings.HasPrefix(body, "~~~") {
+				return true
+			}
+		}
+		return false
 	}
 	marker := func(list htmlList) string {
 		if list.ordered {
@@ -562,6 +575,45 @@ func markdownListInterruptsParagraph(marker string, empty bool) bool {
 	return true
 }
 
+// List identity is deliberately limited to the already recognized marker,
+// its starting column and the continuation column. Both scans retain this
+// information so explicit same-kind siblings can be distinguished from
+// uncertain lazy continuations without extending the supported grammar.
+type markdownListContainer struct {
+	start, continuation int
+	kind                byte
+}
+
+func markdownMarkerKind(marker string) byte {
+	trimmed := strings.TrimRight(marker, " \t")
+	return trimmed[len(trimmed)-1]
+}
+
+// An outdent can be a lazy continuation, not a new container. If
+// dropping paragraph state would permit a non-interrupting marker to
+// start a block, accept only an explicit sibling of a known container
+// at the same quote depth, marker column and marker kind.
+func ambiguousContainerExit(paragraph bool, previousQuote, quote, listIndent, indent int, body string, lists []markdownListContainer) bool {
+	if !paragraph || !(quote < previousQuote || quote == previousQuote && indent < listIndent) {
+		return false
+	}
+	marker, _, _, empty := markdownListMarker(strings.TrimLeft(body, " \t"), indent, 0)
+	if marker == "" || markdownListInterruptsParagraph(marker, empty) {
+		return false
+	}
+	if quote == previousQuote {
+		kind := markdownMarkerKind(marker)
+		// Only containers that the existing outdent logic would leave
+		// could have this marker as a sibling.
+		for i := len(lists) - 1; i >= 0 && indent < lists[i].continuation; i-- {
+			if lists[i].start == indent && lists[i].kind == kind {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // An indented example cannot interrupt a paragraph. Headings and thematic
 // breaks end their own blocks even without a following blank line.
 var markdownBlockEnd = regexp.MustCompile(`^(?:#{1,6}(?:[ \t].*)?|=+|-+|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,}|(?:-[ \t]*){3,})$`)
@@ -686,9 +738,9 @@ func (d *htmlDelimiters) decorationEnd(s string, start int, escaped bool) int {
 // Inline code may span physical lines within a paragraph, but not blank
 // lines or interrupting Markdown block markers. Index equal runs within
 // those boundaries once rather than searching from each unmatched run.
-func markdownInlineRuns(s string) map[int]int {
+func markdownInlineRuns(s string) (map[int]int, bool) {
 	if !strings.ContainsRune(s, '`') {
-		return nil
+		return nil, true
 	}
 	next := map[int]int{}
 	type runPosition struct{ offset, block int }
@@ -698,7 +750,7 @@ func markdownInlineRuns(s string) map[int]int {
 		block++
 		paragraph = false
 	}
-	var listIndents []int
+	var listIndents []markdownListContainer
 	listIndent, explicitQuote := 0, 0
 	var commentCloser htmlCloser
 	commentEnd, commentLineEnd := -1, -1
@@ -720,15 +772,18 @@ func markdownInlineRuns(s string) map[int]int {
 		body := line[quoteBytes:]
 		indent := markdownIndent(body, quoteColumn)
 		content := len(body) - len(strings.TrimLeft(body, " \t"))
+		if !rawItem && ambiguousContainerExit(paragraph, explicitQuote, depth, listIndent, indent, body, listIndents) {
+			return nil, false
+		}
 		if !rawItem {
 			if strings.Trim(body, " \t\r") != "" {
-				for len(listIndents) > 0 && indent < listIndents[len(listIndents)-1] {
+				for len(listIndents) > 0 && indent < listIndents[len(listIndents)-1].continuation {
 					listIndents = listIndents[:len(listIndents)-1]
 					paragraph = false
 				}
 				listIndent = 0
 				if len(listIndents) > 0 {
-					listIndent = listIndents[len(listIndents)-1]
+					listIndent = listIndents[len(listIndents)-1].continuation
 				}
 			}
 			// Use the same marker/indent convention as the protection pass.
@@ -741,8 +796,8 @@ func markdownInlineRuns(s string) map[int]int {
 				breakBlock()
 				explicitQuote = depth
 				content += len(marker)
+				listIndents = append(listIndents, markdownListContainer{start: indent, continuation: continuation, kind: markdownMarkerKind(marker)})
 				indent, listIndent = nextIndent, continuation
-				listIndents = append(listIndents, listIndent)
 			}
 		}
 		body = strings.TrimRight(body[content:], " \t\r")
@@ -807,7 +862,7 @@ func markdownInlineRuns(s string) map[int]int {
 		}
 		pos = lineEnd + 1
 	}
-	return next
+	return next, true
 }
 
 // quotedCodePrefix picks a marker absent from the source without building
@@ -979,9 +1034,12 @@ func protectQuotedCode(s string) (string, quotedCodeRestore, bool) {
 	var markdown, htmlCode []string
 	var inlineMarkers map[string]bool
 	var out strings.Builder
-	nextRun := markdownInlineRuns(s)
+	nextRun, ok := markdownInlineRuns(s)
+	if !ok {
+		return s, quotedCodeRestore{}, false
+	}
 	from, listIndent := 0, 0
-	var listIndents []int
+	var listIndents []markdownListContainer
 	paragraph := false
 	fenceStart, fenceBase, quoteDepth := -1, 0, 0
 	rawItem := strings.HasPrefix(strings.TrimSpace(s), "<li><div>")
@@ -1005,6 +1063,10 @@ func protectQuotedCode(s string) (string, quotedCodeRestore, bool) {
 					return s, quotedCodeRestore{}, false
 				}
 			}
+			if !rawItem && ambiguousContainerExit(paragraph, quoteDepth, depth, listIndent,
+				markdownIndent(line[quoteBytes:], markdownColumns(line[:quoteBytes])), line[quoteBytes:], listIndents) {
+				return s, quotedCodeRestore{}, false
+			}
 			if depth != quoteDepth {
 				listIndent, paragraph = 0, false
 				listIndents = listIndents[:0]
@@ -1018,13 +1080,13 @@ func protectQuotedCode(s string) (string, quotedCodeRestore, bool) {
 				// Nonblank outdents close only the list containers they leave.
 				// A marker may start up to three columns beyond its parent.
 				if strings.Trim(line, " \t\r") != "" {
-					for len(listIndents) > 0 && indent < listIndents[len(listIndents)-1] {
+					for len(listIndents) > 0 && indent < listIndents[len(listIndents)-1].continuation {
 						listIndents = listIndents[:len(listIndents)-1]
 						paragraph = false
 					}
 					listIndent = 0
 					if len(listIndents) > 0 {
-						listIndent = listIndents[len(listIndents)-1]
+						listIndent = listIndents[len(listIndents)-1].continuation
 					}
 				}
 				for thematic := markdownThematicBreakStart(line); indent <= listIndent+3 && content != thematic; {
@@ -1034,8 +1096,8 @@ func protectQuotedCode(s string) (string, quotedCodeRestore, bool) {
 					}
 					paragraph = false
 					content += len(marker)
+					listIndents = append(listIndents, markdownListContainer{start: indent, continuation: continuation, kind: markdownMarkerKind(marker)})
 					indent, listIndent = nextIndent, continuation
-					listIndents = append(listIndents, listIndent)
 				}
 				body := strings.TrimRight(line[content:], " \t\r")
 				// A quote introduced after a list marker (or its
