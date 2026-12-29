@@ -54,10 +54,12 @@ func TestPreparedWorkStyleClearRequiresString(t *testing.T) {
 }
 
 func TestPreparedReviewFollowingKeySchemaMatchesParser(t *testing.T) {
+	found := false
 	for _, def := range followingDefinitions() {
 		if def.name != "review_following_update" {
 			continue
 		}
+		found = true
 		input, err := json.Marshal(def.schema)
 		if err != nil {
 			t.Fatal(err)
@@ -94,5 +96,8 @@ func TestPreparedReviewFollowingKeySchemaMatchesParser(t *testing.T) {
 				}
 			})
 		}
+	}
+	if !found {
+		t.Fatal("review_following_update definition missing")
 	}
 }

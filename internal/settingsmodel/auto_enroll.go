@@ -6,6 +6,9 @@ import (
 	"errors"
 	"io"
 	"slices"
+	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // AutoEnrollRound is the review rounds one channel gets when a PR is added:
@@ -42,7 +45,8 @@ func ParseAutoEnrollRules(value string) ([]AutoEnrollRule, error) {
 	}
 	seen := map[int64]bool{}
 	for _, rule := range rules {
-		if rule.AuthorID <= 0 || seen[rule.AuthorID] || len(rule.Login) > 100 || len(rule.Rounds) == 0 {
+		if rule.AuthorID <= 0 || seen[rule.AuthorID] || len(rule.Login) > 100 ||
+			!utf8.ValidString(rule.Login) || strings.ContainsFunc(rule.Login, unicode.IsControl) || len(rule.Rounds) == 0 {
 			return nil, errAutoEnroll
 		}
 		seen[rule.AuthorID] = true
