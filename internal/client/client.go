@@ -907,13 +907,13 @@ func (c *Client) serviceWaitError(data []byte, status int, historyRead, historyP
 		switch result.Code {
 		case "review_round_capacity":
 			result.Message = "No unreserved review capacity is available for this PR/channel; existing work may already occupy the remaining allocation."
-			result.Action = "Use review_operations_list filtered by pull_number and channel (CLI: reviews operations --pr NUMBER --channel CHANNEL) to find existing queued, active or completed-unfinalized work, then read its original operation. Read review_rounds_read (CLI: reviews rounds read --pr NUMBER --channel CHANNEL) separately for configured limits and completed counts. Do not submit duplicate reviews, cancel existing work or change grants automatically."
+			result.Action = "Use review_operations_list filtered by pull_number and channel with status: all (CLI: reviews operations --pr NUMBER --channel CHANNEL --all) to find existing queued, active or completed-unfinalized work, then read its original operation. Read review_rounds_read (CLI: reviews rounds read --pr NUMBER --channel CHANNEL) separately for configured limits and completed counts. Do not submit duplicate reviews, cancel existing work or change grants automatically."
 		case "review_round_closed":
 			result.Message = "This PR review channel is explicitly closed."
 			result.Action = "Read review_rounds_read (CLI: reviews rounds read --pr NUMBER --channel CHANNEL) and finish any existing evidence/finding obligations. Reopening requires an authorized deliberate grant; do not retry the review request or reset taper automatically."
 		case "review_round_complete":
 			result.Message = "This PR review channel has reached its configured discovery stop."
-			result.Action = "Read review_rounds_read (CLI: reviews rounds read --pr NUMBER --channel CHANNEL) to distinguish maximum usage from taper completion, and collect unfinished results with review_operations_list. More reviews require an authorized deliberate additional grant; changed commits do not reset earned progress."
+			result.Action = "Read review_rounds_read (CLI: reviews rounds read --pr NUMBER --channel CHANNEL) to distinguish maximum usage from taper completion, and collect unfinished results with review_operations_list filtered by pull_number and channel with status: all (CLI: reviews operations --pr NUMBER --channel CHANNEL --all), including completed work awaiting finalization. More reviews require an authorized deliberate additional grant; changed commits do not reset earned progress."
 		case "review_round_changed":
 			result.Message = "This review request is bound to a different round allocation."
 			result.Action = "Read the original review operation and current review_rounds_read controls (CLI: reviews rounds read --pr NUMBER --channel CHANNEL). Preserve the original identity and resolve its actual stop before requesting replacement work; do not duplicate active reviews or reset taper."
