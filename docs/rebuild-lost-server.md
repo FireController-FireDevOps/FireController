@@ -74,10 +74,17 @@ If `fcd` refuses the backup's layout, it names the release that can read it: fol
 
 ## 4. Activate
 
+Create a new admin token once, in an owner-only directory. If you already created it for this recovery, skip this command and reuse the same file. Stop if generation fails.
+
 ```sh
-(umask 077 && openssl rand -hex 32 > /private/admin-token)
-fcd restore-activate --data-dir /private/data --expect-instance NEW_INSTANCE --fenced-predecessor OLD_INSTANCE --admin-token-file /private/admin-token --timeout 45m
-fcd migrate --data-dir /private/data --timeout 30m --validate-source
+(umask 077 && set -C && openssl rand -hex 32 > /private/admin-token)
+```
+
+If activation loses its response, retry with the same instance IDs and the same token file. Never regenerate the token on a retry. Migrate only after activation succeeds.
+
+```sh
+fcd restore-activate --data-dir /private/data --expect-instance NEW_INSTANCE --fenced-predecessor OLD_INSTANCE --admin-token-file /private/admin-token --timeout 45m &&
+  fcd migrate --data-dir /private/data --timeout 30m --validate-source
 ```
 
 Every old login is now revoked, and the token in that file is the only way in. The instance ID is new.

@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/FireController-FireDevOps/FireController/internal/backuphealth"
+	"golang.org/x/sys/windows"
 )
 
 func TestBatchHealthWindowsDeniedCreationUsesFallback(t *testing.T) {
@@ -58,6 +59,30 @@ func TestBatchHealthWindowsLongDirectory(t *testing.T) {
 }
 
 func TestBatchHealthWindowsDeniedRenameUsesFallback(t *testing.T) {
+	// An elevated CI runner can rename despite the inherited deny. Drop
+	// privileges only in a disposable child running this one ACL fixture.
+	const child = "FC_TEST_ORDINARY_RENAME"
+	if os.Getenv(child) != "1" {
+		exe, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command(exe, "-test.run=^"+t.Name()+"$", "-test.v")
+		cmd.Env = append(os.Environ(), child+"=1")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("ordinary rename check: %v: %s", err, out)
+		}
+		return
+	}
+	var token windows.Token
+	if err := windows.OpenProcessToken(windows.CurrentProcess(), windows.TOKEN_ADJUST_PRIVILEGES, &token); err != nil {
+		t.Fatal(err)
+	}
+	defer token.Close()
+	if err := windows.AdjustTokenPrivileges(token, true, nil, 0, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+
 	dir := t.TempDir()
 	blocked := filepath.Join(dir, "no-rename")
 	if err := os.Mkdir(blocked, 0700); err != nil {

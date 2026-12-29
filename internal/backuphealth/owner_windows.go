@@ -3,6 +3,7 @@ package backuphealth
 import (
 	"os"
 	"strings"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
@@ -26,11 +27,22 @@ func canPublishIn(dir string) bool {
 	if err != nil {
 		return false
 	}
-	// FILE_WRITE_DATA on a directory is FILE_ADD_FILE. Ask for that
-	// right without creating a probe file during report selection.
-	h, err := windows.CreateFile(path, windows.FILE_WRITE_DATA,
-		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
-		nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	// CreateFile needs BACKUP_SEMANTICS to open directories. On a backup
+	// account that can grant access beyond the rights of an ordinary create.
+	// Use the handle only to identify the directory, then reopen that object
+	// without backup intent to check FILE_ADD_FILE (FILE_WRITE_DATA).
+	const share = windows.FILE_SHARE_READ | windows.FILE_SHARE_WRITE | windows.FILE_SHARE_DELETE
+	root, err := windows.CreateFile(path, 0, share, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	if err != nil {
+		return false
+	}
+	defer windows.CloseHandle(root)
+	var empty windows.NTUnicodeString
+	attrs := windows.OBJECT_ATTRIBUTES{RootDirectory: root, ObjectName: &empty}
+	attrs.Length = uint32(unsafe.Sizeof(attrs))
+	var h windows.Handle
+	var status windows.IO_STATUS_BLOCK
+	err = windows.NtCreateFile(&h, windows.FILE_WRITE_DATA, &attrs, &status, nil, 0, share, windows.FILE_OPEN, windows.FILE_DIRECTORY_FILE, 0, 0)
 	if err != nil {
 		return false
 	}
