@@ -12,7 +12,7 @@ func TestArgumentDiagnosticUsesOnlyDeclaredFields(t *testing.T) {
 		{`{"limit":"PRIVATE"}`, "limit must be an integer from 1 through 30"},
 		{`{}`, "limit is required"},
 		{`{"limit":2,"PRIVATE":"PRIVATE"}`, "undeclared"},
-		{`{"limit":2,"/properties/PRIVATE":"PRIVATE"}`, ""},
+		{`{"limit":2,"/properties/PRIVATE":"PRIVATE"}`, "undeclared"},
 	} {
 		err := explainInvalidArguments(invalidArguments(), schema, json.RawMessage(tc.raw))
 		d := err.(*Diagnostic)
@@ -73,6 +73,32 @@ func TestArgumentDiagnosticDescribesStringLengths(t *testing.T) {
 			original := invalidArguments()
 			if explainInvalidArguments(original, schema, json.RawMessage(`{"label":"ab"}`)) != original {
 				t.Fatal("changed a schema-accepted argument error")
+			}
+		})
+	}
+}
+
+func TestDescribeSchemaFieldChoosesArticle(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		property map[string]any
+		want     string
+	}{
+		{"object", map[string]any{"type": "object"}, "an object"},
+		{"array", map[string]any{"type": "array", "maxItems": 3}, "an array, with at most 3 items"},
+		{"string", map[string]any{"type": "string"}, "a string"},
+		{"boolean", map[string]any{"type": "boolean"}, "a boolean"},
+		{"integer", map[string]any{"type": "integer"}, "an integer"},
+		{"integer bounds", map[string]any{"type": "integer", "minimum": 1, "maximum": 3}, "an integer from 1 through 3"},
+		{"number", map[string]any{"type": "number"}, "a number"},
+		{"number bounds", map[string]any{"type": "number", "minimum": 1, "maximum": 3}, "a number from 1 through 3"},
+		{"number minimum", map[string]any{"type": "number", "minimum": 1}, "a number of at least 1"},
+		{"number maximum", map[string]any{"type": "number", "maximum": 3}, "a number of at most 3"},
+		{"unspecified", map[string]any{}, "a valid value"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := describeSchemaField(tc.property); got != tc.want {
+				t.Fatalf("description = %q, want %q", got, tc.want)
 			}
 		})
 	}

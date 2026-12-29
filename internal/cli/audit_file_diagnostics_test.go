@@ -157,7 +157,11 @@ func TestAuditNoteFileCorrectionKeepsExactContentsAndOriginalKey(t *testing.T) {
 	if fmt.Sprint(created) != fmt.Sprint(replay) || fmt.Sprint(created) != fmt.Sprint(inline) {
 		t.Fatal("correction changed action identity")
 	}
-	note := f.call(t, "GET", "/api/v1/projects/"+project+"/notes/"+created["id"].(string), f.admin, "", nil)
+	createdNoteID, createdNoteIDOK := created["id"].(string)
+	if !createdNoteIDOK || createdNoteID == "" {
+		t.Fatal("created note receipt missing a valid string ID")
+	}
+	note := f.call(t, "GET", "/api/v1/projects/"+project+"/notes/"+createdNoteID, f.admin, "", nil)
 	if note["body"] != body || note["revision"] != float64(1) {
 		t.Fatal("correction lost bytes or replay duplicated mutation")
 	}
