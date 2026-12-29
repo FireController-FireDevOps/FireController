@@ -60,11 +60,13 @@ func TestOperationReadsRetainSanitizedTransportOnInterruption(t *testing.T) {
 					ctx, cancel := context.WithCancelCause(t.Context())
 					defer cancel(nil)
 					responseStarted := make(chan struct{}, 1)
-					if phase == "body" && kind == "canceled" {
+					var observedResponse atomic.Bool
+					if phase == "body" {
 						// A server Flush does not prove that the client has observed
-						// any response bytes. Wait for the same HTTP trace event that
-						// defines response_started before cancelling that phase.
+						// any response bytes. Record the same HTTP trace event that
+						// defines response_started for either interruption type.
 						ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotFirstResponseByte: func() {
+							observedResponse.Store(true)
 							select {
 							case responseStarted <- struct{}{}:
 							default:
@@ -113,7 +115,7 @@ func TestOperationReadsRetainSanitizedTransportOnInterruption(t *testing.T) {
 						}
 						facts, ok := details["transport"].(map[string]any)
 						wantPhase := "awaiting_response"
-						if phase == "body" {
+						if observedResponse.Load() {
 							wantPhase = "response_started"
 						}
 						if !ok || facts["phase"] != wantPhase || facts["requested_wait_seconds"] != 900 || facts["effective_wait_seconds"] != effective || facts["attempt_count"] != 1 {

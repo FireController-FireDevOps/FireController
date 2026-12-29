@@ -101,17 +101,26 @@ func explainInvalidArguments(err error, schema map[string]any, raw json.RawMessa
 		}
 		return fieldDiagnostic(field, describeSchemaField(property))
 	case strings.HasPrefix(text, "required: ") && schemaMissing.MatchString(text):
+		object, ok := instance.(map[string]any)
+		if !ok {
+			return err
+		}
 		var fields []string
-		for _, name := range strings.Split(schemaMissing.FindStringSubmatch(text)[1], ",") {
-			name = strings.Trim(strings.TrimSpace(name), `"`)
-			if schemaFieldName.MatchString(name) && slices.Contains(parsed.Required, name) {
+		for _, name := range parsed.Required {
+			if _, present := object[name]; !present && schemaFieldName.MatchString(name) {
 				fields = append(fields, name)
 			}
 		}
 		if len(fields) == 0 {
 			return err
 		}
-		return &Diagnostic{Code: "invalid_arguments", Message: strings.Join(fields, ", ") + " is required.", Action: "Add the required field and call again. No request was sent.", Details: map[string]any{"field": fields[0], "missing": fields}}
+		suffix := " is required."
+		action := "Add the required field and call again. No request was sent."
+		if len(fields) > 1 {
+			suffix = " are required."
+			action = "Add the required fields and call again. No request was sent."
+		}
+		return &Diagnostic{Code: "invalid_arguments", Message: strings.Join(fields, ", ") + suffix, Action: action, Details: map[string]any{"field": fields[0], "missing": fields}}
 	case strings.HasPrefix(text, schemaUnexpected):
 		action := "Use only the fields in this tool's input schema. No request was sent."
 		if fields, _ := schema["properties"].(map[string]any); len(fields) > 0 {
