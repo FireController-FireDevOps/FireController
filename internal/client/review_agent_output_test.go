@@ -75,3 +75,13 @@ func TestPausedReviewGuidanceRequiresRecordedDeadline(t *testing.T) {
 		}
 	}
 }
+
+func TestQueuedGuidanceRequiresMatchingChannel(t *testing.T) {
+	for _, tc := range []struct{ cause, channel string }{{"cli_quota_wait", "hosted"}, {"cli_draft_wait", "hosted"}, {"hosted_prior_cooldown", "cli"}} {
+		full := ReviewOperation{Channel: tc.channel, State: "queued", queuedCause: tc.cause}
+		compact := ReviewOperationStatus{Channel: tc.channel, State: "queued", queuedCause: tc.cause}
+		if AgentReviewOperation(full).Diagnostic != nil || AgentReviewOperationStatus(compact).Diagnostic != nil {
+			t.Fatal(tc)
+		}
+	}
+}

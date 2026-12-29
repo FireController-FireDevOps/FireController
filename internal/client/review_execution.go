@@ -37,8 +37,10 @@ type ReviewRequestReceipt struct {
 // ReviewRequestResult contains exactly one flat wire result: the original
 // durable receipt, or the authorized terminal operation collected by a wait.
 type ReviewRequestResult struct {
-	Receipt   *ReviewRequestReceipt
-	Operation *ReviewOperation
+	queuedCause       string
+	queuedReservation *queuedReservation
+	Receipt           *ReviewRequestReceipt
+	Operation         *ReviewOperation
 }
 
 func (r ReviewRequestResult) MarshalJSON() ([]byte, error) {
@@ -52,9 +54,11 @@ func (r ReviewRequestResult) MarshalJSON() ([]byte, error) {
 }
 
 type ReviewOperation struct {
-	AllowOutOfOrder       bool `json:"allow_out_of_order,omitempty"`
-	OverrideFileLimit     bool `json:"override_file_limit,omitempty"`
+	SourceRefusal         *ReviewSourceRefusal `json:"source_refusal,omitempty"`
+	AllowOutOfOrder       bool                 `json:"allow_out_of_order,omitempty"`
+	OverrideFileLimit     bool                 `json:"override_file_limit,omitempty"`
 	queuedCause           string
+	queuedReservation     *queuedReservation
 	Wait                  *ReviewOperationWait        `json:"wait,omitempty"`
 	Allowance             *ReviewAllowanceObservation `json:"allowance,omitempty"`
 	Observer              *ReviewHostedObserverStatus `json:"observer,omitempty"`
@@ -183,13 +187,15 @@ func (c *Client) RequestReview(ctx context.Context, key string, request ReviewRe
 		result.Receipt = &ReviewRequestReceipt{}
 		return decodeReviewResponse(data, result.Receipt)
 	}
-	if err := c.requestBoundedOptions(ctx, http.MethodPost, c.projectPath("reviews", "requests"), nil, true, key, body, http.StatusAccepted, true, &result, 4<<20, decode, &sourceWaitOptions{seconds: waitSeconds, status: &status, operationWait: true}); err != nil {
+	if err := c.requestBoundedOptions(ctx, http.MethodPost, c.projectPath("reviews", "requests"), nil, true, key, body, http.StatusAccepted, true, &result, 4<<20, decode, &sourceWaitOptions{seconds: waitSeconds, status: &status, operationWait: true, queuedCause: &result.queuedCause, queuedReservation: &result.queuedReservation}); err != nil {
 		return ReviewRequestResult{}, err
 	}
 	valid := false
 	if operation := result.Operation; operation != nil {
 		valid = c.validReviewOperation(*operation) && operation.WorkerID == c.identity.WorkerID && operation.PullNumber == request.PullNumber && operation.HeadSHA == request.HeadSHA && operation.Channel == request.Channel && operation.ConfigurationRevision == request.ExpectedConfigurationRevision && !oneReviewOf(operation.State, "queued", "preparing", "posting", "active")
 	} else if receipt := result.Receipt; receipt != nil {
+		result.queuedCause = queuedCauseForChannel(result.queuedCause, request.Channel)
+		result.queuedReservation = boundQueuedReservation(result.queuedReservation, receipt.ID, request.Channel)
 		valid = ValidateReviewOperationID(receipt.ID) == nil && receipt.State == "queued" && receipt.Revision == 1
 	}
 	if !valid {
@@ -214,7 +220,7 @@ func (c *Client) WaitReviewOperation(ctx context.Context, id string, waitSeconds
 	var status int
 	err := resumeResultWait(ctx, waitSeconds, func(ctx context.Context, remaining int) error {
 		value = ReviewOperation{}
-		return c.requestBoundedOptions(ctx, http.MethodGet, c.projectPath("reviews", "operations", id), nil, true, "", nil, http.StatusOK, false, &value, 4<<20, decodeReviewResponse, &sourceWaitOptions{seconds: remaining, status: &status, hostedObserver: true, operationWait: true, queuedCause: &value.queuedCause})
+		return c.requestBoundedOptions(ctx, http.MethodGet, c.projectPath("reviews", "operations", id), nil, true, "", nil, http.StatusOK, false, &value, 4<<20, decodeReviewResponse, &sourceWaitOptions{seconds: remaining, status: &status, hostedObserver: true, operationWait: true, queuedCause: &value.queuedCause, queuedReservation: &value.queuedReservation})
 	})
 	if err != nil {
 		return ReviewOperation{}, reviewWaitTargetError(err, id)
@@ -226,6 +232,9 @@ func (c *Client) WaitReviewOperation(ctx context.Context, id string, waitSeconds
 }
 
 func (c *Client) validReviewOperation(value ReviewOperation) bool {
+	if !validReviewSourceRefusal(value.SourceRefusal, value.State, value.Reason, value.PullNumber) {
+		return false
+	}
 	if !validReviewHostedObserver(value.Observer, value.Channel, value.State, value.AttemptID) {
 		return false
 	}

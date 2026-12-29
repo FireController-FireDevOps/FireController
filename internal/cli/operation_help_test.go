@@ -11,7 +11,7 @@ import (
 )
 
 func TestSelectionHelpNeedsNoProfileOrConnection(t *testing.T) {
-	for _, operation := range []string{"reviews start", "reviews run-read", "health"} {
+	for _, operation := range []string{"reviews start", "reviews request", "reviews operation", "reviews run-read", "health"} {
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
 		var out, errout bytes.Buffer

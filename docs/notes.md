@@ -45,6 +45,8 @@ Compact items contain note identity, revision, scope, kind, status, creation/upd
 
 ## Agent interfaces
 
+A local validation error can identify `body` or `status_reason`. Use `--reason` for the latter in the CLI. The MCP adapter also checks a separate 128 KiB limit on the encoded argument object. If only the status changes, omit the body from the update.
+
 `notes list --help` (or `help notes list`) explains pending-note scope, filters, selected full reads and pagination locally, without loading profiles or contacting the service. Invalid list arguments point to this help.
 
 The typed client exposes create, patch, current read, filtered list, compact history and individual revision read. Validation of supplied arguments happens before credentials or network access; the normal five-second total client budget and original-key recovery rules apply. Full current/revision responses allow a 128 KiB encoded budget for escaped body/reason text; compact pages have a 512 KiB encoded budget so a requested 100-item page can contain valid escaped phase labels and previews. The default remains 20 items. Invalid UTF-8, malformed state, wrong target/project, mismatched previews and impossible revisions are invalid responses rather than successful partial objects.

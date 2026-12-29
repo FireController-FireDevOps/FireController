@@ -41,18 +41,12 @@ func operationStatusArguments(raw json.RawMessage) (*operationStatusInput, error
 func executeOperationStatus(ctx context.Context, service *client.Client, in *operationStatusInput) (any, error) {
 	if in.Diagnostics {
 		operation, err := service.WaitReviewOperation(ctx, in.ID, in.WaitSeconds)
-		if out := client.AgentReviewOperation(operation); out.Diagnostic != nil {
-			return out, err
-		}
-		return operation, err
+		return client.AgentReviewOperation(operation), err
 	}
 	status, err := service.WaitReviewOperationStatus(ctx, in.ID, in.WaitSeconds)
-	if out := client.AgentReviewOperationStatus(status); out.Diagnostic != nil {
-		return out, err
-	}
-	return status, err
+	return client.AgentReviewOperationStatus(status), err
 }
 func operationStatusDefinition() definition {
-	return definition{"review_operation_read", "Read compact retained operation state, cause and next action; optionally wait without provider polling. MCP applies at most 90 seconds and reports wait_capped for an explicit longer request. A posted trigger is not proof of provider execution or completion. Set diagnostics=true for the original full retained operation.", map[string]any{"type": "object", "additionalProperties": false, "properties": map[string]any{
+	return definition{"review_operation_read", "Read compact retained operation state, cause and next action; optionally wait without provider polling. MCP applies at most 90 seconds and reports wait_capped for an explicit longer request. A posted trigger is not proof of provider execution or completion. Set diagnostics=true for the original full retained operation. A CLI quota wait or Hosted cooldown can keep the same accepted operation for automatic rechecks of the original comparison. It does not authorize another CLI PR or round.", map[string]any{"type": "object", "additionalProperties": false, "properties": map[string]any{
 		"operation_id": map[string]any{"type": "string", "pattern": "^review_operation_[a-f0-9]{32}$"}, "wait_seconds": map[string]any{"type": "integer", "minimum": 0, "maximum": maxToolWaitSeconds, "default": 0}, "diagnostics": map[string]any{"type": "boolean", "default": false}}, "required": []string{"operation_id"}}}
 }

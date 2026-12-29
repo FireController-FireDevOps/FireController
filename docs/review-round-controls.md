@@ -54,6 +54,8 @@ Control reads are local, compact and provider-free. Project write mutations use 
 
 ## Refusals and recovery
 
+Check the channel and the original operation together. A capacity refusal can mean another request already occupies the remaining allocation. A closed channel and a channel that met its discovery stop have separate messages. A queued provider wait keeps the same accepted request. None of these diagnostics changes the number of rounds.
+
 New review requests check configured rounds during acceptance, not only at dispatch. A closed, tapered or exhausted channel refuses the new request immediately; occupied capacity can also refuse it. Preparation can instead hold an already accepted queued operation, while final admission and action verification return conflicts. Neither outcome grants another round or erases the original operation.
 
 | Code | Where it applies | Caller action |

@@ -4,6 +4,8 @@ A [retained lane audit](review-lane-diagnostics.md) reads the last saved source 
 
 ## Implemented boundary
 
+Operation and selection clients request original parent comparison details with `X-FC-Source-Refusal: v4`. When supplied, the client checks the selected or ancestor PR identity, parent identity and both observed commits against the hold reason. An older response may omit these details. In that case a generic parent mismatch cannot identify the original failing link. Inspect the current chain before acting.
+
 An explicit source refresh reads the selected GitHub PR and only the repository and actual published base-branch parent needed to identify its comparison. It durably queues the operation before provider work starts. A short default wait returns the completed result in the original call when possible; only work that remains pending returns an operation receipt. It does not request a review, invoke the CLI, inspect allowance or download completed review captures. Ordinary operation and assessment reads use stored records without contacting GitHub.
 
 In stacked mode, parent identity comes from a unique open same-repository PR whose published head branch matches the selected base branch. Queue position supplies no repository dependency identity. A complete empty parent inventory holds as `parent_unavailable`; an ambiguous bounded candidate inventory holds as `parent_ambiguous`, including a valid partial candidate page. Neither case causes an extra fetch or a queue-order fallback. A moving parent or a parent head different from the observed base remains held. Native execution additionally refuses draft PRs; explicit source observation remains available for them.

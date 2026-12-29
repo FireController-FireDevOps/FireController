@@ -150,7 +150,7 @@ func RunContext(ctx context.Context, args []string, env map[string]string, stdou
 			return reportDetails(stderr, ExitUsage, *call.notes.argumentDiagnostic)
 		}
 		action := "Use fc version, fc context, fc doctor, or a documented service command."
-		if call.command == "reviews" && (call.subcommand == "ci-wait" || call.subcommand == "actions-liveness" || call.subcommand == "actions-run" || call.subcommand == "actions-job-log" || call.subcommand == "activity" || isLaneAuditCommand(call.subcommand) || call.subcommand == "decision-compare" || call.subcommand == "deferred" || call.subcommand == "operations" || call.subcommand == "operation-control" || call.subcommand == "operation" || call.subcommand == "start" || call.subcommand == "run-read") {
+		if call.command == "reviews" && (call.subcommand == "ci-wait" || call.subcommand == "actions-liveness" || call.subcommand == "actions-run" || call.subcommand == "actions-job-log" || call.subcommand == "activity" || isLaneAuditCommand(call.subcommand) || call.subcommand == "decision-compare" || call.subcommand == "deferred" || call.subcommand == "operations" || call.subcommand == "operation-control" || call.subcommand == "operation" || call.subcommand == "start" || call.subcommand == "request" || call.subcommand == "run-read") {
 			action = "Use fc reviews " + call.subcommand + " --help."
 		}
 		return report(stderr, ExitUsage, "invalid_arguments", "The command or its arguments are not supported.", action)
@@ -669,7 +669,7 @@ func parseInvocation(args []string) (invocation, bool) {
 		call.operationHelp = "reviews " + remaining[2]
 		return call, true
 	}
-	if len(remaining) == 3 && remaining[0] == "help" && remaining[1] == "reviews" && (remaining[2] == "operations" || remaining[2] == "operation-control" || remaining[2] == "operation") {
+	if len(remaining) == 3 && remaining[0] == "help" && remaining[1] == "reviews" && (remaining[2] == "operations" || remaining[2] == "operation-control" || remaining[2] == "operation" || remaining[2] == "start" || remaining[2] == "request") {
 		call.operationHelp = remaining[2]
 		return call, true
 	}
@@ -761,7 +761,7 @@ func parseInvocation(args []string) (invocation, bool) {
 		call.ownerManagement, ok = parseOwnerManagement(call.command+" "+call.subcommand, operationArgs)
 		return call, ok
 	}
-	if call.command == "reviews" && (call.subcommand == "ci-wait" || call.subcommand == "actions-liveness" || call.subcommand == "actions-run" || call.subcommand == "actions-job-log" || call.subcommand == "activity" || isLaneAuditCommand(call.subcommand) || call.subcommand == "decision-compare" || call.subcommand == "deferred" || call.subcommand == "operations" || call.subcommand == "operation-control" || call.subcommand == "operation" || call.subcommand == "start" || call.subcommand == "run-read") && len(operationArgs) == 1 && operationArgs[0] == "--help" {
+	if call.command == "reviews" && (call.subcommand == "ci-wait" || call.subcommand == "actions-liveness" || call.subcommand == "actions-run" || call.subcommand == "actions-job-log" || call.subcommand == "activity" || isLaneAuditCommand(call.subcommand) || call.subcommand == "decision-compare" || call.subcommand == "deferred" || call.subcommand == "operations" || call.subcommand == "operation-control" || call.subcommand == "operation" || call.subcommand == "start" || call.subcommand == "request" || call.subcommand == "run-read") && len(operationArgs) == 1 && operationArgs[0] == "--help" {
 		call.operationHelp = call.subcommand
 		return call, true
 	}

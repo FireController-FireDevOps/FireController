@@ -22,6 +22,8 @@ Retained validation checks immutable structure and binding, rather than comparin
 
 ## Guarded writes
 
+For a fix, provide a full 40-character lowercase hexadecimal commit in `fix_sha`. Use an empty `expected_sha` for the first fix and the currently recorded SHA for a correction. After a conflict, read the adjudication or receiving route again. Check both the revision and the finding’s disposition before deciding whether the correction still applies.
+
 Each write requires project write permission, an explicit `Idempotency-Key`, and the current adjudication `expected_revision`. Initial state has revision zero. Successful writes return only `{id,state,revision}` with HTTP 200. Preserve the exact key, request and binding if a response is lost; never generate another key or automatically retry an uncertain mutation.
 
 | Relative POST path | Required JSON fields | Receipt state |

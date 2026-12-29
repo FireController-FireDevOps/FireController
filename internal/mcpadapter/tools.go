@@ -278,7 +278,7 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 				args, err = parseArguments(tool.name, raw)
 			}
 			if err != nil {
-				return resultFailure(err), nil
+				return resultFailure(explainInvalidArguments(err, tool.schema, raw)), nil
 			}
 			var cappedWait int
 			args, cappedWait = capParsedToolWait(tool.name, args)
@@ -405,7 +405,8 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 			case "review_operation_read":
 				value, err = executeOperationStatus(ctx, service, args.operationStatus)
 			case "review_request":
-				value, err = service.RequestReview(ctx, args.key, args.reviewRequest, args.reviewSourceWait)
+				result, requestErr := service.RequestReview(ctx, args.key, args.reviewRequest, args.reviewSourceWait)
+				value, err = client.AgentReviewRequestResult(result), requestErr
 			case "review_checkpoint_publish":
 				value, err = service.RequestReviewCheckpoint(ctx, args.key, args.reviewCheckpoint, args.reviewSourceWait)
 			case "review_checkpoint_read":

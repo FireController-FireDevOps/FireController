@@ -178,8 +178,8 @@ func parseNotes(operation string, args []string) (*noteInvocation, bool) {
 		if file {
 			n.create.Body = "file validation"
 		}
-		if client.ValidateCreateNoteRequest(n.create) != nil {
-			return nil, false
+		if err := client.ValidateCreateNoteRequest(n.create); err != nil {
+			return noteArgumentError(n, err)
 		}
 	} else {
 		revision, e := strconv.ParseInt(values["--expect-revision"], 10, 64)
@@ -203,8 +203,8 @@ func parseNotes(operation string, args []string) (*noteInvocation, bool) {
 			placeholder := "file validation"
 			n.update.Body = &placeholder
 		}
-		if client.ValidateUpdateNoteRequest(n.update) != nil {
-			return nil, false
+		if err := client.ValidateUpdateNoteRequest(n.update); err != nil {
+			return noteArgumentError(n, err)
 		}
 	}
 	if file {
@@ -219,7 +219,25 @@ func parseNotes(operation string, args []string) (*noteInvocation, bool) {
 			n.update.Body = &value
 		}
 	}
-	return n, operation == "add" && client.ValidateCreateNoteRequest(n.create) == nil || operation == "update" && client.ValidateUpdateNoteRequest(n.update) == nil
+	if file {
+		if operation == "add" {
+			return noteArgumentError(n, client.ValidateCreateNoteRequest(n.create))
+		}
+		return noteArgumentError(n, client.ValidateUpdateNoteRequest(n.update))
+	}
+	return n, true
+}
+
+func noteArgumentError(n *noteInvocation, err error) (*noteInvocation, bool) {
+	if err == nil {
+		return n, true
+	}
+	if failure, ok := err.(*client.Error); ok && failure.Code == "validation_failed" && failure.Details != nil {
+		replace := strings.NewReplacer("status_reason", "--reason", "note_update", "notes update")
+		n.argumentDiagnostic = &diagnostic{Code: "invalid_arguments", Message: replace.Replace(failure.Message), Action: replace.Replace(failure.Action), Details: failure.Details}
+		return n, false
+	}
+	return nil, false
 }
 func readNoteBodyFile(path string) (string, bool) {
 	return readPrivateTextFile(path, 16<<10)

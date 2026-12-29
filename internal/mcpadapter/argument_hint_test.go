@@ -1,0 +1,33 @@
+package mcpadapter
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+)
+
+func TestArgumentDiagnosticUsesOnlyDeclaredFields(t *testing.T) {
+	schema := map[string]any{"type": "object", "properties": map[string]any{"project": map[string]any{"type": "string"}, "limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 30}}, "required": []string{"project", "limit"}, "additionalProperties": false}
+	for _, tc := range []struct{ raw, want string }{
+		{`{"limit":"PRIVATE"}`, "limit must be an integer from 1 through 30"},
+		{`{}`, "limit is required"},
+		{`{"limit":2,"PRIVATE":"PRIVATE"}`, "undeclared"},
+		{`{"limit":2,"/properties/PRIVATE":"PRIVATE"}`, ""},
+	} {
+		err := explainInvalidArguments(invalidArguments(), schema, json.RawMessage(tc.raw))
+		d := err.(*Diagnostic)
+		body, _ := json.Marshal(d)
+		if strings.Contains(string(body), "PRIVATE") || !strings.Contains(d.Message, tc.want) {
+			t.Fatal(d)
+		}
+	}
+	original := invalidArguments()
+	for _, raw := range []string{`{"limit":1}`, `{`, strings.Repeat(" ", 256<<10) + "{}"} {
+		if explainInvalidArguments(original, schema, json.RawMessage(raw)) != original {
+			t.Fatal("changed unrelated input error")
+		}
+	}
+	if len(schema["required"].([]string)) != 2 || len(schema["properties"].(map[string]any)) != 2 {
+		t.Fatal("changed shared schema")
+	}
+}
