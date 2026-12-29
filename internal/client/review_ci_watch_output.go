@@ -146,7 +146,7 @@ func ciWatchDiagnostic(item CIWatchTargetResult) (string, *ReviewOperationDiagno
 			explanation += " The run's association with the current PR comparison is unproven."
 		}
 		action := "Open main_job.run_url for this attempt. "
-		return job.Status, &ReviewOperationDiagnostic{explanation, action + ciWatchContinuation(item) + " This did not rerun CI."}
+		return "main_job_" + job.Status, &ReviewOperationDiagnostic{explanation, action + ciWatchContinuation(item) + " This did not rerun CI."}
 	}
 	phase, explanation := "observation_unproven", "The controller has not established a current required-CI result. Zero counts do not mean no checks are required or that CI passed; any collected counts remain informational."
 	// The exact stack test-merge producer shares this reason with a watch

@@ -319,3 +319,49 @@ func TestAgentCIWatchShowsObservedPendingStackChecks(t *testing.T) {
 		t.Fatalf("lost the observed pending checks or changed the verdict: %+v", out.Targets[0])
 	}
 }
+
+func TestAgentCIWatchMainJobDisplayPhaseDoesNotAliasControllerPhase(t *testing.T) {
+	for _, status := range []string{"queued", "waiting_for_runner", "completed", "not_observed", "running"} {
+		t.Run(status, func(t *testing.T) {
+			item := client.CIWatchTargetResult{State: "pending", MainJob: &client.CIMainJobObservation{Status: status}}
+			raw := client.CIWatchResult{State: "pending", Targets: []client.CIWatchTargetResult{item}}
+			out := client.AgentCIWatch(raw)
+			target := out.Targets[0]
+			if target.Phase != "main_job_"+status || target.Diagnostic == nil || out.AllTargetsPassed ||
+				!reflect.DeepEqual(out.CIWatchResult, raw) || !reflect.DeepEqual(target.CIWatchTargetResult, item) {
+				t.Fatalf("wrong main-job display phase or altered original facts: %+v", target)
+			}
+		})
+	}
+}
+
+func TestAgentCIWatchIncompleteObservedPendingFactsRetainUnknownDisplay(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*client.CIWatchTargetResult)
+	}{
+		{"selection", func(x *client.CIWatchTargetResult) { x.Selection = "head" }},
+		{"commit", func(x *client.CIWatchTargetResult) { x.CICommitSHA = "" }},
+		{"observed_at", func(x *client.CIWatchTargetResult) { x.ObservedAt = "" }},
+		{"pending", func(x *client.CIWatchTargetResult) { x.Pending = 0 }},
+		{"failed", func(x *client.CIWatchTargetResult) { x.Failed = 1 }},
+		{"unproven", func(x *client.CIWatchTargetResult) { x.Unproven = 1 }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			item := client.CIWatchTargetResult{
+				Selection: "test_merge", CICommitSHA: strings.Repeat("c", 40),
+				ObservedAt: "2026-11-01T00:00:00Z", State: "pending", Reason: "ci_watch_check_pending",
+				Required: 1, Pending: 1,
+			}
+			tc.change(&item)
+			raw := client.CIWatchResult{State: "pending", Targets: []client.CIWatchTargetResult{item}}
+			out := client.AgentCIWatch(raw)
+			target := out.Targets[0]
+			if target.Phase != "not_observed" || target.Diagnostic == nil ||
+				!strings.Contains(target.Diagnostic.Explanation, "mean unknown") || out.AllTargetsPassed ||
+				!reflect.DeepEqual(out.CIWatchResult, raw) || !reflect.DeepEqual(target.CIWatchTargetResult, item) {
+				t.Fatalf("incomplete display facts were reclassified or changed: %+v", target)
+			}
+		})
+	}
+}
