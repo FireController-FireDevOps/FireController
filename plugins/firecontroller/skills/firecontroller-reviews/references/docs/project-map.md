@@ -60,6 +60,8 @@ The page draws the phases, so their states use fixed words. A step is `done`, `n
 
 `GET /map/overview` (`map_overview_read`, `fc map overview`) returns the goal, pieces and areas in position order, when any of them last changed, and the live counts beside them: active jobs, and the repository's open and merged pull requests with twelve weeks of merges. Weeks start on Monday, in UTC. The pull request counts need a GitHub login: `--github-token-file`, or else the first one in the review catalog. Without either the page leaves them out. GitHub is asked at most once an hour for each repository, and only while someone reads the overview. The read never waits for it: `pulls` is missing until the first answer, and counts older than a day are left out.
 
+When pull request counts are available, the Project page always shows the merged total. The optional `first_merge_at` date is included only when the provider can check every merged pull request. Without that date the page labels the count “merged in total”.
+
 These parts change a few times a month, by hand. When none has changed for `settings.inbox.project_review_days` (default 14, 0 turns it off), the project's [coordinator](project-roles.md) gets one inbox message asking for a look. It wakes nobody, comes no more often than that, and goes away when any of the parts is updated.
 
 A version from before `placement` can't read an entry that has one, or any old revision that had one. Going back that far needs the undo script, which also deletes a saved `settings.inbox.project_review_days`, because an older version refuses backups with a setting it doesn't know. Don't clear placements first: the history keeps them, and each change adds a revision.

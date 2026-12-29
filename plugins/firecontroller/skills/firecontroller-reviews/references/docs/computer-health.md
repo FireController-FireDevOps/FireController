@@ -17,7 +17,7 @@ A reading goes out every minute, and every 15 seconds while the computer is shor
 
 ## Levels
 
-The levels are constants in [`internal/computers/record.go`](https://github.com/FireController-FireDevOps/FireController/blob/edd762cca1443f0574e847e51956cff359f42c74/internal/computers/record.go). They come from one PC in December 2026. When it froze, stall went from 1% to 13% in 20 seconds and to 98% within 9 minutes, with over 5 GB of memory still free: the group holding the chats was at its limit. But stall also reached 14% or more, for up to four minutes, while the chats' own group hardly stalled: one job was held back at its own small limit, or something was read back from swap. So stall counts at once only where memory is short too, and anywhere else when it lasts.
+The levels are constants in [`internal/computers/record.go`](https://github.com/FireController-FireDevOps/FireController/blob/7a3a2b203b04c5cc16fae116fd205a8a82066405/internal/computers/record.go). They come from one PC in December 2026. When it froze, stall went from 1% to 13% in 20 seconds and to 98% within 9 minutes, with over 5 GB of memory still free: the group holding the chats was at its limit. But stall also reached 14% or more, for up to four minutes, while the chats' own group hardly stalled: one job was held back at its own small limit, or something was read back from swap. So stall counts at once only where memory is short too, and anywhere else when it lasts.
 
 Stall counts:
 
@@ -83,7 +83,7 @@ Both readers use the default local Claude Code login. They never read the sign-i
 
 ### Scheduled readings on Linux or WSL
 
-With the computer owner’s agreement, set `"claude_usage": true` in the [wake helper configuration](https://github.com/FireController-FireDevOps/FireController/blob/edd762cca1443f0574e847e51956cff359f42c74/tools/wake/README.md#configuration). It defaults to off. Restart the updated helper. At startup and then every 15 minutes it runs only `claude -p "/usage" --output-format stream-json --verbose` with closed input and a 30-second timeout. It never sends a chat prompt. The helper reads the [structured usage report](https://code.claude.com/docs/en/agent-sdk/typescript#sdkusagereport) for the session and all-model weekly meters, subtracts the percentages used from 100 and ignores model-specific rows. It discards the command output.
+With the computer owner’s agreement, set `"claude_usage": true` in the [wake helper configuration](https://github.com/FireController-FireDevOps/FireController/blob/7a3a2b203b04c5cc16fae116fd205a8a82066405/tools/wake/README.md#configuration). It defaults to off. Restart the updated helper. At startup and then every 15 minutes it runs only `claude -p "/usage" --output-format stream-json --verbose` with closed input and a 30-second timeout. It never sends a chat prompt. The helper reads the [structured usage report](https://code.claude.com/docs/en/agent-sdk/typescript#sdkusagereport) for the session and all-model weekly meters, subtracts the percentages used from 100 and ignores model-specific rows. It discards the command output.
 
 The command can be rate limited. Missing reports, unsuccessful results and timeouts do not trigger immediate retries. If a run reports tokens or a charge, the helper logs a warning and stops the timer across restarts. Check the installed Claude Code version and confirm the command is free before removing `~/.local/state/fc-wake/claude-usage-stopped` and restarting. Set `claude_usage` to false to disable the timer.
 
@@ -107,3 +107,22 @@ Only add the `statusLine` key with the computer owner’s agreement. Leave all o
 The reader prints nothing. If the command is missing, fails or receives no limits, the custom status line remains blank and the session can continue. A failed read leaves the previous observation to age and expire. To disable this source, remove just the added key. The helper can keep reporting any unexpired reading.
 
 The private file `~/.local/state/fc-wake/claude-usage.json` holds the latest reading and up to 128 local session hashes with cumulative API time. The reader checks for an increase in that time so a redraw of an idle session cannot refresh the reading. Neither the session markers nor the original input go to FireController. The computer’s normal report carries only the observation time, window lengths, percentages left and resets.
+
+## Expected resets
+
+Open **Usage** in the private Workers list or look at Health to compare the accounts on each computer. Before starting a worker, agents use `health_computers_list` or `fctl health computers`. Check the reading’s age. The provider’s percentages and reset times stay in `codex` and `claude`. Estimates are separate, under `codex_expected` and `claude_expected`, with a `weekly` time and an `extra` list in Unix seconds. Estimates never change a percentage, start work or lift a hold.
+
+After Claude’s weekly time passes without a newer weekly reading, the helper shows one more week as expected. It stops projecting if the observed weekly times shift. Codex’s weekly times have moved, so the helper never projects them. A manual weekly time is a fallback only when the provider does not give a current weekly time. The next provider time replaces it.
+
+On the Linux or WSL computer, use the installed helper or ask an agent on that computer to do it. Replace these example dates with future times and explicit offsets.
+
+```sh
+helper="$HOME/.local/lib/firecontroller/current/bin/fc-wake"
+"$helper" -usage-reset claude extra 2027-01-04T09:00:00+13:00 3
+"$helper" -usage-reset codex weekly 2027-01-05T18:00:00+13:00
+"$helper" -usage-reset claude extra clear
+```
+
+The optional number is the total number of days, starting with the date given. A single extra needs no count. Up to 31 upcoming times are kept, repeating at the same local time on the computer. Each disappears when it passes or a new weekly reading shows an early refill. Use `clear` in place of a date to clear that kind. For a weekly fallback choose a time within the next seven days.
+
+Settings stay in private files in `~/.local/state/fc-wake` and apply across projects. Codex uses the account of the last saved reading, which must be less than 20 minutes old. After switching accounts wait for that login’s reading before editing. Claude uses this computer’s single default login. Only the upcoming times travel with the computer report. No restart, new chat or web search is needed.

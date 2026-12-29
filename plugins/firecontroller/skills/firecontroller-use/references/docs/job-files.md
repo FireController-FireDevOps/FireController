@@ -11,6 +11,10 @@
 
 To ask about files, add them first, then pass their IDs with the question: `jobs ask --attach FILE_ID`, or `files` in `job_question_ask`. A file belongs to one question, or to the job itself. The person answers with the question's own buttons, not on the page.
 
+A 1.5 MiB picture takes 2,097,152 base64 characters. Send standard base64 without line breaks. The API accepts 2,052 KiB including the caption and JSON. MCP accepts 2,064 KiB for the whole call, including any JSON escapes in HTML. If an escaped page is too large, use `jobs file-add` with the original file.
+
+After authentication the API gives the upload 30 seconds to arrive. A service refusal for size (HTTP 413) or a body timeout (HTTP 408) saves nothing on that attempt. If the client reports `outcome_unknown`, check the job's files. To recover the receipt, retry with the same file, caption, key and binding. A new key could add another copy.
+
 ## Comparing files
 
 Open any picture or page. The arrows and the count, such as **2 of 4**, belong to that list of files. Each question has its own list. A single file has no arrows. To make comparisons easy, attach pictures of the same view at the same size in order, then add any comparison page.

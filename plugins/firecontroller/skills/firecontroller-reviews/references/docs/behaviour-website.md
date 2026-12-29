@@ -189,3 +189,9 @@
 - **Why.** Visitors need to know which product they are trying and what the sample project does.
 - **Origin.** Ben, 28 Dec 2026.
 - **Pinned by.** `webapp/scripts/demo-walk.mjs` checks the bar, both links and Lantern’s header on desktop and phone.
+
+## B117 Failed reads and saves share one way to try again
+
+- **Rule.** Follow [failed reads and saves](browser-experience.md#failed-reads-and-saves). Keep useful content and typed edits, and never silently repeat a save.
+- **Origin.** Ben via the coordinator, 28 Dec 2026.
+- **Pinned by.** `webapp/src/recovery-notice.test.tsx`, `webapp/src/review-queue-priority.test.tsx` and the message retry in `TestPackagedBrowserSmoke`.

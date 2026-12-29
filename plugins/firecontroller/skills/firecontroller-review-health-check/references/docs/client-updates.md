@@ -14,13 +14,13 @@ Any current credential can read `GET /api/v1/client-bundles` and `GET /api/v1/cl
 
 | Path under `~/.local/lib/firecontroller` | Holds |
 | --- | --- |
-| `<revision>/` | One release. The newest three stay, and so does any that a file in `~/.local/bin` or `~/.config/firecontroller` still names. |
+| `<revision>/` | One release. Manual cleanup keeps the newest three and any that a file in `~/.local/bin` or `~/.config/firecontroller` still names. |
 | `current` | Link to the selected release. Launchers point here. |
 | `wake/fc-wake` | The [wake helper](worker-wake.md), only where it is installed |
 | `auto-update.json` | The followed profile. Automatic updates are on while this file exists. |
 | `update-state.json` | The last check and the last failure |
 
-`fctl clients status` shows all of it without contacting the service.
+`fctl clients status` reads a consistent snapshot of the local installation without contacting the service. An explicit installation root works even if the account has no home directory.
 
 ## Set up a machine
 
@@ -43,7 +43,7 @@ Each machine has its own installation, choice and state, so repeat this on each 
    ~/.local/bin/fctl --profile NAME clients auto-update on
    ```
 
-3. Point launchers and MCP hosts at `~/.local/lib/firecontroller/current/bin/`. To wake chats on a Linux or WSL machine, also run `sh ~/.local/lib/firecontroller/current/tools/wake/install.sh`; the [wake helper](https://github.com/FireController-FireDevOps/FireController/blob/edd762cca1443f0574e847e51956cff359f42c74/tools/wake/README.md) then updates with the rest.
+3. Point launchers and MCP hosts at `~/.local/lib/firecontroller/current/bin/`. To wake chats on a Linux or WSL machine, also run `sh ~/.local/lib/firecontroller/current/tools/wake/install.sh`; the [wake helper](https://github.com/FireController-FireDevOps/FireController/blob/7a3a2b203b04c5cc16fae116fd205a8a82066405/tools/wake/README.md) then updates with the rest.
 
 Automatic updates are off until a machine's user switches them on. Switching them on lets the followed service replace these programs, so follow only a service you trust. `fctl clients auto-update off` stops them.
 
@@ -59,7 +59,7 @@ The machine follows the service exactly, including back to an older release. Bef
 
 Then `current` moves in one step. If a check fails, the machine stays on the release it has.
 
-On the deploying workstation, local bundle refresh defers normal pruning until launcher repinning and every configured skill install succeed. If that follow-up fails, the same refresh does not prune; retry the incomplete postflight. This is not a retention promise across independent automatic updates, which retain their normal newest-three and launcher-reference policy.
+On the deploying workstation, local bundle refresh defers normal pruning until launcher repinning and every configured skill install succeed. If that follow-up fails, the same refresh does not prune; retry the incomplete postflight. Automatic checks leave old releases in place because they cannot discover every custom launcher directory. Manual cleanup checks the two directories above. Move launchers elsewhere to the current link before manual cleanup.
 
 Running programs keep the files they opened. An open chat uses its old `fcmcp` until it reconnects, and its next tool result carries the [`client_update` notice](agent-client.md).
 
@@ -67,7 +67,7 @@ Running programs keep the files they opened. An open chat uses its old `fcmcp` u
 
 The running `fc-wake` notices its new file and continues as that program in the same process. It first waits until it is not delivering a wake, starting or archiving a chat, or sending a report. Waiting wakes keep their saved position in the event stream, so the new helper picks them up.
 
-The new helper stays on trial until it has run for two minutes and connected to the service. If it starts more than three times without getting there, the helper records the failed starts before putting the previous helper back. The next update check reports the failure. A rollback can proceed while an updater contacts the service. The updater preserves any newer rollback failure and checks again before automatically installing a helper. `fc` and `fcmcp` stay on the new release.
+Only one helper can own the local wake state. A second copy exits before counting a trial start. The new helper stays on trial until one worker or project has received validated wake pages or authenticated keepalives for two continuous minutes. A normal page or quiet timeout can roll over to the next wait. A failed connection or a gap over 30 seconds restarts the two minutes. If it starts more than three times without getting there, the helper records the failed starts before putting the previous helper back. The next update check reports the failure. A rollback can proceed while an updater contacts the service. The updater preserves any newer rollback failure and checks again before automatically installing a helper. `fc` and `fcmcp` stay on the new release.
 
 ## When an update fails
 

@@ -4,6 +4,30 @@ Retirement removes a worker from active lists, assignment choices and Delivery l
 
 An idle worker is not an abandoned one. Ask the person who runs the project before retiring a standing worker; retire a one-off worker when its job is done.
 
+## Find workers by work and availability
+
+Use `fc workers list --view management --limit 100`, MCP `workers_list` with `view: "management"`, or **Workers → Show → All work** when signed in. Without a view, the small directory and the website's inbox list stay as they are. Visitors keep the public list. A view covers active workers only. Use the same view and acting worker with each returned cursor.
+
+Select a group instead of `management` to filter before paging. Each worker appears once, in the first applicable group.
+
+| View | What puts a worker here |
+| --- | --- |
+| `paused` | The worker is paused. |
+| `quiet` | An active job without a wait reached its [quiet time](job-state.md#who-is-working-on-it). |
+| `working` | There is active work without a wait. |
+| `waiting` | A job has a [recorded wait](job-state.md#who-is-working-on-it). Check the wait kinds and linked jobs. |
+| `stopped` | Open work remains, all parked or blocked without a live wait. |
+| `assigned` | No open jobs, but a project role or instance operator responsibility remains. |
+| `free` | No open jobs or roles, with no successful job launch on record or a changed role brief. Check availability before assigning work. |
+| `blocked` | A finished candidate has pending notes or nowhere to forward messages. |
+| `finished` | A finished candidate has no current retirement blockers. |
+
+A finished candidate started through a successful [job launch](worker-wake.md#spawn-a-worker) and still has its original role brief. This is a hint. Confirm the worker was a one-off before retiring it. The list never retires anyone. Use the worker’s About page or preview and retire one worker at a time.
+
+Each management row includes open job counts by state, quiet jobs, the last job change, [observed client contact](worker-presence.md), pause, roles, pending notes and how many messages would move. Contact can be unknown after restart. Up to five open job IDs and five pending note IDs help with follow-up. The note link includes notes on completed jobs. `can_retire` checks work, notes, the last operator and message forwarding for the caller. It does not grant permission or imply that a worker should be retired. `chat_archive` identifies the responsible wake helper, a coordinator notice or neither. The PC still has to check that the chat is unshared.
+
+In the private Workers list, open **Details** to see recent contact, the last job change, who handles the chat on retirement and direct links to up to five open jobs and five pending notes. Use the counts in the row to reach the full lists.
+
 ## Clear unfinished work
 
 Assigned jobs in active, blocked or parked state and pending notes attached to the worker or its assigned jobs block retirement. Complete or reassign the jobs, and resolve or reassign the notes. Open [mistakes log](notes.md#mistakes-log) entries don't block it. The preview returns exact counts and up to twenty IDs in each blocker group, plus the same information in `messages_to_forward` for pending messages. Retirement checks the current work again in its write transaction. The last active [operator](instance-health.md) cannot retire (`409 last_operator`), because instance health alerts would then reach nobody; set another operator first. New assignments, reopened jobs, pending-note targets and message delivery require an active worker.

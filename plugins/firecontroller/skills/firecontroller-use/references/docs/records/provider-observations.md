@@ -14,7 +14,8 @@ provider credential, read admission and shared quota apply. The sample has a
 15-second aggregate deadline and at most five transport requests: two individual
 REST observations, one paired GraphQL query, then two individual REST observations.
 All normalized pull and repository fields must agree; movement or disagreement is
-inconclusive. The log contains only a process-local account bucket, state and
+inconclusive. Compare auto-merge presence, method and actor on the normalized
+pulls. Ignore only the enable time because REST omits it. The log contains only a process-local account bucket, state and
 transport count, not repository identity or provider payloads.
 
 Diagnostic observations never publish source facts or grant CI freshness. After a

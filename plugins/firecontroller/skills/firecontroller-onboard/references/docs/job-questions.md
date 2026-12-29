@@ -62,7 +62,9 @@ Every change to a question carries the revision that was read. An answer to a qu
 - **The jobs list** opens with "Needs you": jobs that wait entirely for the user, with the question. Other jobs are grouped by status, and one with a held step says it has a question for the user. Choosing a status or worker shows only what was chosen.
 - **The job page** shows the job's questions at the top. The user can answer there too.
 
-After an answer, a confirmation stays where the question was until the user leaves the page: the question, the answer and who got it. It also says where to find the question later.
+The Inbox and job page show the same conversation. The top line says whose turn it is. Labelled agent messages sit on the left and people's messages on the right. Only the signed-in person's own messages say “You”. The original choices and files stay available after answering. A settled answer matching a choice marks it in the list.
+
+After an answer, a confirmation stays where the question was until the user leaves the page: the question, the answer and who got it. It also says where to find the question later. While confirmations are mixed with open questions, the group is headed “Questions”. An agent follow-up replaces the confirmation and asks for the next answer.
 
 Pages that only show the Inbox badge request the count alone. Jobs, worker detail and Inbox keep the full read. A phone that can clear notifications also keeps that read on every page so it knows which questions were settled and which replies remain unread.
 
