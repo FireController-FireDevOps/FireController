@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -188,10 +189,16 @@ func writeBatchHealth(ctx context.Context, path string, write func(context.Conte
 }
 
 func withHealthOutput(path string, write func() error) error {
-	if _, busy := activeHealthWrites.LoadOrStore(path, struct{}{}); busy {
+	// The report may not exist yet and its inode changes on rename.
+	// Resolve ancestor aliases inside the bounded I/O worker.
+	key := filepath.Join(resolvePrefix(filepath.Dir(path)), filepath.Base(path))
+	if runtime.GOOS == "windows" {
+		key = strings.ToLower(key)
+	}
+	if _, busy := activeHealthWrites.LoadOrStore(key, struct{}{}); busy {
 		return failure("offsite_health_unavailable")
 	}
-	defer activeHealthWrites.Delete(path)
+	defer activeHealthWrites.Delete(key)
 	return write()
 }
 
