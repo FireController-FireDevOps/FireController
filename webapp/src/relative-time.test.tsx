@@ -41,8 +41,9 @@ describe('relative review ages', () => {
     } finally {
       clock.mockRestore();
     }
-    expect(renderToStaticMarkup(<UpcomingTime value="not a timestamp" />)).toBe(
-      '<time dateTime="not a timestamp">Date unknown</time>',
+    expect(renderToStaticMarkup(<UpcomingTime value="not a timestamp" />)).toBe('<span>Date unknown</span>');
+    expect(renderToStaticMarkup(<UpcomingTime value="0001-01-01T00:00:00+24:00" />)).toMatch(
+      /^<span title="[^"]+">[^<]+<\/span>$/u,
     );
   });
   it('distinguishes unknown, future, recent and older dates', () => {
