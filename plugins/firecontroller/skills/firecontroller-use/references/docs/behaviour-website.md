@@ -55,6 +55,13 @@
 - **Origin.** The user, 14 Dec 2026.
 - **Pinned by.** `TestPackagedBrowserSmoke` checks navigation and absence of worker lanes on queue reload. The review archive browser fixture checks legacy fragments.
 
+## B119 Delivery puts questions and blocked jobs first
+
+- **Rule.** [Delivery](browser-experience.md#default-delivery-homepage) opens with a dark For you panel for this person's questions, lines connecting blocked jobs to their recorded waits, then active jobs. On a phone the waits follow the questions. On a computer they sit alongside them. Hide the panel when there are no questions to answer. Keep worker lanes and parked jobs reachable.
+- **Why.** One answer can unblock several jobs. Nobody should have to maintain a second list of them.
+- **Origin.** The user chose option 1 and its Project-style design on 28 Dec 2026.
+- **Pinned by.** `TestDeliveryQuestions`, `TestDeliveryQuestionsStayInThisProject`, `TestDeliveryWaitingJobs` and `webapp/src/delivery-focus.test.tsx`. Check the two layouts in Chromium.
+
 ## B59 Queue rows keep their height on phones
 
 - **Rule.** After a new commit, each lane keeps the previous head's progress box, dimmed, until the new head's progress arrives. On phones the CI pill drops "Required" and the branch (the hover detail keeps both), and each lane shows only its latest 3 review tiles; the run count and Review history cover the rest. Scroll anchoring stays on.
@@ -195,3 +202,10 @@
 - **Rule.** Follow [failed reads and saves](browser-experience.md#failed-reads-and-saves). Keep useful content and typed edits, and never silently repeat a save.
 - **Origin.** Ben via the coordinator, 28 Dec 2026.
 - **Pinned by.** `webapp/src/recovery-notice.test.tsx`, `webapp/src/review-queue-priority.test.tsx` and the message retry in `TestPackagedBrowserSmoke`.
+
+## B118 Desktop project tabs stay below the header
+
+- **Rule.** Keep the project tabs in reach while scrolling on a computer. Follow the [reading position rules](browser-experience.md#refresh-and-reading-position) so links and side panels clear both bars. Phones keep their [bottom bar](#b86-a-phones-tabs-are-a-bar-at-the-bottom).
+- **Why.** Changing pages halfway down a long list used to mean scrolling back to the top.
+- **Origin.** Ben via the coordinator, 29 Dec 2026.
+- **Pinned by.** `webapp/src/header-edge.test.ts` checks the space for one row, wrapped tabs and the switch to a phone. Check the actual positions in the browser.

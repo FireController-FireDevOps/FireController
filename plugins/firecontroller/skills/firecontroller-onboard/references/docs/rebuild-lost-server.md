@@ -10,7 +10,7 @@ Practised on 23 December 2026 on a workstation, from the OneDrive copy, up to an
 | --- | --- | --- |
 | Offsite backup | the database and review captures, up to about three hours old | nothing can be rebuilt |
 | Sign-in to one cloud account | the backups and, in the `how-to-restore` folder beside them, [their key, a note and the set-up files without secrets](offsite-backups.md#the-key-beside-the-backups) | use another destination |
-| Server kit | the Kubernetes objects, proxy settings, GitHub App key, webhook secret, review catalog, provider logins and systemd units | each has to be made again by hand ([step 6](#6-put-the-set-up-back)) |
+| Server kit | the Kubernetes objects, proxy settings, GitHub App key, webhook secret, review catalog, provider logins, systemd units and host settings under `/etc/firecontroller` | each has to be made again by hand ([step 6](#6-put-the-set-up-back)) |
 
 Keep the kit in an owner-private folder on the operator's machine. If it is lost together with the server, the records still come back, the set-up files are in the cloud folder, and the logins can be made again.
 
@@ -20,7 +20,13 @@ Make a new kit after changing anything in that list:
 python3 tools/recovery/server_kit.py
 ```
 
-It uses the [deploy settings](hosting.md#one-command-deploy-and-its-settings), reads the server over SSH, changes nothing there, and writes `~/.config/firecontroller/recovery/server-kit-DATE.tar.gz`. It lists everything it left out. The archive holds secrets.
+It uses the [deploy settings](hosting.md#one-command-deploy-and-its-settings), reads the server over SSH, changes nothing there, and writes `~/.config/firecontroller/recovery/server-kit-DATE.tar.gz`. It lists everything it left out. The 64 MiB private-file collection limit includes file and directory tar metadata, padded file payloads and the manifest, even for empty files, links and skipped paths. Kubernetes object exports are separate. If the limit is exceeded, no kit is saved. For offsite credentials, the collector follows the saved standard `/etc/firecontroller/offsite.json`, `batch.json` and `offsite-batch.json` settings and explicit destination JSON files in that same directory to the default `/var/lib/firecontroller-offsite/rclone.conf` or named `.conf` files directly in its private `rclone-configs` directory. It reports unavailable, linked or unsupported dependencies instead of walking other credential directories. Save any custom configuration or credential paths separately in private custody. The archive holds secrets.
+
+Use a private output directory that you own, with no symbolic links in its path. The helper reads the entire compressed archive back from the open file before publishing it in that directory. It never replaces an existing kit. On Linux, publication uses the open file through `/proc/self/fd`.
+
+Mounting the offsite store or one of its subdirectories does not add it to the kit. The collector saves only the private configuration files selected by the documented settings above. It skips files with hardlinks outside the selected settings. For hardlinks within those settings it reads the references from the saved target. If a link changes while the archive is recording its metadata, collection stops and you must start again. It skips broader mounts that would also include that store. Check the list of skipped paths for any other setup files you need to save separately.
+
+Keep the host settings directory separate from the server data root. The kit refuses to start if either directory contains the other, including through an alias. It excludes records and managed backups from setup collection. Check `kit.json` for omitted paths, including unsupported entries such as sockets and named pipes. Recreate these through their owning services.
 
 ## Rehearsing
 
@@ -51,9 +57,10 @@ Without the browser build, `fcd` works but its website answers 503.
 
 ## 3. Fetch and restore
 
-Follow `how-to-restore/HOW-TO-RESTORE.txt` in the cloud folder. It gives the connection settings and a ready `offsite.json` for that destination. If the note is missing, write `/private/offsite.json` from the [example](https://github.com/FireController-FireDevOps/FireController/blob/7a3a2b203b04c5cc16fae116fd205a8a82066405/examples/offsite/offsite.json):
+Follow `how-to-restore/HOW-TO-RESTORE.txt` in the cloud folder. It gives the connection settings and a ready `offsite.json` for that destination. If the note is missing, write `/private/offsite.json` from the [example](https://github.com/FireController-FireDevOps/FireController/blob/7609800d03209280b29c6bbcee47b104a8132e12/examples/offsite/offsite.json):
 
-- `instance_id`: the old instance. The encrypted remote lists it: `rclone --config rclone.conf lsf REMOTE:`.
+- Set `rclone_binary` to `/private/rclone` and `rclone_config` to `/private/rclone.conf`. Recreate the provider login and matching crypt configuration in that private file using the saved backup key and the provider account. Keep both the file and its directory private.
+- Set `instance_id` to the old instance. List it with `/private/rclone --config /private/rclone.conf lsf REMOTE:`, using the encrypted remote and folder.
 - `remote`: the encrypted remote and folder that contain that instance's folder.
 - `state_dir`: a new private folder. `source_root` can name a folder that doesn't exist.
 - `timeout`: `60m`. `max_bundle_bytes`: well above the unpacked backup, which was 3.1 GB in December 2026.
@@ -85,7 +92,12 @@ The website, jobs, messages and review history work at once. Nothing contacts Gi
 
 ## 6. Put the set-up back
 
-From the kit, restore `files/` to the same paths with their owners (the controller runs as UID 65532) and apply the objects in `kubernetes/` after removing server-made fields such as `status`, `uid` and `resourceVersion`. Certificates are left out on purpose: they are issued again. Without a kit, use `set-up-files.zip` from the cloud folder the same way, with the server-made fields already removed, and make the logins again as the note there says. Its files don't keep their owners. The owner of each part:
+Stop the step 5 daemon cleanly. Keep the old server fenced, the replacement Deployment at zero replicas and public traffic disabled. The kit and cloud setup archive exclude the restored data.
+
+1. Inspect the saved Deployment's `/data` volume mount and trace it to the host path or persistent volume. Install the **entire** stopped `/private/data` directory in a fresh, empty volume there, or point the mount at the restored directory. Include the database, any SQLite sidecar files and the review captures. Never overlay a previous installation. Keep an untouched copy until the checks pass.
+2. Set the restored directory and contents to the controller's UID and GID (`65532:65532` in the supplied image). Preserve private permissions. Check that the controller can read and write the mounted directory.
+3. Restore the kit's `files/` with their owners. Check `kit.json` for skipped paths. Restore or recreate the offsite batch and destination settings under `/etc/firecontroller` before enabling timers. Check for custom paths in each unit and rebuild any settings stored elsewhere. Remove server-generated fields such as `status`, `uid` and `resourceVersion` from the objects in `kubernetes/` before applying them. Keep replicas at zero and leave ingress disabled. Certificates will be issued again. Without a kit, use `set-up-files.zip` from the cloud folder as a reference. Read [the omissions list](offsite-backups.md#the-key-beside-the-backups) if present. Recreate missing settings, including service commands, ConfigMaps and network rules, before applying any objects or starting services. Restore file ownership and recreate the logins as the cloud note describes.
+4. Start one isolated replica with the provider hold in place. Confirm that [`GET /api/v1/instance`](local-api.md#project-and-worker-setup) returns the new instance ID from step 3 and that the job checked in step 5 is present. If either check fails, stop the replica and check the mount before continuing.
 
 | Part | Where to start |
 | --- | --- |
@@ -101,12 +113,12 @@ From the kit, restore `files/` to the same paths with their owners (the controll
 
 ## 7. Let it act again
 
-Check on GitHub what the old server did after the backup was taken, then stop the daemon and [release the provider hold](provider-resumption.md#release-record-and-startup). The release gives up reviews that were under way and pauses every project's reviews. Start the daemon with its catalog and tokens, then unpause each project.
+Check on GitHub what the old server did after the backup was taken, then stop the isolated replica and [release the provider hold](provider-resumption.md#release-record-and-startup). The release gives up reviews that were under way and pauses every project's reviews. Start the deployment with its catalog and tokens. Recheck the instance ID before enabling public traffic, then unpause each project.
 
 ## 8. Reconnect everyone
 
 - Each person and agent needs a new login and a profile with the new instance ID. Connected apps have to sign in again, and connector tokens have to be [made again](remote-mcp.md#operator-setup).
-- The [wake helper](https://github.com/FireController-FireDevOps/FireController/blob/7a3a2b203b04c5cc16fae116fd205a8a82066405/tools/wake/README.md) uses those profiles; check it with `fc-wake -check`.
+- The [wake helper](https://github.com/FireController-FireDevOps/FireController/blob/7609800d03209280b29c6bbcee47b104a8132e12/tools/wake/README.md) uses those profiles; check it with `fc-wake -check`.
 - [Set up offsite backups](offsite-backups.md#installation-and-authentication) for the new instance ID, with new state folders, and run one round trip. The old copies stay where they are and are no longer thinned out.
 - Make a new server kit.
 

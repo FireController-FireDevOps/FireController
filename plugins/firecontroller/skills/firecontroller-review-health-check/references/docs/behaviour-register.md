@@ -104,6 +104,7 @@ Don't build or suggest these again unless the user raises them or important new 
 - [B52 Back from PR review history resumes the queue's reading position](behaviour-website.md#b52-back-from-pr-review-history-resumes-the-queues-reading-position)
 - [B56 The CI pill uses one required-check window](behaviour-website.md#b56-the-ci-pill-uses-one-required-check-window)
 - [B57 Delivery and Review queue have separate tabs](behaviour-website.md#b57-delivery-and-review-queue-have-separate-tabs)
+- [B119 Delivery puts questions and blocked jobs first](behaviour-website.md#b119-delivery-puts-questions-and-blocked-jobs-first)
 - [B59 Queue rows keep their height on phones](behaviour-website.md#b59-queue-rows-keep-their-height-on-phones)
 - [B60 A queue row and its side panel are one colour](behaviour-website.md#b60-a-queue-row-and-its-side-panel-are-one-colour)
 - [B61 Sign in opens over the page](behaviour-website.md#b61-sign-in-opens-over-the-page)
@@ -127,6 +128,7 @@ Don't build or suggest these again unless the user raises them or important new 
 - [B115 Reading position and review updates](behaviour-website.md#b115-reading-position-and-review-updates)
 - [B116 The demo distinguishes FireController from Lantern](behaviour-website.md#b116-the-demo-distinguishes-firecontroller-from-lantern)
 - [B117 Failed reads and saves share one way to try again](behaviour-website.md#b117-failed-reads-and-saves-share-one-way-to-try-again)
+- [B118 Desktop project tabs stay below the header](behaviour-website.md#b118-desktop-project-tabs-stay-below-the-header)
 
 ## Deploys and backups
 
