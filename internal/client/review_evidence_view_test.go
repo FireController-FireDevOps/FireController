@@ -838,3 +838,108 @@ func BenchmarkCompactFindingDetailLongLineDecorationPrefix(b *testing.B) {
 		})
 	}
 }
+
+func TestCompactFindingDetailDeclinesUnprovedDecorationAndHTMLJoins(t *testing.T) {
+	const prompt = "<!-- ai-agent-prompt:start -->metadata<!-- ai-agent-prompt:end -->"
+	for _, input := range []string{
+		"Before <" + prompt + "!-- required action --> after.",
+		"Before <pic" + prompt + "ture>required action</picture> after.",
+		"<li><div><p>Use <code>x</code>.</p></div></li>",
+		"<li><div><table><tr><td><strong>Use this</strong></td></tr></table></div></li>",
+		"<li><div><blockquote>Use <em>this</em>.</blockquote></div></li>",
+	} {
+		if got := CompactFindingDetail(input); got != input {
+			t.Errorf("compact = %q, want original %q", got, input)
+		}
+	}
+	for _, tc := range []struct{ input, want string }{
+		{"Before " + prompt + "<!-- metadata --><picture>icon</picture> after.", "Before after."},
+		{"<li><div>Use <code>&lt;p&gt;</code>.</div></li>", "Use `<p>`."},
+		{"<li><div>Use <strong>this</strong>.</div></li>", "Use **this**."},
+		{"<li><div>Use x &lt; y.</div></li>", "Use x &lt; y."},
+	} {
+		if got := CompactFindingDetail(tc.input); got != tc.want {
+			t.Errorf("compact = %q, want %q", got, tc.want)
+		}
+	}
+}
+
+func TestCompactFindingDetailDeclinesUnprovedLiteralAndListBoundaries(t *testing.T) {
+	for _, input := range []string{
+		"See <https:<!-- note -->//example.test>.",
+		"See <https:<picture>icon</picture>//example.test>.",
+		"<li><div>!<a href=\"/image.png\">diagram</a></div></li>",
+		`<li><div>\<a href="/docs">guide</a></div></li>`,
+		"<li><div>Steps</div><ol><li>A</li></ol><hr><ol><li>B</li></ol></li>",
+		"<li><div>Steps</div><ul><li>A</li></ul><div></div><ul><li>B</li></ul></li>",
+	} {
+		if got := CompactFindingDetail(input); got != input {
+			t.Errorf("compact = %q, want original %q", got, input)
+		}
+	}
+	for _, tc := range []struct{ input, want string }{
+		{"See <https://example.test>. <!-- note -->", "See <https://example.test>."},
+		{"<li><div>! <a href=\"/docs\">guide</a></div></li>", "! [guide](/docs)"},
+		{"<li><div>Steps</div><ol><li>A</li></ol><div>More steps</div><ol><li>B</li></ol></li>", "Steps\n\n1. A\n\nMore steps\n\n1. B"},
+		{"<li><div>Steps</div><ol><li>A</li></ol><hr><ul><li>B</li></ul></li>", "Steps\n\n1. A\n\n- B"},
+	} {
+		if got := CompactFindingDetail(tc.input); got != tc.want {
+			t.Errorf("compact = %q, want %q", got, tc.want)
+		}
+	}
+}
+
+func TestCompactFindingDetailRetainsSynthesizedLiteralAndIndentation(t *testing.T) {
+	for _, input := range []string{
+		"Use &am<!-- note -->p; here.",
+		"Use &#x2<!-- note -->6; here.",
+		"Use &<!-- note -->lt; here.",
+		"Intro.\n\n<!-- note -->    Apply the change.",
+		"Intro.\n\n<!-- note -->\tApply the change.",
+		"See <ht<!-- note -->tps://example.test>.",
+		"See <<!-- note -->https://example.test>.",
+	} {
+		if got := CompactFindingDetail(input); got != input {
+			t.Errorf("compact = %q, want original %q", got, input)
+		}
+	}
+	for _, tc := range []struct{ input, want string }{
+		{"See &lt;ht<!-- note -->tps://example.test&gt;.", "See &lt;https://example.test&gt;."},
+		{"Use &amp; <!-- note -->here.", "Use &amp; here."},
+		{"Use &amp; and <https://example.test>. <!-- note -->", "Use &amp; and <https://example.test>."},
+		{"Intro.\n\nNote <!-- note -->    Apply the change.", "Intro.\n\nNote     Apply the change."},
+	} {
+		if got := CompactFindingDetail(tc.input); got != tc.want {
+			t.Errorf("compact = %q, want %q", got, tc.want)
+		}
+	}
+}
+
+func TestCompactFindingDetailPreservesLeadingAndContainerLayout(t *testing.T) {
+	for _, tc := range []struct{ input, want string }{
+		{"  - First\n  - Second", "  - First\n  - Second"},
+		{"\n\n  1. First\n  2. Second\n\n", "  1. First\n  2. Second"},
+		{"\n   - ~~~\n     <!-- literal -->\n     ~~~\n", "   - ~~~\n     <!-- literal -->\n     ~~~"},
+		{"  Ordinary prose.  ", "Ordinary prose."},
+		{"  <li><div>Finding</div></li>  ", "Finding"},
+		{"<li><div>Finding</div>\n\n    <!-- metadata -->\n<div>End</div></li>", "Finding\n\n    \n\nEnd"},
+		{"<!-- d -->\n<li><div>Finding</div>\n\n    <!-- metadata -->\n<div>End</div></li>", "Finding\n\n    \n\nEnd"},
+		{"<picture>icon</picture>\n<li><div>Finding</div>\n\n    <!-- metadata -->\n<div>End</div></li>", "Finding\n\n    \n\nEnd"},
+		{"<!-- ai-agent-prompt:start -->restatement<!-- ai-agent-prompt:end -->\n<li><div>Finding</div>\n\n    <!-- metadata -->\n<div>End</div></li>", "Finding\n\n    \n\nEnd"},
+		{"- Item\n\n<!-- metadata -->", "- Item"},
+	} {
+		if got := CompactFindingDetail(tc.input); got != tc.want {
+			t.Errorf("compact = %q, want %q", got, tc.want)
+		}
+	}
+	for _, input := range []string{
+		"<li><div>Steps</div><ul><li>First<hr>More</li></ul></li>",
+		"<li><div>Steps</div><ul><li>First<details><summary>More</summary>Extra</details></li></ul></li>",
+		"- Item\n\n<!-- metadata -->\n\n    <!-- literal -->",
+		"- Item\n\n<!-- metadata -->\n\n\n    example",
+	} {
+		if got := CompactFindingDetail(input); got != input {
+			t.Errorf("compact = %q, want original %q", got, input)
+		}
+	}
+}
