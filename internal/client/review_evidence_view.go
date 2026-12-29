@@ -98,6 +98,18 @@ func unwrapHTMLItem(detail, protectedPrefix string) (string, bool) {
 		}
 		out.WriteString(text)
 	}
+	// Raw HTML text has literal backslashes. Markdown decodes a pair
+	// into one, so emit two pairs for each literal pair, without touching
+	// protected code, entity text, generated markup, or link handling.
+	// Single backslashes keep the existing ambiguous-prose checks.
+	writeProse := func(text string) {
+		pairs := strings.Count(text, "\\\\")
+		if len(text) > maxOutput-out.Len() || pairs > (maxOutput-out.Len()-len(text))/2 {
+			exceeded = true
+			return
+		}
+		write(strings.ReplaceAll(text, "\\\\", "\\\\\\\\"))
+	}
 	from := 0
 	type htmlList struct {
 		ordered   bool
@@ -205,7 +217,7 @@ func unwrapHTMLItem(detail, protectedPrefix string) (string, bool) {
 		if ambiguousProse(detail[from:m[0]]) {
 			return detail, false
 		}
-		write(detail[from:m[0]])
+		writeProse(detail[from:m[0]])
 		from = m[1]
 		if exceeded {
 			return detail, false
@@ -393,7 +405,7 @@ func unwrapHTMLItem(detail, protectedPrefix string) (string, bool) {
 	if blockEnded && strings.TrimSpace(detail[from:]) != "" || ambiguousProse(detail[from:]) {
 		return detail, false
 	}
-	write(detail[from:])
+	writeProse(detail[from:])
 	if exceeded || unsafeBoundary || pendingBoundary == afterEmphasisOpen || strongOpen || emOpen {
 		return detail, false
 	}
@@ -1276,6 +1288,12 @@ func stableDecorationBoundary(left, right string, removedFirst, removedLast rune
 		after, _ = utf8.DecodeRuneInString(right)
 	}
 	if before == after && (before == '*' || before == '_') {
+		return false
+	}
+	// Joining a closing text bracket to an opening parenthesis or
+	// bracket can turn ordinary separated prose into Markdown syntax.
+	// Preserve the original boundary without interpreting either text.
+	if before == ']' && (after == '(' || after == '[') {
 		return false
 	}
 	if before == '*' || before == '_' {
