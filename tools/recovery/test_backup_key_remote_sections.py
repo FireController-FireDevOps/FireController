@@ -27,7 +27,7 @@ class BackupKeyRemoteSections(unittest.TestCase):
         self.assertEqual(f.conf.read_bytes(), before)
 
     def test_literal_default_remote_can_be_selected_as_crypt_or_cloud(self):
-        config = {"remote": "DEFAULT:bundles", "instance_id": "instance_fixture"}
+        config = {"remote": "DEFAULT:bundles", "instance_id": "instance_0123456789abcdef0123456789abcdef"}
         settings = backup_key.sections(
             "[DEFAULT]\ntype = crypt\nremote = cloud:place\npassword = synthetic-crypt-key\n"
             "[cloud]\ntype = drive\ntoken = synthetic-cloud-login\nroot_folder_id = folder1\n")
@@ -56,7 +56,7 @@ class BackupKeyRemoteSections(unittest.TestCase):
                                                "[incomplete]\npassword = synthetic-crypt-key\n" + options +
                                                "[cloud]\ntype = drive\n")
                 with self.assertRaises(backup_key.Failed):
-                    backup_key.documents({"remote": "incomplete:bundles", "instance_id": "instance_fixture"}, settings)
+                    backup_key.documents({"remote": "incomplete:bundles", "instance_id": "instance_0123456789abcdef0123456789abcdef"}, settings)
 
     def test_raw_case_preserving_sections_and_literal_default_secret_screening(self):
         raw = ("[DEFAULT]\nclient_secret = synthetic-login\n"
