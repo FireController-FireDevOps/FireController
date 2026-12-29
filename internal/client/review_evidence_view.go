@@ -109,15 +109,16 @@ func unwrapHTMLItem(detail, protectedPrefix string) (string, bool) {
 	innerEnd := -1       // where the last list inside another one ended
 	blockEnded := false
 	strongOpen, emOpen := false, false
-	unsafeEmphasisText := func(text string) bool {
+	ambiguousProse := func(text string) bool {
 		// Raw delimiter punctuation in HTML prose is literal even outside
 		// an HTML emphasis element. Unwrapping it can create Markdown
-		// emphasis or block markers. Keep the original on ambiguity.
+		// emphasis, links or reference definitions. Keep the original on
+		// ambiguity; generated Markdown and protected code bypass this check.
 		// The collision-safe marker prefix itself can contain an underscore.
 		if strings.ContainsRune(protectedPrefix, '_') {
 			text = strings.ReplaceAll(text, protectedPrefix, "")
 		}
-		return strings.ContainsAny(text, "*_")
+		return strings.ContainsAny(text, "*_[]")
 	}
 	marker := func(list htmlList) string {
 		if list.ordered {
@@ -173,7 +174,7 @@ func unwrapHTMLItem(detail, protectedPrefix string) (string, bool) {
 			}
 			blockEnded = false
 		}
-		if unsafeEmphasisText(detail[from:m[0]]) {
+		if ambiguousProse(detail[from:m[0]]) {
 			return detail, false
 		}
 		write(detail[from:m[0]])
@@ -337,7 +338,10 @@ func unwrapHTMLItem(detail, protectedPrefix string) (string, bool) {
 				// attributed opener. Do not construct a mismatched
 				// delimiter. Retain the established truncated-opener
 				// handling for incomplete provider captures.
-				if part == "</code>" {
+				if part == "</code>" ||
+					(out.Len() > 0 && out.String()[out.Len()-1] == '`') ||
+					(from < len(detail) && detail[from] == '`') ||
+					markdownEscaped(out.String(), out.Len()) {
 					return detail, false
 				}
 				write("`")
@@ -346,7 +350,7 @@ func unwrapHTMLItem(detail, protectedPrefix string) (string, bool) {
 			}
 		}
 	}
-	if blockEnded && strings.TrimSpace(detail[from:]) != "" || unsafeEmphasisText(detail[from:]) {
+	if blockEnded && strings.TrimSpace(detail[from:]) != "" || ambiguousProse(detail[from:]) {
 		return detail, false
 	}
 	write(detail[from:])
@@ -887,11 +891,11 @@ func (r quotedCodeRestore) joinedMarkers(s string) bool {
 	return false
 }
 
-// An inline HTML tag with a backtick in its attribute area or comment-like
-// text in a quoted attribute is ambiguous for the presentation scanners.
-// Retain the original rather than interpret attributes as code or decoration.
-// This is a forward-only scan, not an HTML parser.
-var inlineHTMLAttributeStart = regexp.MustCompile(`<[A-Za-z][A-Za-z0-9-]*[\s]`)
+// An angle-delimited construct with a backtick or an HTML tag with
+// comment-like text in a quoted attribute is ambiguous for the presentation
+// scanners. Retain the original instead of interpreting it as code or
+// decoration. This forward-only scan does not validate links or HTML.
+var inlineHTMLAttributeStart = regexp.MustCompile(`<[A-Za-z][A-Za-z0-9-]*[\s]|<[A-Za-z][A-Za-z0-9+.-]*:`)
 
 func ambiguousHTMLAttribute(s string) bool {
 	if !strings.ContainsRune(s, '`') && !strings.Contains(s, "<!--") {
