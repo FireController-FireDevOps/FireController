@@ -234,7 +234,20 @@ func noteArgumentError(n *noteInvocation, err error) (*noteInvocation, bool) {
 	}
 	if failure, ok := err.(*client.Error); ok && failure.Code == "validation_failed" && failure.Details != nil {
 		replace := strings.NewReplacer("status_reason", "--reason", "note_update", "notes update")
-		n.argumentDiagnostic = &diagnostic{Code: "invalid_arguments", Message: replace.Replace(failure.Message), Action: replace.Replace(failure.Action), Details: failure.Details}
+		message, action := replace.Replace(failure.Message), replace.Replace(failure.Action)
+		if fields, ok := failure.Details.(map[string]any); ok && fields["field"] == "body" {
+			if strings.HasPrefix(message, "body ") {
+				message = "--body or --body-file " + strings.TrimPrefix(message, "body ")
+			}
+			if action == "Provide a valid body within the byte limit; for notes update, omit body when unchanged. No request was sent." {
+				action = "Provide valid text with --body or --body-file within the byte limit."
+				if n.operation == "update" {
+					action += " For notes update, omit both flags when unchanged."
+				}
+				action += " No request was sent."
+			}
+		}
+		n.argumentDiagnostic = &diagnostic{Code: "invalid_arguments", Message: message, Action: action, Details: failure.Details}
 		return n, false
 	}
 	return nil, false

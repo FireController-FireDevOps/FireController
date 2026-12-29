@@ -103,3 +103,110 @@ func TestDescribeSchemaFieldChoosesArticle(t *testing.T) {
 		})
 	}
 }
+
+func TestArgumentDiagnosticNestedConstraints(t *testing.T) {
+	count := map[string]any{"type": "integer", "minimum": 1, "maximum": 3}
+	object := map[string]any{"type": "object", "properties": map[string]any{"count": count}, "required": []string{"count"}, "additionalProperties": false}
+	schema := map[string]any{"type": "object", "properties": map[string]any{
+		"label":  map[string]any{"type": "string", "minLength": 2},
+		"box":    object,
+		"rows":   map[string]any{"type": "array", "items": object},
+		"scores": map[string]any{"type": "array", "items": count},
+	}, "required": []string{"label"}, "additionalProperties": false}
+	for _, tc := range []struct{ name, raw, want, field string }{
+		{"top missing", `{}`, "label is required.", "label"},
+		{"nested missing", `{"label":"ok","box":{}}`, "box.count is required.", "box.count"},
+		{"array missing", `{"label":"ok","rows":[{"count":1},{}]}`, "rows[1].count is required.", "rows[1].count"},
+		{"top undeclared", `{"label":"ok","PRIVATE":"PRIVATE"}`, "An undeclared field was sent.", ""},
+		{"nested undeclared", `{"label":"ok","box":{"count":1,"PRIVATE":"PRIVATE"}}`, "box has an undeclared field.", "box"},
+		{"array undeclared", `{"label":"ok","rows":[{"count":1},{"count":1,"PRIVATE":"PRIVATE"}]}`, "rows[1] has an undeclared field.", "rows[1]"},
+		{"top constraint", `{"label":"a"}`, "label must be a string, at least 2 characters long.", "label"},
+		{"nested constraint", `{"label":"ok","box":{"count":4}}`, "box.count must be an integer from 1 through 3.", "box.count"},
+		{"array object constraint", `{"label":"ok","rows":[{"count":1},{"count":4}]}`, "rows[1].count must be an integer from 1 through 3.", "rows[1].count"},
+		{"array item constraint", `{"label":"ok","scores":[1,4]}`, "scores[1] must be an integer from 1 through 3.", "scores[1]"},
+		{"deterministic first", `{"label":"a","box":{"count":4}}`, "box.count must be an integer from 1 through 3.", "box.count"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := explainInvalidArguments(invalidArguments(), schema, json.RawMessage(tc.raw))
+			d := err.(*Diagnostic)
+			body, _ := json.Marshal(d)
+			if d.Message != tc.want || strings.Contains(string(body), "PRIVATE") {
+				t.Fatalf("unexpected diagnostic: %s", body)
+			}
+			if tc.field != "" {
+				fields, ok := d.Details.(map[string]any)
+				if !ok || fields["field"] != tc.field {
+					t.Fatal("missing declared field")
+				}
+				if strings.ContainsAny(tc.field, ".[") && len(fields) != 1 {
+					t.Fatal("nested detail must contain only field")
+				}
+			}
+			if strings.Contains(tc.name, "undeclared") && tc.field != "" && !strings.Contains(d.Action, "count") {
+				t.Fatal("missing allowed declared field")
+			}
+		})
+	}
+	original := invalidArguments()
+	if explainInvalidArguments(original, schema, json.RawMessage(`{"label":"ok","rows":[{"count":1}],"scores":[1]}`)) != original {
+		t.Fatal("changed a schema-accepted argument error")
+	}
+	unsupported := map[string]any{"type": "object", "properties": map[string]any{"label": map[string]any{"allOf": []any{map[string]any{"type": "string"}}}}}
+	if explainInvalidArguments(original, unsupported, json.RawMessage(`{"label":1}`)) != original {
+		t.Fatal("unsupported constraint must keep original diagnostic")
+	}
+}
+
+func TestArgumentDiagnosticItemScalarConstraints(t *testing.T) {
+	for _, tc := range []struct {
+		name, raw, want string
+		item            map[string]any
+	}{
+		{"enum", `{"rows":["other"]}`, "rows[0] must be a string, one of first, second.", map[string]any{"type": "string", "enum": []string{"first", "second"}}},
+		{"pattern", `{"rows":["lower"]}`, "rows[0] must be a string, matching ^[A-Z]+$.", map[string]any{"type": "string", "pattern": "^[A-Z]+$"}},
+		{"length", `{"rows":["a"]}`, "rows[0] must be a string, from 2 through 3 characters long.", map[string]any{"type": "string", "minLength": 2, "maxLength": 3}},
+		{"min items", `{"rows":[[]]}`, "rows[0] must be an array, with at least 1 item.", map[string]any{"type": "array", "minItems": 1}},
+		{"max items", `{"rows":[[1,2]]}`, "rows[0] must be an array, with at most 1 items.", map[string]any{"type": "array", "maxItems": 1}},
+		{"item range", `{"rows":[[]]}`, "rows[0] must be an array, with 1 through 3 items.", map[string]any{"type": "array", "minItems": 1, "maxItems": 3}},
+		{"exact items", `{"rows":[[]]}`, "rows[0] must be an array, with exactly 1 item.", map[string]any{"type": "array", "minItems": 1, "maxItems": 1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			schema := map[string]any{"type": "object", "properties": map[string]any{"rows": map[string]any{"type": "array", "items": tc.item}}}
+			d := explainInvalidArguments(invalidArguments(), schema, json.RawMessage(tc.raw)).(*Diagnostic)
+			if d.Message != tc.want {
+				t.Fatalf("got %q want %q", d.Message, tc.want)
+			}
+		})
+	}
+}
+
+func TestArgumentDiagnosticDeclaredOrderAndUnsupportedShapes(t *testing.T) {
+	original := invalidArguments()
+	object := map[string]any{"type": "object", "properties": map[string]any{"first": map[string]any{"type": "string"}, "second": map[string]any{"type": "string"}}, "required": []string{"second", "first"}}
+	top := explainInvalidArguments(original, object, json.RawMessage(`{}`)).(*Diagnostic)
+	if top.Message != "second, first are required." {
+		t.Fatalf("changed top-level declaration order: %q", top.Message)
+	}
+	nested := map[string]any{"type": "object", "properties": map[string]any{"box": object}}
+	before, _ := json.Marshal(nested)
+	for i := 0; i < 3; i++ {
+		d := explainInvalidArguments(original, nested, json.RawMessage(`{"box":{}}`)).(*Diagnostic)
+		if d.Message != "box.first is required." {
+			t.Fatalf("non-deterministic nested missing: %q", d.Message)
+		}
+	}
+	after, _ := json.Marshal(nested)
+	if string(before) != string(after) {
+		t.Fatal("changed shared declared schema")
+	}
+	for _, property := range []map[string]any{
+		{"type": []string{"integer", "string"}},
+		{"type": "object", "additionalProperties": map[string]any{"type": "integer"}},
+		{"type": "array", "uniqueItems": true},
+	} {
+		schema := map[string]any{"type": "object", "properties": map[string]any{"box": property, "label": map[string]any{"type": "string"}}}
+		if explainInvalidArguments(original, schema, json.RawMessage(`{"label":1}`)) != original {
+			t.Fatal("unsupported schema shape must retain original diagnostic")
+		}
+	}
+}
