@@ -9,6 +9,8 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+
+	"github.com/FireController-FireDevOps/FireController/internal/backup"
 )
 
 func (p *batchPreparation) admit(dir string, additional int64) error {
@@ -22,17 +24,23 @@ func (p *batchPreparation) admit(dir string, additional int64) error {
 // Trust is process-local and exact-receipt only. Every destination still
 // downloads and hashes its own bytes. Equal bytes need not repeat extraction
 // and database inspection that already succeeded in this same batch.
-func (p *batchPreparation) validateArchive(ctx context.Context, archive, stage string, r Receipt, c Config) error {
+func (p *batchPreparation) validateVerifiedArchive(ctx context.Context, f *os.File, stage string, r Receipt, c Config) error {
+	return p.inspectArchive(ctx, f, stage, r, c, nil)
+}
+
+// validatePackedSource compares the stream to the selected snapshot while
+// measuring space. The full database and inventory checks still follow.
+func (p *batchPreparation) validatePackedSource(ctx context.Context, archive, stage string, r Receipt, c Config, selected backup.InspectedSource) error {
 	f, err := openReceiptArchive(ctx, archive, r, c)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
-	return p.validateVerifiedArchive(ctx, f, stage, r, c)
+	return p.inspectArchive(ctx, f, stage, r, c, &selected)
 }
 
-func (p *batchPreparation) validateVerifiedArchive(ctx context.Context, f *os.File, stage string, r Receipt, c Config) error {
-	need, err := archiveExpansionBudget(ctx, f, r, c)
+func (p *batchPreparation) inspectArchive(ctx context.Context, f *os.File, stage string, r Receipt, c Config, selected *backup.InspectedSource) error {
+	need, err := measureArchive(ctx, f, r, c, selected)
 	if err != nil {
 		return err
 	}
@@ -55,6 +63,11 @@ func (p *batchPreparation) validateVerifiedArchive(ctx context.Context, f *os.Fi
 // This is not a universal filesystem quota: the configured reserve also covers
 // filesystem metadata and unrelated writers, as for every prospective check.
 func archiveExpansionBudget(ctx context.Context, f *os.File, r Receipt, c Config) (int64, error) {
+	return measureArchive(ctx, f, r, c, nil)
+}
+
+func measureArchive(ctx context.Context, f *os.File, r Receipt, c Config, selected *backup.InspectedSource) (int64, error) {
+	var stream backup.StreamVerifier
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		return 0, failure("offsite_storage_unavailable")
 	}
@@ -77,7 +90,7 @@ func archiveExpansionBudget(ctx context.Context, f *os.File, r Receipt, c Config
 			break
 		}
 		if e != nil {
-			return 0, cancelOrFailure(ctx, "offsite_archive_invalid")
+			return 0, transferFailure(ctx, e, "offsite_archive_invalid")
 		}
 		count++
 		if count > 100003 || hdr.Typeflag != tar.TypeReg || hdr.Size < 0 || hdr.Size > c.MaxBundleBytes || path.Clean(hdr.Name) != hdr.Name || strings.Contains(hdr.Name, "\\") || !strings.HasPrefix(hdr.Name, r.ID+"/") || seen[hdr.Name] {
@@ -95,12 +108,23 @@ func archiveExpansionBudget(ctx context.Context, f *os.File, r Receipt, c Config
 				return 0, failure("offsite_size_limit")
 			}
 		}
-		if _, e = io.Copy(io.Discard, tr); e != nil {
-			return 0, cancelOrFailure(ctx, "offsite_archive_invalid")
+		if selected != nil {
+			if e = stream.Add(ctx, strings.TrimPrefix(hdr.Name, r.ID+"/"), tr); e != nil {
+				return 0, transferFailure(ctx, e, "offsite_archive_invalid")
+			}
+		} else if _, e = io.Copy(io.Discard, tr); e != nil {
+			return 0, transferFailure(ctx, e, "offsite_archive_invalid")
 		}
 	}
 	if _, err = io.Copy(io.Discard, limited); err != nil || limited.N <= 0 {
-		return 0, cancelOrFailure(ctx, "offsite_archive_invalid")
+		return 0, transferFailure(ctx, err, "offsite_archive_invalid")
+	}
+	if selected != nil {
+		packed, err := stream.Finish(r.ID)
+		packed.Path, packed.State = selected.Path, selected.State
+		if err != nil || packed != *selected {
+			return 0, failure("offsite_archive_invalid")
+		}
 	}
 	return bytes + int64(len(dirs))*unit + metadataMargin, nil
 }

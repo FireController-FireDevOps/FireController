@@ -107,3 +107,87 @@ func TestOffsiteFetchValidTargetsReachPrivateConfigWithoutProviderWork(t *testin
 		t.Fatal("configuration refusal created fetch/provider state", entries, err)
 	}
 }
+
+func TestOffsiteBatchReportsIndexedFailuresWithoutSecrets(t *testing.T) {
+	t.Setenv("FC_OFFSITE_BATCH_RETRY_ON_DEPLOY_CANCEL", "1")
+	dir := t.TempDir()
+	batch := offsite.BatchConfig{Version: 1, StateDir: filepath.Join(dir, "batch-state"), MinFreeBytes: 1}
+	for _, name := range []string{"first", "second"} {
+		c := offsite.Config{Version: 1, SourceRoot: filepath.Join(dir, "source"), StateDir: filepath.Join(dir, name+"-state"), InstanceID: "instance_" + strings.Repeat("a", 32), RcloneBinary: filepath.Join(dir, "absent-executable"), RcloneConfig: filepath.Join(dir, "private-secret"), Remote: "cloud:" + name, Keep: 1, Timeout: "1s", MaxBundleBytes: 1024}
+		path := filepath.Join(dir, name+".json")
+		raw, _ := json.Marshal(c)
+		if err := os.WriteFile(path, raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+		batch.Configs = append(batch.Configs, path)
+	}
+	raw, _ := json.Marshal(batch)
+	path := filepath.Join(dir, "batch.json")
+	if err := os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	var out, diagnostics bytes.Buffer
+	if code := run(t.Context(), []string{"backup-push-batch", "--config", path}, &out, &diagnostics); code != 3 {
+		t.Fatal(code, diagnostics.String())
+	}
+	var result offsite.BatchResult
+	if err := json.Unmarshal(out.Bytes(), &result); err != nil || len(result.Destinations) != 2 {
+		t.Fatal(out.String(), err)
+	}
+	for i, item := range result.Destinations {
+		if item.Index != i || item.Reason == "" {
+			t.Fatal(result)
+		}
+	}
+	if strings.Contains(out.String()+diagnostics.String(), "private-secret") {
+		t.Fatal("configuration leaked")
+	}
+}
+
+func TestOffsiteInstallationInspectReportsLargeValidBatch(t *testing.T) {
+	dir := t.TempDir()
+	batch := offsite.BatchConfig{Version: 1, StateDir: filepath.Join(dir, "batch-state"), MinFreeBytes: 1}
+	longPath := func(name string) string {
+		return filepath.Join(dir, name, strings.Repeat("a", 220), strings.Repeat("b", 220), strings.Repeat("c", 220), strings.Repeat("d", 220))
+	}
+	for i := 0; i < 8; i++ {
+		name := string(rune('a' + i))
+		c := offsite.Config{Version: 1, SourceRoot: filepath.Join(dir, "source"), StateDir: longPath("state-" + name), InstanceID: "instance_" + strings.Repeat("a", 32), RcloneBinary: longPath("executable-" + name), RcloneConfig: longPath("credential-" + name), Remote: "cloud:" + name, Keep: 1, Timeout: "1m", MaxBundleBytes: 1024}
+		path := filepath.Join(dir, name+".json")
+		raw, err := json.Marshal(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+		batch.Configs = append(batch.Configs, path)
+	}
+	raw, err := json.Marshal(batch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "batch.json")
+	if err := os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	want, err := offsite.InspectBatchInstallation(path)
+	if err != nil || len(want.Dependencies) != 35 || want.InstallationReady {
+		t.Fatal("invalid fixture", err, len(want.Dependencies))
+	}
+	wire, err := json.Marshal(want)
+	if err != nil || len(wire)+1 <= 16<<10 {
+		t.Fatal("fixture did not exceed generic output limit", len(wire), err)
+	}
+	var out, diagnostics bytes.Buffer
+	if code := run(t.Context(), []string{"backup-installation-inspect", "--config", path}, &out, &diagnostics); code != 0 {
+		t.Fatal(code, diagnostics.String())
+	}
+	if !bytes.Equal(out.Bytes(), append(wire, '\n')) {
+		t.Fatal("incomplete installation observation", out.Len(), len(wire)+1)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 9 {
+		t.Fatal("inspection created unexpected files", err, len(entries))
+	}
+}

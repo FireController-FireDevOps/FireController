@@ -122,27 +122,50 @@ func WriteMirror(path string, value Mirror) error {
 	return WriteMirrorContext(context.Background(), path, value)
 }
 
-// WriteMirrorContext rechecks cancellation before publishing a staged report
-// so a write stalled during preparation cannot replace a later result.
-func WriteMirrorContext(ctx context.Context, path string, value Mirror) error {
-	if !safePath(path) || !value.Valid() {
-		return ErrInvalid
+// CheckMirrorOutput applies the writer's path checks without creating a file.
+// A later write still checks the directory and any existing report again.
+func CheckMirrorOutput(path string) error {
+	_, err := mirrorOutput(path)
+	return err
+}
+
+func mirrorOutput(path string) (os.FileInfo, error) {
+	if !safePath(path) {
+		return nil, ErrInvalid
 	}
 	dir := filepath.Dir(path)
 	info, err := os.Lstat(dir)
 	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0 {
+		return nil, ErrInvalid
+	}
+	if !canPublishIn(dir) {
+		return nil, ErrInvalid
+	}
+	return info, checkExistingMirror(path)
+}
+
+func checkExistingMirror(path string) error {
+	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
 		return ErrInvalid
 	}
-	if current, err := os.Lstat(path); err == nil {
-		if !privateRegular(current) {
-			return ErrInvalid
-		}
-		if _, err := ReadMirror(path); err != nil {
-			return ErrInvalid
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
+	// ReadMirror checks the file type, permissions, size and contents.
+	_, err := ReadMirror(path)
+	return err
+}
+
+// WriteMirrorContext rechecks cancellation before publishing a staged report
+// so a write stalled during preparation cannot replace a later result.
+func WriteMirrorContext(ctx context.Context, path string, value Mirror) error {
+	if !value.Valid() {
 		return ErrInvalid
 	}
+	info, err := mirrorOutput(path)
+	if err != nil {
+		return err
+	}
+	dir := filepath.Dir(path)
 	body, err := json.Marshal(value)
 	if err != nil || len(body)+1 > MaxMirrorBytes {
 		return ErrInvalid
@@ -163,15 +186,8 @@ func WriteMirrorContext(ctx context.Context, path string, value Mirror) error {
 		return ErrInvalid
 	}
 	// Recheck before rename; rename never follows a replaced final symlink.
-	if current, err := os.Lstat(path); err == nil {
-		if !privateRegular(current) {
-			return ErrInvalid
-		}
-		if _, err := ReadMirror(path); err != nil {
-			return ErrInvalid
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return ErrInvalid
+	if err := checkExistingMirror(path); err != nil {
+		return err
 	}
 	if ctx.Err() != nil {
 		return backupphase.ContextStop(ctx).With(ErrInvalid)

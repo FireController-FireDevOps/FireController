@@ -17,6 +17,10 @@ func batchTestLeasePath(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// A group-writable test directory cannot own a phase lease.
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
 	return filepath.Join(dir, "phase.lock")
 }
 
@@ -135,5 +139,24 @@ func TestBatchPhaseLeasePreservesBusyRefusal(t *testing.T) {
 	wantCode(t, e, "offsite_busy")
 	if ctx.Err() != nil {
 		t.Fatal("duplicate waited for shared phase", ctx.Err())
+	}
+}
+
+func TestBatchPhaseLeaseRejectsAliasBeforeWatchingDeploy(t *testing.T) {
+	_, b, cs, ts := batchFixture(t)
+	b.PhaseLease = batchTestLeasePath(t)
+	if err := os.WriteFile(b.PhaseLease, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := privateDir(b.StateDir, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(b.PhaseLease, filepath.Join(b.StateDir, "batch.lock")); err != nil {
+		t.Skip(err)
+	}
+	result, err := pushBatch(t.Context(), b, cs, ts)
+	wantCode(t, err, "offsite_configuration_invalid")
+	if len(result.Destinations) != 0 {
+		t.Fatal("shared phase and batch lock accepted", result, err)
 	}
 }

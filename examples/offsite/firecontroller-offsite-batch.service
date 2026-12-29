@@ -1,0 +1,32 @@
+[Unit]
+Description=Serial verified FireController offsite destinations with shared preparation
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+# Replace the independent destination timers only after they are drained.
+# All state/spool directories must permit hardlinks on one filesystem.
+User=firecontroller
+Group=firecontroller
+UMask=0077
+ExecStart=/usr/local/lib/firecontroller/fcd backup-push-batch --config /etc/firecontroller/batch.json
+# Allow 15m for the optional phase lease, 3 x 15m for transfers and 1m to stop.
+TimeoutStartSec=61m
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+ReadOnlyPaths=/var/lib/firecontroller/managed-backups
+# If phase_lease is configured, ensure that exact lease file is writable under
+# ReadWritePaths (or already lies in one of the writable directories).
+# Keep provider rclone_config files in a private sibling of all state/work dirs,
+# e.g. /var/lib/firecontroller-offsite/rclone-configs (0700, configs 0600).
+# For a custom location add only the dedicated private parent directory to
+# ReadWritePaths, not /etc/firecontroller or just the config file.
+# Never list a destination's rclone.conf in ReadOnlyPaths: rclone must be able to replace it.
+ReadWritePaths=/var/lib/firecontroller-offsite -/var/lib/firecontroller-health

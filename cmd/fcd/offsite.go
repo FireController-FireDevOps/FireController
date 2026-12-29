@@ -5,12 +5,23 @@ import (
 	"encoding/json"
 	"flag"
 	"io"
+	"os"
 	"strings"
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/backuphealth"
+	"github.com/FireController-FireDevOps/FireController/internal/backupphase"
 	"github.com/FireController-FireDevOps/FireController/internal/offsite"
 )
+
+// Matches the managed offsite batch launcher.
+const offsiteBatchRetryExit = 75
+
+// Installation inspection inventories paths from a 16 KiB batch and up to
+// eight 16 KiB provider configurations. Re-encoding JSON may expand input
+// path bytes by up to six times; leave room for the CLI configuration path
+// and the fixed metadata of up to 36 dependency rows.
+const offsiteInstallationOutputLimit = 2 << 20
 
 func runOffsiteCommand(ctx context.Context, command string, args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("fcd "+command, flag.ContinueOnError)
@@ -60,6 +71,10 @@ func runOffsiteCommand(ctx context.Context, command string, args []string, stdou
 	var value any
 	var err error
 	switch command {
+	case "backup-installation-inspect":
+		value, err = offsite.InspectBatchInstallation(*config)
+	case "backup-push-batch":
+		value, err = offsite.PushBatch(ctx, *config)
 	case "backup-push":
 		value, err = offsite.Push(ctx, *config)
 	case "backup-fetch":
@@ -73,18 +88,31 @@ func runOffsiteCommand(ctx context.Context, command string, args []string, stdou
 	default:
 		return invalid()
 	}
-	if err != nil {
+	operationErr := err
+	if err != nil && command != "backup-push-batch" {
 		diagnosticError(stderr, err)
 		return 3
 	}
 	b, err := json.Marshal(value)
-	if err != nil || len(b)+1 > 16<<10 {
+	outputLimit := 16 << 10
+	if command == "backup-installation-inspect" {
+		outputLimit = offsiteInstallationOutputLimit
+	}
+	if err != nil || len(b)+1 > outputLimit {
 		diagnostic(stderr, "offsite_output_failed", "The offsite result could not be reported; inspect local transfer status before retrying.")
 		return 3
 	}
 	if n, err := stdout.Write(append(b, '\n')); err != nil || n != len(b)+1 {
 		diagnostic(stderr, "offsite_output_failed", "The offsite result could not be written; inspect local transfer status before retrying.")
 		return 3
+	}
+	if operationErr != nil {
+		diagnosticError(stderr, operationErr)
+		return 3
+	}
+	if batch, ok := value.(offsite.BatchResult); ok && batch.State == backupphase.CancelledByDeploy &&
+		os.Getenv("FC_OFFSITE_BATCH_RETRY_ON_DEPLOY_CANCEL") == "1" {
+		return offsiteBatchRetryExit
 	}
 	return 0
 }
