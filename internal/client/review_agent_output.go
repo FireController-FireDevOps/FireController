@@ -157,6 +157,18 @@ func deploymentDrainDiagnostic() *ReviewOperationDiagnostic {
 	return &ReviewOperationDiagnostic{"The controller is draining new dispatch for deployment. Stored request and review state are unchanged.", "Continue other work and collect this same operation later. The replacement resumes queued work under the normal checks; do not submit a duplicate request or change review controls."}
 }
 
+// A deployment drain does not release an explicit operation pause. Keep the
+// existing pause guidance, and describe the drain as an independent fact.
+func queuedDeploymentDiagnostic(wait *ReviewOperationWait, channel string) *ReviewOperationDiagnostic {
+	if wait == nil || !wait.Paused {
+		return deploymentDrainDiagnostic()
+	}
+	hint := operationWaitDiagnostic(wait, channel)
+	hint.Explanation += " The controller is also draining new dispatch for deployment."
+	hint.NextAction += " Deployment completion does not resume this paused operation."
+	return hint
+}
+
 func AgentReviewOperation(value ReviewOperation) ReviewOperationOutput {
 	hint := retainedWaitDiagnostic(value.Wait, value.Channel, value.State, value.Reason, value.queuedCause, boundQueuedReservation(value.queuedReservation, value.ID, value.Channel), value.SourceRefusal, value.PullNumber)
 	if hint != nil && value.Channel == "hosted" && value.State == "held" && value.Reason == "hosted_allowance_unproven" {
@@ -174,7 +186,7 @@ func AgentReviewOperation(value ReviewOperation) ReviewOperationOutput {
 		hint = pendingEvidenceDiagnostic(value.PendingEvidence)
 	}
 	if value.State == "queued" && value.deploymentDraining {
-		hint = deploymentDrainDiagnostic()
+		hint = queuedDeploymentDiagnostic(value.Wait, value.Channel)
 	}
 	return ReviewOperationOutput{value, hint}
 }
@@ -213,8 +225,12 @@ func AgentReviewOperationStatus(value ReviewOperationStatus) ReviewOperationStat
 		}
 	}
 	if value.State == "queued" && value.deploymentDraining {
-		out.Diagnostic = deploymentDrainDiagnostic()
-		out.NextAction = "wait_for_deployment"
+		out.Diagnostic = queuedDeploymentDiagnostic(value.Wait, value.Channel)
+		// Preserve the canonical action of an explicitly paused operation.
+		// Other incoming actions retain the existing drain projection.
+		if value.Wait == nil || !value.Wait.Paused || value.NextAction != "resume_or_cancel" {
+			out.NextAction = "wait_for_deployment"
+		}
 	}
 	return out
 }
