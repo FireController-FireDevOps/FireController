@@ -322,7 +322,7 @@ def secrets(root, paths=()):
         for path in (root / ROOT[1:]).glob(pattern):
             here = secret_file_values(path, read_local(path))
             if not here:
-                raise Failed("found nothing to check for in " + path.name)
+                raise Failed("found nothing to check for in a comparison file")
             found |= here
     return found
 

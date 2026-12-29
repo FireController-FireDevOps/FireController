@@ -46,10 +46,11 @@ class BackupKeyHangup(unittest.TestCase):
                    "--root", str(f.host), "--kubectl", str(f.kubectl)]
         if only:
             command += ["--only", str(f.root / "offsite.json")]
-        if ignore:
-            # exec preserves an inherited SIG_IGN exactly as nohup does.
-            command = [sys.executable, "-c",
-                       "import os,signal,sys; signal.signal(signal.SIGHUP,signal.SIG_IGN); os.execv(sys.argv[1],sys.argv[1:])"] + command
+        # Make both cases independent of how the test runner was launched.
+        disposition = "SIG_IGN" if ignore else "SIG_DFL"
+        command = [sys.executable, "-I", "-c",
+                   f"import os,signal,sys; signal.signal(signal.SIGHUP,signal.{disposition}); "
+                   "os.execv(sys.argv[1],sys.argv[1:])"] + command
         return subprocess.Popen(command, env={**os.environ, "TMPDIR": str(self.scratch)},
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
 

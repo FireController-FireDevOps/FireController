@@ -31,6 +31,13 @@ class BackupKeySetupDiagnostics(unittest.TestCase):
             self.assertNotIn("line\nbreak", omitted)
             self.assertEqual(omitted.count("unsupported local setup file (name withheld)"), 2)
 
+    def test_empty_comparison_file_never_prints_its_name(self):
+        f = self.fixture
+        f.put("var/lib/firecontroller/operator-hosted-v1/" + test_backup_key.TOKEN + ".token", "")
+        said = f.run_tool(code=1)
+        self.assertIn("found nothing to check for in a comparison file", said)
+        self.assertNotIn(test_backup_key.TOKEN, said)
+
     def test_screened_items_are_listed_even_without_field_omissions(self):
         f = self.fixture
         token = test_backup_key.TOKEN
