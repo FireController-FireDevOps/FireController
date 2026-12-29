@@ -338,7 +338,7 @@ function changingFrame({ persistent = false, loseAuth = false, scrollDrift = fal
   page.evaluate = async (fn, arg) => {
     if (fn === captureLoadingState && !arg?.frame) return { waiting: false, signedIn: true, signInForm: false, shape: '900:12' };
     const source = String(fn);
-    if (source.includes('window.scrollTo')) { calls.scrolls.push(arg); return true; }
+    if (source.includes('window.scrollTo')) { calls.scrolls.push(arg); calls.scrollPage = fn; return true; }
     if (source.includes('document.fonts.ready')) return;
     if (source.includes('scrollHeight')) {
       const height = heightOverride ?? (scrollOffset !== undefined || horizontalDrift || scrollDrift ? 1800 : loading || navigate ? 7900 : 7900 + 200 * (persistent ? calls.screenshots.length : Math.min(1,calls.screenshots.length)));
@@ -412,6 +412,28 @@ test('repeated capture drift or lost authentication refuses without another retr
     assert.equal(f.calls.screenshots.length, count);
     assert.equal(f.calls.closed, true);
   }
+});
+
+test('picture text targets clear the desktop tabs or phone mast, pixel targets stay exact', async t => {
+  const f = changingFrame({heightOverride:1800});
+  await capture(f.browser, { origin, target: '/projects/p', size: 'desktop', scrollTo: 'Jobs' });
+  // Run the same page function that Playwright receives, including its second pass.
+  let padding = '98.25px';
+  const window = { scrollY: 0, scrollTo({top}) { this.scrollY = top; } };
+  const heading = { innerText: 'Jobs', getBoundingClientRect: () => ({width:80, height:25, top:700-window.scrollY}) };
+  const document = { documentElement: {}, querySelector: () => ({offsetHeight:51}), querySelectorAll: () => [heading] };
+  for (const [key, value] of Object.entries({ window, document, getComputedStyle: () => ({scrollPaddingTop:padding}) })) {
+    const prior = Object.getOwnPropertyDescriptor(globalThis, key);
+    t.after(() => prior ? Object.defineProperty(globalThis, key, prior) : delete globalThis[key]);
+    Object.defineProperty(globalThis, key, {value, configurable:true});
+  }
+  for (const [target, top] of [['Jobs', 577.75], ['Jobs', 577.75], ['450', 450]]) {
+    assert.equal(f.calls.scrollPage(target), true);
+    assert.equal(window.scrollY, top);
+  }
+  padding = 'auto';
+  assert.equal(f.calls.scrollPage('Jobs'), true);
+  assert.equal(window.scrollY, 625);
 });
 
 test('canonical viewport retry reapplies scroll target and reports matching offset', async () => {

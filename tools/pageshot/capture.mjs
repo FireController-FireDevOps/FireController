@@ -125,8 +125,10 @@ const scrollPage = (page, to, deadline) =>
       if (!shown(found)) return false;
       for (let next = found; next; next = [...found.children].find(shown)) found = next;
     }
-    // The page's header stays at the top of the screen, so stop below it.
-    const header = document.querySelector('.mast')?.offsetHeight ?? 0;
+    // Desktop scroll padding includes the sticky tabs, even before they stick.
+    // On phones the tabs are at the bottom and only the mast covers the top.
+    const padding = parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) || 0;
+    const header = Math.max(padding, document.querySelector('.mast')?.offsetHeight ?? 0);
     go(found.getBoundingClientRect().top + window.scrollY - header - 24);
     return true;
   }, to);

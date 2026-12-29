@@ -4,7 +4,7 @@
 
 An agent calls the `page_picture` tool with a page's address after `/projects/PROJECT/` and `desktop` or `phone`. Any page of its project works, including the part after `?`: `reviews/pulls/12`, `search?q=words`, `settings?section=reviews`. `delivery` is the project's first page. A page added to the site later works without a change here.
 
-A picture shows one screen. `scroll_to` starts it further down, at a position in pixels or at words from the section to show. The answer says how far down it starts (`scrolled_to`), whether the words were found (`section_found`) and whether more continues below (`cut_off`).
+A picture shows one screen. `scroll_to` starts it further down, at a position in pixels or at words from the section to show. A text target sits below the header and any pinned desktop tabs. A pixel target keeps the requested offset within the page’s scroll range. The answer says how far down it starts (`scrolled_to`), whether the words were found (`section_found`) and whether more continues below (`cut_off`).
 
 The agent gets the picture, the page's visible words, whether the page finished loading and any requests the page made that failed. At most ten different failed requests are listed, and the words stop at 64 KiB; the answer doesn't say when either was cut short.
 
