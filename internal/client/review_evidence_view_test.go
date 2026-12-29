@@ -580,3 +580,35 @@ func TestCompactFindingDetailRetainsAmbiguousDisplaySyntax(t *testing.T) {
 		})
 	}
 }
+
+func TestCompactFindingDetailRetainsUnsupportedDisplayLayout(t *testing.T) {
+	for _, tc := range []struct{ name, input string }{
+		{"attributed pre", "<li><div>Example</div><pre class=\"sample\"><code>x</code></pre></li>"},
+		{"unrecognized pre", "<li><div>Example</div><pre>literal <code>x</code></pre></li>"},
+		{"quote transition", "> Prose\n2. not a list\n\n    <!-- literal -->"},
+		{"list transition", "- Use `first\n2. <!-- literal --> last`"},
+		{"different ordered kind", "1) Use `first\n2. <!-- literal --> last`"},
+		{"thematic prose", "<li><div>---</div></li>"},
+		{"heading prose", "<li><div># Sample</div></li>"},
+		{"quote prose", "<li><div>> Sample</div></li>"},
+		{"list prose", "<li><div>2. Sample</div></li>"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := CompactFindingDetail(tc.input); got != tc.input {
+				t.Fatalf("compact = %q, want original %q", got, tc.input)
+			}
+		})
+	}
+}
+
+func TestCompactFindingDetailPreservesExplicitDisplaySiblings(t *testing.T) {
+	for _, want := range []string{
+		"1. First\n2. Second",
+		"1. Parent\n   - Child\n2. Sibling",
+		"1) First\n2) Second",
+	} {
+		if got := CompactFindingDetail(want + "\n<!-- decoration -->"); got != want {
+			t.Errorf("compact = %q, want %q", got, want)
+		}
+	}
+}
