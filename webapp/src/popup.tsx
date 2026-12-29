@@ -146,7 +146,7 @@ export function Popup({
         ref={editorRef}
         popover="manual"
         role="dialog"
-        aria-label={typeof heading === 'string' ? `${name}: ${heading}` : name}
+        aria-label={typeof heading === 'string' ? (name === undefined ? heading : `${name}: ${heading}`) : name}
       >
         {heading && <header className="review-dialog-pull">{heading}</header>}
         {children}
