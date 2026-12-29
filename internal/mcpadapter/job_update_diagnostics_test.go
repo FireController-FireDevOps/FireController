@@ -30,3 +30,33 @@ func TestJobUpdateDiagnosticNamesRefusedEditField(t *testing.T) {
 		})
 	}
 }
+
+func TestJobUpdateDiagnosticNamesRefusedSummaryRevision(t *testing.T) {
+	for _, tc := range []struct {
+		name, note, want string
+	}{
+		{"negative", `{"title":"example","body":"example","expected_revision":-1}`, "what_changed.expected_revision:"},
+		{"null", `{"title":"example","body":"example","expected_revision":null}`, "what_changed.expected_revision:"},
+		{"fractional", `{"title":"example","body":"example","expected_revision":1.5}`, "what_changed.expected_revision:"},
+		{"string", `{"title":"example","body":"example","expected_revision":"1"}`, "what_changed.expected_revision:"},
+		{"upper bound", `{"title":"example","body":"example","expected_revision":9223372036854775807}`, "what_changed.expected_revision:"},
+		{"overflow", `{"title":"example","body":"example","expected_revision":9223372036854775808}`, "what_changed.expected_revision:"},
+		{"omitted revision, missing body", `{"title":"example"}`, "what_changed:"},
+		{"zero revision, missing body", `{"title":"example","expected_revision":0}`, "what_changed:"},
+		{"maximum writable revision, missing body", `{"title":"example","expected_revision":9223372036854775806}`, "what_changed:"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fields := map[string]json.RawMessage{
+				"expected_revision": json.RawMessage("1"),
+				"what_changed":      json.RawMessage(tc.note),
+			}
+			d := invalidJobUpdatePatch(fields)
+			if !strings.HasPrefix(d.Message, tc.want) || strings.Contains(d.Message+d.Action, "example") || !strings.Contains(d.Action, "No request was sent") {
+				t.Fatalf("diagnostic = %q, want %q without authored text", d.Message, tc.want)
+			}
+			if tc.want == "what_changed.expected_revision:" && (!strings.Contains(d.Message, "at least 0") || !strings.Contains(d.Message, "below 9223372036854775807") || !strings.Contains(d.Message, "omit")) {
+				t.Fatalf("revision diagnostic does not describe bounds and omission: %q", d.Message)
+			}
+		})
+	}
+}
