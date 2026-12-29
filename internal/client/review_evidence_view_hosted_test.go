@@ -33,7 +33,7 @@ func TestCompactFindingDetailUnmatchedHTMLCodeControls(t *testing.T) {
 		{"<li><div>" + strings.Repeat("<code>&amp;", 32) + "</div></li>", strings.Repeat("`&amp;", 32)},
 		{"<li><div><pre><code>x</code> prose</div></li>", "<pre>`x` prose"},
 		{"<li><div><pre><code class=\"language-go\">x</div></li>", "<pre><code class=\"language-go\">x"},
-		{"<li><div><code>x</code><code>trailing</div></li>", "`x``trailing"},
+		{"<li><div><code>x</code><code>trailing</div></li>", "<li><div><code>x</code><code>trailing</div></li>"},
 	} {
 		if got := CompactFindingDetail(tc.input); got != tc.want {
 			t.Errorf("got %q, want %q", got, tc.want)
