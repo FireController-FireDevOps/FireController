@@ -98,6 +98,18 @@ func unwrapHTMLItem(detail, protectedPrefix string) (string, bool) {
 		}
 		out.WriteString(text)
 	}
+	// Raw HTML text has literal backslashes. Markdown decodes a pair
+	// into one, so emit two pairs for each literal pair, without touching
+	// protected code, entity text, generated markup, or link handling.
+	// Single backslashes keep the existing ambiguous-prose checks.
+	writeProse := func(text string) {
+		pairs := strings.Count(text, "\\\\")
+		if len(text) > maxOutput-out.Len() || pairs > (maxOutput-out.Len()-len(text))/2 {
+			exceeded = true
+			return
+		}
+		write(strings.ReplaceAll(text, "\\\\", "\\\\\\\\"))
+	}
 	from := 0
 	type htmlList struct {
 		ordered   bool
@@ -110,6 +122,13 @@ func unwrapHTMLItem(detail, protectedPrefix string) (string, bool) {
 	blockEnded := false
 	strongOpen, emOpen := false, false
 	ambiguousProse := func(text string) bool {
+		// Only the converter's explicit list transitions and emitted
+		// continuation indentation can establish item membership.
+		// Do not infer lazy or multiline raw-text continuation.
+		if len(lists) > 0 && strings.TrimSpace(text) != "" &&
+			(lists[len(lists)-1].itemStart < 0 || strings.ContainsAny(text, "\r\n")) {
+			return true
+		}
 		// Raw delimiter punctuation in HTML prose is literal even outside
 		// an HTML emphasis element. Unwrapping it can create Markdown
 		// emphasis, links or reference definitions. Keep the original on
@@ -133,7 +152,8 @@ func unwrapHTMLItem(detail, protectedPrefix string) (string, bool) {
 		// pass through this raw-text check.
 		for line := range strings.SplitSeq(text, "\n") {
 			body := strings.TrimSpace(line)
-			if markdownBlockEnd.MatchString(body) || markdownListPrefix.MatchString(body) ||
+			if body != "" && markdownIndent(line, 0) >= 4 ||
+				markdownBlockEnd.MatchString(body) || markdownListPrefix.MatchString(body) ||
 				strings.HasPrefix(body, ">") || strings.HasPrefix(body, "~~~") {
 				return true
 			}
@@ -197,7 +217,7 @@ func unwrapHTMLItem(detail, protectedPrefix string) (string, bool) {
 		if ambiguousProse(detail[from:m[0]]) {
 			return detail, false
 		}
-		write(detail[from:m[0]])
+		writeProse(detail[from:m[0]])
 		from = m[1]
 		if exceeded {
 			return detail, false
@@ -272,6 +292,12 @@ func unwrapHTMLItem(detail, protectedPrefix string) (string, bool) {
 			part = strings.TrimSpace(part)
 			switch tag := strings.Trim(part, "</>"); tag {
 			case "ol", "ul":
+				// Unwrapping is limited to explicitly bounded list items.
+				// Do not guess HTML's implicit-closing rules or list kind.
+				if part[1] == '/' && len(lists) > 0 &&
+					(lists[len(lists)-1].itemStart >= 0 || lists[len(lists)-1].ordered != (tag == "ol")) {
+					return detail, false
+				}
 				switch {
 				case part[1] != '/':
 					if len(lists) == maxDepth {
@@ -294,11 +320,17 @@ func unwrapHTMLItem(detail, protectedPrefix string) (string, bool) {
 				case len(lists) == 0:
 					write("\n\n")
 				case part[1] == '/':
+					if lists[len(lists)-1].itemStart < 0 {
+						return detail, false
+					}
 					lists[len(lists)-1].itemStart = -1
 					if m[0] != innerEnd {
 						write("\n")
 					}
 				default:
+					if lists[len(lists)-1].itemStart >= 0 {
+						return detail, false
+					}
 					for _, outer := range lists[:len(lists)-1] {
 						write(strings.Repeat(" ", len(marker(outer))))
 					}
@@ -373,7 +405,7 @@ func unwrapHTMLItem(detail, protectedPrefix string) (string, bool) {
 	if blockEnded && strings.TrimSpace(detail[from:]) != "" || ambiguousProse(detail[from:]) {
 		return detail, false
 	}
-	write(detail[from:])
+	writeProse(detail[from:])
 	if exceeded || unsafeBoundary || pendingBoundary == afterEmphasisOpen || strongOpen || emOpen {
 		return detail, false
 	}
@@ -802,6 +834,14 @@ func markdownInlineRuns(s string) (map[int]int, bool) {
 			}
 		}
 		body = strings.TrimRight(body[content:], " \t\r")
+		// The inline-run index does not parse HTML block contents. In a
+		// mixed layout, a tick inside a block-start pre/code element must
+		// not pair with surrounding Markdown. Retain the original rather
+		// than assigning either role to a run in this unsupported layout.
+		// The separately supported HTML-item converter is unchanged.
+		if !rawItem && indent >= listIndent && indent <= listIndent+3 && htmlPreCodeStart.MatchString(body) {
+			return nil, false
+		}
 		if !rawItem && indent >= listIndent && indent <= listIndent+3 && strings.HasPrefix(body, "<!--") {
 			start := pos + quoteBytes + content + len("<!--")
 			if close := commentCloser.find(s, start, "-->"); close >= 0 {
@@ -1217,6 +1257,121 @@ func protectQuotedCode(s string) (string, quotedCodeRestore, bool) {
 	}, true
 }
 
+// delimiterEligibility captures whether an adjacent emphasis run can open
+// or close, without trying to pair runs or interpret the rest of the prose.
+// A change in either role is an unproved presentation boundary.
+type delimiterEligibility struct {
+	open, close bool
+}
+
+func emphasisEligibility(marker byte, before, after rune) delimiterEligibility {
+	beforeSpace, afterSpace := unicode.IsSpace(before), unicode.IsSpace(after)
+	beforePunct := unicode.IsPunct(before) || unicode.IsSymbol(before)
+	afterPunct := unicode.IsPunct(after) || unicode.IsSymbol(after)
+	left := !afterSpace && (!afterPunct || beforeSpace || beforePunct)
+	right := !beforeSpace && (!beforePunct || afterSpace || afterPunct)
+	if marker == '_' {
+		return delimiterEligibility{left && (!right || beforePunct), right && (!left || afterPunct)}
+	}
+	return delimiterEligibility{left, right}
+}
+
+// An absent neighboring rune is a whitespace boundary. Refuse deletion
+// when it joins runs or changes the opening/closing eligibility of either
+// surviving emphasis run. Protected code bypasses this presentation check.
+func stableDecorationBoundary(left, right string, removedFirst, removedLast rune) bool {
+	before, after := '\n', '\n'
+	if left != "" {
+		before, _ = utf8.DecodeLastRuneInString(left)
+	}
+	if right != "" {
+		after, _ = utf8.DecodeRuneInString(right)
+	}
+	if before == after && (before == '*' || before == '_') {
+		return false
+	}
+	// Joining a closing text bracket to an opening parenthesis or
+	// bracket can turn ordinary separated prose into Markdown syntax.
+	// Preserve the original boundary without interpreting either text.
+	if before == ']' && (after == '(' || after == '[') {
+		return false
+	}
+	if before == '*' || before == '_' {
+		pos := len(left) - 1
+		for pos > 0 && left[pos-1] == byte(before) {
+			pos--
+		}
+		neighbor := '\n'
+		if pos > 0 {
+			neighbor, _ = utf8.DecodeLastRuneInString(left[:pos])
+		}
+		if emphasisEligibility(byte(before), neighbor, removedFirst) != emphasisEligibility(byte(before), neighbor, after) {
+			return false
+		}
+	}
+	if after == '*' || after == '_' {
+		pos := sameByteRun(right, 0)
+		neighbor := '\n'
+		if pos < len(right) {
+			neighbor, _ = utf8.DecodeRuneInString(right[pos:])
+		}
+		if emphasisEligibility(byte(after), removedLast, neighbor) != emphasisEligibility(byte(after), before, neighbor) {
+			return false
+		}
+	}
+	return true
+}
+
+// stripPresentationDecoration checks the grammar boundary of each removal
+// instead of guessing how changed emphasis markers will render. Scan each
+// consumed match once, retaining only the existing picture prefix.
+func stripPresentationDecoration(s string, pattern *regexp.Regexp, replacement string) (string, bool) {
+	var out strings.Builder
+	afterRemoval := false
+	var removedFirst, removedLast rune
+	write := func(text string) bool {
+		if text == "" {
+			return true
+		}
+		if afterRemoval && !stableDecorationBoundary(out.String(), text, removedFirst, removedLast) {
+			return false
+		}
+		out.WriteString(text)
+		afterRemoval = false
+		return true
+	}
+	for from := 0; from < len(s); {
+		rest := s[from:]
+		match := pattern.FindStringSubmatchIndex(rest)
+		if match == nil {
+			if !write(rest) {
+				return s, false
+			}
+			break
+		}
+		retained := string(pattern.ExpandString(nil, replacement, rest, match))
+		if !write(rest[:match[0]]) || !write(retained) {
+			return s, false
+		}
+		// Each supported replacement is empty or a literal prefix of
+		// the match. Keep the original outer neighbors across adjacent
+		// removed decorations until another surviving fragment is seen.
+		removed := rest[match[0]+len(retained) : match[1]]
+		if removed != "" {
+			if !afterRemoval {
+				removedFirst, _ = utf8.DecodeRuneInString(removed)
+			}
+			removedLast, _ = utf8.DecodeLastRuneInString(removed)
+			afterRemoval = true
+		}
+		from += match[1]
+	}
+	if afterRemoval && !stableDecorationBoundary(out.String(), "", removedFirst, removedLast) {
+		return s, false
+	}
+	return out.String(), true
+}
+
 // CompactFindingDetail drops only provider presentation that repeats or
 // decorates the finding: CodeRabbit's agent-prompt block (a restatement of the
 // same finding), HTML comments, icon markup and the HTML around a list-item
@@ -1226,9 +1381,17 @@ func CompactFindingDetail(detail string) string {
 	if !ok {
 		return detail
 	}
-	out = agentPromptBlock.ReplaceAllString(out, "")
-	out = htmlComment.ReplaceAllString(out, "")
-	out = pictureTag.ReplaceAllString(out, "$1")
+	// Each presentation transformation is best effort. Preserve the
+	// original if deleting decoration would alter a delimiter boundary.
+	for _, decoration := range []struct {
+		pattern     *regexp.Regexp
+		replacement string
+	}{{agentPromptBlock, ""}, {htmlComment, ""}, {pictureTag, "$1"}} {
+		out, ok = stripPresentationDecoration(out, decoration.pattern, decoration.replacement)
+		if !ok {
+			return detail
+		}
+	}
 	// A decoration can legitimately remove a protected escaped closer
 	// along with its wrapper. What survives HTML restoration is the
 	// Markdown marker count the converter must preserve exactly.
