@@ -19,6 +19,27 @@ class ServerKitMountExclusions(unittest.TestCase):
         kubectl = f.top / "kubectl"
         kubectl.write_text(test_server_kit.FAKE_KUBECTL % (sys.executable, list(map(str, paths))))
 
+    def test_deployment_snapshots_and_rehearsal_are_not_setup(self):
+        f = self.fixture
+        protected = []
+        for name in ("predeploy", "predeploy-work"):
+            root = f.root / name
+            nested = root / "nested"
+            nested.mkdir(parents=True)
+            snapshot = nested / "copy.sqlite"
+            snapshot.write_bytes(b"synthetic records")
+            alias = f.top / (name + "-alias")
+            alias.symlink_to(root, target_is_directory=True)
+            protected.extend((root, nested, snapshot, alias / "nested"))
+        self.set_mounts(protected)
+        kit = f.collect()
+        with tarfile.open(kit) as archive:
+            self.assertFalse(any(n.endswith("copy.sqlite") for n in archive.getnames()))
+        manifest = server_kit.read_kit(kit)
+        for path in protected:
+            self.assertIn(str(path) + ": mounted, records excluded; recover from backups",
+                          manifest["skipped"])
+
     def test_protected_mounted_descendants_are_not_walked_or_archived(self):
         f = self.fixture
         captures = f.root / "data/hosted-review-captures"

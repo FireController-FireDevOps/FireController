@@ -24,7 +24,7 @@ Use a private output directory that you own, with no symbolic links in its path.
 
 Mounting the offsite store or one of its subdirectories does not add it to the kit. The collector saves only the private configuration files selected by the documented settings above. It skips files with hardlinks outside the selected settings. For hardlinks within those settings it reads the references from the saved target. If a link changes while the archive is recording its metadata, collection stops and you must start again. It skips broader mounts that would also include that store. Check the list of skipped paths for any other setup files you need to save separately.
 
-Keep the host settings directory separate from the server data root. The kit refuses to start if either directory contains the other, including through an alias. It excludes records and managed backups from setup collection. Check `kit.json` for omitted paths, including unsupported entries such as sockets and named pipes. Recreate these through their owning services.
+Keep the host settings directory separate from the server data root. The kit refuses to start if either directory contains the other, including through an alias. It excludes live records, managed backups, deployment snapshots (`predeploy`) and migration rehearsals (`predeploy-work`) from setup collection, including mounted subdirectories. Check `kit.json` for omitted paths, including unsupported entries such as sockets and named pipes. Recreate these through their owning services.
 
 Check the selected verified snapshot timestamp before restoring: failed or delayed transfers can leave an older recovery point than the normal schedule suggests.
 

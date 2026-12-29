@@ -39,6 +39,8 @@ MAX_NOTE_BYTES, MAX_NOTE_SELECTORS = 1 << 20, 64
 MAX_KEY_BYTES = 1 << 20
 MAX_LOCAL_BYTES = 4 << 20
 MAX_SETUP_BYTES = 16 << 20
+MAX_OMISSIONS = 16384
+MAX_OMISSION_BYTES = 1 << 20
 MAX_OUTPUT_BYTES = 16 << 20
 # A folder of its own: rclone puts a new file meant for the top of a OneDrive
 # connection's chosen folder at the top of the whole drive instead.
@@ -741,6 +743,21 @@ unit_fields = {
 }
 
 
+class SetupOmissions:
+    """Limit the expanded location list across all files and resources."""
+
+    def __init__(self):
+        self.records = []
+        self.remaining = MAX_OMISSION_BYTES
+
+    def append(self, location):
+        size = len(location.encode("utf-8")) + 1  # include the newline in OMITTED.txt
+        if len(self.records) >= MAX_OMISSIONS or size > self.remaining:
+            raise Failed("setup omissions exceed the supported limit")
+        self.remaining -= size
+        self.records.append(location)
+
+
 def project_fields(value, rule, path, omitted):
     if isinstance(rule, dict) and isinstance(value, dict):
         result = {}
@@ -768,6 +785,9 @@ def project_fields(value, rule, path, omitted):
 def project_unit(text, path, omitted):
     result, section, continued = [], None, False
     for index, line in enumerate(text.splitlines(), 1):
+        # Comments neither start nor end a continued directive.
+        if line.lstrip().startswith(("#", ";")):
+            continue
         tail = line.endswith(chr(92))
         if not continued and not tail:
             if line.startswith("[") and line.endswith("]"):
@@ -781,9 +801,7 @@ def project_unit(text, path, omitted):
             if separator and section and key in section and (not value.strip() or section[key](value)):
                 result.append(line)
                 continue
-        # systemd skips comment lines within a continued directive.
-        if not line.lstrip().startswith(("#", ";")):
-            continued = tail
+        continued = tail
         if line.strip():
             omitted.append(f"{path} line {index}")
     return "".join(line + "\n" for line in result)
@@ -860,7 +878,7 @@ def hosted_settings(root, items):
 def setup_files(root, kubectl, namespace, *, paths=()):
     """The set-up files as one archive, the same bytes while they are the same, and what was left out."""
     files, left_out, known = {}, [], secrets(root, paths)
-    named_views, omitted, labels = {}, [], {}
+    named_views, omitted, labels = {}, SetupOmissions(), {}
     if not known:
         raise Failed("this server's own secrets could not be read, so nothing can be checked against them")
 
@@ -939,11 +957,11 @@ def setup_files(root, kubectl, namespace, *, paths=()):
             del files[name]
         else:
             files[name] = projected
-    if omitted:
+    if omitted.records:
         files["OMITTED.txt"] = ("Partial recovery settings. Recreate omitted settings before use. "
                                 "Field numbers start at one in the source JSON or in sorted key order for Kubernetes.\n" +
-                                "\n".join(sorted(omitted)) + "\n")
-        print(f"Recovery archive skipped {len(omitted)} items. See OMITTED.txt.", file=sys.stderr)
+                                "\n".join(sorted(omitted.records)) + "\n")
+        print(f"Recovery archive skipped {len(omitted.records)} items. See OMITTED.txt.", file=sys.stderr)
     out = io.BytesIO()
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as archive:
         for name in sorted(files):
