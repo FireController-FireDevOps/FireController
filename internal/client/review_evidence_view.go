@@ -68,6 +68,11 @@ var htmlItemParts = regexp.MustCompile("(?s)```.*?```" +
 // Markdown lines cannot prove separation of those lists.
 var adjacentHTMLLists = regexp.MustCompile(`</ol>\s*<ol>|</ul>\s*<ul>`)
 
+// Tag-shaped text reaching raw prose was not consumed by the supported
+// converter. A retained HTML container may prevent converted Markdown
+// from being interpreted; reject mixed raw tags and semantic conversion.
+var unconvertedHTMLTag = regexp.MustCompile(`</?[A-Za-z][A-Za-z0-9:-]*(?:[\s/>]|$)`)
+
 func unwrapHTMLItem(detail, protectedPrefix string) (string, bool) {
 	const maxDepth = 64
 	const maxOutput = 4 << 20
@@ -128,6 +133,7 @@ func unwrapHTMLItem(detail, protectedPrefix string) (string, bool) {
 	innerEnd := -1       // where the last list inside another one ended
 	blockEnded := false
 	strongOpen, emOpen := false, false
+	unconvertedTag, convertedMarkup := false, false
 	ambiguousProse := func(text string) bool {
 		// Only the converter's explicit list transitions and emitted
 		// continuation indentation can establish item membership.
@@ -143,6 +149,9 @@ func unwrapHTMLItem(detail, protectedPrefix string) (string, bool) {
 		// The collision-safe marker prefix itself can contain an underscore.
 		if strings.ContainsRune(protectedPrefix, '_') {
 			text = strings.ReplaceAll(text, protectedPrefix, "")
+		}
+		if unconvertedHTMLTag.MatchString(text) {
+			unconvertedTag = true
 		}
 		if strings.ContainsAny(text, "*_[]") {
 			return true
@@ -240,6 +249,7 @@ func unwrapHTMLItem(detail, protectedPrefix string) (string, bool) {
 		case strings.HasPrefix(part, "```"):
 			write(part)
 		case m[4] >= 0:
+			convertedMarkup = true
 			language, body := "", strings.TrimSuffix(html.UnescapeString(detail[m[4]:m[5]]), "\n")
 			if m[2] >= 0 {
 				language = detail[m[2]:m[3]]
@@ -261,6 +271,7 @@ func unwrapHTMLItem(detail, protectedPrefix string) (string, bool) {
 			write("\n" + indent + fence + "\n\n")
 			blockEnded = indent != ""
 		case strings.HasPrefix(part, "<code>") && strings.HasSuffix(part, "</code>"):
+			convertedMarkup = true
 			body := html.UnescapeString(part[len("<code>") : len(part)-len("</code>")])
 			if body == "" {
 				continue
@@ -284,6 +295,7 @@ func unwrapHTMLItem(detail, protectedPrefix string) (string, bool) {
 			}
 			write(fence + body + fence)
 		case m[6] >= 0:
+			convertedMarkup = true
 			write(markdownHTMLLink(detail[m[8]:m[9]], detail[m[6]:m[7]]))
 		case part[0] == '&':
 			decoded := html.UnescapeString(part)
@@ -299,6 +311,7 @@ func unwrapHTMLItem(detail, protectedPrefix string) (string, bool) {
 			part = strings.TrimSpace(part)
 			switch tag := strings.Trim(part, "</>"); tag {
 			case "ol", "ul":
+				convertedMarkup = true
 				// Unwrapping is limited to explicitly bounded list items.
 				// Do not guess HTML's implicit-closing rules or list kind.
 				if part[1] == '/' && len(lists) > 0 &&
@@ -363,6 +376,7 @@ func unwrapHTMLItem(detail, protectedPrefix string) (string, bool) {
 				}
 				write("\n\n")
 			case "strong", "em":
+				convertedMarkup = true
 				// Literal delimiter punctuation in HTML text must not
 				// become Markdown syntax or join the new emphasis run.
 				delimiter, open := "**", &strongOpen
@@ -392,6 +406,7 @@ func unwrapHTMLItem(detail, protectedPrefix string) (string, bool) {
 					pendingBoundary = afterEmphasisClose
 				}
 			case "code":
+				convertedMarkup = true
 				// Complete supported pairs were consumed above. A
 				// standalone closer may belong to an unsupported
 				// attributed opener. Do not construct a mismatched
@@ -405,6 +420,9 @@ func unwrapHTMLItem(detail, protectedPrefix string) (string, bool) {
 				}
 				write("`")
 			default:
+				if tag == "hr" {
+					convertedMarkup = true
+				}
 				write("\n\n")
 			}
 		}
@@ -413,7 +431,8 @@ func unwrapHTMLItem(detail, protectedPrefix string) (string, bool) {
 		return detail, false
 	}
 	writeProse(detail[from:])
-	if exceeded || unsafeBoundary || pendingBoundary == afterEmphasisOpen || strongOpen || emOpen {
+	if exceeded || unsafeBoundary || pendingBoundary == afterEmphasisOpen || strongOpen || emOpen ||
+		unconvertedTag && convertedMarkup {
 		return detail, false
 	}
 	return out.String(), true
@@ -1384,10 +1403,27 @@ func emphasisEligibility(marker byte, before, after rune) delimiterEligibility {
 	return delimiterEligibility{left, right}
 }
 
+// Cleanup runs several decoration passes. A deletion must not synthesize
+// a delimiter that a later pass could interpret as an original decoration.
+// Check every split of the fixed tokens, without rescanning surrounding prose.
+func joinsDecorationToken(left, right string) bool {
+	for _, token := range [...]string{"<!--", "-->", "<picture>", "</picture>"} {
+		for split := 1; split < len(token); split++ {
+			if strings.HasSuffix(left, token[:split]) && strings.HasPrefix(right, token[split:]) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // An absent neighboring rune is a whitespace boundary. Refuse deletion
 // when it joins runs or changes the opening/closing eligibility of either
 // surviving emphasis run. Protected code bypasses this presentation check.
 func stableDecorationBoundary(left, right string, removedFirst, removedLast rune) bool {
+	if joinsDecorationToken(left, right) {
+		return false
+	}
 	before, after := '\n', '\n'
 	if left != "" {
 		before, _ = utf8.DecodeLastRuneInString(left)
