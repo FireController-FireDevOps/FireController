@@ -64,18 +64,16 @@ var htmlItemParts = regexp.MustCompile("(?s)```.*?```" +
 
 // unwrapHTMLItem writes only that exact shape as the Markdown CodeRabbit's
 // other findings use. Escaped tags in the prose stay as the text they stand for.
-// Adjacent same-kind HTML lists have distinct ownership/numbering. Blank
-// Markdown lines cannot prove separation of those lists.
-var adjacentHTMLLists = regexp.MustCompile(`</ol>\s*<ol>|</ul>\s*<ul>`)
+// Tag-shaped text reaching raw prose was not consumed by the supported
+// converter. A retained HTML container may prevent converted Markdown
+// from being interpreted; reject mixed raw tags and semantic conversion.
+var unconvertedHTMLTag = regexp.MustCompile(`</?[A-Za-z][A-Za-z0-9:-]*(?:[\s/>]|$)`)
 
 func unwrapHTMLItem(detail, protectedPrefix string) (string, bool) {
 	const maxDepth = 64
 	const maxOutput = 4 << 20
 	if !strings.HasPrefix(detail, "<li><div>") {
 		return detail, true
-	}
-	if adjacentHTMLLists.MatchString(detail) {
-		return detail, false
 	}
 	var out strings.Builder
 	exceeded, unsafeBoundary := false, false
@@ -125,9 +123,15 @@ func unwrapHTMLItem(detail, protectedPrefix string) (string, bool) {
 	}
 	var inlineCloser, preCloser htmlCloser
 	var lists []htmlList // the open lists, outermost first
-	innerEnd := -1       // where the last list inside another one ended
+	// Track the last completed list at its parent depth. Blank emitted
+	// lines, including removed separators, cannot prove distinct lists
+	// of the same kind remain separate after conversion.
+	lastClosedDepth, lastClosedAt := -1, 0
+	lastClosedOrdered := false
+	innerEnd := -1 // where the last list inside another one ended
 	blockEnded := false
 	strongOpen, emOpen := false, false
+	unconvertedTag, convertedMarkup := false, false
 	ambiguousProse := func(text string) bool {
 		// Only the converter's explicit list transitions and emitted
 		// continuation indentation can establish item membership.
@@ -143,6 +147,9 @@ func unwrapHTMLItem(detail, protectedPrefix string) (string, bool) {
 		// The collision-safe marker prefix itself can contain an underscore.
 		if strings.ContainsRune(protectedPrefix, '_') {
 			text = strings.ReplaceAll(text, protectedPrefix, "")
+		}
+		if unconvertedHTMLTag.MatchString(text) {
+			unconvertedTag = true
 		}
 		if strings.ContainsAny(text, "*_[]") {
 			return true
@@ -240,6 +247,7 @@ func unwrapHTMLItem(detail, protectedPrefix string) (string, bool) {
 		case strings.HasPrefix(part, "```"):
 			write(part)
 		case m[4] >= 0:
+			convertedMarkup = true
 			language, body := "", strings.TrimSuffix(html.UnescapeString(detail[m[4]:m[5]]), "\n")
 			if m[2] >= 0 {
 				language = detail[m[2]:m[3]]
@@ -261,6 +269,7 @@ func unwrapHTMLItem(detail, protectedPrefix string) (string, bool) {
 			write("\n" + indent + fence + "\n\n")
 			blockEnded = indent != ""
 		case strings.HasPrefix(part, "<code>") && strings.HasSuffix(part, "</code>"):
+			convertedMarkup = true
 			body := html.UnescapeString(part[len("<code>") : len(part)-len("</code>")])
 			if body == "" {
 				continue
@@ -284,7 +293,15 @@ func unwrapHTMLItem(detail, protectedPrefix string) (string, bool) {
 			}
 			write(fence + body + fence)
 		case m[6] >= 0:
-			write(markdownHTMLLink(detail[m[8]:m[9]], detail[m[6]:m[7]]))
+			convertedMarkup = true
+			link := markdownHTMLLink(detail[m[8]:m[9]], detail[m[6]:m[7]])
+			// A literal exclamation or unmatched backslash must not
+			// turn the generated link into an image or escaped bracket.
+			if strings.HasPrefix(link, "[") &&
+				(strings.HasSuffix(out.String(), "!") || markdownEscaped(out.String(), out.Len())) {
+				return detail, false
+			}
+			write(link)
 		case part[0] == '&':
 			decoded := html.UnescapeString(part)
 			// Markdown resolves entities as literal text after recognizing
@@ -299,14 +316,22 @@ func unwrapHTMLItem(detail, protectedPrefix string) (string, bool) {
 			part = strings.TrimSpace(part)
 			switch tag := strings.Trim(part, "</>"); tag {
 			case "ol", "ul":
+				convertedMarkup = true
 				// Unwrapping is limited to explicitly bounded list items.
 				// Do not guess HTML's implicit-closing rules or list kind.
 				if part[1] == '/' && len(lists) > 0 &&
 					(lists[len(lists)-1].itemStart >= 0 || lists[len(lists)-1].ordered != (tag == "ol")) {
 					return detail, false
 				}
+				if part[1] == '/' && len(lists) > 0 {
+					lastClosedDepth, lastClosedAt, lastClosedOrdered = len(lists)-1, out.Len(), tag == "ol"
+				}
 				switch {
 				case part[1] != '/':
+					if lastClosedDepth == len(lists) && lastClosedOrdered == (tag == "ol") &&
+						strings.TrimSpace(out.String()[lastClosedAt:]) == "" {
+						return detail, false
+					}
 					if len(lists) == maxDepth {
 						return detail, false
 					}
@@ -363,6 +388,7 @@ func unwrapHTMLItem(detail, protectedPrefix string) (string, bool) {
 				}
 				write("\n\n")
 			case "strong", "em":
+				convertedMarkup = true
 				// Literal delimiter punctuation in HTML text must not
 				// become Markdown syntax or join the new emphasis run.
 				delimiter, open := "**", &strongOpen
@@ -392,6 +418,7 @@ func unwrapHTMLItem(detail, protectedPrefix string) (string, bool) {
 					pendingBoundary = afterEmphasisClose
 				}
 			case "code":
+				convertedMarkup = true
 				// Complete supported pairs were consumed above. A
 				// standalone closer may belong to an unsupported
 				// attributed opener. Do not construct a mismatched
@@ -405,6 +432,16 @@ func unwrapHTMLItem(detail, protectedPrefix string) (string, bool) {
 				}
 				write("`")
 			default:
+				// These wrappers emit blank lines, not a proved item
+				// continuation. Never move their following content out
+				// of the currently open list item.
+				if (tag == "hr" || tag == "details" || tag == "summary") &&
+					len(lists) > 0 && lists[len(lists)-1].itemStart >= 0 {
+					return detail, false
+				}
+				if tag == "hr" {
+					convertedMarkup = true
+				}
 				write("\n\n")
 			}
 		}
@@ -413,7 +450,8 @@ func unwrapHTMLItem(detail, protectedPrefix string) (string, bool) {
 		return detail, false
 	}
 	writeProse(detail[from:])
-	if exceeded || unsafeBoundary || pendingBoundary == afterEmphasisOpen || strongOpen || emOpen {
+	if exceeded || unsafeBoundary || pendingBoundary == afterEmphasisOpen || strongOpen || emOpen ||
+		unconvertedTag && convertedMarkup {
 		return detail, false
 	}
 	return out.String(), true
@@ -775,6 +813,56 @@ func (d *htmlDelimiters) decorationEnd(s string, start int, escaped bool) int {
 	return start
 }
 
+// Locate the first content line after complete leading presentation
+// decoration. Keep its indentation; an indented literal comment is not
+// decoration. Both protection scans use the same body classification.
+func leadingPresentationBody(s string) string {
+	var delimiters htmlDelimiters
+	for pos := 0; pos < len(s); {
+		start := len(s) - len(strings.TrimLeftFunc(s[pos:], unicode.IsSpace))
+		lineStart := pos
+		if last := strings.LastIndexByte(s[pos:start], '\n'); last >= 0 {
+			lineStart = pos + last + 1
+		}
+		if start == len(s) {
+			return ""
+		}
+		if markdownIndent(s[lineStart:start], 0) >= 4 {
+			return s[lineStart:]
+		}
+		end := delimiters.decorationEnd(s, start, false)
+		if end == start {
+			return s[lineStart:]
+		}
+		pos = end
+	}
+	return ""
+}
+
+func rawHTMLItem(s string) bool {
+	return strings.HasPrefix(strings.TrimSpace(leadingPresentationBody(s)), "<li><div>")
+}
+
+func leadingIndentedList(s string) bool {
+	line, _, _ := strings.Cut(leadingPresentationBody(s), "\n")
+	body := strings.TrimLeft(line, " \t")
+	return len(body) < len(line) && markdownListPrefix.MatchString(body)
+}
+
+func trimCompactDetail(s string, keepIndent bool) string {
+	if !keepIndent {
+		return strings.TrimSpace(s)
+	}
+	for {
+		line, rest, hasLine := strings.Cut(s, "\n")
+		if !hasLine || strings.TrimSpace(line) != "" {
+			break
+		}
+		s = rest
+	}
+	return strings.TrimRightFunc(s, unicode.IsSpace)
+}
+
 // Inline code may span physical lines within a paragraph, but not blank
 // lines or interrupting Markdown block markers. Index equal runs within
 // those boundaries once rather than searching from each unmatched run.
@@ -795,7 +883,7 @@ func markdownInlineRuns(s string) (map[int]int, bool) {
 	var commentCloser htmlCloser
 	commentEnd, commentLineEnd := -1, -1
 	standaloneComment := false
-	rawItem := strings.HasPrefix(strings.TrimSpace(s), "<li><div>")
+	rawItem := rawHTMLItem(s)
 	for pos := 0; pos < len(s); {
 		line, _, _ := strings.Cut(s[pos:], "\n")
 		lineEnd := pos + len(line)
@@ -1030,12 +1118,13 @@ func ambiguousHTMLAttribute(s string) bool {
 		if match == nil {
 			break
 		}
+		angleURI := s[from+match[1]-1] == ':'
 		from += match[1]
 		var quote byte
 	attributes:
 		for from < len(s) {
 			c := s[from]
-			if c == '`' || quote != 0 && literalDecorationAt(s[from:]) {
+			if c == '`' || (quote != 0 || angleURI) && literalDecorationAt(s[from:]) {
 				return true
 			}
 			if quote != 0 {
@@ -1174,7 +1263,7 @@ func protectQuotedCode(s string) (string, quotedCodeRestore, bool) {
 	// HTML conversion may decode a literal lookalike into a marker. Reserve
 	// against both representations before hiding any quoted spans.
 	prefixSource := s
-	if strings.HasPrefix(strings.TrimSpace(s), "<li><div>") && strings.ContainsRune(s, '&') {
+	if rawHTMLItem(s) && strings.ContainsRune(s, '&') {
 		if decoded := html.UnescapeString(s); decoded != s {
 			prefixSource += "\n" + decoded
 		}
@@ -1190,8 +1279,9 @@ func protectQuotedCode(s string) (string, quotedCodeRestore, bool) {
 	from, listIndent := 0, 0
 	var listIndents []markdownListContainer
 	paragraph := false
+	lineClosedList, commentClosedList := false, false
 	fenceStart, fenceBase, quoteDepth := -1, 0, 0
-	rawItem := strings.HasPrefix(strings.TrimSpace(s), "<li><div>")
+	rawItem := rawHTMLItem(s)
 	var delimiters htmlDelimiters
 	for i := 0; i < len(s); {
 		end := i
@@ -1200,6 +1290,7 @@ func protectQuotedCode(s string) (string, quotedCodeRestore, bool) {
 		// HTML wrappers use indentation for layout. In a Markdown list,
 		// code needs four columns beyond the item's continuation indent.
 		if i == 0 || s[i-1] == '\n' {
+			lineClosedList = false
 			line, _, _ := strings.Cut(s[i:], "\n")
 			quoteBytes, depth := markdownQuotePrefix(line, -1)
 			// Quote containers nested in a preceding list item are not
@@ -1231,6 +1322,7 @@ func protectQuotedCode(s string) (string, quotedCodeRestore, bool) {
 				if strings.Trim(line, " \t\r") != "" {
 					for len(listIndents) > 0 && indent < listIndents[len(listIndents)-1].continuation {
 						listIndents = listIndents[:len(listIndents)-1]
+						lineClosedList = true
 						paragraph = false
 					}
 					listIndent = 0
@@ -1257,7 +1349,15 @@ func protectQuotedCode(s string) (string, quotedCodeRestore, bool) {
 					return s, quotedCodeRestore{}, false
 				}
 				if !paragraph && body != "" && indent >= listIndent+4 {
+					// Removing the standalone outdenting comment would
+					// leave this code's list membership unproved.
+					if commentClosedList {
+						return s, quotedCodeRestore{}, false
+					}
 					end = indentedCodeEnd(s, i+quoteBytes+len(line), listIndent+4, quoteDepth)
+				}
+				if body != "" && !strings.HasPrefix(body, "<!--") {
+					commentClosedList = false
 				}
 				paragraph = end == i && body != "" && !markdownBlockEnd.MatchString(body)
 			}
@@ -1293,6 +1393,7 @@ func protectQuotedCode(s string) (string, quotedCodeRestore, bool) {
 					remainder, following, hasLine := strings.Cut(s[decoration:], "\n")
 					if strings.Trim(remainder, " \t\r") == "" {
 						paragraph = false
+						commentClosedList = commentClosedList || lineClosedList
 					} else if hasLine {
 						// Text on the closing line belongs to the HTML
 						// block. Removing the comment could turn that
@@ -1384,10 +1485,45 @@ func emphasisEligibility(marker byte, before, after rune) delimiterEligibility {
 	return delimiterEligibility{left, right}
 }
 
+// Cleanup runs several decoration passes. A deletion must not synthesize
+// a delimiter that a later pass could interpret as an original decoration.
+// Check every split of the fixed tokens, without rescanning surrounding prose.
+func joinsDecorationToken(left, right string) bool {
+	for _, token := range [...]string{"<!--", "-->", "<picture>", "</picture>"} {
+		for split := 1; split < len(token); split++ {
+			if strings.HasSuffix(left, token[:split]) && strings.HasPrefix(right, token[split:]) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// Entity references and angle-delimited scheme openers have bounded
+// lexical prefixes. Refuse a possible newly formed token spanning a
+// deletion without decoding entities or interpreting a URI.
+var joinedLiteralToken = regexp.MustCompile(`^(?:&[A-Za-z0-9#]{1,32};|<[A-Za-z][A-Za-z0-9+.-]{0,31}:)`)
+
+func joinsLiteralToken(left, right string) bool {
+	const maxToken = 34
+	left = left[max(0, len(left)-maxToken):]
+	start := strings.LastIndexAny(left, "&<")
+	if start < 0 {
+		return false
+	}
+	left = left[start:]
+	right = right[:min(len(right), maxToken)]
+	match := joinedLiteralToken.FindStringIndex(left + right)
+	return match != nil && match[1] > len(left)
+}
+
 // An absent neighboring rune is a whitespace boundary. Refuse deletion
 // when it joins runs or changes the opening/closing eligibility of either
 // surviving emphasis run. Protected code bypasses this presentation check.
 func stableDecorationBoundary(left, right string, removedFirst, removedLast rune) bool {
+	if joinsDecorationToken(left, right) || joinsLiteralToken(left, right) {
+		return false
+	}
 	before, after := '\n', '\n'
 	if left != "" {
 		before, _ = utf8.DecodeLastRuneInString(left)
@@ -1446,7 +1582,8 @@ func createsBlockBoundary(leftLine, right string, removedFirst rune, punctuation
 	right, _, _ = strings.Cut(right, "\n")
 	block := func(line string) bool {
 		body := strings.TrimSpace(line)
-		return markdownBlockEnd.MatchString(body) || markdownListPrefix.MatchString(body) ||
+		return body != "" && markdownIndent(line, 0) >= 4 ||
+			markdownBlockEnd.MatchString(body) || markdownListPrefix.MatchString(body) ||
 			strings.HasPrefix(body, ">") || strings.HasPrefix(body, "~~~") || strings.HasPrefix(body, "```")
 	}
 	return block(leftLine+right) && !block(leftLine+string(removedFirst))
@@ -1519,6 +1656,7 @@ func stripPresentationDecoration(s string, pattern *regexp.Regexp, replacement s
 // same finding), HTML comments, icon markup and the HTML around a list-item
 // finding. The finding prose is kept.
 func CompactFindingDetail(detail string) string {
+	keepIndent := leadingIndentedList(detail)
 	out, original, ok := protectQuotedCode(detail)
 	if !ok {
 		return detail
@@ -1545,7 +1683,7 @@ func CompactFindingDetail(detail string) string {
 	if remaining > original.markdownCount {
 		return detail
 	}
-	out, ok = unwrapHTMLItem(strings.TrimSpace(out), original.prefix)
+	out, ok = unwrapHTMLItem(trimCompactDetail(out, keepIndent), original.prefix)
 	// A refused conversion or synthesized marker must never corrupt the
 	// original finding. In particular, preserve the unmodified detail even
 	// if provider decoration was already removed before conversion failed.
@@ -1554,6 +1692,7 @@ func CompactFindingDetail(detail string) string {
 	}
 	// The HTML converter emits Markdown code blocks too. Protect those before
 	// normalizing whitespace, then restore the original quoted spans.
+	keepIndent = keepIndent || leadingIndentedList(out)
 	out, converted, ok := protectQuotedCode(out)
 	if !ok {
 		return detail
@@ -1562,7 +1701,7 @@ func CompactFindingDetail(detail string) string {
 	if !converted.intact(out, converted.markdownCount+converted.htmlCount) {
 		return detail
 	}
-	out = converted.html.Replace(converted.markdown.Replace(strings.TrimSpace(out)))
+	out = converted.html.Replace(converted.markdown.Replace(trimCompactDetail(out, keepIndent)))
 	if !original.intact(out, remaining) || original.joinedMarkers(out) {
 		return detail
 	}
