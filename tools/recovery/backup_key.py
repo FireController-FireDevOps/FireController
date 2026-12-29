@@ -24,6 +24,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import textwrap
 import time
 import uuid
 import zipfile
@@ -37,6 +38,7 @@ NOTE_FETCH_END = "   Then fetch the newest backup and restore it (make the confi
 PRIOR_SINGLE_FETCH_END = "   Then fetch the newest backup and restore it:\n"
 MAX_NOTE_BYTES, MAX_NOTE_SELECTORS = 1 << 20, 64
 MAX_KEY_BYTES = 1 << 20
+MAX_FETCH_BYTES = 16 << 10
 MAX_LOCAL_BYTES = 4 << 20
 MAX_SETUP_BYTES = 16 << 20
 MAX_OMISSIONS = 16384
@@ -311,9 +313,10 @@ def read_local_json(path):
 
 def read_destination(path):
     config = read_local_json(path)
-    if (not isinstance(config, dict) or any(not isinstance(config.get(name), str)
-            or not config[name].strip() or "\x00" in config[name]
-            for name in ("rclone_config", "rclone_binary", "remote", "instance_id"))):
+    if (not isinstance(config, dict) or not instance_id(config.get("instance_id"))
+            or any(not isinstance(config.get(name), str)
+                   or not config[name].strip() or "\x00" in config[name]
+                   for name in ("rclone_config", "rclone_binary", "remote"))):
         raise Failed("invalid destination settings")
     return config
 
@@ -679,6 +682,7 @@ def matches(pattern):
     return lambda value: isinstance(value, str) and re.fullmatch(pattern, value) is not None
 
 
+instance_id = matches("instance_[0-9a-f]{32}")
 identifier = matches(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,252}")
 local_path = matches(r"/(?:[a-zA-Z0-9_.@-]+/)*[a-zA-Z0-9_.@-]+")
 duration = matches(r"[0-9]+(?:ms|s|m|h|d)?")
@@ -717,7 +721,7 @@ spec_fields = {
     "ClusterIssuer": {}, "ConfigMap": {}, "Middleware": {},
 }
 host_fields = {
-    "version": number, "source_root": local_path, "instance_id": matches("instance_[0-9a-f]{32}"),
+    "version": number, "source_root": local_path, "instance_id": instance_id,
     "state_dir": local_path, "rclone_binary": local_path, "rclone_config": local_path,
     "remote": matches("[a-zA-Z0-9_-]+:[a-zA-Z0-9/_-]+"), "keep": number, "timeout": duration,
     "max_bundle_bytes": number, "min_free_bytes": number, "configs": [local_path], "phase_lease": local_path,
@@ -972,6 +976,8 @@ def setup_files(root, kubectl, namespace, *, paths=()):
 
 
 def recovery_fetch(config):
+    if not instance_id(config.get("instance_id")):
+        raise Failed("invalid recovery instance ID")
     # Preserve the actual transfer/recovery bound. Older minimal key-helper
     # metadata did not carry this field; keep its previous default only then.
     limit = config.get("max_bundle_bytes", 16 << 30)
@@ -980,6 +986,22 @@ def recovery_fetch(config):
     return {"version": 1, "source_root": "/PRIVATE/none", "instance_id": config["instance_id"], "state_dir": "/PRIVATE/state",
             "rclone_binary": "/PRIVATE/rclone", "rclone_config": "/PRIVATE/rclone.conf", "remote": config["remote"],
             "keep": 1, "timeout": "60m", "max_bundle_bytes": limit}
+
+
+def fetch_block(value):
+    """Keep each copyable configuration within backup-fetch's file limit."""
+    shared = isinstance(value, list)
+    records = value if shared else [value]
+    # Include the note indentation, the extra array indentation and a final newline.
+    padding = "  " if shared else ""
+    if all(len(textwrap.indent(indent(json.dumps(row, indent=2)), padding).encode()) <= MAX_FETCH_BYTES
+           for row in records):
+        return indent(json.dumps(value, indent=2))
+    # At the boundary, put one complete object on each line without padding.
+    lines = [json.dumps(row, separators=(",", ":")) for row in records]
+    if any(len(line.encode()) + 1 > MAX_FETCH_BYTES for line in lines):
+        raise Failed("recovery configuration exceeds the fetch size limit")
+    return "[\n" + ",\n".join(lines) + "\n]\n" if shared else lines[0] + "\n"
 
 
 def documents(config, settings):
@@ -1009,7 +1031,7 @@ def documents(config, settings):
     key = "# Opens the FireController backups beside this folder. HOW-TO-RESTORE.txt says how.\n" + "\n".join(sections_to_keep)
     public = PUBLIC + ("root_namespace",) if kind == "dropbox" else PUBLIC
     where = section_text(cloud, {k: v for k, v in settings[cloud].items() if k in public})
-    fetch = json.dumps(recovery_fetch(config), indent=2)
+    fetch = fetch_block(recovery_fetch(config))
     note = f"""How to restore FireController from these backups
 ===============================================
 
@@ -1032,7 +1054,7 @@ You need: this cloud account, the FireController repository, and a Linux machine
 
 4. Save this as /PRIVATE/offsite.json:
 
-{indent(fetch)}
+{fetch}
    Then fetch the newest backup and restore it (make the configuration private first):
        chmod 600 /PRIVATE/offsite.json
        fcd backup-fetch --config /PRIVATE/offsite.json --destination /PRIVATE/fetched
@@ -1072,7 +1094,7 @@ def indent(text):
 
 
 def valid_note_selector(remote):
-    return (isinstance(remote, str) and len(remote) <= 16 << 10
+    return (isinstance(remote, str) and len(remote) <= MAX_FETCH_BYTES
             and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*:[A-Za-z0-9][A-Za-z0-9/_-]*", remote)
             and "//" not in remote and not remote.endswith("/"))
 
@@ -1110,12 +1132,14 @@ def shared_note(previous, note, config, settings, base, key):
         if not separator:
             raise ValueError()
         parsed = json.loads(body, object_pairs_hook=unique_json_object)
-        if body != indent(json.dumps(parsed, indent=2)) + "\n":
-            raise ValueError()
         records = parsed if heading == NOTE_SHARED_FETCH else [parsed]
         if not isinstance(records, list) or not 1 <= len(records) <= MAX_NOTE_SELECTORS:
             raise ValueError()
         if heading == NOTE_SHARED_FETCH and len(records) < 2:
+            raise ValueError()
+        # Accept the previous pretty layout as well as the exact current
+        # one. Regenerate both from the validated records below.
+        if body != indent(json.dumps(parsed, indent=2)) + "\n" and body != fetch_block(parsed) + "\n":
             raise ValueError()
         retained = {}
         for record in records:
@@ -1146,7 +1170,7 @@ def shared_note(previous, note, config, settings, base, key):
         _, end, after = suffix.partition(NOTE_FETCH_END)
         if not separator or not end:
             raise ValueError()
-        combined = prefix + NOTE_SHARED_FETCH + indent(json.dumps(choices, indent=2)) + "\n" + end + after
+        combined = prefix + NOTE_SHARED_FETCH + fetch_block(choices) + "\n" + end + after
         if len(combined.encode()) > MAX_NOTE_BYTES:
             raise ValueError()
         return combined
