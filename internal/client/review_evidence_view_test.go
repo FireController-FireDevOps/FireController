@@ -731,3 +731,26 @@ func TestCompactFindingDetailRetainsAmbiguousDecorationContexts(t *testing.T) {
 		}
 	}
 }
+
+func TestCompactFindingDetailPreservesUnprovedLiteralContexts(t *testing.T) {
+	for _, input := range []string{
+		"~~~\n<!--\n~~~\nUse `<!-- literal -->\ncontinued`.\n<!-- decoration -->",
+		"```text\n<!--\n```\nUse `<!-- literal -->\ncontinued`.\n<!-- decoration -->",
+		"~~~\n`literal tick\n~~~\nUse `<!-- literal -->\ncontinued`.\n<!-- decoration -->",
+		"[note]<!-- metadata -->: /sample",
+		"<pre><code>alpha\n\n\nbeta",
+		"<pre><code class=\"language-text\">alpha\n\n\nbeta",
+	} {
+		want := input
+		if strings.HasSuffix(input, "\n<!-- decoration -->") {
+			want = strings.TrimSuffix(input, "\n<!-- decoration -->")
+		}
+		if got := CompactFindingDetail(input); got != want {
+			t.Errorf("compact = %q, want %q", got, want)
+		}
+	}
+	want := "[note] : /sample"
+	if got := CompactFindingDetail("[note] <!-- metadata -->: /sample"); got != want {
+		t.Errorf("spaced boundary = %q, want %q", got, want)
+	}
+}

@@ -1,4 +1,4 @@
-"""Synthetic SIGHUP cleanup, inherited ignore and signal restoration."""
+"""Synthetic SIGHUP and SIGINT cleanup, inherited ignore and signal restoration."""
 import json
 import os
 import signal
@@ -40,7 +40,7 @@ class BackupKeyHangup(unittest.TestCase):
         self.assertNotEqual(source, fake.read_text())
         fake.write_text(source)
 
-    def process(self, *, only=False, ignore=False):
+    def process(self, sig, *, only=False, ignore=False):
         f = self.fixture
         command = [sys.executable, "-I", str(test_backup_key.TOOL), "--batch", str(f.batch),
                    "--root", str(f.host), "--kubectl", str(f.kubectl)]
@@ -49,21 +49,23 @@ class BackupKeyHangup(unittest.TestCase):
         # Make both cases independent of how the test runner was launched.
         disposition = "SIG_IGN" if ignore else "SIG_DFL"
         command = [sys.executable, "-I", "-c",
-                   f"import os,signal,sys; signal.signal(signal.SIGHUP,signal.{disposition}); "
+                   f"import os,signal,sys; signal.signal({int(sig)},signal.{disposition}); "
                    "os.execv(sys.argv[1],sys.argv[1:])"] + command
         return subprocess.Popen(command, env={**os.environ, "TMPDIR": str(self.scratch)},
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
 
-    def check_hangup(self, *, only=False, ignore=False):
+    def check_signal(self, sig, *, only=False, ignore=False):
         f = self.fixture
         previous = {"version": 1, "observed_at": "2026-01-02T00:00:00Z",
                     "failing_since": "2026-01-01T00:00:00Z", "problem": "previous"}
+        if sig == signal.SIGINT:
+            previous = {"version": 1, "observed_at": previous["observed_at"]}
         f.result.write_text(json.dumps(previous))
         before = f.result.read_bytes()
         login = f.conf.read_bytes()
         self.ready.unlink(missing_ok=True)
         self.release.unlink(missing_ok=True)
-        with self.process(only=only, ignore=ignore) as proc:
+        with self.process(sig, only=only, ignore=ignore) as proc:
             try:
                 deadline = time.monotonic() + 10
                 while not self.ready.exists():
@@ -73,11 +75,10 @@ class BackupKeyHangup(unittest.TestCase):
                 private = Path(self.ready.read_text())
                 self.assertEqual(private.read_bytes(), login)
                 self.assertTrue((private.parent / "upload").is_file())
-                os.killpg(proc.pid, signal.SIGHUP)
+                os.killpg(proc.pid, sig)
                 if ignore:
                     self.release.touch()
                 out, err = proc.communicate(timeout=10)
-                self.assertEqual(proc.returncode, 0 if ignore else 128 + signal.SIGHUP)
                 self.assertEqual(list(self.scratch.iterdir()), [])
                 self.assertEqual(f.conf.read_bytes(), login)
                 if only:
@@ -87,7 +88,9 @@ class BackupKeyHangup(unittest.TestCase):
                 else:
                     result = json.loads(f.result.read_text())
                     self.assertEqual(result["problem"], "interrupted")
-                    self.assertEqual(result["failing_since"], previous["failing_since"])
+                    self.assertNotEqual(result["observed_at"], previous["observed_at"])
+                    self.assertEqual(result["failing_since"], previous.get("failing_since", result["observed_at"]))
+                self.assertEqual(proc.returncode, 0 if ignore else 128 + sig)
                 for private_value in ("secret-", "first-key", test_backup_key.TOKEN):
                     self.assertNotIn(private_value, out + err)
             finally:
@@ -100,16 +103,21 @@ class BackupKeyHangup(unittest.TestCase):
                 proc.communicate(timeout=5)
 
     def test_hangup_unwinds_and_reports_interruption(self):
-        self.check_hangup()
+        self.check_signal(signal.SIGHUP)
 
     def test_hangup_only_preserves_batch_report(self):
-        self.check_hangup(only=True)
+        self.check_signal(signal.SIGHUP, only=True)
 
     def test_inherited_ignore_keeps_manual_work_running(self):
-        self.check_hangup(ignore=True)
+        self.check_signal(signal.SIGHUP, ignore=True)
+
+    def test_ctrl_c_during_upload(self):
+        for only, ignore in ((False, False), (True, False), (False, True)):
+            with self.subTest(only=only, ignore=ignore):
+                self.check_signal(signal.SIGINT, only=only, ignore=ignore)
 
     def test_signal_handlers_are_restored_after_return_and_interrupt(self):
-        before = {sig: signal.getsignal(sig) for sig in (signal.SIGTERM, signal.SIGHUP)}
+        before = {sig: signal.getsignal(sig) for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)}
         try:
             def interrupt(_argv):
                 self.assertIs(signal.getsignal(signal.SIGTERM), backup_key.terminate)
