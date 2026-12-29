@@ -4,10 +4,31 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"strings"
 
 	"github.com/FireController-FireDevOps/FireController/internal/client"
 	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
+
+func invalidCommitSHA(field, value string) error {
+	if len(value) != 40 || strings.Trim(value, "0123456789abcdef") != "" {
+		want := "exactly 40 lowercase hexadecimal characters"
+		if field == "expected_sha" {
+			want += " or empty for the first fix"
+		}
+		return fieldDiagnostic(field, want)
+	}
+	return nil
+}
+
+func invalidFixSHA(expected, fix string) error {
+	if expected != "" {
+		if err := invalidCommitSHA("expected_sha", expected); err != nil {
+			return err
+		}
+	}
+	return invalidCommitSHA("fix_sha", fix)
+}
 
 func reviewControlTool(name string) bool {
 	switch name {
@@ -105,6 +126,9 @@ func reviewControlArguments(name string, data json.RawMessage) (arguments, error
 			return args, invalidArguments()
 		}
 		args.id, args.key = in.ID, in.Key
+		if err := invalidFixSHA(*in.ExpectedSHA, in.FixSHA); err != nil {
+			return args, err
+		}
 		args.reviewRouteFix = client.ReviewRouteFixRequest{ExpectedRevision: *in.Revision, ExpectedSHA: *in.ExpectedSHA, FixSHA: in.FixSHA, ProofNote: in.ProofNote}
 		if client.ValidateReviewRouteFixRequest(args.reviewRouteFix) != nil {
 			return args, invalidArguments()
@@ -163,6 +187,9 @@ func reviewControlArguments(name string, data json.RawMessage) (arguments, error
 		if json.Unmarshal(data, &fields) != nil || fields["wait_seconds"] != nil && in.Wait == nil || fields["include_ci"] != nil && in.IncludeCI == nil || fields["include_readiness"] != nil && in.IncludeReadiness == nil || client.ValidateReviewSourceWait(args.reviewSourceWait) != nil {
 			return args, invalidArguments()
 		}
+		if err := invalidCommitSHA("head_sha", in.Head); err != nil {
+			return args, err
+		}
 		args.reviewSource = client.ReviewSourceRequest{ExpectedConfigurationRevision: *in.Revision, PullNumber: *in.Number, HeadSHA: in.Head, IncludeCI: in.IncludeCI != nil && *in.IncludeCI, IncludeReadiness: in.IncludeReadiness != nil && *in.IncludeReadiness}
 		if client.ValidateReviewSourceRequest(args.reviewSource) != nil {
 			return args, invalidArguments()
@@ -209,6 +236,9 @@ func reviewControlArguments(name string, data json.RawMessage) (arguments, error
 			return args, invalidArguments()
 		}
 		args.key = in.Key
+		if err := invalidCommitSHA("head_sha", in.Head); err != nil {
+			return args, err
+		}
 		args.reviewRequest = client.ReviewRequest{ExpectedConfigurationRevision: *in.Revision, PullNumber: *in.Number, Channel: in.Channel, HeadSHA: in.Head}
 		if client.ValidateReviewRequest(args.reviewRequest) != nil {
 			return args, invalidArguments()
@@ -257,6 +287,9 @@ func reviewControlArguments(name string, data json.RawMessage) (arguments, error
 			return args, invalidArguments()
 		}
 		args.id, args.key = in.ID, in.Key
+		if err := invalidFixSHA(*in.ExpectedSHA, in.FixSHA); err != nil {
+			return args, err
+		}
 		args.reviewFix = client.ReviewFixRequest{ExpectedRevision: *in.Revision, Finding: *in.Finding, ExpectedSHA: *in.ExpectedSHA, FixSHA: in.FixSHA, ProofNote: in.ProofNote}
 		if client.ValidateReviewFixRequest(args.reviewFix) != nil {
 			return args, invalidArguments()
@@ -299,12 +332,12 @@ func reviewControlDefinitions() []definition {
 		{"review_route_read", "Explicitly read one route, original captured comparison and finding text, including superseded routes. Local provider-free read.", schema(map[string]any{"route_id": routeID}, "route_id")},
 		{"review_routes_list", "Read one compact page of active incoming finding routes for a receiving PR, default five. No finding text, provider refresh or automatic paging.", schema(map[string]any{"pull_number": pull, "limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 100, "default": 5}, "cursor": map[string]any{"type": "string", "minLength": 1, "maxLength": 4096}}, "pull_number")},
 		{"review_route_decide", "Record the receiving decision for one active route using an explicit key/revision. Receiver decision is independent of source counts; no provider work or automatic retry.", schema(map[string]any{"route_id": routeID, "idempotency_key": key, "expected_revision": map[string]any{"type": "integer", "minimum": 1, "maximum": int64(math.MaxInt64 - 1)}, "disposition": map[string]any{"type": "string", "enum": []string{"accepted", "rejected"}}, "reason": text}, "route_id", "idempotency_key", "expected_revision", "disposition", "reason")},
-		{"review_route_fix", "Record or correct receiving fix proof with an explicit key, revision and expected current SHA. Retains source counts; no provider work or automatic retry.", schema(map[string]any{"route_id": routeID, "idempotency_key": key, "expected_revision": map[string]any{"type": "integer", "minimum": 1, "maximum": int64(math.MaxInt64 - 1)}, "expected_sha": map[string]any{"type": "string", "maxLength": 40, "pattern": "^(|[a-f0-9]{40})$"}, "fix_sha": map[string]any{"type": "string", "minLength": 40, "maxLength": 40, "pattern": "^[a-f0-9]{40}$"}, "proof_note": text}, "route_id", "idempotency_key", "expected_revision", "expected_sha", "fix_sha", "proof_note")},
+		{"review_route_fix", "Record or correct receiving fix proof with an explicit key, revision and expected current SHA. Retains source counts; no provider work or automatic retry.", schema(map[string]any{"route_id": routeID, "idempotency_key": key, "expected_revision": map[string]any{"type": "integer", "minimum": 1, "maximum": int64(math.MaxInt64 - 1)}, "expected_sha": map[string]any{"type": "string", "maxLength": 40, "pattern": "^(|[a-f0-9]{40})$"}, "fix_sha": map[string]any{"type": "string", "description": "Full 40-character lowercase hexadecimal fix commit SHA.", "minLength": 40, "maxLength": 40, "pattern": "^[a-f0-9]{40}$"}, "proof_note": text}, "route_id", "idempotency_key", "expected_revision", "expected_sha", "fix_sha", "proof_note")},
 		{"review_policy_assess", "Read current project requirements for this captured comparison. No provider refresh, current-source verification or merge-readiness verdict.", schema(map[string]any{"evidence_id": id}, "evidence_id")},
 		{"review_evidence_read", "Explicitly read full native immutable review evidence and parsed finding text, bounded to 4 MiB. No raw capture, provider refresh or execution.", schema(map[string]any{"evidence_id": id}, "evidence_id")},
 		{"review_adjudication_read", "Explicitly read current native finding decisions and fix proof without finding text, provider refresh or execution.", schema(map[string]any{"evidence_id": id}, "evidence_id")},
 		{"review_finding_decide", "Record or correct a native finding decision using an explicit key, revision and zero-based index; retain audit history and return a compact receipt. No provider work or automatic retry.", schema(map[string]any{"evidence_id": id, "idempotency_key": key, "expected_revision": revision, "finding": finding, "disposition": map[string]any{"type": "string", "enum": []string{"accepted", "rejected"}}, "reason": text, "expected_route_revision": routeRevision}, "evidence_id", "idempotency_key", "expected_revision", "finding", "disposition", "reason")},
-		{"review_finding_fix", "Record or correct accepted-finding fix proof with an explicit key, revision, zero-based index and expected current fix SHA; retain audit history and return a compact receipt. No provider work or automatic retry.", schema(map[string]any{"evidence_id": id, "idempotency_key": key, "expected_revision": revision, "finding": finding, "expected_sha": map[string]any{"type": "string", "maxLength": 40, "pattern": "^(|[a-f0-9]{40})$", "description": "Required even when empty; empty asserts that no fix SHA is currently recorded."}, "fix_sha": map[string]any{"type": "string", "minLength": 40, "maxLength": 40, "pattern": "^[a-f0-9]{40}$"}, "proof_note": text}, "evidence_id", "idempotency_key", "expected_revision", "finding", "expected_sha", "fix_sha", "proof_note")},
+		{"review_finding_fix", "Record or correct accepted-finding fix proof with an explicit key, revision, zero-based index and expected current fix SHA; retain audit history and return a compact receipt. No provider work or automatic retry.", schema(map[string]any{"evidence_id": id, "idempotency_key": key, "expected_revision": revision, "finding": finding, "expected_sha": map[string]any{"type": "string", "maxLength": 40, "pattern": "^(|[a-f0-9]{40})$", "description": "Required even when empty; empty asserts that no fix SHA is currently recorded."}, "fix_sha": map[string]any{"type": "string", "description": "Full 40-character lowercase hexadecimal fix commit SHA.", "minLength": 40, "maxLength": 40, "pattern": "^[a-f0-9]{40}$"}, "proof_note": text}, "evidence_id", "idempotency_key", "expected_revision", "finding", "expected_sha", "fix_sha", "proof_note")},
 		{"review_source_finalize", "Finalize eligible native source counts with an explicit key and revision; return a compact receipt. No provider work, review execution or automatic retry.", schema(map[string]any{"evidence_id": id, "idempotency_key": key, "expected_revision": revision}, "evidence_id", "idempotency_key", "expected_revision")},
 	}
 }
@@ -333,7 +366,7 @@ func reviewExecutionDefinitions() []definition {
 		{"review_source_ci_assess", "Read retained required-CI assessment for the selected base branch of one PR. Optional diagnostics names required contexts and distinguishes selected CheckRuns from same-name Commit Statuses. not_required means no required checks; optional workflows are not assessed. Local provider-free read; reports observation age and applicability, never merge readiness.", schema(map[string]any{"pull_number": map[string]any{"type": "integer", "minimum": 1, "maximum": 2147483647}, "diagnostics": map[string]any{"type": "boolean", "default": false, "description": "Include at most 128 retained required-context outcomes and selected check/status identities, without fetching GitHub."}}, "pull_number")},
 		{"review_execution_read", "Read stored project review execution configuration. No provider calls, execution, readiness verdict or automatic polling.", schema(map[string]any{})},
 		operationStatusDefinition(),
-		{"review_request", "Enqueue the selected external provider review, which can consume included allowance asynchronously. Waits briefly for a terminal result; pending work returns a compact queued receipt, which does not mean started or completed. Retain the exact idempotency key and arguments for uncertain-outcome recovery; no automatic retry, generated key or operation polling.", schema(map[string]any{
+		{"review_request", "Enqueue the selected external provider review, which can consume included allowance asynchronously. Waits briefly for a terminal result; pending work returns a compact queued receipt, which does not mean started or completed. Retain the exact idempotency key and arguments for uncertain-outcome recovery; the client never resubmits, generates keys or polls. A CLI quota wait or Hosted cooldown can keep the same accepted operation for automatic rechecks of the original comparison. It does not authorize another CLI PR or round.", schema(map[string]any{
 			"idempotency_key":                 map[string]any{"type": "string", "minLength": 1, "maxLength": 128},
 			"expected_configuration_revision": map[string]any{"type": "integer", "minimum": 1, "maximum": int64(math.MaxInt64)},
 			"pull_number":                     map[string]any{"type": "integer", "minimum": 1, "maximum": 2147483647},

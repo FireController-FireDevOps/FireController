@@ -4,6 +4,8 @@ Use the existing project-bound connection and the authority already granted for 
 
 ## Establish which state needs recovery
 
+When an operation includes a queue diagnostic, check whether it describes a pause, a PR ahead of it or an occupied reservation. A deadline passing cannot release a reservation. Follow the named operation when available and keep the original request.
+
 Read `reviews operations --pr PR --channel CHANNEL` (MCP: `review_operations_list`) for pending work. When the original operation ID is missing, use `reviews operations --pr PR --channel CHANNEL --all` (MCP: `status: "all"`) to include terminal results and held operations without reservations. Follow each returned cursor with `--cursor` (MCP: `cursor`), keeping the same filters. See the [operation discovery contract](../../../docs/review-operations.md#discovery-and-compact-status). Read current `reviews rounds read` and `reviews execution`. Read the original operation and any selection handle: an empty operations list alone does not exclude a queued or selecting request. Verify the current open, non-draft GitHub head before authorizing a new exact-target request. Current source policy and readiness distinguish unfinished rounds from findings, routes, source, CI or publication obligations; they are not interchangeable gates.
 
 - Queued or timer-backed work keeps its original identity. Wait on that operation. A future retry deadline is only the earliest eligibility check, not a promised start. Resume an explicitly paused queued operation only when authorized; do not replace a cooldown to avoid waiting.

@@ -115,3 +115,23 @@ func TestReviewOperationStatusInvalidArgumentsBeforeTransport(t *testing.T) {
 		}
 	}
 }
+
+func TestConflictingQueuedHeadersLeaveCompactReadIntact(t *testing.T) {
+	value := compactStatusFixture()
+	value.State, value.Stage, value.NextAction = "queued", "queued", "wait"
+	value.AttemptID, value.Reason = "", ""
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/instance" {
+			handshake(w)
+			return
+		}
+		w.Header().Add("X-FC-Review-Queued", "operation_paused")
+		w.Header().Add("X-FC-Review-Queued", "reservation_busy")
+		write(w, 200, value)
+	}))
+	defer s.Close()
+	got, err := newClient(t, s).ReviewOperationStatus(t.Context(), value.ID)
+	if err != nil || got != value || client.AgentReviewOperationStatus(got).Diagnostic != nil {
+		t.Fatal(got, err)
+	}
+}

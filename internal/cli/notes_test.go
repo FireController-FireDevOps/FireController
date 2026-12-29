@@ -170,3 +170,20 @@ func TestNotesCommandsPrecancelAndOutputFailureHonest(t *testing.T) {
 type noteFailWriter struct{}
 
 func (noteFailWriter) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
+
+func TestNoteFieldErrorsExplainLocalCorrection(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"add", "--body", strings.Repeat("PRIVATE", 2400), "--key", "k"}, "16384"},
+		{[]string{"update", "note_" + strings.Repeat("a", 32), "--expect-revision", "1", "--status", "dismissed", "--key", "k"}, "--reason"},
+	} {
+		var out, stderr bytes.Buffer
+		args := append([]string{"--profiles-file", "/missing/PRIVATE", "notes"}, tc.args...)
+		code := cli.RunContext(t.Context(), args, nil, &out, &stderr)
+		if code != cli.ExitUsage || out.Len() != 0 || strings.Contains(stderr.String(), "PRIVATE") || !strings.Contains(stderr.String(), tc.want) || !strings.Contains(stderr.String(), "No request was sent") {
+			t.Fatal(code, stderr.String())
+		}
+	}
+}

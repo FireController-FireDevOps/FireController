@@ -83,6 +83,8 @@ The client imposes no end-of-work checklist or checkpoint cadence. The separate 
 
 ## CLI behavior
 
+Run `reviews request --help` before starting a review for a specific PR. This local command shows the full head SHA and configuration requirements. For a queued receipt, use `reviews operation OPERATION_ID` to check [the existing request](review-operations.md).
+
 Commands default to compact structured JSON for AI callers; explicit human formatting is an option. Quick mutations return a compact completed outcome, such as the affected resource ID and revision, without rereading full history. A completed mutation result is distinct from an operation receipt that says background work is still pending. Full briefs and archives require explicit reads. Pagination and history limits are visible, and the CLI never silently truncates an authoritative review claim. [AI usability](ai-usability.md) owns response scope and output budgets.
 
 Exit codes distinguish success, argument errors, conflicts or holds, connection/provider failures, and cancellations. Diagnostics belong on stderr; machine-readable stdout contains only the documented response. A lightweight context/doctor command shows resolved instance, project, worker, and capability without printing credentials or performing a PR scan.

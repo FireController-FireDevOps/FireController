@@ -116,7 +116,7 @@ func (c *Client) RunReview(ctx context.Context, key string, r ReviewRunRequest, 
 		result.Receipt = &ReviewRequestReceipt{}
 		return decodeReviewResponse(raw, result.Receipt)
 	}
-	if err = c.requestBoundedOptions(ctx, http.MethodPost, c.projectPath("reviews", "selections"), nil, true, key, body, http.StatusAccepted, true, &result, 64<<10, decode, &sourceWaitOptions{seconds: waitSeconds, status: &status}); err != nil {
+	if err = c.requestBoundedOptions(ctx, http.MethodPost, c.projectPath("reviews", "selections"), nil, true, key, body, http.StatusAccepted, true, &result, 64<<10, decode, &sourceWaitOptions{sourceRefusalV4: true, seconds: waitSeconds, status: &status}); err != nil {
 		return ReviewRunResult{}, err
 	}
 	valid := false
@@ -147,17 +147,23 @@ func (c *Client) WaitReviewSelection(ctx context.Context, id string, waitSeconds
 	if ValidateReviewRunSelectionID(id) != nil || ValidateReviewOperationWait(waitSeconds) != nil {
 		return ReviewRunState{}, validation()
 	}
+	var cause string
+	var reservation *queuedReservation
 	var result ReviewRunState
 	var status int
 	err := resumeResultWait(ctx, waitSeconds, func(ctx context.Context, remaining int) error {
 		result = ReviewRunState{}
-		return c.requestBoundedOptions(ctx, http.MethodGet, c.projectPath("reviews", "selections", id), nil, true, "", nil, http.StatusOK, false, &result, 64<<10, decodeReviewResponse, &sourceWaitOptions{seconds: remaining, status: &status})
+		return c.requestBoundedOptions(ctx, http.MethodGet, c.projectPath("reviews", "selections", id), nil, true, "", nil, http.StatusOK, false, &result, 64<<10, decodeReviewResponse, &sourceWaitOptions{sourceRefusalV4: true, seconds: remaining, status: &status, queuedCause: &cause, queuedReservation: &reservation})
 	})
 	if err != nil {
 		return ReviewRunState{}, reviewSelectionWaitTargetError(err, id)
 	}
 	if result.Selection.ID != id || !c.validReviewRun(result) {
 		return ReviewRunState{}, invalidResponse()
+	}
+	if op := result.Operation; op != nil {
+		op.queuedCause = cause
+		op.queuedReservation = boundQueuedReservation(reservation, op.ID, op.Channel)
 	}
 	return result, nil
 }

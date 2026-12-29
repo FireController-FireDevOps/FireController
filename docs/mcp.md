@@ -219,6 +219,8 @@ Clean source `e65315f3141fcba180499110cb0a5ad6f4948d6c` passed the actual packag
 
 ## Retained operation reads
 
+For invalid arguments in review controls, queue changes, scheduling, notes and message waits, the adapter can name a declared field in `details.field`, including a nested path such as `rounds.cli.maximum`. The original parser decides validity. The adapter uses the schema only to explain a rejection. Unknown field names and submitted values stay out of the hint. A generic refusal can remain when the schema cannot express the constraint.
+
 `review_operations_list` discovers one bounded page; `review_operation_read` returns compact status and original Hosted observer freshness by default, with `diagnostics: true` for full retained detail. See [retained review operations](review-operations.md) for the provider-free contract and proof boundaries.
 
 ## Explicit review selection tools
