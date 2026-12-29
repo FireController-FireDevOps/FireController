@@ -28,6 +28,10 @@
 .brand,.mast-label,.connection-card,.navigation a{min-width:0;overflow-wrap:anywhere}.brand .flame{flex-shrink:0}.navigation a{max-width:100%}
 .panel,.worker-panel,.feed-card,.connect-card{color:var(--fc-surface_text,inherit)}
 
+/* Only the document edge takes the header colour; the page keeps its canvas. */
+:root.header-edge{background:var(--fc-header_background,#a21f29)}
+:root.header-edge body{background:var(--fc-canvas_background,#e8e7e4)}
+
 /* Review cards keep text paired with their status surface. */
 .review-round.review-outcome-failed,.review-round.review-outcome-uncertain{color:var(--fc-blocked_text,#5f4f57)}
 .review-round.review-outcome-failed>strong,.review-round.review-outcome-uncertain>strong{color:var(--fc-blocked_text,#a52a2c)}

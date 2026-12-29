@@ -82,6 +82,7 @@ export function StepNumberField({
   const current = value === '' ? NaN : Number(value);
   const empty = Number.isNaN(current);
   const step = (by: number) => {
+    if (input.disabled || input.readOnly) return;
     if (allowEmpty && by < 0 && current === min) onChange('');
     else onChange(String(empty ? min : Math.min(max, Math.max(min, current + by))));
   };
@@ -90,7 +91,7 @@ export function StepNumberField({
       type="button"
       aria-label={action}
       aria-describedby={`${id}-label`}
-      disabled={input.disabled || ended}
+      disabled={input.disabled || input.readOnly || ended}
       onClick={() => step(by)}
     >
       {text}
@@ -109,10 +110,13 @@ export function StepNumberField({
       </label>
       <div className="number-field-control">
         {button(-1, '−', 'Decrease', allowEmpty ? empty : current <= min)}
-        {wheel ? (
+        {wheel && !input.readOnly ? (
           <select
             id={id}
             aria-label={input['aria-label']}
+            name={input.name}
+            form={input.form}
+            required={input.required}
             value={wheelValue}
             disabled={input.disabled}
             onChange={change}
