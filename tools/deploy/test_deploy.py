@@ -1744,7 +1744,9 @@ class RestoreProofInstall(unittest.TestCase):
             self.assertIn("FC_OFFSITE_BATCH_ACTIVE_TIMEOUT=75m", queue)
             key = (root / "restore-proof" / deploy.BACKUP_KEY[1]).read_text()
             # The dash keeps a failed key copy from failing the batch.
-            self.assertRegex(key, "(?m)^ExecStartPost=-.* /custom/operator-offsite-v1/backup_key.py --tries 3$")
+            self.assertRegex(key, "(?m)^ExecStopPost=-/usr/bin/timeout --kill-after=30s 45m /usr/bin/python3 -I /custom/operator-offsite-v1/backup_key.py --tries 3$")
+            self.assertRegex(key, "(?m)^TimeoutStopSec=46min$")
+            self.assertNotIn("ExecStartPost=", key)
             # The batch's sandbox is read-only elsewhere, so statuses need this.
             self.assertRegex(key, "(?m)^ReadWritePaths=-/custom/operator-health$")
             timeout = (root / "restore-proof" / deploy.RESTORE_PROOF_TIMEOUT).read_text()
