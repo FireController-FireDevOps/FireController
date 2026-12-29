@@ -754,3 +754,87 @@ func TestCompactFindingDetailPreservesUnprovedLiteralContexts(t *testing.T) {
 		t.Errorf("spaced boundary = %q, want %q", got, want)
 	}
 }
+
+func TestCompactFindingDetailRetainsAmbiguousStructuralChanges(t *testing.T) {
+	for _, input := range []string{
+		"<li><div>Steps</div><ol><li>A</li></ol><ol><li>B</li></ol></li>",
+		"<li><div>Steps</div><ul><li>A</li></ul><ul><li>B</li></ul></li>",
+		"Use <code class=\"language-html\"><!-- literal --></code>.",
+		"Use <CODE>alpha\n\n\nbeta</CODE>.",
+		"#<!-- note --> Heading",
+		"-<!-- note --> item",
+		"1.<!-- note --> item",
+		"<!-- note --># Heading",
+		"~~<!-- note -->~\nNext",
+	} {
+		if got := CompactFindingDetail(input); got != input {
+			t.Errorf("compact = %q, want original %q", got, input)
+		}
+	}
+	for _, tc := range []struct{ input, want string }{
+		{"# Heading\n<!-- decoration -->", "# Heading"},
+		{"Text #<!-- decoration --> Heading", "Text # Heading"},
+		{"#<!-- decoration -->tag", "#tag"},
+		{"Use <code><!-- literal --></code>.\n<!-- decoration -->", "Use <code><!-- literal --></code>."},
+	} {
+		if got := CompactFindingDetail(tc.input); got != tc.want {
+			t.Errorf("compact = %q, want %q", got, tc.want)
+		}
+	}
+}
+
+func TestCompactFindingDetailRetainsUnsupportedLiteralContexts(t *testing.T) {
+	for _, input := range []string{
+		"[guide]: /docs \"The ` character\"\nUse `prefix <!-- literal --> suffix`.",
+		"[guide]: /docs\n  \"The ` character\"\nUse `prefix <!-- literal --> suffix`.",
+		"[guide]: /docs \"<!-- literal -->\"",
+		"<textarea>alpha\n\n\nbeta</textarea>",
+		"<script>alpha\n\n\nbeta</script>",
+		"<style>alpha\n\n\nbeta</style>",
+		"[guide](/docs \"<!-- literal -->\")",
+		"[guide](/docs \"<picture>literal</picture>\")",
+		"See <span title=\"<picture>literal</picture>\">sample</span>.",
+		"See <span title='<picture>literal</picture>'>sample</span>.",
+	} {
+		if got := CompactFindingDetail(input); got != input {
+			t.Errorf("compact = %q, want original %q", got, input)
+		}
+	}
+	for _, tc := range []struct{ input, want string }{
+		{"[guide](/docs \"Ordinary title\") <!-- decoration -->", "[guide](/docs \"Ordinary title\")"},
+		{"See <span title=\"ordinary\">sample</span>.<picture>icon</picture>", "See <span title=\"ordinary\">sample</span>."},
+		{"[guide]: /docs \"Ordinary title\"", "[guide]: /docs \"Ordinary title\""},
+	} {
+		if got := CompactFindingDetail(tc.input); got != tc.want {
+			t.Errorf("compact = %q, want %q", got, tc.want)
+		}
+	}
+}
+
+func TestCompactFindingDetailRetainsLongLinePrefixText(t *testing.T) {
+	prefix := strings.Repeat("-", 256) + "a"
+	input := prefix + strings.Repeat("<!-- note -->x", 256)
+	want := prefix + strings.Repeat("x", 256)
+	if got := CompactFindingDetail(input); got != want {
+		t.Errorf("long prose prefix changed: got %d bytes, want %d", len(got), len(want))
+	}
+	ambiguous := strings.Repeat("-", 256) + "<!-- note -->\nNext"
+	if got := CompactFindingDetail(ambiguous); got != ambiguous {
+		t.Error("ambiguous long marker prefix must retain original detail")
+	}
+}
+
+func BenchmarkCompactFindingDetailLongLineDecorationPrefix(b *testing.B) {
+	for _, tc := range []struct {
+		name string
+		n    int
+	}{{"small", 256}, {"large", 1024}} {
+		b.Run(tc.name, func(b *testing.B) {
+			input := strings.Repeat("-", tc.n) + "a" + strings.Repeat("<!-- note -->x", tc.n)
+			b.SetBytes(int64(len(input)))
+			for b.Loop() {
+				_ = CompactFindingDetail(input)
+			}
+		})
+	}
+}
