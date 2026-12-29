@@ -23,6 +23,62 @@ class BackupKeyScreeningBounds(unittest.TestCase):
         self.fixture.setUp()
         self.addCleanup(self.fixture.doCleanups)
 
+    def test_repeated_login_and_assignment_fragments_scale_linearly(self):
+        for fragment in ("-eyJ", "token:{"):
+            def elapsed(n):
+                text = fragment * n
+                start = time.process_time()
+                self.assertIsNone(backup_key.looks_secret(text, set()))
+                return time.process_time() - start
+
+            with self.subTest(fragment=fragment):
+                scale = 3 if fragment == "-eyJ" else 1
+                short = min(elapsed(scale * 350) for _ in range(2))
+                long = min(elapsed(scale * 1750) for _ in range(2))
+                self.assertLessEqual(long, max(0.025, 12 * short))
+
+    def test_screening_keeps_interior_boundaries_and_digit_rule(self):
+        login = "eyJ" + "x" * 10 + "." + "y" * 10 + "."
+        self.assertEqual(backup_key.looks_secret("a-" + login, set()), "a login token")
+        self.assertIsNone(backup_key.looks_secret("a_" + login, set()))
+        self.assertIsNone(backup_key.looks_secret("eyJ" + "x" * 9 + "." + "y" * 10 + ".", set()))
+        value = "token\n:" + "x" * 16
+        self.assertEqual(backup_key.looks_secret(value + ":1", set()), "a named secret")
+        self.assertIsNone(backup_key.looks_secret(value + " 1", set()))
+
+    def test_interrupted_final_health_write_replaces_previous_success(self):
+        f = self.fixture
+        original = backup_key.os.replace
+        for after in (False, True):
+            with self.subTest(after=after):
+                f.result.write_text('{"version":1}')
+                calls = []
+
+                def interrupt(src, dest):
+                    calls.append(dest)
+                    if len(calls) == 1:
+                        if after:
+                            original(src, dest)
+                        raise backup_key.InterruptedRun(143)
+                    original(src, dest)
+
+                with patch.object(backup_key, "attempt", return_value=["destination"]), \
+                        patch.object(backup_key.os, "replace", interrupt):
+                    with self.assertRaises(backup_key.InterruptedRun) as stopped:
+                        backup_key.main(["--root", str(f.host), "--batch", str(f.batch)])
+                self.assertEqual(stopped.exception.code, 143)
+                self.assertEqual(json.loads(f.result.read_text())["problem"], "interrupted")
+                self.assertEqual(list(f.result.parent.glob(".backup-key-*")), [])
+
+    def test_dropbox_note_keeps_selected_namespace_only(self):
+        f = self.fixture
+        f.conf.write_text(f.conf.read_text().replace("type = drive", "type = dropbox\nroot_namespace = 12345"))
+        f.run_tool()
+        note = f.stored()[backup_key.NOTE]
+        self.assertIn("root_namespace = 12345", note)
+        self.assertNotIn("secret-token", note)
+        self.assertNotIn("secret-client", note)
+
     def test_long_hyphenated_nonsecret_is_screened_without_quadratic_rescan(self):
         # Use only small, inert synthetic strings. CPU time avoids wall-clock
         # scheduler noise, and minimum-of-two reduces one-time setup effects.

@@ -195,9 +195,14 @@ def link_member(archive, path, name, expected, parent):
     # tarfile's lstat/readlink pair.
     if not same_entry(parent, path.name, expected):
         raise OSError(errno.EIO, "link changed during collection")
-    member = archive.gettarinfo("/proc/self/fd/%d/%s" % (parent, path.name), arcname=name)
-    if member is None or not member.issym() or not same_entry(parent, path.name, expected):
-        raise OSError(errno.EIO, "link changed during collection")
+    # After gettarinfo starts, a replacement regular file could reserve
+    # this name as a hardlink target. Never continue with that cache.
+    try:
+        member = archive.gettarinfo("/proc/self/fd/%d/%s" % (parent, path.name), arcname=name)
+        if member is None or not member.issym() or not same_entry(parent, path.name, expected):
+            raise OSError(errno.EIO, "link changed during collection")
+    except OSError:
+        raise SystemExit("a private link changed while preparing its archive metadata; nothing was saved") from None
     return member
 
 
@@ -483,6 +488,9 @@ def collect(settings, output, systemd=Path("/etc/systemd/system"), host_config=P
             unit_files(), selected(Path(settings["instance_file"])))
         # The instance file and a mounted folder can also be in host_config.
         seen, regular_paths, configs = set(), set(), {}
+        # A later JSON setting can be a hardlink to a non-JSON member.
+        # Retain only multiply linked payloads, bounded by the kit budget.
+        linked_bodies = {}
 
         def save_member(path, member, body):
             # Every source uses the same budget, manifest and archive write.
@@ -516,10 +524,14 @@ def collect(settings, output, systemd=Path("/etc/systemd/system"), host_config=P
                         opener = lambda: os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
                                                  dir_fd=parent)
                         member, body = regular_member(archive, path, name, info, opener)
-                        if source_config and body is not None:
-                            configs[path] = body.getvalue()
                         if member.isreg():
                             regular_paths.add(path)
+                            if info.st_nlink > 1:
+                                linked_bodies[member.name] = body.getvalue()
+                        elif member.linkname not in linked_bodies:
+                            raise SystemExit("a private hardlink target changed during collection; nothing was saved")
+                        if source_config:
+                            configs[path] = body.getvalue() if member.isreg() else linked_bodies[member.linkname]
                     elif stat.S_ISLNK(info.st_mode):
                         member = link_member(archive, path, name, info, parent)
                     else:
