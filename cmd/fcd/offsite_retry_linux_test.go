@@ -14,7 +14,11 @@ import (
 )
 
 func TestOffsiteBatchDeployCancellationRequestsServiceRetryOnlyWhenEnabled(t *testing.T) {
-	dir := t.TempDir()
+	// The lease rejects symlink ancestors, including aliases in TMPDIR.
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	// The phase lease's directory must not be writable by others; t.TempDir
 	// follows the process umask, so set the mode explicitly.
 	if err := os.Chmod(dir, 0700); err != nil {
