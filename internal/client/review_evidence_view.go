@@ -64,10 +64,6 @@ var htmlItemParts = regexp.MustCompile("(?s)```.*?```" +
 
 // unwrapHTMLItem writes only that exact shape as the Markdown CodeRabbit's
 // other findings use. Escaped tags in the prose stay as the text they stand for.
-// Adjacent same-kind HTML lists have distinct ownership/numbering. Blank
-// Markdown lines cannot prove separation of those lists.
-var adjacentHTMLLists = regexp.MustCompile(`</ol>\s*<ol>|</ul>\s*<ul>`)
-
 // Tag-shaped text reaching raw prose was not consumed by the supported
 // converter. A retained HTML container may prevent converted Markdown
 // from being interpreted; reject mixed raw tags and semantic conversion.
@@ -78,9 +74,6 @@ func unwrapHTMLItem(detail, protectedPrefix string) (string, bool) {
 	const maxOutput = 4 << 20
 	if !strings.HasPrefix(detail, "<li><div>") {
 		return detail, true
-	}
-	if adjacentHTMLLists.MatchString(detail) {
-		return detail, false
 	}
 	var out strings.Builder
 	exceeded, unsafeBoundary := false, false
@@ -130,7 +123,12 @@ func unwrapHTMLItem(detail, protectedPrefix string) (string, bool) {
 	}
 	var inlineCloser, preCloser htmlCloser
 	var lists []htmlList // the open lists, outermost first
-	innerEnd := -1       // where the last list inside another one ended
+	// Track the last completed list at its parent depth. Blank emitted
+	// lines, including removed separators, cannot prove distinct lists
+	// of the same kind remain separate after conversion.
+	lastClosedDepth, lastClosedAt := -1, 0
+	lastClosedOrdered := false
+	innerEnd := -1 // where the last list inside another one ended
 	blockEnded := false
 	strongOpen, emOpen := false, false
 	unconvertedTag, convertedMarkup := false, false
@@ -296,7 +294,14 @@ func unwrapHTMLItem(detail, protectedPrefix string) (string, bool) {
 			write(fence + body + fence)
 		case m[6] >= 0:
 			convertedMarkup = true
-			write(markdownHTMLLink(detail[m[8]:m[9]], detail[m[6]:m[7]]))
+			link := markdownHTMLLink(detail[m[8]:m[9]], detail[m[6]:m[7]])
+			// A literal exclamation or unmatched backslash must not
+			// turn the generated link into an image or escaped bracket.
+			if strings.HasPrefix(link, "[") &&
+				(strings.HasSuffix(out.String(), "!") || markdownEscaped(out.String(), out.Len())) {
+				return detail, false
+			}
+			write(link)
 		case part[0] == '&':
 			decoded := html.UnescapeString(part)
 			// Markdown resolves entities as literal text after recognizing
@@ -318,8 +323,15 @@ func unwrapHTMLItem(detail, protectedPrefix string) (string, bool) {
 					(lists[len(lists)-1].itemStart >= 0 || lists[len(lists)-1].ordered != (tag == "ol")) {
 					return detail, false
 				}
+				if part[1] == '/' && len(lists) > 0 {
+					lastClosedDepth, lastClosedAt, lastClosedOrdered = len(lists)-1, out.Len(), tag == "ol"
+				}
 				switch {
 				case part[1] != '/':
+					if lastClosedDepth == len(lists) && lastClosedOrdered == (tag == "ol") &&
+						strings.TrimSpace(out.String()[lastClosedAt:]) == "" {
+						return detail, false
+					}
 					if len(lists) == maxDepth {
 						return detail, false
 					}
@@ -1049,12 +1061,13 @@ func ambiguousHTMLAttribute(s string) bool {
 		if match == nil {
 			break
 		}
+		angleURI := s[from+match[1]-1] == ':'
 		from += match[1]
 		var quote byte
 	attributes:
 		for from < len(s) {
 			c := s[from]
-			if c == '`' || quote != 0 && literalDecorationAt(s[from:]) {
+			if c == '`' || (quote != 0 || angleURI) && literalDecorationAt(s[from:]) {
 				return true
 			}
 			if quote != 0 {
