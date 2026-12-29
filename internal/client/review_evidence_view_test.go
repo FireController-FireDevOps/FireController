@@ -888,3 +888,29 @@ func TestCompactFindingDetailDeclinesUnprovedLiteralAndListBoundaries(t *testing
 		}
 	}
 }
+
+func TestCompactFindingDetailRetainsSynthesizedLiteralAndIndentation(t *testing.T) {
+	for _, input := range []string{
+		"Use &am<!-- note -->p; here.",
+		"Use &#x2<!-- note -->6; here.",
+		"Use &<!-- note -->lt; here.",
+		"Intro.\n\n<!-- note -->    Apply the change.",
+		"Intro.\n\n<!-- note -->\tApply the change.",
+		"See <ht<!-- note -->tps://example.test>.",
+		"See <<!-- note -->https://example.test>.",
+	} {
+		if got := CompactFindingDetail(input); got != input {
+			t.Errorf("compact = %q, want original %q", got, input)
+		}
+	}
+	for _, tc := range []struct{ input, want string }{
+		{"See &lt;ht<!-- note -->tps://example.test&gt;.", "See &lt;https://example.test&gt;."},
+		{"Use &amp; <!-- note -->here.", "Use &amp; here."},
+		{"Use &amp; and <https://example.test>. <!-- note -->", "Use &amp; and <https://example.test>."},
+		{"Intro.\n\nNote <!-- note -->    Apply the change.", "Intro.\n\nNote     Apply the change."},
+	} {
+		if got := CompactFindingDetail(tc.input); got != tc.want {
+			t.Errorf("compact = %q, want %q", got, tc.want)
+		}
+	}
+}

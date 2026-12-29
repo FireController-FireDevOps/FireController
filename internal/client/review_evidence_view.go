@@ -1430,11 +1430,29 @@ func joinsDecorationToken(left, right string) bool {
 	return false
 }
 
+// Entity references and angle-delimited scheme openers have bounded
+// lexical prefixes. Refuse a possible newly formed token spanning a
+// deletion without decoding entities or interpreting a URI.
+var joinedLiteralToken = regexp.MustCompile(`^(?:&[A-Za-z0-9#]{1,32};|<[A-Za-z][A-Za-z0-9+.-]{0,31}:)`)
+
+func joinsLiteralToken(left, right string) bool {
+	const maxToken = 34
+	left = left[max(0, len(left)-maxToken):]
+	start := strings.LastIndexAny(left, "&<")
+	if start < 0 {
+		return false
+	}
+	left = left[start:]
+	right = right[:min(len(right), maxToken)]
+	match := joinedLiteralToken.FindStringIndex(left + right)
+	return match != nil && match[1] > len(left)
+}
+
 // An absent neighboring rune is a whitespace boundary. Refuse deletion
 // when it joins runs or changes the opening/closing eligibility of either
 // surviving emphasis run. Protected code bypasses this presentation check.
 func stableDecorationBoundary(left, right string, removedFirst, removedLast rune) bool {
-	if joinsDecorationToken(left, right) {
+	if joinsDecorationToken(left, right) || joinsLiteralToken(left, right) {
 		return false
 	}
 	before, after := '\n', '\n'
@@ -1495,7 +1513,8 @@ func createsBlockBoundary(leftLine, right string, removedFirst rune, punctuation
 	right, _, _ = strings.Cut(right, "\n")
 	block := func(line string) bool {
 		body := strings.TrimSpace(line)
-		return markdownBlockEnd.MatchString(body) || markdownListPrefix.MatchString(body) ||
+		return body != "" && markdownIndent(line, 0) >= 4 ||
+			markdownBlockEnd.MatchString(body) || markdownListPrefix.MatchString(body) ||
 			strings.HasPrefix(body, ">") || strings.HasPrefix(body, "~~~") || strings.HasPrefix(body, "```")
 	}
 	return block(leftLine+right) && !block(leftLine+string(removedFirst))
