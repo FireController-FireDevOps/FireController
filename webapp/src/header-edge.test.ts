@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { compactCss } from './css-source.test-support';
 import { headerFillsTop } from './header-edge';
 
 describe('colour above the header', () => {
@@ -15,4 +16,11 @@ describe('colour above the header', () => {
     expect(headerFillsTop(0, 800, 800)).toBe(false);
     expect(headerFillsTop(0, 800, 1599)).toBe(false);
   });
+});
+
+it('uses the header colour for the document edge while retaining the canvas colour on the page', async () => {
+  const { readFileSync } = await vi.importActual<{ readFileSync(path: URL, encoding: 'utf8'): string }>('node:fs');
+  const styles = compactCss(readFileSync(new URL('./styles.css', import.meta.url), 'utf8'));
+  expect(styles).toContain(':root.header-edge{background:var(--fc-header_background,#a21f29)}');
+  expect(styles).toContain(':root.header-edge body{background:var(--fc-canvas_background,#e8e7e4)}');
 });
