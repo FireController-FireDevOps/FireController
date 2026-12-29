@@ -37,8 +37,10 @@ func TestCredentialLabelUnknownReceiptPreservesOriginalRequest(t *testing.T) {
 				if r.Method != http.MethodPut || r.URL.Path != "/api/v1/projects/project_fixture/credentials/"+id+"/label" || r.Header.Get("Idempotency-Key") != key {
 					t.Error("credential label changed the original request target or key")
 				}
-				var payload map[string]string
-				if json.NewDecoder(r.Body).Decode(&payload) != nil || len(payload) != 1 || payload["label"] != tc.label {
+				var payload map[string]*string
+				err := json.NewDecoder(r.Body).Decode(&payload)
+				label, present := payload["label"]
+				if err != nil || len(payload) != 1 || !present || label == nil || *label != tc.label {
 					t.Error("credential label changed the synthetic metadata request")
 				}
 				calls++

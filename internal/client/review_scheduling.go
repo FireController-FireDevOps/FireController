@@ -104,12 +104,13 @@ func decodeReviewSchedulingResponse(data []byte, dst any) error {
 
 func (c *Client) ReviewScheduling(ctx context.Context) (ReviewScheduling, error) {
 	var value ReviewScheduling
-	// Allow 100 paused pulls, including six-byte JSON escaping of each
-	// 256-byte reason and bounded identities, plus the response envelope.
-	if err := c.requestBounded(ctx, http.MethodGet, c.projectPath("reviews", "scheduling"), nil, true, "", nil, http.StatusOK, false, &value, 512<<10, decodeReviewSchedulingResponse); err != nil {
+	// Scheduling returns every paused PR in the queue, without pagination.
+	// Match core.MaxResponseBytes even when reasons expand during JSON escaping.
+	const maxSchedulingResponse = 16 << 20
+	if err := c.requestBounded(ctx, http.MethodGet, c.projectPath("reviews", "scheduling"), nil, true, "", nil, http.StatusOK, false, &value, maxSchedulingResponse, decodeReviewSchedulingResponse); err != nil {
 		return ReviewScheduling{}, err
 	}
-	if value.ProjectID != c.identity.ProjectID || value.Revision < 0 || value.PausedPulls == nil || len(value.PausedPulls) > 100 || value.Reason != "" && !safeCode(value.Reason) || value.AuthorizingWorkerID != "" && !validID(value.AuthorizingWorkerID) {
+	if value.ProjectID != c.identity.ProjectID || value.Revision < 0 || value.PausedPulls == nil || value.Reason != "" && !safeCode(value.Reason) || value.AuthorizingWorkerID != "" && !validID(value.AuthorizingWorkerID) {
 		return ReviewScheduling{}, invalidResponse()
 	}
 	if value.Revision == 0 {
@@ -150,7 +151,7 @@ func (c *Client) ConfigureReviewPullScheduling(ctx context.Context, key string, 
 	var receipt ReviewRequestReceipt
 	id := strconv.FormatInt(pull, 10)
 	if err := c.mutate(ctx, http.MethodPost, c.projectPath("reviews", "pulls", id, "scheduling"), key, input, http.StatusOK, &receipt); err != nil {
-		return receipt, schedulingConflictGuidance(err, "reviews scheduling read --pr "+id+" / review_pull_scheduling_read")
+		return receipt, schedulingConflictGuidance(err, "scheduling", "reviews scheduling read --pr "+id+" / review_pull_scheduling_read")
 	}
 	if receipt.ID != id || receipt.State != "pull_scheduling_updated" || receipt.Revision != input.ExpectedRevision+1 {
 		return ReviewRequestReceipt{}, unknownMutation("invalid_response", "The PR scheduling receipt was invalid; retain the original key and request.", http.StatusOK)
@@ -160,12 +161,12 @@ func (c *Client) ConfigureReviewPullScheduling(ctx context.Context, key string, 
 
 // Rewrite only a confirmed stale revision. Preserve original replay guidance
 // for timeouts, storage failures, and other unknown mutation outcomes.
-func schedulingConflictGuidance(err error, currentRead string) error {
+func schedulingConflictGuidance(err error, subject, currentRead string) error {
 	var failure *Error
 	if !errors.As(err, &failure) || failure.Code != "review_conflict" || failure.Status != http.StatusConflict || failure.OutcomeUnknown {
 		return err
 	}
 	copy := *failure
-	copy.Action = "Read current scheduling with " + currentRead + ". If the change is still needed, submit a new request with the current revision and a new idempotency key."
+	copy.Action = "Read current " + subject + " with " + currentRead + ". If the change is still needed, submit a new request with the current revision and a new idempotency key."
 	return &copy
 }

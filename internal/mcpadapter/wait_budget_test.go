@@ -124,3 +124,29 @@ func TestMCPWaitBudgetsFitConnector(t *testing.T) {
 		})
 	}
 }
+
+func TestActionsWaitReservesRemainingServiceSetupAndFinalRead(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		for _, tc := range []struct {
+			remaining       time.Duration
+			requested, want int
+		}{
+			{95 * time.Second, 70, 50},
+			{45 * time.Second, 70, 0},
+			{44 * time.Second, 70, 0},
+			{115 * time.Second, 70, 70},
+			{95 * time.Second, 0, 0},
+		} {
+			ctx, cancel := context.WithTimeout(t.Context(), tc.remaining)
+			args := arguments{reviewSourceWait: 11}
+			args.actionsRunDiagnostic = client.ActionsRunDiagnosticOptions{RunID: 4, RunAttempt: 2, Limit: 10, WaitSeconds: tc.requested}
+			got := fitReviewWait(ctx, "actions_run_read", args)
+			cancel()
+			want := args.actionsRunDiagnostic
+			want.WaitSeconds = tc.want
+			if got.actionsRunDiagnostic != want || got.reviewSourceWait != args.reviewSourceWait {
+				t.Errorf("remaining=%s wait=%d got=%+v want=%+v", tc.remaining, tc.requested, got.actionsRunDiagnostic, want)
+			}
+		}
+	})
+}

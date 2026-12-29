@@ -2,6 +2,11 @@ import { useLayoutEffect, useState, type Dispatch, type SetStateAction } from 'r
 
 const field = 'firecontrollerWindows';
 const maximumBytes = 32 << 10;
+function fitsWindow(value: unknown): boolean {
+  const json = JSON.stringify(value);
+  // UTF-16 length is only a cheap lower bound; enforce the UTF-8 size.
+  return json !== undefined && json.length <= maximumBytes && new TextEncoder().encode(json).byteLength <= maximumBytes;
+}
 export const maximumWindowDepth = 20;
 type Entry = { scope: string; value: unknown };
 function entries(): Entry[] {
@@ -16,16 +21,16 @@ function entries(): Entry[] {
 export function readReloadWindow<T>(scope: string, fallback: T, valid: (value: unknown) => value is T): T {
   try {
     const candidate = entries().find((entry) => entry.scope === scope)?.value;
-    return valid(candidate) && JSON.stringify(candidate).length <= maximumBytes ? candidate : fallback;
+    return valid(candidate) && fitsWindow(candidate) ? candidate : fallback;
   } catch {
     return fallback;
   }
 }
 export function saveReloadWindow(scope: string, value: unknown): boolean {
   try {
-    if (scope.length > 1024 || JSON.stringify(value).length > maximumBytes) return false;
+    if (scope.length > 1024 || !fitsWindow(value)) return false;
     const next = [...entries().filter((entry) => entry.scope !== scope), { scope, value }].slice(-6);
-    if (JSON.stringify(next).length > maximumBytes) return false;
+    if (!fitsWindow(next)) return false;
     history.replaceState({ ...history.state, [field]: next }, '');
     return true;
   } catch {
@@ -46,7 +51,7 @@ export function useReloadWindow<T>(
   const [stored, setStored] = useState(() => ({ scope, entryKey, value: read(fallback) }));
   const [saved, setSaved] = useState({ scope, okay: true });
   const value =
-    stored.scope !== scope ? read(fallback) : stored.entryKey !== entryKey && pop ? read(stored.value) : stored.value;
+    stored.scope !== scope ? read(fallback) : stored.entryKey !== entryKey && pop ? read(fallback) : stored.value;
   if (stored.scope !== scope || stored.entryKey !== entryKey) setStored({ scope, entryKey, value });
   useLayoutEffect(() => {
     setSaved({ scope, okay: saveReloadWindow(scope, value) });
@@ -72,8 +77,12 @@ export function validQueueWindow(value: unknown): value is QueueWindow {
     candidate.trail.length > 0 &&
     candidate.trail.length <= maximumWindowDepth &&
     candidate.trail[0] === '' &&
-    candidate.trail.every(
-      (cursor) => typeof cursor === 'string' && cursor.length <= 4096 && !/[\u0000-\u001f]/u.test(cursor),
+    Array.from(candidate.trail).every(
+      (cursor, index) =>
+        Object.hasOwn(candidate.trail, index) &&
+        typeof cursor === 'string' &&
+        cursor.length <= 4096 &&
+        !/[\u0000-\u001f]/u.test(cursor),
     ) &&
     Number.isInteger(candidate.index) &&
     candidate.index >= 0 &&

@@ -39,8 +39,9 @@ type writeSettingRequest struct {
 // ValidSettingValue exposes the shared value bound for local validation.
 func ValidSettingValue(value string) bool { return opvarsmodel.ValidValue(value) }
 
-// NewWriteKey returns a fresh idempotency key for one light write that replaces
-// state, so a retry with a new key converges.
+// NewWriteKey returns a fresh idempotency key for a new logical write.
+// After an uncertain outcome, retry with the original key and request,
+// including its expected revision, to recover the original receipt.
 func NewWriteKey() (string, error) {
 	var b [16]byte
 	if _, err := rand.Read(b[:]); err != nil {
