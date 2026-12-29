@@ -1,6 +1,7 @@
 package client_test
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -57,7 +58,7 @@ func TestCIWatchFailedResultRequiresPinnedSelection(t *testing.T) {
 }
 
 func TestCIWatchOptionalFailureDetailsKeepPinnedVerdict(t *testing.T) {
-	for _, mode := range []string{"plain", "single", "multiple", "unsolicited tests", "wrong gate", "wrong job URL", "invalid test"} {
+	for _, mode := range []string{"plain", "single", "multiple", "unsolicited tests", "wrong gate", "wrong job URL", "invalid test", "missing workflow", "null tests", "bad required", "bad workflow", "duplicate"} {
 		t.Run(mode, func(t *testing.T) {
 			pin, response := ciWatchChangeSample()
 			pin.AfterObservationKey = ""
@@ -95,7 +96,23 @@ func TestCIWatchOptionalFailureDetailsKeepPinnedVerdict(t *testing.T) {
 					t.Error("wrong failure detail request")
 				}
 				w.Header().Set("X-FC-CI-Watch", "change-v3")
-				write(w, 200, response)
+				body, _ := json.Marshal(response)
+				raw := string(body)
+				switch mode {
+				case "missing workflow":
+					raw = strings.Replace(raw, `"workflow_id":1,`, "", 1)
+				case "null tests", "bad required", "bad workflow", "duplicate":
+					raw = strings.Replace(raw, `"tests":["TestExample"]`, `"tests":null`, 1)
+					if mode == "bad required" {
+						raw = strings.Replace(raw, `"selection":"head"`, `"selection":null`, 1)
+					} else if mode == "bad workflow" {
+						raw = strings.Replace(raw, `"checks":`, `"workflow_observations":[{}],"checks":`, 1)
+					} else if mode == "duplicate" {
+						raw = strings.Replace(raw, `"tests":null`, `"tests":null,"tests":null`, 1)
+					}
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(raw))
 			}))
 			defer service.Close()
 			c := newClient(t, service)
@@ -104,6 +121,10 @@ func TestCIWatchOptionalFailureDetailsKeepPinnedVerdict(t *testing.T) {
 				watch = c.WatchCI
 			}
 			got, err := watch(t.Context(), pins, 0)
+			if mode == "bad required" || mode == "bad workflow" || mode == "duplicate" {
+				checkError(t, err, "invalid_response")
+				return
+			}
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
 
 const CIWatchMaxTargets = 20
@@ -189,7 +190,7 @@ func (c *Client) watchCI(ctx context.Context, targets []CIWatchTarget, seconds i
 	var status int
 	read := func(ctx context.Context, remaining int) error {
 		value = CIWatchResult{}
-		return c.requestBoundedOptions(ctx, http.MethodPost, c.projectPath("reviews", "ci", "watch"), nil, true, "", body, http.StatusOK, false, &value, 512<<10, decodeReviewResponse, &sourceWaitOptions{seconds: remaining, status: &status, ciWatchChange: true, ciFailedTests: failedTests, ciFailedJobs: failedJobs, ciWorkflowDetails: workflowDetails, ciMainJobDetails: mainJobDetails, incomingRoutes: true, ownPendingFixes: true, mergeGateHold: true})
+		return c.requestBoundedOptions(ctx, http.MethodPost, c.projectPath("reviews", "ci", "watch"), nil, true, "", body, http.StatusOK, false, &value, 512<<10, decodeCIWatchResponse, &sourceWaitOptions{seconds: remaining, status: &status, ciWatchChange: true, ciFailedTests: failedTests, ciFailedJobs: failedJobs, ciWorkflowDetails: workflowDetails, ciMainJobDetails: mainJobDetails, incomingRoutes: true, ownPendingFixes: true, mergeGateHold: true})
 	}
 	if explicitBases {
 		err = resumeTracedResultWait(ctx, requested, seconds, read)
@@ -227,6 +228,48 @@ func (c *Client) watchCI(ctx context.Context, targets []CIWatchTarget, seconds i
 		}
 	}
 	return value, nil
+}
+
+// Only malformed optional job details may be discarded. Check the original
+// bytes for duplicate keys and invalid encoding before using maps, then run
+// the normal strict decoder on a fresh result so no partial fields survive.
+func decodeCIWatchResponse(data []byte, dst any) error {
+	out, ok := dst.(*CIWatchResult)
+	if !ok || out == nil {
+		return strictjson.ErrSyntax
+	}
+	var result CIWatchResult
+	err := decodeReviewResponse(data, &result)
+	if err != nil {
+		var body map[string]json.RawMessage
+		var targets []map[string]json.RawMessage
+		if strictjson.Validate(data) != nil || json.Unmarshal(data, &body) != nil || json.Unmarshal(body["targets"], &targets) != nil || len(targets) > CIWatchMaxTargets {
+			return err
+		}
+		changed := false
+		for _, target := range targets {
+			raw, ok := target["failed_job_tests"]
+			if ok && decodeReviewResponse(raw, new([]CIWatchFailedJob)) != nil {
+				delete(target, "failed_job_tests")
+				changed = true
+			}
+		}
+		if !changed {
+			return err
+		}
+		rows, encodeErr := json.Marshal(targets)
+		if encodeErr != nil {
+			return err
+		}
+		body["targets"] = rows
+		clean, marshalErr := json.Marshal(body)
+		result = CIWatchResult{}
+		if marshalErr != nil || decodeReviewResponse(clean, &result) != nil {
+			return err
+		}
+	}
+	*out = result
+	return nil
 }
 
 var ciFailureName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.$]{0,161}$`)

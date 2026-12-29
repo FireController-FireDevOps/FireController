@@ -105,6 +105,13 @@ func argumentSchemaPlan(declared map[string]any, parsed *jsonschema.Schema) (*ar
 	}
 	for key := range declared {
 		switch key {
+		case "minProperties", "if", "then", "else":
+			// The full schema already checked these object rules. Explain
+			// independent field errors only. If just an object rule failed,
+			// firstProblem finds no field and the original error stands.
+			if parsed.Type != "object" {
+				return nil, false
+			}
 		case "type", "required", "additionalProperties", "enum", "pattern", "minimum", "maximum", "minLength", "maxLength", "minItems", "maxItems", "properties", "items", "title", "description", "default", "examples", "$comment", "deprecated", "readOnly", "writeOnly":
 		default:
 			return nil, false
