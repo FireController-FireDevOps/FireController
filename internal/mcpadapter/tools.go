@@ -278,7 +278,10 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 				args, err = parseArguments(tool.name, raw)
 			}
 			if err != nil {
-				return resultFailure(explainInvalidArguments(err, tool.schema, raw)), nil
+				if queueChange || reviewControlTool(tool.name) || reviewSchedulingTool(tool.name) || noteTool(tool.name) || tool.name == "wait_for_messages" {
+					err = explainInvalidArguments(err, tool.schema, raw)
+				}
+				return resultFailure(err), nil
 			}
 			var cappedWait int
 			args, cappedWait = capParsedToolWait(tool.name, args)

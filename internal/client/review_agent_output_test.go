@@ -85,3 +85,17 @@ func TestQueuedGuidanceRequiresMatchingChannel(t *testing.T) {
 		}
 	}
 }
+
+func TestReviewSizeHoldKeepsTheConfiguredLimit(t *testing.T) {
+	for _, channel := range []string{"cli", "hosted"} {
+		value := ReviewOperationStatus{Channel: channel, State: "held", Reason: "project_file_limit", NextAction: "read_diagnostics"}
+		hint := AgentReviewOperationStatus(value).Diagnostic
+		if hint == nil || !strings.Contains(hint.NextAction, "split") || strings.Contains(hint.NextAction, "override") {
+			t.Fatal(hint)
+		}
+		value.State = "active"
+		if AgentReviewOperationStatus(value).Diagnostic != nil {
+			t.Fatal("active review gained hold advice")
+		}
+	}
+}

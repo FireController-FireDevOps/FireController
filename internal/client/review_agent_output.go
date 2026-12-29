@@ -193,16 +193,7 @@ func agentReviewOperationDiagnostic(channel, state, reason string) *ReviewOperat
 		return &ReviewOperationDiagnostic{"The original Hosted review trigger was confirmed on GitHub. This proves delivery, not that CodeRabbit started or is still running. updated_at records a local state transition, not provider start or the last observation; pending observations need not change it.", "Keep the existing observer for this operation and use a bounded status wait while continuing other work. The service's driver/recovery path observes the same trigger without reposting. Use observer.last_check_at and observer.last_source_at for actual check freshness when available; observer.next_check_at is the current schedule, not an exact deadline or provider-start/finish ETA. Follow stage and evidence_id as results arrive; do not request another review, reset controls or infer a stuck provider from this reason's age alone."}
 	}
 	if channel == "hosted" && state == "failed" && reason == "target_superseded" {
-		return &ReviewOperationDiagnostic{"The PR's commit or base branch changed, or the PR closed, and CodeRabbit stopped this review without a result. It used no round.", "Read the PR's current Hosted request; FireController asks again when the usual limits allow. Don't push or change the base branch while a review runs."}
-	}
-	if channel == "hosted" && state == "failed" && reason == "hosted_comparison_changed" {
-		return &ReviewOperationDiagnostic{"The PR changed during the review, so CodeRabbit's result covers another comparison. It used no round, and its findings are kept as a separate external Hosted result.", "Handle that external result first, then request another review if one is still needed."}
-	}
-	if channel == "cli" && state == "failed" && reason == "cli_provider_reported_unverified_findings" {
-		return &ReviewOperationDiagnostic{"CodeRabbit reported unverified findings. This review earned no round credit.", "Inspect the retained evidence and handle any findings. Retrying the same comparison requires an explicit authorized request."}
-	}
-	if channel == "cli" && state == "failed" && reason == "cli_provider_identity_timeout" {
-		return &ReviewOperationDiagnostic{"The CodeRabbit CLI started, then reported a provider identity verification timeout. No completed round was recorded.", "Check for an existing request on the current comparison before requesting another review."}
+		return &ReviewOperationDiagnostic{"The PR's commit or base branch changed, or the PR closed, and CodeRabbit stopped this review without a result. It used no round.", "Check the current Hosted operation and comparison before requesting another review. Don't push or change the base branch while a review runs."}
 	}
 	if state != "held" && !(channel == "hosted" && state == "failed" && reason == "hosted_chat_cooldown") {
 		return nil
@@ -221,17 +212,15 @@ func agentReviewOperationDiagnostic(channel, state, reason string) *ReviewOperat
 			return nil
 		}
 		return &ReviewOperationDiagnostic{"Preparation held because the PR no longer matches the requested open comparison. This terminal operation will not silently follow a newer head.", "Read current queue/source facts. If the review remains authorized, qualify the current open head, respect any known cooldown, then submit one fresh review_request with a new key and current configuration revision. The old key replays this hold; queued-only pause/resume cannot reopen or rebind it. A new request rechecks provider limits and does not transfer the old timer. Configured PR queue order is unchanged."}
-	case "hosted_capture_needs_attention":
-		return &ReviewOperationDiagnostic{"A finished Hosted review of this PR could not be imported (an operation ended failed / hosted_finished_incomplete). Its findings are unread, so the PR's Hosted lane is held on every head until an agent decides.", "List this PR's Hosted operations with review_operations_list status all and read the failed / hosted_finished_incomplete one. If it shows a hosted_recovery_target, recover it with review_hosted_recover (CLI reviews hosted-recover) and adjudicate its findings like any other result. If it cannot be read, read CodeRabbit's raw comments with review_hosted_unread_read (CLI reviews hosted-unread ATTEMPT_ID), record each finding by hand with review_subagent_record on that head (reviewer \"CodeRabbit (recorded by hand)\") and adjudicate them, then release the hold with review_hosted_release naming the recorded run, and report controller_fault with the operation ID so the parser gets fixed. Do not request another review to clear the hold."}
 	case "routed_findings_pending":
 		return &ReviewOperationDiagnostic{
 			"Incoming routed findings were still open on this PR when the review stopped before dispatch.",
 			"Use reviews routes --pr NUMBER or the matching incoming-routes read tool to identify the obligations. Resolve them through the existing receiving workflow before another authorized review.",
 		}
 	case "review_evidence_pending":
-		return &ReviewOperationDiagnostic{"Earlier native evidence in this PR/channel still needs capture, adjudication, finalization, fix proof or a routed receiving resolution. This held operation is terminal and completed no new review.", "Read this operation with diagnostics to identify the current source operation/evidence, finding and route handles. Resolve the actual retained obligation through its existing controls; an outgoing accepted route without fix proof can hold the source channel. Do not reset rounds, discard evidence or start another review to clear the hold."}
+		return &ReviewOperationDiagnostic{"Earlier native evidence in this PR/channel still needs capture, adjudication, finalization, fix proof or a routed receiving resolution. This held operation is terminal and completed no new review.", "Inspect the earlier operations, their evidence and any open routes on this PR. Resolve the actual retained obligation through its existing controls; an outgoing accepted route without fix proof can hold the source channel. Do not reset rounds, discard evidence or start another review to clear the hold."}
 	case "project_file_limit":
-		return &ReviewOperationDiagnostic{"The materialized comparison exceeds the optional project review-file ceiling. This operation is terminal and no review was started.", "Split the PR without moving code from where it belongs, or deliberately select override_file_limit:true on a new authorized exact-target review_request (CLI --override-file-limit), with a fresh key and current configuration/head. This overrides only the project ceiling; provider restrictions, findings, allowances and all other admission checks still apply. Do not change project defaults or replay the held key expecting execution."}
+		return &ReviewOperationDiagnostic{"This comparison exceeded the project's review file limit. The review did not start.", "Check the changed files against the current project limit. Coordinate a split with the PR owner before requesting another review. Replaying the held key returns the same result."}
 	case "allowance_timeout":
 		if channel != "cli" {
 			return nil
