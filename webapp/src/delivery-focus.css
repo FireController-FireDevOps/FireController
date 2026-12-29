@@ -28,9 +28,11 @@
   color: inherit;
   text-decoration: none;
 }
-.delivery-focus a:hover,
-.delivery-focus summary:hover {
-  text-decoration: underline;
+@media (hover: hover) {
+  .delivery-focus a:hover,
+  .delivery-focus summary:hover {
+    text-decoration: underline;
+  }
 }
 .delivery-focus summary {
   cursor: pointer;
