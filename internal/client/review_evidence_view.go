@@ -1008,13 +1008,21 @@ func (r quotedCodeRestore) joinedMarkers(s string) bool {
 }
 
 // An angle-delimited construct with a backtick or an HTML tag with
-// comment-like text in a quoted attribute is ambiguous for the presentation
+// decoration-like text in a quoted attribute is ambiguous for the presentation
 // scanners. Retain the original instead of interpreting it as code or
 // decoration. This forward-only scan does not validate links or HTML.
 var inlineHTMLAttributeStart = regexp.MustCompile(`<[A-Za-z][A-Za-z0-9-]*[\s]|<[A-Za-z][A-Za-z0-9+.-]*:`)
 
+func literalDecorationAt(s string) bool {
+	return strings.HasPrefix(s, "<!--") || strings.HasPrefix(s, "<picture>")
+}
+
+func hasLiteralMarkupRisk(s string) bool {
+	return strings.ContainsRune(s, '`') || strings.Contains(s, "<!--") || strings.Contains(s, "<picture>")
+}
+
 func ambiguousHTMLAttribute(s string) bool {
-	if !strings.ContainsRune(s, '`') && !strings.Contains(s, "<!--") {
+	if !hasLiteralMarkupRisk(s) {
 		return false
 	}
 	for from := 0; from < len(s); {
@@ -1027,7 +1035,7 @@ func ambiguousHTMLAttribute(s string) bool {
 	attributes:
 		for from < len(s) {
 			c := s[from]
-			if c == '`' || quote != 0 && strings.HasPrefix(s[from:], "<!--") {
+			if c == '`' || quote != 0 && literalDecorationAt(s[from:]) {
 				return true
 			}
 			if quote != 0 {
@@ -1052,12 +1060,17 @@ func ambiguousHTMLAttribute(s string) bool {
 	return false
 }
 
-// Link destinations and titles can contain literal ticks. The inline-run
-// index does not parse their grammar. Refuse a possible target containing a
-// tick instead of allowing it to pair with a delimiter in the surrounding text.
+// Link destinations and titles can contain literal markup. Neither the
+// inline-run index nor decoration cleanup parses their grammar.
 func ambiguousLinkTarget(s string) bool {
-	if !strings.ContainsRune(s, '`') {
+	if !hasLiteralMarkupRisk(s) {
 		return false
+	}
+	// Reference definitions may span several lines and their titles need
+	// not be followed by a blank line. Decline this mixed layout rather
+	// than guessing where a potential reference definition ends.
+	if strings.Contains(s, "]:") {
+		return true
 	}
 	for from := 0; from < len(s); {
 		start := strings.Index(s[from:], "](")
@@ -1069,7 +1082,7 @@ func ambiguousLinkTarget(s string) bool {
 		var quote byte
 		for from < len(s) && depth > 0 {
 			c := s[from]
-			if c == '`' {
+			if c == '`' || literalDecorationAt(s[from:]) {
 				return true
 			}
 			if c == '\\' && from+1 < len(s) {
@@ -1102,7 +1115,7 @@ func ambiguousLinkTarget(s string) bool {
 	return false
 }
 
-var quotedHTMLTag = regexp.MustCompile(`(?i)<(?:pre|code)[\s/>]`)
+var quotedHTMLTag = regexp.MustCompile(`(?i)<(?:pre|code|textarea|script|style)[\s/>]`)
 
 // Keep established no-cleanup handling of incomplete quoted markup. If
 // decoration or blank-line cleanup could change literal contents, admit
@@ -1420,12 +1433,14 @@ func stableDecorationBoundary(left, right string, removedFirst, removedLast rune
 // Check whether a deletion can introduce a block at the affected line
 // prefix. This is a conservative admission check, not block parsing.
 // Bound the prefix work even on long lines with repeated decorations.
-func createsBlockBoundary(leftLine, right string, removedFirst rune) bool {
+const blockPunctuation = " \t-*_=~`"
+
+func createsBlockBoundary(leftLine, right string, removedFirst rune, punctuationOnly bool) bool {
 	const maxPrefix = 128
 	if len(leftLine) > maxPrefix {
 		// Long runs of Markdown punctuation can still be thematic breaks
 		// or fences; decline them rather than infer a block from a sample.
-		return strings.Trim(leftLine, " \t-*_=~`") == ""
+		return punctuationOnly
 	}
 	right = right[:min(len(right), maxPrefix-len(leftLine))]
 	right, _, _ = strings.Cut(right, "\n")
@@ -1443,6 +1458,7 @@ func createsBlockBoundary(leftLine, right string, removedFirst rune) bool {
 func stripPresentationDecoration(s string, pattern *regexp.Regexp, replacement string) (string, bool) {
 	var out strings.Builder
 	lineStart := 0
+	punctuationOnly := true
 	afterRemoval := false
 	var removedFirst, removedLast rune
 	write := func(text string) bool {
@@ -1450,11 +1466,16 @@ func stripPresentationDecoration(s string, pattern *regexp.Regexp, replacement s
 			return true
 		}
 		if afterRemoval && (!stableDecorationBoundary(out.String(), text, removedFirst, removedLast) ||
-			createsBlockBoundary(out.String()[lineStart:], text, removedFirst)) {
+			createsBlockBoundary(out.String()[lineStart:], text, removedFirst, punctuationOnly)) {
 			return false
 		}
+		// Classify only newly appended bytes. Once a line contains prose,
+		// further removals cannot make its retained prefix punctuation-only.
 		if last := strings.LastIndexByte(text, '\n'); last >= 0 {
 			lineStart = out.Len() + last + 1
+			punctuationOnly = strings.Trim(text[last+1:], blockPunctuation) == ""
+		} else if punctuationOnly {
+			punctuationOnly = strings.Trim(text, blockPunctuation) == ""
 		}
 		out.WriteString(text)
 		afterRemoval = false
@@ -1487,7 +1508,7 @@ func stripPresentationDecoration(s string, pattern *regexp.Regexp, replacement s
 		from += match[1]
 	}
 	if afterRemoval && (!stableDecorationBoundary(out.String(), "", removedFirst, removedLast) ||
-		createsBlockBoundary(out.String()[lineStart:], "", removedFirst)) {
+		createsBlockBoundary(out.String()[lineStart:], "", removedFirst, punctuationOnly)) {
 		return s, false
 	}
 	return out.String(), true
