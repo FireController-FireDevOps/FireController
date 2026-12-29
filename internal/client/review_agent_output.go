@@ -177,6 +177,10 @@ func currentQueueHint(hint, waitHint *ReviewOperationDiagnostic, wait *ReviewOpe
 	}
 	queued := queuedOperationDiagnostic(cause, reservation)
 	if wait != nil && wait.SourceRetry != nil {
+		// A shared quota timer does not supersede an active source wait.
+		if channel == "cli" && cause == "cli_quota_wait" && reason == "source_rate_limit_wait" {
+			return hint
+		}
 		if queued == nil || cause == "cooldown" || cause == "awaiting_scheduler" || channel != "cli" && (cause == "cli_quota_wait" || cause == "cli_draft_wait") {
 			return hint
 		}
