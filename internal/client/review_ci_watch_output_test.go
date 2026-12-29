@@ -376,3 +376,38 @@ func TestAgentCIWatchIncompleteObservedPendingFactsRetainUnknownDisplay(t *testi
 		})
 	}
 }
+
+func TestAgentCIWatchBaselineGuidanceRequiresFreshObservation(t *testing.T) {
+	for _, state := range []string{"passed", "failed"} {
+		t.Run(state, func(t *testing.T) {
+			item := client.CIWatchTargetResult{
+				PullNumber: 2, HeadSHA: strings.Repeat("a", 40), ObservedBaseSHA: strings.Repeat("b", 40),
+				State: state, ObservedAt: "2026-11-01T00:00:00Z",
+				ObservationKey: "synthetic_observation", WaitingForChange: true,
+			}
+			value := client.CIWatchResult{State: "pending", TimedOut: true, Targets: []client.CIWatchTargetResult{item}}
+			out := client.AgentCIWatch(value)
+			if !reflect.DeepEqual(out.CIWatchResult, value) || !reflect.DeepEqual(out.Targets[0].CIWatchTargetResult, item) {
+				t.Fatal("display changed the observed result")
+			}
+			d := out.Targets[0].Diagnostic
+			if d == nil {
+				t.Fatal("missing continuation guidance")
+			}
+			for _, want := range []string{
+				"observation_key as after_observation_key",
+				"Every new wait requires a fresh observation, even when the key is omitted",
+				"may return pending without observed evidence",
+				"retain the head pin and workflow selection",
+				"observed_base_sha as base_sha",
+			} {
+				if !strings.Contains(d.NextAction, want) {
+					t.Errorf("missing continuation guidance: %s", want)
+				}
+			}
+			if strings.Contains(d.NextAction, "same evidence at once") {
+				t.Error("display promised an immediate replay")
+			}
+		})
+	}
+}
