@@ -461,9 +461,9 @@ func validCIWatchWorkflowFailures(item CIWatchTargetResult, pin CIWatchTarget) b
 	return true
 }
 
-var ciFailedJobURL = regexp.MustCompile(`^https://github\.com/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}/actions/runs/([0-9]+)/job/([0-9]+)$`)
+var ciFailedJobURL = regexp.MustCompile(`^https://github\.com/([A-Za-z0-9][A-Za-z0-9_.-]{0,99}/[^/]{1,100})/actions/runs/([0-9]+)/job/([0-9]+)$`)
 
 func validCIFailedJobURL(value string, run, job int64) bool {
 	m := ciFailedJobURL.FindStringSubmatch(value)
-	return m != nil && m[1] == strconv.FormatInt(run, 10) && m[2] == strconv.FormatInt(job, 10)
+	return m != nil && reviewprovider.ValidGitHubRepositoryFullName(m[1]) && m[2] == strconv.FormatInt(run, 10) && m[3] == strconv.FormatInt(job, 10)
 }

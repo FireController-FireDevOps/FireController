@@ -173,3 +173,10 @@ func TestReviewWatchSubagentFinding(t *testing.T) {
 		t.Fatal(v, err)
 	}
 }
+
+func TestReviewWatchOneUndecidedFinding(t *testing.T) {
+	got := client.OwnUndecidedFindingsAction(42, 1, []client.OwnFindingRef{{EvidenceID: "example"}})
+	if !strings.HasPrefix(got, "1 of PR #42's own review finding has no decision yet") {
+		t.Fatal(got)
+	}
+}

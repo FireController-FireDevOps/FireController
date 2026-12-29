@@ -103,6 +103,10 @@ func reviewSchedulingArguments(name string, raw json.RawMessage) (arguments, err
 	return args, nil
 }
 
+const reviewDecisionHistoryDescription = "Read bounded actual scheduler decisions for this project/channel, including candidate heads/outcomes/reasons and selected PR, with condensed repeat counts. Newest first (limit: default 50, maximum 100). Retention: 7 days and at most 256 entries per lane. Missing history is not proof no decisions occurred. Provider-free read; does not affect live diagnostics or admission."
+const reviewDecisionHistoryBeforeDescription = "Exclusive sequence cursor for older retained entries; omit for the newest page."
+const reviewDecisionHistoryLimitDescription = "Maximum entries to return (default 50, maximum 100)."
+
 func reviewSchedulingDefinitions() []definition {
 	object := func(properties map[string]any, required ...string) map[string]any {
 		if required == nil {
@@ -117,7 +121,7 @@ func reviewSchedulingDefinitions() []definition {
 	pullUpdate["if"] = map[string]any{"properties": map[string]any{"paused": map[string]any{"const": false}}}
 	pullUpdate["then"] = map[string]any{"not": map[string]any{"required": []string{"reason"}}}
 	return []definition{
-		{"review_selection_decision_history", "Read bounded actual scheduler decisions for this project/channel, including candidate heads/outcomes/reasons and selected PR, with condensed repeat counts. Last50 retained entries;7days/256 per lane. Missing history is not proof no decisions occurred. Provider-free read; does not affect live diagnostics or admission.", object(map[string]any{"channel": map[string]any{"type": "string", "enum": []string{"cli", "hosted"}}, "before": map[string]any{"type": "integer", "minimum": 1}, "limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 100}}, "channel")},
+		{"review_selection_decision_history", reviewDecisionHistoryDescription, object(map[string]any{"channel": map[string]any{"type": "string", "enum": []string{"cli", "hosted"}}, "before": map[string]any{"type": "integer", "minimum": 1, "description": reviewDecisionHistoryBeforeDescription}, "limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 100, "description": reviewDecisionHistoryLimitDescription}}, "channel")},
 		{"review_lane_diagnostic", "Read every configured PR in one channel against retained source facts and current local evidence/dependency policy. Includes source time/completeness and exact blocking parent. Provider-free and read-only; locally_ready is NOT fresh admission or a promise of dispatch; a locally_ready row's selection is automatic (automatic scheduling will pick it), retained (an earlier automatic selection already used this PR state) or manual (automatic reviews are off for the lane). No new selection, retry, provider call, cap or control change.", object(map[string]any{"channel": map[string]any{"type": "string", "enum": []string{"cli", "hosted"}}}, "channel")},
 		{"review_scheduling_read", "Read this project's automatic Hosted and CLI settings and current queued PR pauses in one provider-free call. No settings, review or allowance changes. Turn automatic reviews on or off with setting_set settings.review.automatic_hosted or settings.review.automatic_cli. See docs/review-scheduling.md.", object(map[string]any{})},
 		{"review_pull_scheduling_read", "Read one PR's temporary scheduling pause before or after an intent exists. Does not change Draft, grant, taper, closure or active provider work.", object(map[string]any{"pull_number": pull}, "pull_number")},
