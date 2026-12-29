@@ -46,10 +46,10 @@ class BackupKeyInputLimits(unittest.TestCase):
         f.batch.write_text(json.dumps({"configs": [str(bad), str(good)]}))
         said = f.run_tool(code=1)
         self.assertNotIn("Traceback", said)
-        self.assertIn("too-large: FAILED:", said)
+        self.assertIn("destination-1: FAILED:", said)
         self.assertIn(b"password = next-key", (folder / backup_key.KEY).read_bytes())
         self.assertEqual((folder / backup_key.SETUP).read_bytes(), before)
-        self.assertEqual(json.loads(f.result.read_text())["problem"], "too-large")
+        self.assertEqual(json.loads(f.result.read_text())["problem"], "destination-1")
 
     def test_commands_reject_extra_byte_and_discard_stderr(self):
         def run(count):

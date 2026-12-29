@@ -208,14 +208,14 @@ class BackupKeyScreeningBounds(unittest.TestCase):
         (f.root / "calls").unlink()
 
         said = f.run_tool(code=1)
-        self.assertIn("offsite-bad: FAILED:", said)
+        self.assertIn("destination-1: FAILED:", said)
         self.assertNotIn("Traceback", said)
         self.assertIn("lsjson", (f.root / "calls").read_text())
         self.assertIn(b"password = second-key", (folder / backup_key.KEY).read_bytes())
         # No setup can be safely republished without every selected
         # destination's comparison data; keep the previously screened copy.
         self.assertEqual((folder / backup_key.SETUP).read_bytes(), previous_setup)
-        self.assertEqual(json.loads(f.result.read_text())["problem"], "offsite-bad")
+        self.assertEqual(json.loads(f.result.read_text())["problem"], "destination-1")
 
 
 class UnitContinuations(unittest.TestCase):
