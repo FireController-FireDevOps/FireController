@@ -77,7 +77,13 @@ func TestOffsiteDeployRequestDoesNotMaskTransferFailure(t *testing.T) {
 // wrapping and a later deploy must not change which result the ledger sees.
 func TestBackupStopProvenance(t *testing.T) {
 	f := newFixture(t)
+	// Windows resolves the executable before checking cancellation.
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
 	transport := &rclone{c: f.c, work: t.TempDir()}
+	transport.c.RcloneBinary = executable
 	for name, stopAt := range map[string]func(context.Context) error{
 		"creation": func(ctx context.Context) error {
 			_, err := backup.Create(ctx, f.store, f.dir, f.c.SourceRoot)
