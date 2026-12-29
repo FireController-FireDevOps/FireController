@@ -1210,7 +1210,9 @@ def keep(config_path, now, setup=None, *, lock_fd=None):
                     preserve = True
                 else:
                     updated = sections(key)
-                    if recovery_chain(prior) != recovery_chain(updated):
+                    # Empty and comment-only files parse as INI but have no
+                    # binding. Preserve them like other damaged keys.
+                    if prior.sections() and recovery_chain(prior) != recovery_chain(updated):
                         raise Failed("recovery remote chain changed; previous key retained")
                     preserve = prior != updated
             if preserve:
