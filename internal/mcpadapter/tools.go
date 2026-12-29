@@ -373,13 +373,17 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 			case "doctor":
 				var pause client.WorkerPause
 				if pause, err = service.WorkerPause(ctx); err == nil {
+					var brief *client.RoleBrief
+					if brief, err = service.DoctorRoleBrief(ctx); err != nil {
+						break
+					}
 					value = struct {
 						profile.Context
 						Verified bool `json:"verified"`
 						buildinfo.Connection
 						WorkerPause client.WorkerPause `json:"worker_pause"`
 						RoleBrief   *client.RoleBrief  `json:"role_brief,omitempty"`
-					}{service.Identity(), true, buildinfo.ConnectionInfo(Version), pause, service.DoctorRoleBrief(ctx)}
+					}{service.Identity(), true, buildinfo.ConnectionInfo(Version), pause, brief}
 				}
 			case "review_execution_read":
 				value, err = service.ReviewExecution(ctx)
