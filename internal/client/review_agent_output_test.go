@@ -99,3 +99,43 @@ func TestReviewSizeHoldKeepsTheConfiguredLimit(t *testing.T) {
 		}
 	}
 }
+
+func TestRetainedSourceRetryKeepsCurrentQueueDiagnostic(t *testing.T) {
+	const retained = " The recorded source-retry deadline is retained; it is not a promised start time."
+	wait := &ReviewOperationWait{SourceRetry: &ReviewSourceRetry{}}
+	for _, tc := range []struct{ cause, channel string }{
+		{"project_paused", "hosted"},
+		{"automation_authorization_changed", "hosted"},
+		{"reservation_busy", "hosted"},
+		{"queue_order", "hosted"},
+		{"queue_order_check", "hosted"},
+		{"hosted_prior_cooldown", "hosted"},
+		{"cli_draft_wait", "cli"},
+		{"cli_quota_wait", "cli"},
+	} {
+		t.Run(tc.cause, func(t *testing.T) {
+			want := queuedOperationDiagnostic(tc.cause)
+			want.Explanation += retained
+			got := retainedWaitDiagnostic(wait, tc.channel, "queued", "", tc.cause, nil, nil, 0)
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("existing queue diagnostic not retained for %s", tc.cause)
+			}
+		})
+	}
+	for _, tc := range []struct{ cause, channel string }{
+		{"", "hosted"}, {"unknown_current_cause", "hosted"}, {"cooldown", "hosted"},
+		{"awaiting_scheduler", "hosted"}, {"cli_quota_wait", "hosted"},
+	} {
+		want := operationWaitDiagnostic(wait, tc.channel)
+		got := retainedWaitDiagnostic(wait, tc.channel, "queued", "source_rate_limit_wait", tc.cause, nil, nil, 0)
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("retained retry display changed for %q", tc.cause)
+		}
+	}
+	paused := &ReviewOperationWait{SourceRetry: &ReviewSourceRetry{}, Paused: true}
+	want := operationWaitDiagnostic(paused, "hosted")
+	got := retainedWaitDiagnostic(paused, "hosted", "queued", "", "queue_order", nil, nil, 0)
+	if !reflect.DeepEqual(got, want) {
+		t.Error("explicit operation pause lost precedence")
+	}
+}

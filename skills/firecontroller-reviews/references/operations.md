@@ -1,6 +1,6 @@
 # Native review operations
 
-For `review_request` or `review_source_refresh`, take the full lowercase head SHA from the published PR. If MCP rejects the field before sending a request, correct that argument locally. After an uncertain response, keep the original key and arguments and check the operation before doing anything else.
+For `review_request` or `review_source_refresh`, take the full lowercase head SHA from the published PR. If MCP rejects the field before sending a request, correct that argument locally. After an uncertain response, keep the original key, arguments and binding and check the operation before doing anything else. If a source-refresh response was lost before its operation ID was known, the [source refresh contract](../../../docs/review-source.md) allows replay of the exact original request with the same key and binding to recover the original outcome or receipt; read the retained operation using the recovered receipt if still pending.
 
 These are the existing review mechanics extracted from the everyday-use skill. Project review-train strategy is not changed by this split.
 

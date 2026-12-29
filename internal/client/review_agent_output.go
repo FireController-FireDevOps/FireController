@@ -85,12 +85,15 @@ type ReviewOperationStatusOutput struct {
 func retainedWaitDiagnostic(wait *ReviewOperationWait, channel, state, reason, queuedCause string, reservation *queuedReservation, refusal *ReviewSourceRefusal, selected int64) *ReviewOperationDiagnostic {
 	queuedCause = queuedCauseForChannel(queuedCause, channel)
 	// A retained source retry is historical wait evidence, not a reason
-	// to hide a current project pause. An explicit operation pause still
-	// takes priority as before.
-	if state == "queued" && queuedCause == "project_paused" && wait != nil && !wait.Paused && wait.SourceRetry != nil {
-		hint := queuedOperationDiagnostic(queuedCause, reservation)
-		hint.Explanation += " The recorded source-retry deadline is retained; it is not a promised start time."
-		return hint
+	// to hide a concrete current queue blocker. An explicit operation pause
+	// still takes priority; generic scheduling and cooldown explanations may
+	// describe the same retained retry, so keep the retry diagnostic for them.
+	if state == "queued" && wait != nil && !wait.Paused && wait.SourceRetry != nil &&
+		queuedCause != "cooldown" && queuedCause != "awaiting_scheduler" {
+		if hint := queuedOperationDiagnostic(queuedCause, reservation); hint != nil {
+			hint.Explanation += " The recorded source-retry deadline is retained; it is not a promised start time."
+			return hint
+		}
 	}
 	// A pause and a retained retry for the same cause outrank scheduling hints.
 	if wait != nil && (state != "queued" || wait.Paused || wait.SourceRetry != nil || queuedCause == "" || channel == "cli" && (queuedCause == "cooldown" || queuedCause == "cli_quota_wait") || queuedCause == "cooldown" && reason == "source_rate_limit_wait") {
