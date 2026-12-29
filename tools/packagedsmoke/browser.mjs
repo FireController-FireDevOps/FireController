@@ -702,6 +702,9 @@ try {
   checkpoint = 'signout-cookie-cleared';
   await expect.poll(async () => (await context.cookies()).some(value => value.name === cookieName), {timeout:5000}).toBe(false);
   checkpoint = 'signout-default-appearance';
+  // The short sign-in page loses the tall workspace's header colour when
+  // ResizeObserver runs, which can be after the form and cookie checks.
+  await expect(page.locator('html')).not.toHaveClass(/\bheader-edge\b/, {timeout:5000});
   await defaults();
   checkpoint = 'signout-title';
   need((await appearance()).title === 'FireController');
