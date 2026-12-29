@@ -21,8 +21,8 @@ vi.mock('./visitor', async (original) => ({
   ...(await original<typeof import('./visitor')>()),
   useVisit: () => ({ status: 'none' }),
 }));
-vi.mock('./delivery', async (original) => ({
-  ...(await original<typeof import('./delivery')>()),
+vi.mock('./delivery-hero', async (original) => ({
+  ...(await original<typeof import('./delivery-hero')>()),
   DeliveryHero: ({ children }: { children: React.ReactNode }) => <div data-private-hero>{children}</div>,
 }));
 vi.mock('./review-workspace', async (original) => ({
