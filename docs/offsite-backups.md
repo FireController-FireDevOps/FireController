@@ -83,6 +83,8 @@ The batch compares the inspected manifest digest with the packed manifest, check
 
 For redacted per-destination reports, put [offsite-health.json](../examples/offsite/offsite-health.json) beside the batch settings and pre-create its private output directory. The batch reports at each attempt's start and end. Keep the recurring reporter above for freshness between batches.
 
+The batch selects the first usable report for each destination. If the parent directory is missing, is a symbolic link or has group or other permissions on Unix, the batch skips that entry and considers the next one. The writer checks the path again before staging the report.
+
 The example service allows 15 minutes to wait for the phase lease, 15 minutes for each of three destinations and a minute to shut down. Adjust `TimeoutStartSec` to cover your expected lease wait and all destination limits. A longer wait leaves less time for uploads.
 
 Use a separate report path for each destination. The batch skips report paths that overlap inputs, backup data, working directories, the phase lease or another report. It waits up to two seconds each for the optional settings, the output checks and each status update. A stalled filesystem call may continue after the wait. The process limits outstanding reporting work to eight calls and reserves each configured output path until its writer returns. A writer checks its deadline before replacing a report. The deadline cannot interrupt a rename already in progress. Separate processes do not share the reservation.

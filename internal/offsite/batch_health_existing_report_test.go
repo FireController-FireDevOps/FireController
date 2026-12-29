@@ -3,6 +3,7 @@ package offsite
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -67,5 +68,41 @@ func TestBatchHealthInvalidExistingReportDoesNotReserveDestination(t *testing.T)
 	}
 	if _, err := os.Lstat(later); !os.IsNotExist(err) {
 		t.Fatalf("later duplicate displaced first usable existing mirror: %v", err)
+	}
+}
+
+func TestBatchHealthUnusableParentDoesNotReserveDestination(t *testing.T) {
+	_, b, configs, _ := batchFixture(t)
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	valid := batchHealthReport{Config: b.Configs[0], Label: "Fallback", File: filepath.Join(dir, "good.json")}
+	for _, name := range []string{"missing", "shared", "link"} {
+		t.Run(name, func(t *testing.T) {
+			parent := filepath.Join(dir, name)
+			switch name {
+			case "shared":
+				if runtime.GOOS == "windows" {
+					t.Skip("directory permission bits do not apply on Windows")
+				}
+				if err := os.Mkdir(parent, 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chmod(parent, 0755); err != nil {
+					t.Fatal(err)
+				}
+			case "link":
+				if err := os.Symlink(dir, parent); err != nil {
+					t.Skipf("directory links unavailable: %v", err)
+				}
+			}
+			first := batchHealthReport{Config: valid.Config, Label: "First", File: filepath.Join(parent, "report.json")}
+			h := batchHealth{Reports: []batchHealthReport{first, valid}}
+			got := h.forBatch(b, configs)
+			if got == nil || len(got.Reports) != 1 || got.Reports[0] != valid {
+				t.Fatalf("expected fallback report, got %+v", got)
+			}
+		})
 	}
 }
