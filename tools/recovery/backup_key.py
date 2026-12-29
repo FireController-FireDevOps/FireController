@@ -730,7 +730,9 @@ def project_unit(text, path, omitted):
             if separator and section and key in section and (not value.strip() or section[key](value)):
                 result.append(line)
                 continue
-        continued = tail
+        # systemd skips comment lines within a continued directive.
+        if not line.lstrip().startswith(("#", ";")):
+            continued = tail
         if line.strip():
             omitted.append(f"{path} line {index}")
     return "".join(line + "\n" for line in result)

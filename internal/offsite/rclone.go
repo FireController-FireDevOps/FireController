@@ -383,7 +383,7 @@ func runOffsiteChild(ctx context.Context, cmd *exec.Cmd) error {
 	defer runtime.UnlockOSThread()
 	err := cmd.Run()
 	var exit *exec.ExitError
-	if err != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || killed.Load() && errors.As(err, &exit) && (exit.ExitCode() < 0 || runtime.GOOS == "windows")) {
+	if err != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || killed.Load() && errors.As(err, &exit) && killedByCancellation(exit)) {
 		return stoppedTransfer(ctx)
 	}
 	return err
