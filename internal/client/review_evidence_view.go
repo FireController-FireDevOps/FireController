@@ -110,6 +110,13 @@ func unwrapHTMLItem(detail, protectedPrefix string) (string, bool) {
 	blockEnded := false
 	strongOpen, emOpen := false, false
 	ambiguousProse := func(text string) bool {
+		// Only the converter's explicit list transitions and emitted
+		// continuation indentation can establish item membership.
+		// Do not infer lazy or multiline raw-text continuation.
+		if len(lists) > 0 && strings.TrimSpace(text) != "" &&
+			(lists[len(lists)-1].itemStart < 0 || strings.ContainsAny(text, "\r\n")) {
+			return true
+		}
 		// Raw delimiter punctuation in HTML prose is literal even outside
 		// an HTML emphasis element. Unwrapping it can create Markdown
 		// emphasis, links or reference definitions. Keep the original on
@@ -273,6 +280,12 @@ func unwrapHTMLItem(detail, protectedPrefix string) (string, bool) {
 			part = strings.TrimSpace(part)
 			switch tag := strings.Trim(part, "</>"); tag {
 			case "ol", "ul":
+				// Unwrapping is limited to explicitly bounded list items.
+				// Do not guess HTML's implicit-closing rules or list kind.
+				if part[1] == '/' && len(lists) > 0 &&
+					(lists[len(lists)-1].itemStart >= 0 || lists[len(lists)-1].ordered != (tag == "ol")) {
+					return detail, false
+				}
 				switch {
 				case part[1] != '/':
 					if len(lists) == maxDepth {
@@ -295,11 +308,17 @@ func unwrapHTMLItem(detail, protectedPrefix string) (string, bool) {
 				case len(lists) == 0:
 					write("\n\n")
 				case part[1] == '/':
+					if lists[len(lists)-1].itemStart < 0 {
+						return detail, false
+					}
 					lists[len(lists)-1].itemStart = -1
 					if m[0] != innerEnd {
 						write("\n")
 					}
 				default:
+					if lists[len(lists)-1].itemStart >= 0 {
+						return detail, false
+					}
 					for _, outer := range lists[:len(lists)-1] {
 						write(strings.Repeat(" ", len(marker(outer))))
 					}
@@ -1226,19 +1245,77 @@ func protectQuotedCode(s string) (string, quotedCodeRestore, bool) {
 	}, true
 }
 
-// stripPresentationDecoration refuses deletion that joins unprotected
-// emphasis runs. Like quotedCodeRestore.joinedMarkers, this preserves the
-// original grammar boundary instead of guessing how Markdown will render it.
-// Scan each consumed match once, retaining only the existing picture prefix.
+// delimiterEligibility captures whether an adjacent emphasis run can open
+// or close, without trying to pair runs or interpret the rest of the prose.
+// A change in either role is an unproved presentation boundary.
+type delimiterEligibility struct {
+	open, close bool
+}
+
+func emphasisEligibility(marker byte, before, after rune) delimiterEligibility {
+	beforeSpace, afterSpace := unicode.IsSpace(before), unicode.IsSpace(after)
+	beforePunct := unicode.IsPunct(before) || unicode.IsSymbol(before)
+	afterPunct := unicode.IsPunct(after) || unicode.IsSymbol(after)
+	left := !afterSpace && (!afterPunct || beforeSpace || beforePunct)
+	right := !beforeSpace && (!beforePunct || afterSpace || afterPunct)
+	if marker == '_' {
+		return delimiterEligibility{left && (!right || beforePunct), right && (!left || afterPunct)}
+	}
+	return delimiterEligibility{left, right}
+}
+
+// An absent neighboring rune is a whitespace boundary. Refuse deletion
+// when it joins runs or changes the opening/closing eligibility of either
+// surviving emphasis run. Protected code bypasses this presentation check.
+func stableDecorationBoundary(left, right string, removedFirst, removedLast rune) bool {
+	before, after := '\n', '\n'
+	if left != "" {
+		before, _ = utf8.DecodeLastRuneInString(left)
+	}
+	if right != "" {
+		after, _ = utf8.DecodeRuneInString(right)
+	}
+	if before == after && (before == '*' || before == '_') {
+		return false
+	}
+	if before == '*' || before == '_' {
+		pos := len(left) - 1
+		for pos > 0 && left[pos-1] == byte(before) {
+			pos--
+		}
+		neighbor := '\n'
+		if pos > 0 {
+			neighbor, _ = utf8.DecodeLastRuneInString(left[:pos])
+		}
+		if emphasisEligibility(byte(before), neighbor, removedFirst) != emphasisEligibility(byte(before), neighbor, after) {
+			return false
+		}
+	}
+	if after == '*' || after == '_' {
+		pos := sameByteRun(right, 0)
+		neighbor := '\n'
+		if pos < len(right) {
+			neighbor, _ = utf8.DecodeRuneInString(right[pos:])
+		}
+		if emphasisEligibility(byte(after), removedLast, neighbor) != emphasisEligibility(byte(after), before, neighbor) {
+			return false
+		}
+	}
+	return true
+}
+
+// stripPresentationDecoration checks the grammar boundary of each removal
+// instead of guessing how changed emphasis markers will render. Scan each
+// consumed match once, retaining only the existing picture prefix.
 func stripPresentationDecoration(s string, pattern *regexp.Regexp, replacement string) (string, bool) {
 	var out strings.Builder
 	afterRemoval := false
+	var removedFirst, removedLast rune
 	write := func(text string) bool {
 		if text == "" {
 			return true
 		}
-		if afterRemoval && out.Len() > 0 && (text[0] == '*' || text[0] == '_') &&
-			out.String()[out.Len()-1] == text[0] {
+		if afterRemoval && !stableDecorationBoundary(out.String(), text, removedFirst, removedLast) {
 			return false
 		}
 		out.WriteString(text)
@@ -1254,12 +1331,25 @@ func stripPresentationDecoration(s string, pattern *regexp.Regexp, replacement s
 			}
 			break
 		}
-		if !write(rest[:match[0]]) ||
-			!write(string(pattern.ExpandString(nil, replacement, rest, match))) {
+		retained := string(pattern.ExpandString(nil, replacement, rest, match))
+		if !write(rest[:match[0]]) || !write(retained) {
 			return s, false
 		}
-		afterRemoval = true
+		// Each supported replacement is empty or a literal prefix of
+		// the match. Keep the original outer neighbors across adjacent
+		// removed decorations until another surviving fragment is seen.
+		removed := rest[match[0]+len(retained) : match[1]]
+		if removed != "" {
+			if !afterRemoval {
+				removedFirst, _ = utf8.DecodeRuneInString(removed)
+			}
+			removedLast, _ = utf8.DecodeLastRuneInString(removed)
+			afterRemoval = true
+		}
 		from += match[1]
+	}
+	if afterRemoval && !stableDecorationBoundary(out.String(), "", removedFirst, removedLast) {
+		return s, false
 	}
 	return out.String(), true
 }
