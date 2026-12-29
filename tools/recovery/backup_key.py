@@ -70,8 +70,6 @@ LOOKS_SECRET = (
     ("an AWS key", r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b"),
     ("a login token", r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.|(?i:\bbearer\s+[A-Za-z0-9._~+/-]{16,})"),
     ("a password in an address", r"(?<![a-z0-9+.-])(?=[a-z0-9+.-]*[a-z])[a-z0-9+.-]+://[^/\s:@\"']*:[^/\s@\"']+@"),
-    ("a token in an address", r"https?://(?:[^/\s\"']*\.)?(?:ntfy\.sh|hc-ping\.com)/[^\s\"']+|https?://[^\s\"'?]+\?[^\s\"']*(?i:token|key|secret|sig|auth)[^\s\"'=]*=[^\s\"'&]+"
-                              r"|https?://[^/\s\"']+/(?:[^\s\"']*/)?(?=[A-Za-z0-9_-]*[0-9])(?=[A-Za-z0-9_-]*[A-Za-z])[A-Za-z0-9_-]{20,}"),
     ("a named secret", r"(?i)(?<![a-z0-9_.-])[\"']?(?:(?=\b)|[a-z0-9_]+(?=[.-])|[.-]+(?=[a-z0-9_]))\b[a-z0-9_.-]*(?:password|passwd|secret|secret[_-]?key|token|api[_-]?key|private[_-]?key)[\"']?\s*[:=]\s*[\"']?(?=[^\s\"']*[0-9])[A-Za-z0-9+_=-][A-Za-z0-9+/_=.-]{15,}"),
 )
 
@@ -332,6 +330,26 @@ def matches_known(value, text):
     return value in text
 
 
+def address_token(text):
+    # Consume each run once, even if it contains many embedded URLs.
+    # Host matches cannot cross a slash, and each query field ends at '='.
+    for match in re.finditer(r"""https?://([^\s"']+)""", text):
+        address = match[1]
+        if re.search(r"https?://(?:[^/]*\.)?(?:ntfy\.sh|hc-ping\.com)/.", match[0]):
+            return True
+        _, _, query = address.partition("?")
+        start = 0
+        for end in re.finditer("=", query):
+            if (end.end() < len(query) and query[end.end()] != "&" and
+                    re.search(r"(?i)token|key|secret|sig|auth", query[start:end.start()])):
+                return True
+            start = end.end()
+        for segment in re.finditer(r"/([A-Za-z0-9_-]{20,})", address):
+            if re.search("[0-9]", segment[1]) and re.search("[a-zA-Z]", segment[1]):
+                return True
+    return False
+
+
 def looks_secret(text, known, named_view=None):
     """What in this text looks secret, in words, or None. Never the value."""
     named_text = text
@@ -361,6 +379,8 @@ def looks_secret(text, known, named_view=None):
     if any(ASSIGNED_SECRET.search(candidate) or SPACE_SECRET.search(candidate) or yaml_named_pair(candidate)
            for candidate in named_strings):
         return "a named secret"
+    if any(address_token(candidate) for candidate in [text, *strings]):
+        return "a token in an address"
     return next((what for what, pattern in LOOKS_SECRET
                  if any(re.search(pattern, candidate) for candidate in
                         ([named_text, *named_strings] if what == "a named secret" else [text, *strings]))), None)
@@ -430,13 +450,13 @@ def embedded_json_problem(text, known, name="", level=0):
     return None
 
 
-def bounded_output(command, *, limit, timeout, description, pass_fds=()):
+def bounded_output(command, *, limit, timeout, description, pass_fds=(), env=None):
     # Bound local buffering even if the remote command returns more than
     # requested. Stderr can contain private data and is never retained.
     deadline = time.monotonic() + timeout
     body = bytearray()
     with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                          pass_fds=pass_fds) as process:
+                          pass_fds=pass_fds, env=env) as process:
         try:
             with selectors.DefaultSelector() as selector:
                 selector.register(process.stdout, selectors.EVENT_READ)
@@ -1037,8 +1057,15 @@ class Folder:
                 limit, description = MAX_KEY_BYTES, "remote recovery key"
             elif name == NOTE:
                 limit, description = MAX_NOTE_BYTES, "remote recovery note"
+        # Match the transfer process in internal/offsite/rclone.go. Inherited
+        # provider options must not redirect both the copy and its read-back.
+        allowed = ("PATH", "SystemRoot", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",
+                   "http_proxy", "https_proxy", "no_proxy", "SSL_CERT_FILE", "SSL_CERT_DIR")
+        env = {key: os.environ[key] for key in allowed if key in os.environ}
+        env.update(HOME=str(self.work), XDG_CACHE_HOME=str(self.work), TMPDIR=str(self.work),
+                   LANG="C.UTF-8", NO_COLOR="1")
         returncode, body = bounded_output(command, limit=limit, timeout=300,
-                                          description=description, pass_fds=pass_fds)
+                                          description=description, pass_fds=pass_fds, env=env)
         if returncode == 3 and args[0] == "lsjson":  # the folder is not there yet
             return b"[]"
         if returncode:
