@@ -2,9 +2,12 @@ package client_test
 
 import (
 	"github.com/FireController-FireDevOps/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/workstylemodel"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -98,6 +101,41 @@ func TestBackupHealthValidatesAllRows(t *testing.T) {
 			got, err := newClient(t, s).BackupHealth(t.Context())
 			if err != nil || !reflect.DeepEqual(got, tc.out) {
 				t.Fatalf("backup health = %+v, %v, want %+v", got, err, tc.out)
+			}
+		})
+	}
+}
+
+func TestWorkStyleViewBasisLength(t *testing.T) {
+	for _, length := range []int{0, 63, 64, 65} {
+		t.Run(strconv.Itoa(length), func(t *testing.T) {
+			want := workstylemodel.View{
+				Styles:  workstylemodel.Styles("main", "develop", []string{"cli", "hosted"}),
+				Amounts: workstylemodel.Amounts(),
+				Current: workstylemodel.Current{Style: workstylemodel.Simple, Amount: workstylemodel.Standard, Values: map[string]string{}},
+				Basis:   strings.Repeat("a", length),
+			}
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/v1/instance" {
+					handshake(w)
+					return
+				}
+				if r.URL.Path != "/api/v1/projects/project-one/work-style" || r.Method != "GET" {
+					t.Error("unexpected work-style read route", r.URL, r.Method)
+				}
+				write(w, 200, want)
+			}))
+			defer s.Close()
+			got, err := newClient(t, s).WorkStyle(t.Context(), "")
+			if length != 64 {
+				checkError(t, err, "invalid_response")
+				if !reflect.DeepEqual(got, workstylemodel.View{}) {
+					t.Fatal("invalid view returned populated output")
+				}
+				return
+			}
+			if err != nil || !reflect.DeepEqual(got, want) {
+				t.Fatal("valid work-style view changed", err)
 			}
 		})
 	}
