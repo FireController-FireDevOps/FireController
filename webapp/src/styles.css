@@ -187,3 +187,8 @@
   width: 160px;
   margin: 0;
 }
+
+/* The shared popup lock keeps scrolling on the dialog, not the page. */
+:root.review-dialog-open {
+  overflow: hidden;
+}
