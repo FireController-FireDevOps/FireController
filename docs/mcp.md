@@ -78,7 +78,7 @@ Startup validates configuration without opening the credential or contacting the
 | `job_status_read` | Required job_id; compact current progress, next and blocker previews without private brief or history. |
 | `job_summary_read` | Required job_id; independently authored summary, revision zero and empty prose when absent; never copies private brief. |
 | `job_revision_read` | Read one retained revision by job_id and revision, including the standing brief at that time. |
-| `job_history` | Required job_id and optional limit/cursor; explicit full-state history page. |
+| `job_history` | Required `job_id`; bounded history page with optional `limit`/`cursor`, or one exact retained `revision`. See [Explicit history reads](job-state.md#explicit-history-reads). |
 | `job_primary_read` | Optional worker_id selects a same-project worker’s primary job and independent focus revision. |
 | `job_primary_history` | Optional worker_id, limit and cursor for one focus history page. |
 | `job_progress_history` | Required job_id and optional limit/cursor; one explicit unified progress archive page. |
