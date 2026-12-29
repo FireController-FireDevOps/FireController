@@ -133,8 +133,12 @@ func mirrorOutput(path string) (os.FileInfo, error) {
 	if !safePath(path) {
 		return nil, ErrInvalid
 	}
-	info, err := os.Lstat(filepath.Dir(path))
+	dir := filepath.Dir(path)
+	info, err := os.Lstat(dir)
 	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0 {
+		return nil, ErrInvalid
+	}
+	if !canPublishIn(dir) {
 		return nil, ErrInvalid
 	}
 	return info, checkExistingMirror(path)

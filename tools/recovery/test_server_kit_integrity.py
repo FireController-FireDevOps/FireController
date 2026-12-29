@@ -35,6 +35,23 @@ class ServerKitIntegrity(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "metadata"):
                 f.collect()
 
+    def test_hardlinks_outside_selected_settings_are_skipped(self):
+        f = self.fixture
+        f.offsite_root.mkdir(mode=0o700)
+        unused = f.offsite_root / "unused.conf"
+        unused.write_text("synthetic")
+        records = f.root / "data/firecontroller.sqlite"
+        folder = f.root / "operator-hosted-v1"
+        aliases = [folder / "record-link", folder / "second-link", folder / "credential-link"]
+        for source, alias in zip([records, records, unused], aliases):
+            os.link(source, alias)
+        with tarfile.open(f.collect()) as archive:
+            manifest = json.load(archive.extractfile("kit.json"))
+            for alias in aliases:
+                self.assertNotIn("files" + str(alias), archive.getnames())
+                self.assertNotIn(str(alias), manifest["saved"])
+                self.assertIn(str(alias) + ": hardlink outside selected settings", manifest["skipped"])
+
     def test_hardlinked_host_settings_use_saved_target_for_dependencies(self):
         f = self.fixture
         config = f.top / "host-settings"
