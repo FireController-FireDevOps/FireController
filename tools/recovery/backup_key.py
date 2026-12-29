@@ -45,7 +45,8 @@ ROOT = "/var/lib/firecontroller"
 # How the last run went, for FireController to read.
 RESULT = "var/lib/firecontroller/operator-health/backup-key.json"
 # The set-up files, relative to the server's root folder. Nothing else is copied.
-SETUP_FILES = ("etc/systemd/system/firecontroller-*", "etc/systemd/system/firecontroller-*.d/*.conf", "etc/firecontroller/*.json")
+SYSTEMD_DROP_INS = "etc/systemd/system/firecontroller-*.d/*.conf"
+SETUP_FILES = ("etc/systemd/system/firecontroller-*", SYSTEMD_DROP_INS, "etc/firecontroller/*.json")
 LEGACY_DESTINATIONS = "var/lib/firecontroller/operator-offsite-v1/*/offsite.json"
 KINDS = "deployments,services,ingresses,configmaps,networkpolicies,persistentvolumeclaims"
 OPTIONAL_KINDS = ("certificates.cert-manager.io", "ingressroutes.traefik.io", "middlewares.traefik.io")
@@ -869,7 +870,7 @@ def setup_files(root, kubectl, namespace, *, paths=()):
         add_local(root / relative)
     for pattern in (*SETUP_FILES, LEGACY_DESTINATIONS):
         found = sorted(path for path in root.glob(pattern) if path.is_file())
-        if not found and pattern != LEGACY_DESTINATIONS:
+        if not found and pattern not in (SYSTEMD_DROP_INS, LEGACY_DESTINATIONS):
             raise Failed("no set-up file matches " + pattern)
         for path in found:
             add_local(path)
