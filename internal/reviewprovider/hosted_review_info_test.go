@@ -1,6 +1,7 @@
 package reviewprovider
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -183,5 +184,41 @@ func TestMarkedReviewInfoVisibleArchitectureList(t *testing.T) {
 				t.Fatal("accepted an unreadable list or example")
 			}
 		})
+	}
+}
+
+// A provider can publish a single marked review containing only Review info,
+// then update the standing risk summary for the same head and run. A list of
+// selected files and a link to the provider are not an inventory.
+func TestMarkedReviewInfoWithOnlyRiskAndSelectedFiles(t *testing.T) {
+	f := reviewInfoFixture(t)
+	review := &f.snapshot.Reviews[0]
+	var files strings.Builder
+	for i := 1; i <= 32; i++ {
+		fmt.Fprintf(&files, "* `example/file%d.go`\n", i)
+	}
+	prefix, _, found := strings.Cut(review.Body, "Files selected for processing: 2")
+	_, footer, hasFooter := strings.Cut(review.Body, "**Included review availability:**")
+	if !found || !hasFooter {
+		t.Fatal("missing review metadata fixture")
+	}
+	review.Body = prefix + "Files selected for processing: 32</summary>\n<dl>\n<dd>\n<br>\n\n" + files.String() + "\n</dd>\n</dl>\n</details>\n\n**Included review availability:**" + footer
+	summary := &f.snapshot.IssueComments[1]
+	before, _, ok := strings.Cut(summary.Body, "<!-- final_review_risk_end -->")
+	if !ok {
+		t.Fatal("missing risk fixture")
+	}
+	summary.Body = before + `
+There are remaining correctness concerns.
+
+<!-- final_review_risk_target https://example.invalid/review -->
+<!-- final_review_risk_end -->
+<!-- walkthrough_start -->
+A summary of the reviewed changes.
+<!-- walkthrough_end -->`
+	got := f.extract(t)
+	if got.Complete || len(got.Findings) != 0 || got.Publication.Reason != "hosted_finished_inventory_unproven" ||
+		!HostedCheckOnlyFinished(got.Publication, review.HeadSHA, strings.Repeat("b", 40), strings.Repeat("b", 40)) {
+		t.Fatalf("want finished but unproven inventory, got complete=%v reason=%s publication=%s findings=%d", got.Complete, got.Reason, got.Publication.Reason, len(got.Findings))
 	}
 }
