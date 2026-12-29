@@ -530,6 +530,8 @@ func TestCompactFindingDetailPictureSeparator(t *testing.T) {
 		{"Check<picture>icon</picture>\nNext path.", "Check\nNext path."},
 		{"Check <picture>icon</picture>this path.", "Check this path."},
 		{"**<picture>icon</picture> Minor**", "**Minor**"},
+		{"Done.<picture>icon</picture> Next sentence.", "Done. Next sentence."},
+		{"Text. <picture>icon</picture>\n~~~text\nSample text.\n~~~", "Text. \n~~~text\nSample text.\n~~~"},
 	} {
 		t.Run(tc.input, func(t *testing.T) {
 			if got := CompactFindingDetail(tc.input); got != tc.want {
@@ -610,5 +612,27 @@ func TestCompactFindingDetailPreservesExplicitDisplaySiblings(t *testing.T) {
 		if got := CompactFindingDetail(want + "\n<!-- decoration -->"); got != want {
 			t.Errorf("compact = %q, want %q", got, want)
 		}
+	}
+}
+
+func TestCompactFindingDetailPreservesLiteralHTMLBackslash(t *testing.T) {
+	for _, input := range []string{`<li><div>Match \. before the suffix.</div></li>`, `<li><div>Use \! for the example.</div></li>`} {
+		if got := CompactFindingDetail(input); got != input {
+			t.Fatalf("compact = %q, want original %q", got, input)
+		}
+	}
+}
+
+func TestCompactFindingDetailHTMLBlockParagraphBoundary(t *testing.T) {
+	for _, tc := range []struct{ name, input, want string }{
+		{"block", "<pre><code>alpha</code></pre>\n    first line\n\n\n    second line", "<pre><code>alpha</code></pre>\n    first line\n\n\n    second line"},
+		{"language block", "<pre><code class=\"language-text\">alpha\nbeta</code></pre>\n    first line\n\n\n    second line", "<pre><code class=\"language-text\">alpha\nbeta</code></pre>\n    first line\n\n\n    second line"},
+		{"inline", "Use <code>alpha</code> here.\n    first line\n\n\n    second line", "Use <code>alpha</code> here.\n    first line\n\n    second line"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := CompactFindingDetail(tc.input); got != tc.want {
+				t.Fatalf("compact = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
