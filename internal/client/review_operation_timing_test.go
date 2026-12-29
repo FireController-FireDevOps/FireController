@@ -34,7 +34,7 @@ func TestCompactOperationTimingPreservesDistinctClocksAndRejectsInvalidKnownValu
 			c := newClient(t, s)
 			got, err := c.ReviewOperationStatus(t.Context(), executionOperationID)
 			if mode == "valid" || mode == "reversed_clocks" {
-				if err != nil || got.ReviewFinishedAt == "" || got.EvidenceRecordedAt != fields["evidence_recorded_at"] {
+				if err != nil || got.ReviewFinishedAt != fields["review_finished_at"] || got.EvidenceRecordedAt != fields["evidence_recorded_at"] {
 					t.Fatal(got, err)
 				}
 			} else {
