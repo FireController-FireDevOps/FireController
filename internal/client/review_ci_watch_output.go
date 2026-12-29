@@ -31,7 +31,7 @@ func AgentCIWatch(value CIWatchResult) CIWatchOutput {
 		phase, diagnostic := ciWatchDiagnostic(item)
 		if diagnostic != nil && item.ObservationKey != "" && (item.WaitingForChange || len(item.WorkflowFailures) > 0) {
 			copy := *diagnostic
-			copy.NextAction += " This response ended the subscription. If changed evidence is still needed, start another bounded CI wait with observation_key as after_observation_key; without it the next wait returns this same evidence at once. In it, retain the head pin and workflow selection, and send returned observed_base_sha as base_sha if the original target omitted base_sha."
+			copy.NextAction += " This response ended the subscription. If changed evidence is still needed, start another bounded CI wait with observation_key as after_observation_key. Every new wait requires a fresh observation, even when the key is omitted, and may return pending without observed evidence if collection has not completed before the wait ends. In it, retain the head pin and workflow selection, and send returned observed_base_sha as base_sha if the original target omitted base_sha."
 			diagnostic = &copy
 		}
 		if len(item.WorkflowObservations) > 0 || len(item.WorkflowFailures) > 0 {
