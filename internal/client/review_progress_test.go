@@ -49,6 +49,15 @@ func TestReviewProgressValidatesAllowanceDisplayCounters(t *testing.T) {
 		{"unbounded", func(lane, _ *client.ReviewProgressChannel) {
 			lane.Maximum, lane.MaximumUnbounded, lane.Dry = 0, true, 3
 		}, false},
+		{"configured zero revision", func(lane, _ *client.ReviewProgressChannel) { lane.Revision = 0 }, true},
+		{"configured negative revision", func(lane, _ *client.ReviewProgressChannel) { lane.Revision = -1 }, true},
+		{"configured zero epoch", func(lane, _ *client.ReviewProgressChannel) { lane.Epoch = 0 }, true},
+		{"configured negative epoch", func(lane, _ *client.ReviewProgressChannel) { lane.Epoch = -1 }, true},
+		{"epoch exceeds revision", func(lane, _ *client.ReviewProgressChannel) { lane.Epoch = lane.Revision + 1 }, true},
+		{"advanced revision and epoch", func(lane, _ *client.ReviewProgressChannel) { lane.Revision, lane.Epoch = 3, 2 }, false},
+		{"unbounded invalid epoch", func(lane, _ *client.ReviewProgressChannel) {
+			lane.Maximum, lane.MaximumUnbounded, lane.Epoch = 0, true, 0
+		}, true},
 		{"negative dry", func(lane, _ *client.ReviewProgressChannel) { lane.Dry = -1 }, true},
 		{"dry beyond safe integer", func(lane, _ *client.ReviewProgressChannel) { lane.Dry = safe + 1 }, true},
 		{"negative minimum", func(lane, _ *client.ReviewProgressChannel) { lane.Minimum = -1 }, true},

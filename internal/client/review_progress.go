@@ -67,6 +67,9 @@ func validReviewProgressAllowance(lane ReviewProgressChannel) bool {
 			lane.Minimum == 0 && lane.Maximum == 0 && !lane.MaximumUnbounded &&
 			lane.Taper == 0 && lane.Used == 0 && lane.Dry == 0 && !lane.Tapered && lane.Pending == 0
 	}
+	if lane.Revision < 1 || lane.Epoch < 1 || lane.Epoch > lane.Revision {
+		return false
+	}
 	const safe = 1<<53 - 1 // same retained counter bound as ReviewRoundControl
 	if lane.Minimum < 0 || lane.Minimum > safe || lane.Taper < 1 || lane.Taper > 1000 ||
 		lane.Used < 0 || lane.Used > safe || lane.Dry < 0 || lane.Dry > safe ||
