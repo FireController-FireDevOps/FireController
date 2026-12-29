@@ -348,9 +348,10 @@ def credential_members(archive, path, offsite_root):
 class KitPaths:
     """Apply the same record exclusions before walking or opening any source."""
 
-    def __init__(self, root, host_config):
+    def __init__(self, root, host_config, offsite_root):
         try:
             self.roots = {root, root.resolve()}
+            self.offsite = {offsite_root, offsite_root.resolve()}
             self.records = {p for base in self.roots for p in (base / "data", base / "managed-backups")}
             self.records.update([p.resolve() for p in self.records])
             settings = {host_config, host_config.resolve()}
@@ -360,7 +361,7 @@ class KitPaths:
                for a in settings for b in self.roots | self.records):
             raise SystemExit("host settings and data folders overlap; nothing was saved")
 
-    def exclusion(self, path):
+    def exclusion(self, path, *, credential=False):
         try:
             candidates = {path, path.resolve()}
         except (OSError, RuntimeError):
@@ -369,6 +370,11 @@ class KitPaths:
             return "records excluded; recover from backups"
         if any(p == root or p in root.parents for p in candidates for root in self.roots | self.records):
             return "contains data root; put other contents back by hand"
+        # A broad mount must not walk the credential store. The separate
+        # dependency pass opens only explicitly referenced private files.
+        if not credential and any(p == d or p in d.parents or d in p.parents
+                                  for p in candidates for d in self.offsite):
+            return "offsite folder excluded; only referenced credentials are collected"
         return None
 
 
@@ -376,7 +382,7 @@ def collect(settings, output, systemd=Path("/etc/systemd/system"), host_config=P
             offsite_root=Path("/var/lib/firecontroller-offsite")):
     """Runs on the server: write the archive to output."""
     root = Path(settings["data_root"])
-    paths = KitPaths(root, host_config)
+    paths = KitPaths(root, host_config, offsite_root)
     kubectl, namespace = settings["kubectl"], ["-n", settings["namespace"]]
     skipped, saved, directories, mounted, checks, total = [], [], [], [], [], 0
     manifest = {"version": 1, "settings": settings, "mounted": mounted,
@@ -539,7 +545,7 @@ def collect(settings, output, systemd=Path("/etc/systemd/system"), host_config=P
                 continue
             parents = {offsite_root, path.parent}
             if (path in seen or any(p in seen and str(p) not in directories for p in parents)
-                    or paths.exclusion(path)):
+                    or paths.exclusion(path, credential=True)):
                 dependency_skip(path, "credential dependency not saved as a private regular file")
                 continue
             try:
@@ -558,9 +564,9 @@ def collect(settings, output, systemd=Path("/etc/systemd/system"), host_config=P
         add_bytes(archive, "kit.json", json.dumps(manifest, indent=1).encode())
 
 
-def read_kit(path):
+def read_kit(archive_file):
     try:
-        with gzip.open(path, "rb") as source:
+        with gzip.open(archive_file, "rb") as source:
             with tarfile.open(fileobj=source, mode="r:") as archive:
                 kit = json.load(archive.extractfile("kit.json"))
             # Tar stops at its end marker, before gzip necessarily checks
@@ -578,18 +584,40 @@ def save(settings, output):
     # The settings travel ahead of the program on stdin; nothing needs quoting for the remote shell.
     program = Path(__file__).read_bytes() + b"\ncollect(json.loads(%r), sys.stdout.buffer)\n" % json.dumps(remote).encode()
     program = program.replace(b'if __name__ == "__main__":', b"if False:")
-    partial = output.with_name(output.name + ".partial")
-    descriptor = os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    output = output.absolute()
+    directory = open_parent(output)
     try:
-        with os.fdopen(descriptor, "wb") as target:
-            subprocess.run(["ssh", "-o", "BatchMode=yes", "--", settings["host"], "python3 -I -"], input=program, stdout=target, check=True, timeout=600)
-            target.flush()
-            os.fsync(target.fileno())
-        kit = read_kit(partial)
-        os.link(partial, output)  # never replaces an older kit
+        info = os.fstat(directory)
+        if info.st_uid != os.geteuid() or info.st_mode & 0o077:
+            raise PermissionError("the output folder must be owned by you and private (chmod 700)")
+        partial = output.name + ".partial"
+        descriptor = os.open(partial, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=directory)
+        with os.fdopen(descriptor, "w+b") as target:
+            original = os.fstat(descriptor)
+            try:
+                subprocess.run(["ssh", "-o", "BatchMode=yes", "--", settings["host"], "python3 -I -"],
+                               input=program, stdout=target, check=True, timeout=600)
+                target.flush()
+                os.fsync(descriptor)
+                target.seek(0)
+                kit = read_kit(target)
+                if (not same_entry(directory, partial, original)
+                        or not os.path.samestat(info, output.parent.lstat())):
+                    raise OSError("the output folder or partial file changed")
+                # On Linux link the open, verified inode directly. Elsewhere
+                # both names stay relative to the same owner-private directory.
+                if sys.platform.startswith("linux"):
+                    os.link(f"/proc/self/fd/{descriptor}", output.name, dst_dir_fd=directory,
+                            follow_symlinks=True)
+                else:
+                    os.link(partial, output.name, src_dir_fd=directory, dst_dir_fd=directory,
+                            follow_symlinks=False)
+                return kit
+            finally:
+                if same_entry(directory, partial, original):
+                    os.unlink(partial, dir_fd=directory)
     finally:
-        partial.unlink()
-    return kit
+        os.close(directory)
 
 
 def main(argv=None):
@@ -603,8 +631,6 @@ def main(argv=None):
     if not re.fullmatch(r"[A-Za-z0-9_.@:-]+", settings["host"]) or settings["host"].startswith("-"):
         parser.error("host must be a plain SSH target")
     args.output_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if args.output_dir.stat().st_mode & 0o077:
-        parser.error("the output folder must be private (chmod 700)")
     output = args.output_dir / datetime.datetime.now().strftime("server-kit-%Y%m%d-%H%M%S.tar.gz")
     try:
         kit = save(settings, output)
