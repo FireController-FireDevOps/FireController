@@ -131,6 +131,8 @@ Use a separate report path for each destination. The batch skips report paths th
 
 The [batch](#coordinated-destinations) can write these reports itself, when each destination's attempt starts and when it ends. Put `offsite-health.json` beside the batch configuration, private like it: [example](../examples/offsite/offsite-health.json). Each report names a destination configuration, a display label and the report file. A batch run as root gives a report to the owner of its directory. Reporting never decides whether copies are made: missing settings mean no reports, and wrong settings or a report that can't be written are logged. The file is separate from the batch configuration because an earlier release refuses settings it doesn't know, which would stop the backups after a rollback.
 
+The batch selects the first usable report for each destination. If the parent directory is missing, is a symbolic link or has group or other permissions on Unix, the batch skips that entry and considers the next one. The writer checks the path again before staging the report.
+
 ## Coordinated destinations
 
 The example service allows 15 minutes to wait for the phase lease, 15 minutes for each of three destinations and a minute to shut down. Adjust `TimeoutStartSec` to cover your expected lease wait and all destination limits. A longer wait leaves less time for uploads.

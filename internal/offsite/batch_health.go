@@ -107,17 +107,8 @@ func (h *batchHealth) forBatch(b BatchConfig, configs []Config) *batchHealth {
 				slog.Error("Offsite status output conflicts with batch paths or another report; skipping report")
 				continue
 			}
-			// An existing output must pass the same bounded mirror read
-			// as the writer before it can reserve this destination.
-			// This is selection only; the writer still rechecks it.
-			_, err := os.Lstat(report.File)
-			switch {
-			case err == nil:
-				_, err = backuphealth.ReadMirror(report.File)
-			case errors.Is(err, os.ErrNotExist):
-				err = nil
-			}
-			if err != nil {
+			// A missing report still needs a usable parent directory.
+			if err := backuphealth.CheckMirrorOutput(report.File); err != nil {
 				slog.Error("Offsite status output is unavailable or invalid; skipping report")
 				continue
 			}
