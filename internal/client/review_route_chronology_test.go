@@ -45,3 +45,25 @@ func TestReviewRouteEntryRejectsSelfAndStaleDecision(t *testing.T) {
 		t.Fatal("decision before entry creation accepted")
 	}
 }
+
+func TestDeferredRouteReadAndDecision(t *testing.T) {
+	r := ReviewFindingRoute{
+		ID: "review_route_0123456789abcdef0123456789abcdef", Revision: 2, State: "active",
+		TargetPullNumber: 3, Disposition: "deferred", Actor: "worker-one",
+		Reason: "Later", DecidedAt: "2026-12-11T00:00:00Z",
+	}
+	if !validFindingRoute(r) {
+		t.Fatal("deferred route rejected")
+	}
+	r.Reason = ""
+	if validFindingRoute(r) {
+		t.Fatal("deferred without reason")
+	}
+	r.Reason, r.FixSHA, r.FixedAt, r.ProofNote = "Later", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", r.DecidedAt, "test"
+	if validFindingRoute(r) {
+		t.Fatal("deferred with fix")
+	}
+	if ValidateReviewRouteDecisionRequest(ReviewRouteDecisionRequest{ExpectedRevision: 1, Disposition: "deferred", Reason: "Later"}) != nil {
+		t.Fatal("deferred decision rejected")
+	}
+}
