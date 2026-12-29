@@ -356,15 +356,15 @@ def matches_known(value, text):
 
 def address_token(text):
     # Consume each run once, even if it contains many embedded URLs.
-    # Host matches cannot cross a slash, and each query field ends at '='.
+    # A nested URL can start a new query inside a parameter value.
     for match in re.finditer(r"""https?://([^\s"']+)""", text):
         address = match[1]
         if re.search(r"https?://(?:[^/]*\.)?(?:ntfy\.sh|hc-ping\.com)/.", match[0]):
             return True
         _, _, query = address.partition("?")
         start = 0
-        for end in re.finditer("=", query):
-            if (end.end() < len(query) and query[end.end()] != "&" and
+        for end in re.finditer(r"[?&=]", query):
+            if (end[0] == "=" and end.end() < len(query) and query[end.end()] != "&" and
                     re.search(r"(?i)token|key|secret|sig|auth", query[start:end.start()])):
                 return True
             start = end.end()

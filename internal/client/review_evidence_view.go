@@ -44,10 +44,10 @@ type ReviewEvidenceView struct {
 var (
 	agentPromptBlock = regexp.MustCompile(`(?s)<!-- ai-agent-prompt:start -->.*?<!-- ai-agent-prompt:end -->`)
 	htmlComment      = regexp.MustCompile(`(?s)<!--.*?-->`)
-	// Keep a separator after inline pictures adjacent to a prose word.
-	// Other icon padding (including the leading bold severity icon)
-	// retains the established presentation-only removal.
-	pictureTag       = regexp.MustCompile(`(?s)([\p{L}\p{N}])(?:<picture>.*?</picture>)+(\s?)|<picture>.*?</picture>\s?`)
+	// Remove only picture markup, keeping prose separators and physical
+	// line boundaries. Preserve the established removal of redundant horizontal
+	// padding after leading bold severity icons, whitespace and escaped markup.
+	pictureTag       = regexp.MustCompile(`(?s)(\*\*|[ \t\\])(?:<picture>.*?</picture>)+[ \t]?|<picture>.*?</picture>`)
 	extraBlankLines  = regexp.MustCompile(`\n{3,}`)
 	htmlPreCodeStart = regexp.MustCompile(`^<pre><code(?: class="language-[\w-]+")?>`)
 )
@@ -120,6 +120,13 @@ func unwrapHTMLItem(detail, protectedPrefix string) (string, bool) {
 		}
 		if strings.ContainsAny(text, "*_[]") {
 			return true
+		}
+		// A literal HTML backslash before ordinary punctuation would be
+		// interpreted as a Markdown escape. Keep the original wrapper.
+		for i := 0; i+1 < len(text); i++ {
+			if text[i] == '\\' && strings.ContainsRune("!\"#$%&'()+,-./:;<=>?@^`{|}~\r\n", rune(text[i+1])) {
+				return true
+			}
 		}
 		// Raw prose must not turn into a Markdown block after the HTML
 		// wrapper is removed. Generated markup and quoted code do not
@@ -721,13 +728,7 @@ func (d *htmlDelimiters) decorationEnd(s string, start int, escaped bool) int {
 			if !escaped && d.picture.escaped {
 				return start
 			}
-			end := close + len(closer)
-			previous, _ := utf8.DecodeLastRuneInString(s[:start])
-			if !unicode.IsLetter(previous) && !unicode.IsNumber(previous) &&
-				end < len(s) && strings.ContainsRune(" \t\n\f\r", rune(s[end])) {
-				end++
-			}
-			return end
+			return close + len(closer)
 		}
 	case escaped && strings.HasPrefix(s[start:], "</picture>"):
 		return start + len("</picture>")
@@ -1126,6 +1127,14 @@ func protectQuotedCode(s string) (string, quotedCodeRestore, bool) {
 				}
 			}
 			if quoted := delimiters.quotedCodeEnd(s, i); quoted != i {
+				// A supported pre/code block starting at the container's
+				// block boundary ends its paragraph. Preserve the following
+				// indented example as code, even without a blank separator.
+				// Inline code and the raw HTML-item converter keep their
+				// existing paragraph handling.
+				if !rawItem && i == fenceStart && strings.HasPrefix(s[i:], "<pre><code") {
+					paragraph = false
+				}
 				end, replacements = quoted, &htmlCode
 			} else if decoration := delimiters.decorationEnd(s, i, false); decoration != i {
 				// Leave actual provider decoration intact for later removal.
@@ -1219,7 +1228,7 @@ func CompactFindingDetail(detail string) string {
 	}
 	out = agentPromptBlock.ReplaceAllString(out, "")
 	out = htmlComment.ReplaceAllString(out, "")
-	out = pictureTag.ReplaceAllString(out, "$1$2")
+	out = pictureTag.ReplaceAllString(out, "$1")
 	// A decoration can legitimately remove a protected escaped closer
 	// along with its wrapper. What survives HTML restoration is the
 	// Markdown marker count the converter must preserve exactly.
