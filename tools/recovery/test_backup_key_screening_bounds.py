@@ -138,6 +138,17 @@ class BackupKeyScreeningBounds(unittest.TestCase):
         long = min(elapsed(1000) for _ in range(2))
         self.assertLessEqual(long, max(0.08, 12 * short))
 
+    def test_url_screening_keeps_query_names_separate_from_values(self):
+        public = "https://example.test/?q=keyboard&lang=en"
+        for url in (public, "https://example.test/?next=" + public):
+            with self.subTest(url=url):
+                self.assertFalse(backup_key.address_token(url))
+                self.assertIsNone(backup_key.looks_secret(json.dumps({"help": url}), set()))
+        for url in (public + "&apiKey=fixture", public + "&next=https://other.test/?token=fixture"):
+            with self.subTest(url=url):
+                self.assertTrue(backup_key.address_token(url))
+                self.assertIsNotNone(backup_key.looks_secret(json.dumps({"help": url}), set()))
+
     def test_url_screening_preserves_nested_and_adjacent_addresses(self):
         for suffix in ("http://n.ntfy.sh/topic", "https://hc-ping.com/test",
                        "https://a/path?x=1&ApiKEY=value", "https://a/?sig=x",

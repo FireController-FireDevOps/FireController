@@ -24,7 +24,7 @@ func (c *Client) WorkStyle(ctx context.Context, branch string) (workstylemodel.V
 	if err := c.get(ctx, c.projectPath("work-style"), query, true, &out); err != nil {
 		return workstylemodel.View{}, err
 	}
-	if len(out.Styles) != len(workstylemodel.StyleIDs()) || len(out.Amounts) != len(workstylemodel.AmountIDs()) || !slices.Contains(workstylemodel.StyleIDs(), out.Current.Style) || out.Basis == "" {
+	if len(out.Styles) != len(workstylemodel.StyleIDs()) || len(out.Amounts) != len(workstylemodel.AmountIDs()) || !slices.Contains(workstylemodel.StyleIDs(), out.Current.Style) || len(out.Basis) != 64 {
 		return workstylemodel.View{}, invalidResponse()
 	}
 	return out, nil
