@@ -62,7 +62,18 @@ it('selects the generated numeric option for equivalent typed values without cha
   expect(field('04', true, false)).toContain('<option selected="">4</option>');
   expect(field('')).toContain('<option value="" selected=""></option>');
   expect(field('04', false)).toContain('value="04"');
-  expect(field('10')).toContain('<option selected="">10</option>');
+  for (const value of ['0', '10']) {
+    for (const wheel of [false, true]) {
+      for (const shown of [false, true]) {
+        const html = field(value, wheel, shown);
+        expect(html).not.toContain('<select');
+        expect(html).toContain('type="number"');
+        expect(html).toContain('min="1"');
+        expect(html).toContain('max="9"');
+        expect(html).toContain(`value="${value}"`);
+      }
+    }
+  }
   expect(onChange).not.toHaveBeenCalled();
 });
 

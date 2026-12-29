@@ -93,7 +93,7 @@ export function StepNumberField({
     !Number.isSafeInteger(max) ||
     min > max ||
     max - min > wheelRange ||
-    (value !== '' && !Number.isSafeInteger(current))
+    (value !== '' && (!Number.isSafeInteger(current) || current < min || current > max))
   ) {
     return (
       <label>
