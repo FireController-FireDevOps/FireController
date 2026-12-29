@@ -41,7 +41,8 @@ type NumberFieldProps = Omit<ComponentProps<'input'>, 'type' | 'value' | 'onChan
 /**
  * A labelled number box with − and + around the number. On phones the number
  * opens the phone's own scroll wheel; elsewhere it can be typed. A range too
- * wide for a wheel is an ordinary typed box everywhere.
+ * wide for a wheel or a field outside the unit-integer stepping contract
+ * uses an ordinary typed box everywhere.
  */
 export function NumberField(props: NumberFieldProps) {
   const phone = useSyncExternalStore(
@@ -81,7 +82,28 @@ export function StepNumberField({
   const id = useId();
   const current = value === '' ? NaN : Number(value);
   const empty = Number.isNaN(current);
+  const change = (event: { target: { value: string } }) => onChange(event.target.value);
+  // The wheel and buttons implement integer unit steps, not native
+  // number-input step alignment or fractional arithmetic. Preserve the
+  // caller's exact native attributes and value when that model cannot
+  // represent the field (including on a phone).
+  if (
+    (input.step !== undefined && Number(input.step) !== 1) ||
+    !Number.isSafeInteger(min) ||
+    !Number.isSafeInteger(max) ||
+    min > max ||
+    max - min > wheelRange ||
+    (value !== '' && (!Number.isSafeInteger(current) || current < min || current > max))
+  ) {
+    return (
+      <label>
+        {label}
+        <input {...input} id={id} type="number" min={min} max={max} value={value} onChange={change} />
+      </label>
+    );
+  }
   const step = (by: number) => {
+    if (input.disabled || input.readOnly) return;
     if (allowEmpty && by < 0 && current === min) onChange('');
     else onChange(String(empty ? min : Math.min(max, Math.max(min, current + by))));
   };
@@ -90,14 +112,15 @@ export function StepNumberField({
       type="button"
       aria-label={action}
       aria-describedby={`${id}-label`}
-      disabled={input.disabled || ended}
+      disabled={input.disabled || input.readOnly || ended}
       onClick={() => step(by)}
     >
       {text}
     </button>
   );
   const numbers = shown ? wheelNumbers(min, max, current) : empty ? [] : [current];
-  const change = (event: { target: { value: string } }) => onChange(event.target.value);
+  // The wheel renders canonical numbers, but the typed field retains the user's text.
+  const wheelValue = value !== '' && numbers.includes(current) ? String(current) : value;
   // The label sits beside the buttons, not around them: a tap on a label
   // presses the first button inside it.
   return (
@@ -107,8 +130,17 @@ export function StepNumberField({
       </label>
       <div className="number-field-control">
         {button(-1, '−', 'Decrease', allowEmpty ? empty : current <= min)}
-        {wheel ? (
-          <select id={id} aria-label={input['aria-label']} value={value} disabled={input.disabled} onChange={change}>
+        {wheel && !input.readOnly ? (
+          <select
+            id={id}
+            aria-label={input['aria-label']}
+            name={input.name}
+            form={input.form}
+            required={input.required}
+            value={wheelValue}
+            disabled={input.disabled}
+            onChange={change}
+          >
             {(allowEmpty || value === '') && <option value="" />}
             {numbers.map((number) => (
               <option key={number}>{number}</option>

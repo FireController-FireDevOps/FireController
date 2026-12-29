@@ -43,6 +43,8 @@ func invalidJobUpdatePatch(fields map[string]json.RawMessage) *Diagnostic {
 	for name := range fields {
 		switch name {
 		case "expected_revision", "title", "brief", "worker_id", "status", "progress", "add_blocker", "clear_blocker", "quiet_timeout_seconds", "what_changed", "done_when", "needs_check", "result", "check", "approved_work", "check_off_reason", "asked_by", "show_visitors", "dropped":
+		case "blocked_by":
+			return jobUpdateDiagnostic("blocked_by", "Manage typed waits with add_blocker or clear_blocker.")
 		case "summary", "next", "evidence":
 			return jobUpdateDiagnostic("progress."+name, "Put this member inside the progress object, not at the top level.")
 		default:
@@ -85,6 +87,12 @@ func invalidJobUpdatePatch(fields map[string]json.RawMessage) *Diagnostic {
 			return jobUpdateDiagnostic("status", "Use active, parked, blocked or completed.")
 		}
 	}
+	if fields["add_blocker"] != nil || fields["clear_blocker"] != nil {
+		var status string
+		if json.Unmarshal(fields["status"], &status) == nil && status == "completed" {
+			return jobUpdateDiagnostic("status", "Completed status cannot be combined with an add_blocker or clear_blocker edit.")
+		}
+	}
 	if raw, present := fields["add_blocker"]; present {
 		if fields["clear_blocker"] != nil {
 			return jobUpdateDiagnostic("add_blocker", "Add or clear one blocker per edit, not both.")
@@ -101,6 +109,15 @@ func invalidJobUpdatePatch(fields map[string]json.RawMessage) *Diagnostic {
 		}
 	}
 	if raw, present := fields["what_changed"]; present {
+		var summary map[string]json.RawMessage
+		if json.Unmarshal(raw, &summary) == nil {
+			if value, present := summary["expected_revision"]; present {
+				var revision *int64
+				if json.Unmarshal(value, &revision) != nil || revision == nil || *revision < 0 || *revision == math.MaxInt64 {
+					return jobUpdateDiagnostic("what_changed.expected_revision", "Use an integer at least 0 and below 9223372036854775807, or omit this member.")
+				}
+			}
+		}
 		var note client.WhatChanged
 		if strictjson.Decode(raw, &note) != nil || client.ValidateJobPatch(client.UpdateJobRequest{ExpectedRevision: 1, WhatChanged: &note}) != nil {
 			return jobUpdateDiagnostic("what_changed", "Use a nonblank title of at most 240 bytes, a body of at most 2000 and size big, or size small with just a title. Use size none alone when there is nothing to see. An empty title and body withdraw the entries.")
@@ -188,12 +205,20 @@ func invalidJobUpdatePatch(fields map[string]json.RawMessage) *Diagnostic {
 				if strings.TrimSpace(ref) == "" || len(ref) > 1024 {
 					return jobUpdateDiagnostic("progress.evidence", "Each reference must be nonblank and at most 1024 UTF-8 bytes.")
 				}
+				for _, r := range ref {
+					if r == 127 || r < 32 && r != '\t' && r != '\n' && r != '\r' {
+						return jobUpdateDiagnostic("progress.evidence", "Use references without control characters other than tab, carriage return and newline.")
+					}
+				}
 				total += len(ref)
 			}
 		}
 		if total > 16<<10 {
 			return jobUpdateDiagnostic("progress", "The supplied progress text and evidence together must fit within 16384 UTF-8 bytes.")
 		}
+	}
+	if len(fields) > 1 {
+		return jobUpdateDiagnostic("job_update", "Review the supplied edit fields; one or more values or combinations are invalid. Text limits count UTF-8 bytes.")
 	}
 	return jobUpdateDiagnostic("job_update", "Supply at least one valid edit, such as title, brief, status, progress or add_blocker. Text limits count UTF-8 bytes.")
 }

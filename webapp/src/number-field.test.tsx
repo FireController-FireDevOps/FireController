@@ -51,3 +51,131 @@ it('keeps a wide range an ordinary typed box', () => {
     '<label>Bytes<input type="number" min="1" max="9999" value="4"/></label>',
   );
 });
+
+it('selects the generated numeric option for equivalent typed values without changing the field', () => {
+  const onChange = vi.fn();
+  const field = (value: string, wheel = true, shown = true) =>
+    renderToStaticMarkup(
+      <StepNumberField wheel={wheel} label="Rounds" min={1} max={9} value={value} onChange={onChange} shown={shown} />,
+    );
+  expect(field('04')).toContain('<option selected="">4</option>');
+  expect(field('04', true, false)).toContain('<option selected="">4</option>');
+  expect(field('')).toContain('<option value="" selected=""></option>');
+  expect(field('04', false)).toContain('value="04"');
+  for (const value of ['0', '10']) {
+    for (const wheel of [false, true]) {
+      for (const shown of [false, true]) {
+        const html = field(value, wheel, shown);
+        expect(html).not.toContain('<select');
+        expect(html).toContain('type="number"');
+        expect(html).toContain('min="1"');
+        expect(html).toContain('max="9"');
+        expect(html).toContain(`value="${value}"`);
+      }
+    }
+  }
+  expect(onChange).not.toHaveBeenCalled();
+});
+
+it.each([false, true])('keeps a read-only value in a named non-editable input (wheel=%s)', (wheel) => {
+  const onChange = vi.fn();
+  const html = renderToStaticMarkup(
+    <StepNumberField
+      wheel={wheel}
+      label="Rounds"
+      min={1}
+      max={9}
+      value="4"
+      readOnly
+      name="rounds"
+      form="settings"
+      required
+      onChange={onChange}
+    />,
+  );
+  expect(html).not.toContain('<select');
+  expect(html).toMatch(/<input[^>]*readOnly=""[^>]*>/iu);
+  expect(html).toContain('name="rounds"');
+  expect(html).toContain('form="settings"');
+  expect(html).toContain('required=""');
+  expect(html).toContain('value="4"');
+  expect(html.match(/<button[^>]*disabled=""[^>]*>/gu) ?? []).toHaveLength(2);
+  expect(onChange).not.toHaveBeenCalled();
+});
+
+it.each([false, true])('retains native form attributes (wheel=%s)', (wheel) => {
+  const html = renderToStaticMarkup(
+    <StepNumberField
+      wheel={wheel}
+      label="Rounds"
+      min={1}
+      max={9}
+      value=""
+      name="rounds"
+      form="settings"
+      required
+      allowEmpty
+      onChange={vi.fn()}
+    />,
+  );
+  const control = html.match(wheel ? /<select[^>]*>/u : /<input[^>]*>/u)?.[0];
+  expect(control).toBeDefined();
+  expect(control).toContain('name="rounds"');
+  expect(control).toContain('form="settings"');
+  expect(control).toContain('required=""');
+  if (wheel) expect(html).toContain('<option value="" selected=""></option>');
+});
+
+it.each([
+  { step: 0.5, value: '2.5' },
+  { step: 2, value: '4' },
+  { step: 'any', value: '' },
+  { step: undefined, value: '2.5' },
+])('keeps unsupported custom wheel/step values in the native field ($step, $value)', ({ step, value }) => {
+  for (const wheel of [false, true]) {
+    for (const shown of [false, true]) {
+      const onChange = vi.fn();
+      const html = renderToStaticMarkup(
+        <StepNumberField
+          wheel={wheel}
+          shown={shown}
+          label="Rounds"
+          min={0}
+          max={10}
+          value={value}
+          step={step}
+          name="rounds"
+          form="settings"
+          required
+          allowEmpty
+          onChange={onChange}
+        />,
+      );
+      expect(html).not.toContain('<select');
+      expect(html).not.toContain('<button');
+      expect(html).toContain('type="number"');
+      expect(html).toContain('min="0"');
+      expect(html).toContain('max="10"');
+      expect(html).toContain(`value="${value}"`);
+      if (step !== undefined) expect(html).toContain(`step="${step}"`);
+      expect(html).toContain('name="rounds"');
+      expect(html).toContain('form="settings"');
+      expect(html).toContain('required=""');
+      expect(onChange).not.toHaveBeenCalled();
+    }
+  }
+});
+
+it('uses the native field for fractional bounds or configured non-unit steps while keeping unit controls', () => {
+  const common = { label: 'Rounds', value: '4', onChange: vi.fn(), readOnly: true };
+  const configured = renderToStaticMarkup(<NumberField {...common} min={0} max={10} step={2} />);
+  expect(configured).not.toContain('<button');
+  expect(configured).toContain('step="2"');
+  expect(configured).toMatch(/<input[^>]*readOnly=""/iu);
+  const fractional = renderToStaticMarkup(<NumberField {...common} min={0.5} max={9.5} />);
+  expect(fractional).not.toContain('<button');
+  expect(fractional).toContain('min="0.5"');
+  expect(fractional).toContain('max="9.5"');
+  const unit = renderToStaticMarkup(<StepNumberField {...common} wheel min={0} max={10} step="1.0" />);
+  expect(unit.match(/<button[^>]*disabled=""[^>]*>/gu) ?? []).toHaveLength(2);
+});

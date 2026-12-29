@@ -90,13 +90,14 @@ func handlerFS(files fs.FS, text PageText) http.Handler {
 			w.Header().Add("Vary", "Accept-Encoding")
 		}
 		var data []byte
-		if variant.brotli != nil && core.AcceptsBrotli(accepted) {
+		switch core.PreferredPrecompressedEncoding(accepted, variant.brotli != nil, variant.gzip != nil) {
+		case "br":
 			data = variant.brotli
 			w.Header().Set("Content-Encoding", "br")
-		} else if variant.gzip != nil && core.AcceptsGzip(accepted) {
+		case "gzip":
 			data = variant.gzip
 			w.Header().Set("Content-Encoding", "gzip")
-		} else {
+		default:
 			var err error
 			data, err = fs.ReadFile(files, name)
 			if err != nil {

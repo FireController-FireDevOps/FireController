@@ -34,7 +34,7 @@ func fieldDiagnostic(field, want string) *Diagnostic {
 // (rejected for a reason the schema cannot express), are returned unchanged.
 func explainInvalidArguments(err error, schema map[string]any, raw json.RawMessage) error {
 	var d *Diagnostic
-	if !errors.As(err, &d) || d.Code != "invalid_arguments" || d.Message != genericArgumentsMessage || d.Details != nil || schema == nil {
+	if len(raw) > 256<<10 || !errors.As(err, &d) || d.Code != "invalid_arguments" || d.Message != genericArgumentsMessage || d.Details != nil || schema == nil {
 		return err
 	}
 	// The handler has already removed the connector selectors from raw.
@@ -68,12 +68,22 @@ func explainInvalidArguments(err error, schema map[string]any, raw json.RawMessa
 	if problem == nil {
 		return err
 	}
-	text := problem.Error()
-	path := schemaFieldPath.FindAllStringSubmatch(text, -1)
+	// Nested validation wraps the same path repeatedly. Use the deepest
+	// leading schema path only, before any submitted value in the error.
+	text := strings.TrimPrefix(problem.Error(), "validating root: ")
+	var path [][]string
+	for strings.HasPrefix(text, "validating /") {
+		prefix, rest, found := strings.Cut(text, ": ")
+		if !found {
+			return err
+		}
+		path = schemaFieldPath.FindAllStringSubmatch(prefix, -1)
+		text = rest
+	}
 	switch {
 	case len(path) > 0:
 		names := make([]string, 0, len(path))
-		property := map[string]any(schema)
+		property := schema
 		for _, match := range path {
 			next, _ := property["properties"].(map[string]any)
 			if items, ok := property["items"].(map[string]any); ok && next == nil {
@@ -87,22 +97,31 @@ func explainInvalidArguments(err error, schema map[string]any, raw json.RawMessa
 		}
 		field := strings.Join(names, ".")
 		if property == nil {
-			return &Diagnostic{Code: "invalid_arguments", Message: field + " is invalid.", Action: d.Action, Details: map[string]any{"field": field}}
+			return err
 		}
 		return fieldDiagnostic(field, describeSchemaField(property))
-	case schemaMissing.MatchString(text):
+	case strings.HasPrefix(text, "required: ") && schemaMissing.MatchString(text):
+		object, ok := instance.(map[string]any)
+		if !ok {
+			return err
+		}
 		var fields []string
-		for _, name := range strings.Split(schemaMissing.FindStringSubmatch(text)[1], ",") {
-			name = strings.Trim(strings.TrimSpace(name), `"`)
-			if schemaFieldName.MatchString(name) {
+		for _, name := range parsed.Required {
+			if _, present := object[name]; !present && schemaFieldName.MatchString(name) {
 				fields = append(fields, name)
 			}
 		}
 		if len(fields) == 0 {
 			return err
 		}
-		return &Diagnostic{Code: "invalid_arguments", Message: strings.Join(fields, ", ") + " is required.", Action: "Add the required field and call again. No request was sent.", Details: map[string]any{"field": fields[0], "missing": fields}}
-	case strings.Contains(text, schemaUnexpected):
+		suffix := " is required."
+		action := "Add the required field and call again. No request was sent."
+		if len(fields) > 1 {
+			suffix = " are required."
+			action = "Add the required fields and call again. No request was sent."
+		}
+		return &Diagnostic{Code: "invalid_arguments", Message: strings.Join(fields, ", ") + suffix, Action: action, Details: map[string]any{"field": fields[0], "missing": fields}}
+	case strings.HasPrefix(text, schemaUnexpected):
 		action := "Use only the fields in this tool's input schema. No request was sent."
 		if fields, _ := schema["properties"].(map[string]any); len(fields) > 0 {
 			action = "This tool takes only: " + strings.Join(slices.Sorted(maps.Keys(fields)), ", ") + ", plus project and as_worker where its schema lists them. No request was sent."
@@ -115,6 +134,10 @@ func explainInvalidArguments(err error, schema map[string]any, raw json.RawMessa
 // describeSchemaField states one declared property's constraints in words.
 func describeSchemaField(p map[string]any) string {
 	kind, _ := p["type"].(string)
+	article := "a"
+	if kind == "integer" || kind == "object" || kind == "array" {
+		article = "an"
+	}
 	parts := []string{}
 	switch kind {
 	case "integer", "number":
@@ -122,18 +145,18 @@ func describeSchemaField(p map[string]any) string {
 		max, hasMax := p["maximum"]
 		switch {
 		case hasMin && hasMax:
-			parts = append(parts, fmt.Sprintf("an %s from %v through %v", kind, min, max))
+			parts = append(parts, fmt.Sprintf("%s %s from %v through %v", article, kind, min, max))
 		case hasMin:
-			parts = append(parts, fmt.Sprintf("an %s of at least %v", kind, min))
+			parts = append(parts, fmt.Sprintf("%s %s of at least %v", article, kind, min))
 		case hasMax:
-			parts = append(parts, fmt.Sprintf("an %s of at most %v", kind, max))
+			parts = append(parts, fmt.Sprintf("%s %s of at most %v", article, kind, max))
 		default:
-			parts = append(parts, "an "+kind)
+			parts = append(parts, article+" "+kind)
 		}
 	case "":
 		parts = append(parts, "a valid value")
 	default:
-		parts = append(parts, "a "+kind)
+		parts = append(parts, article+" "+kind)
 	}
 	if values, ok := p["enum"].([]string); ok {
 		parts = append(parts, "one of "+strings.Join(values, ", "))
@@ -145,6 +168,10 @@ func describeSchemaField(p map[string]any) string {
 	maxLength, hasMaxLength := p["maxLength"]
 	if hasMinLength && hasMaxLength && fmt.Sprint(minLength) == fmt.Sprint(maxLength) {
 		parts = append(parts, fmt.Sprintf("exactly %v characters long", minLength))
+	} else if hasMinLength && hasMaxLength {
+		parts = append(parts, fmt.Sprintf("from %v through %v characters long", minLength, maxLength))
+	} else if hasMinLength {
+		parts = append(parts, fmt.Sprintf("at least %v characters long", minLength))
 	} else if hasMaxLength {
 		parts = append(parts, fmt.Sprintf("at most %v characters long", maxLength))
 	}

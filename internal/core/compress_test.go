@@ -408,3 +408,24 @@ func TestAcceptsBrotliExplicitQualityAcrossFields(t *testing.T) {
 		}
 	}
 }
+
+func TestPreferredPrecompressedEncodingAvailability(t *testing.T) {
+	for _, tc := range []struct {
+		fields       string
+		brotli, gzip bool
+		want         string
+	}{
+		{"br;q=1, gzip;q=0.5, identity;q=0", false, true, "gzip"},
+		{"br;q=0.5, gzip;q=1, identity;q=0", true, false, "br"},
+		{"br;q=1, gzip;q=0.5, identity;q=0.8", false, true, ""},
+		{"br;q=0.5, gzip;q=1, identity;q=0.8", true, false, ""},
+		{"br;q=0, gzip;q=0, identity;q=0", true, true, ""},
+		{"*;q=1, identity;q=0", true, false, ""},
+		{"*;q=1, identity;q=0", true, true, "gzip"},
+		{"br;q=1, gzip;q=1, identity;q=0", false, false, ""},
+	} {
+		if got := PreferredPrecompressedEncoding([]string{tc.fields}, tc.brotli, tc.gzip); got != tc.want {
+			t.Errorf("PreferredPrecompressedEncoding(%q, %t, %t) = %q, want %q", tc.fields, tc.brotli, tc.gzip, got, tc.want)
+		}
+	}
+}
