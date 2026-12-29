@@ -547,7 +547,7 @@ def bounded_output(command, *, limit, timeout, description, pass_fds=(), env=Non
                         raise Failed(description + " exceeds the supported size")
             process.wait(timeout=max(0, deadline - time.monotonic()))
         except BaseException:
-            # Includes timeout and orderly SIGTERM/SIGHUP. Keep lock
+            # Includes timeout and orderly SIGTERM/SIGHUP/SIGINT. Keep lock
             # inheritance until the child has stopped.
             process.kill()
             process.wait()
@@ -1405,23 +1405,27 @@ def run_locked(args, lock_fd):
     return 1 if failed else 0
 
 
+STOP_SIGNALS = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
+
+
 def terminate(signum, _frame):
     # timeout/systemd or the terminal may signal both the process and its
     # group. Neither a repeated nor a different signal may interrupt cleanup.
     signal.signal(signum, signal.SIG_IGN)
-    for other in (signal.SIGTERM, signal.SIGHUP):
+    for other in STOP_SIGNALS:
         if other != signum:
             signal.signal(other, signal.SIG_IGN)
     raise InterruptedRun(128 + signum)
 
 
 def main_with_signals(argv=None):
-    previous = {sig: signal.getsignal(sig) for sig in (signal.SIGTERM, signal.SIGHUP)}
+    previous = {sig: signal.getsignal(sig) for sig in STOP_SIGNALS}
     try:
         signal.signal(signal.SIGTERM, terminate)
-        # Preserve nohup's inherited ignore disposition.
-        if previous[signal.SIGHUP] != signal.SIG_IGN:
-            signal.signal(signal.SIGHUP, terminate)
+        # Preserve inherited ignores for background and nohup runs.
+        for sig in (signal.SIGHUP, signal.SIGINT):
+            if previous[sig] != signal.SIG_IGN:
+                signal.signal(sig, terminate)
         return main(argv)
     finally:
         for sig, handler in previous.items():
