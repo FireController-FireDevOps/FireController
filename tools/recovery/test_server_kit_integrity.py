@@ -1,6 +1,8 @@
 """Synthetic server-kit transport integrity regressions."""
 import gzip
 import io
+import json
+import os
 import tarfile
 import unittest
 from unittest.mock import patch
@@ -14,6 +16,46 @@ class ServerKitIntegrity(unittest.TestCase):
         self.fixture = test_server_kit.ServerKit()
         self.fixture.setUp()
         self.addCleanup(self.fixture.doCleanups)
+
+    def test_changed_link_cannot_reserve_an_unsaved_hardlink_target(self):
+        f = self.fixture
+        link = f.root / "operator-hosted-v1/a-link"
+        target = link.with_name("b-settings")
+        target.write_text("settings")
+        link.symlink_to(target.name)
+        original = tarfile.TarFile.gettarinfo
+
+        def changed(archive, *args, **kwargs):
+            if kwargs.get("arcname") == "files" + str(link):
+                link.unlink()
+                os.link(target, link)
+            return original(archive, *args, **kwargs)
+
+        with patch.object(tarfile.TarFile, "gettarinfo", changed):
+            with self.assertRaisesRegex(SystemExit, "metadata"):
+                f.collect()
+
+    def test_hardlinked_host_settings_use_saved_target_for_dependencies(self):
+        f = self.fixture
+        config = f.top / "host-settings"
+        config.mkdir()
+        f.offsite_root.mkdir(mode=0o700)
+        credential = f.offsite_root / "rclone.conf"
+        credential.write_bytes(b"synthetic")
+        credential.chmod(0o600)
+        for selector in ("offsite.json", "batch.json", "offsite-batch.json"):
+            with self.subTest(selector=selector):
+                for item in config.iterdir():
+                    item.unlink()
+                dest = config / ("offsite.json" if selector == "offsite.json" else "member.json")
+                dest.write_text(json.dumps({"version": 1, "rclone_config": str(credential)}))
+                selected = config / selector
+                if selected != dest:
+                    selected.write_text(json.dumps({"version": 1, "configs": [str(dest)]}))
+                os.link(selected, config / "a.json")
+                with tarfile.open(f.collect()) as archive:
+                    self.assertTrue(archive.getmember("files" + str(selected)).islnk())
+                    self.assertEqual(archive.extractfile("files" + str(credential)).read(), b"synthetic")
 
     def test_save_rejects_corrupt_or_truncated_final_gzip_trailer(self):
         f = self.fixture

@@ -68,10 +68,31 @@ LOOKS_SECRET = (
     ("a private key", r"-----BEGIN [A-Z ]*PRIVATE KEY"),
     ("a GitHub token", r"\b(?:gh[pousr]_[A-Za-z0-9]{30}|github_pat_[A-Za-z0-9_]{30})"),
     ("an AWS key", r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b"),
-    ("a login token", r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.|(?i:\bbearer\s+[A-Za-z0-9._~+/-]{16,})"),
+    # Check the two segments once per maximal run. Within the first,
+    # an interior word boundary (e.g. after a hyphen) still counts.
+    ("a login token", r"(?<![A-Za-z0-9_-])(?=[A-Za-z0-9_-]{13,}\.[A-Za-z0-9_-]{10,}\.)"
+                      r"[A-Za-z0-9_-]*\beyJ[A-Za-z0-9_-]{10}|(?i:\bbearer\s+[A-Za-z0-9._~+/-]{16,})"),
     ("a password in an address", r"(?<![a-z0-9+.-])(?=[a-z0-9+.-]*[a-z])[a-z0-9+.-]+://[^/\s:@\"']*:[^/\s@\"']+@"),
-    ("a named secret", r"(?i)(?<![a-z0-9_.-])[\"']?(?:(?=\b)|[a-z0-9_]+(?=[.-])|[.-]+(?=[a-z0-9_]))\b[a-z0-9_.-]*(?:password|passwd|secret|secret[_-]?key|token|api[_-]?key|private[_-]?key)[\"']?\s*[:=]\s*[\"']?(?=[^\s\"']*[0-9])[A-Za-z0-9+_=-][A-Za-z0-9+/_=.-]{15,}"),
 )
+# Require a plausible value before looking for digits. The digit can be
+# anywhere before the next quote or whitespace, even after punctuation.
+NAMED_VALUE = re.compile(r"(?i)(?<![a-z0-9_.-])[\"']?(?:(?=\b)|[a-z0-9_]+(?=[.-])|[.-]+(?=[a-z0-9_]))\b[a-z0-9_.-]*(?:password|passwd|secret|secret[_-]?key|token|api[_-]?key|private[_-]?key)[\"']?\s*[:=]\s*[\"']?(?=[A-Za-z0-9+_=-][A-Za-z0-9+/_=.-]{15})")
+DIGIT_OR_END = re.compile(r"[0-9\s\"']")
+
+
+def named_value_with_digit(text):
+    checked = 0
+    for match in NAMED_VALUE.finditer(text):
+        if match.end() < checked:
+            continue
+        stop = DIGIT_OR_END.search(text, match.end())
+        if stop is None:
+            return False
+        if stop[0].isdigit():
+            return True
+        # Do not rescan a digit-free span for another name inside it.
+        checked = stop.end()
+    return False
 
 
 class InterruptedRun(SystemExit):
@@ -381,9 +402,12 @@ def looks_secret(text, known, named_view=None):
         return "a named secret"
     if any(address_token(candidate) for candidate in [text, *strings]):
         return "a token in an address"
-    return next((what for what, pattern in LOOKS_SECRET
-                 if any(re.search(pattern, candidate) for candidate in
-                        ([named_text, *named_strings] if what == "a named secret" else [text, *strings]))), None)
+    for what, pattern in LOOKS_SECRET:
+        if any(re.search(pattern, candidate) for candidate in [text, *strings]):
+            return what
+    if any(named_value_with_digit(candidate) for candidate in [named_text, *named_strings]):
+        return "a named secret"
+    return None
 
 
 def middleware_named_view(item):
@@ -898,7 +922,8 @@ def documents(config, settings):
     if base is None:
         return None
     key = "# Opens the FireController backups beside this folder. HOW-TO-RESTORE.txt says how.\n" + "\n".join(sections_to_keep)
-    where = section_text(cloud, {k: v for k, v in settings[cloud].items() if k in PUBLIC})
+    public = PUBLIC + ("root_namespace",) if kind == "dropbox" else PUBLIC
+    where = section_text(cloud, {k: v for k, v in settings[cloud].items() if k in public})
     fetch = json.dumps(recovery_fetch(config), indent=2)
     note = f"""How to restore FireController from these backups
 ===============================================
@@ -1166,7 +1191,7 @@ def report(root, failed, now):
             os.fchown(out.fileno(), owner.st_uid, owner.st_gid)
             os.replace(out.name, path)
         except BaseException:
-            os.unlink(out.name)
+            Path(out.name).unlink(missing_ok=True)
             raise
 
 
@@ -1274,6 +1299,8 @@ def run_locked(args, lock_fd):
             failed = ["batch settings"]
         else:
             failed = attempt(paths, (args.root, args.kubectl.split(), args.namespace), args.tries, args.pause, lock_fd=lock_fd)
+        if not args.only:
+            report(args.root, failed, datetime.datetime.now(datetime.timezone.utc))
     except InterruptedRun:
         # The signal has already unwound keep() and its private temporary
         # files. Do not leave an earlier successful batch result in place.
@@ -1283,8 +1310,6 @@ def run_locked(args, lock_fd):
             except OSError:
                 print("FAILED: interrupted run result could not be written", file=sys.stderr, flush=True)
         raise
-    if not args.only:
-        report(args.root, failed, datetime.datetime.now(datetime.timezone.utc))
     return 1 if failed else 0
 
 

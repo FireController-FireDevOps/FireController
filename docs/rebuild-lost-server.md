@@ -24,7 +24,7 @@ It uses the [deploy settings](hosting.md#one-command-deploy-and-its-settings), r
 
 Use a private output directory that you own, with no symbolic links in its path. The helper reads the entire compressed archive back from the open file before publishing it in that directory. It never replaces an existing kit. On Linux, publication uses the open file through `/proc/self/fd`.
 
-Mounting the offsite store or one of its subdirectories does not add it to the kit. The collector saves only the private configuration files selected by the documented settings above. It skips broader mounts that would also include that store. Check the list of skipped paths for any other setup files you need to save separately.
+Mounting the offsite store or one of its subdirectories does not add it to the kit. The collector saves only the private configuration files selected by the documented settings above. For hardlinked settings it reads the references from the saved target. If a link changes while the archive is recording its metadata, collection stops and you must start again. It skips broader mounts that would also include that store. Check the list of skipped paths for any other setup files you need to save separately.
 
 Keep the host settings directory separate from the server data root. The kit refuses to start if either directory contains the other, including through an alias. It excludes records and managed backups from setup collection. Check `kit.json` for omitted paths, including unsupported entries such as sockets and named pipes. Recreate these through their owning services.
 
