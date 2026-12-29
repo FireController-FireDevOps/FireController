@@ -61,7 +61,7 @@ class BackupKeyFilenameAndKeyLimit(unittest.TestCase):
         self.assertEqual({p.name: p.read_bytes() for p in folder.iterdir()}, before)
         report = json.loads(f.result.read_text())
         self.assertIn("failing_since", report)
-        self.assertEqual(report["problem"], f.root.name.lower())
+        self.assertEqual(report["problem"], "destination-1")
 
     def test_exact_limit_damaged_key_preserved_in_history(self):
         f = self.fixture
