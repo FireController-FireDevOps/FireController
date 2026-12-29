@@ -96,7 +96,7 @@ func (c *Client) CreateReviewRouteEntry(ctx context.Context, key string, r Revie
 }
 
 func validRouteEntry(e ReviewRouteEntry, id, project string) bool {
-	return (e.TargetPullNumber == 0 || e.TargetPullNumber != e.OriginPullNumber) && e.ID == id && e.ProjectID == project && controlText(e.Title, maxRouteEntryTitleBytes, true) && controlText(e.Detail, maxRouteEntryDetailBytes, false) && e.OriginPullNumber >= 0 && (e.OriginPullNumber == 0 || validPullNumber(e.OriginPullNumber)) && controlText(e.RoutingReason, 2048, true) && validID(e.RoutingActorID) && controlTime(e.CreatedAt) && controlTime(e.UpdatedAt) && validCompactFindingRoute(ReviewFindingRoute{ID: e.ID, TargetPullNumber: e.TargetPullNumber, Revision: e.Revision, State: "active", Disposition: e.Disposition, Reason: e.Reason, Actor: e.ActorID, DecidedAt: e.DecidedAt, FixSHA: e.FixSHA, ProofNote: e.ProofNote, FixedAt: e.FixedAt})
+	return (e.TargetPullNumber == 0 || e.TargetPullNumber != e.OriginPullNumber) && e.ID == id && e.ProjectID == project && controlText(e.Title, maxRouteEntryTitleBytes, true) && controlText(e.Detail, maxRouteEntryDetailBytes, false) && e.OriginPullNumber >= 0 && (e.OriginPullNumber == 0 || validPullNumber(e.OriginPullNumber)) && controlText(e.RoutingReason, 2048, true) && validID(e.RoutingActorID) && controlTime(e.CreatedAt) && controlTime(e.UpdatedAt) && validRouteChronology(e.CreatedAt, e.UpdatedAt, e.DecidedAt, e.FixedAt) && validCompactFindingRoute(ReviewFindingRoute{ID: e.ID, TargetPullNumber: e.TargetPullNumber, Revision: e.Revision, State: "active", Disposition: e.Disposition, Reason: e.Reason, Actor: e.ActorID, DecidedAt: e.DecidedAt, FixSHA: e.FixSHA, ProofNote: e.ProofNote, FixedAt: e.FixedAt})
 }
 
 type ReviewFindingRouteSummary = reviewmodel.ReviewFindingRouteSummary
@@ -188,20 +188,28 @@ func (c *Client) ReviewFindingRoute(ctx context.Context, id string) (ReviewRoute
 	if !validSeverityInput(r.Severity, r.SeverityReason) || r.ID != id || r.ProjectID != c.identity.ProjectID || r.RepositoryID <= 0 || ValidateReviewEvidenceID(r.SourceEvidenceID) != nil || r.Finding < 0 || r.Finding >= 100 || !validPullNumber(r.SourcePullNumber) || r.SourcePullNumber == r.TargetPullNumber || !controlHex(r.SourceHeadSHA, 40) || !controlText(r.RoutingReason, 2048, true) || !validID(r.RoutingActorID) || !controlTime(r.CreatedAt) || !controlTime(r.UpdatedAt) || !validControlAnchor(a) || a.RepositoryID != r.RepositoryID || a.PullNumber != r.SourcePullNumber || a.CandidateSHA != r.SourceHeadSHA || f.Finding != r.Finding || !validRouteSourceFinding(f) || !validCompactFindingRoute(ReviewFindingRoute{ID: r.ID, TargetPullNumber: r.TargetPullNumber, Revision: r.Revision, State: r.State, Disposition: r.Disposition, Reason: r.Reason, Actor: r.ActorID, DecidedAt: r.DecidedAt, FixSHA: r.FixSHA, ProofNote: r.ProofNote, FixedAt: r.FixedAt}) {
 		return ReviewRouteDetail{}, invalidResponse()
 	}
-	created, _ := time.Parse(time.RFC3339Nano, r.CreatedAt)
-	updated, _ := time.Parse(time.RFC3339Nano, r.UpdatedAt)
-	if updated.Before(created) {
+	if !validRouteChronology(r.CreatedAt, r.UpdatedAt, r.DecidedAt, r.FixedAt) {
 		return ReviewRouteDetail{}, invalidResponse()
 	}
-	for _, stamp := range []string{r.DecidedAt, r.FixedAt} {
+	return value, nil
+}
+
+// Route entries and finding routes share the retained timestamp interval.
+func validRouteChronology(createdAt, updatedAt string, stamps ...string) bool {
+	created, createdErr := time.Parse(time.RFC3339Nano, createdAt)
+	updated, updatedErr := time.Parse(time.RFC3339Nano, updatedAt)
+	if createdErr != nil || updatedErr != nil || updated.Before(created) {
+		return false
+	}
+	for _, stamp := range stamps {
 		if stamp != "" {
-			t, _ := time.Parse(time.RFC3339Nano, stamp)
-			if t.Before(created) || t.After(updated) {
-				return ReviewRouteDetail{}, invalidResponse()
+			t, err := time.Parse(time.RFC3339Nano, stamp)
+			if err != nil || t.Before(created) || t.After(updated) {
+				return false
 			}
 		}
 	}
-	return value, nil
+	return true
 }
 
 func validRouteSourceFinding(f ReviewEvidenceFinding) bool {
