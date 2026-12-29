@@ -117,6 +117,9 @@ var errUnverifiedCodexPeer = errors.New("could not verify that the Codex control
 // merely an owner inferred from its filesystem entry. Both the managed alias
 // and the direct socket use this check.
 func verifyCodexSocketPeer(conn net.Conn) error {
+	return checkPeer(conn, os.Geteuid())
+}
+func checkPeer(conn net.Conn, uid int) error {
 	socket, ok := conn.(*net.UnixConn)
 	if !ok {
 		return errUnverifiedCodexPeer
@@ -126,7 +129,7 @@ func verifyCodexSocketPeer(conn net.Conn) error {
 		return errUnverifiedCodexPeer
 	}
 	verified := false
-	if err := raw.Control(func(fd uintptr) { verified = codexPeerIsCurrentUser(fd) }); err != nil || !verified {
+	if err := raw.Control(func(fd uintptr) { verified = codexPeerIsUser(fd, uid) }); err != nil || !verified {
 		return errUnverifiedCodexPeer
 	}
 	return nil

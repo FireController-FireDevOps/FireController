@@ -130,13 +130,18 @@ func (s *computerSampler) read() (computerSample, error) {
 		}
 	}
 	reading.Groups = computers.BoundedGroups(reading.Groups)
-	s.sample, s.taken = computerSample{reading: reading, hits: hits}, time.Now()
+	s.sample, s.taken = computerSample{reading: reading, hits: hits, claude: lastClaudeUsage(s.disk, time.Now())}, time.Now()
 	return s.copy(), nil
 }
 
 // copy keeps one project's reporter from changing another's reading.
 func (s *computerSampler) copy() computerSample {
 	out := computerSample{reading: s.sample.reading, hits: maps.Clone(s.sample.hits)}
+	if s.sample.claude != nil {
+		usage := *s.sample.claude
+		usage.Windows = slices.Clone(usage.Windows)
+		out.claude = &usage
+	}
 	out.reading.Groups = slices.Clone(out.reading.Groups)
 	out.reading.Users = slices.Clone(out.reading.Users)
 	if out.reading.StallPercent != nil {
@@ -603,23 +608,4 @@ func linuxPIDDomain(machineIDFile, pidNamespacePath string) string {
 		return ""
 	}
 	return "linux:" + id + ":" + namespace
-}
-
-func claudeSessionsDir() string {
-	if dir := os.Getenv("CLAUDE_CONFIG_DIR"); dir != "" {
-		return filepath.Join(dir, "sessions")
-	}
-	home, _ := os.UserHomeDir()
-	return filepath.Join(home, ".claude", "sessions")
-}
-
-type claudeRegistration struct {
-	PID                 int    `json:"pid"`
-	PIDDomain           string `json:"pidDomain"`
-	ProcStart           string `json:"procStart"`
-	SessionID           string `json:"sessionId"`
-	Name                string `json:"name"`
-	MessagingSocketPath string `json:"messagingSocketPath"`
-	UpdatedAt           int64  `json:"updatedAt"`
-	Status              string `json:"status"`
 }

@@ -183,3 +183,55 @@ func unboundWakeHelperKey(file, name, host string) string {
 	}
 	return wakeHelperKey("unbound\x00"+filepath.Clean(file), name, host)
 }
+
+var cursors *cursorStore
+var codexUsageGate *usageGate
+
+func describe(err any) string {
+	var ce *client.Error
+	if e, ok := err.(error); ok && errors.As(e, &ce) {
+		return ce.Code + ": " + ce.Message
+	}
+	if pe, ok := err.(*profile.Error); ok {
+		return pe.Code + ": " + pe.Message
+	}
+	return fmt.Sprint(err)
+}
+
+type hostWakeProjectClient interface {
+	ListProjects(context.Context, bool, client.PageOptions) (client.ProjectList, error)
+}
+
+// listHostWakeProjects reads every active project the login can see.
+func listHostWakeProjects(ctx context.Context, c hostWakeProjectClient) ([]client.ProjectSummary, error) {
+	var projects []client.ProjectSummary
+	cursor := ""
+	for range 100 {
+		call, cancel := context.WithTimeout(ctx, 30*time.Second)
+		page, err := c.ListProjects(call, false, client.PageOptions{Limit: 100, Cursor: cursor})
+		cancel()
+		if err != nil {
+			return nil, err
+		}
+		projects = append(projects, page.Items...)
+		if !page.HasMore {
+			return projects, nil
+		}
+		if page.Cursor == "" || page.Cursor == cursor {
+			return nil, errors.New("project list did not advance")
+		}
+		cursor = page.Cursor
+	}
+	return nil, errors.New("project list exceeded 100 pages")
+}
+
+func hostWakeWait(ctx context.Context, wait time.Duration) bool {
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
+}
