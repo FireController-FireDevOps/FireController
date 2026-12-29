@@ -23,3 +23,6 @@ func processGroup(cmd *exec.Cmd) {}
 
 // Windows cannot pass extra files to a child.
 func inheritCustody(*exec.Cmd, *os.File) {}
+
+// Windows exposes no terminating signal. Rely on the successful Kill callback.
+func killedByCancellation(*exec.ExitError) bool { return true }
