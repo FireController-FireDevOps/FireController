@@ -432,6 +432,13 @@ func unwrapHTMLItem(detail, protectedPrefix string) (string, bool) {
 				}
 				write("`")
 			default:
+				// These wrappers emit blank lines, not a proved item
+				// continuation. Never move their following content out
+				// of the currently open list item.
+				if (tag == "hr" || tag == "details" || tag == "summary") &&
+					len(lists) > 0 && lists[len(lists)-1].itemStart >= 0 {
+					return detail, false
+				}
 				if tag == "hr" {
 					convertedMarkup = true
 				}
@@ -806,6 +813,56 @@ func (d *htmlDelimiters) decorationEnd(s string, start int, escaped bool) int {
 	return start
 }
 
+// Locate the first content line after complete leading presentation
+// decoration. Keep its indentation; an indented literal comment is not
+// decoration. Both protection scans use the same body classification.
+func leadingPresentationBody(s string) string {
+	var delimiters htmlDelimiters
+	for pos := 0; pos < len(s); {
+		start := len(s) - len(strings.TrimLeftFunc(s[pos:], unicode.IsSpace))
+		lineStart := pos
+		if last := strings.LastIndexByte(s[pos:start], '\n'); last >= 0 {
+			lineStart = pos + last + 1
+		}
+		if start == len(s) {
+			return ""
+		}
+		if markdownIndent(s[lineStart:start], 0) >= 4 {
+			return s[lineStart:]
+		}
+		end := delimiters.decorationEnd(s, start, false)
+		if end == start {
+			return s[lineStart:]
+		}
+		pos = end
+	}
+	return ""
+}
+
+func rawHTMLItem(s string) bool {
+	return strings.HasPrefix(strings.TrimSpace(leadingPresentationBody(s)), "<li><div>")
+}
+
+func leadingIndentedList(s string) bool {
+	line, _, _ := strings.Cut(leadingPresentationBody(s), "\n")
+	body := strings.TrimLeft(line, " \t")
+	return len(body) < len(line) && markdownListPrefix.MatchString(body)
+}
+
+func trimCompactDetail(s string, keepIndent bool) string {
+	if !keepIndent {
+		return strings.TrimSpace(s)
+	}
+	for {
+		line, rest, hasLine := strings.Cut(s, "\n")
+		if !hasLine || strings.TrimSpace(line) != "" {
+			break
+		}
+		s = rest
+	}
+	return strings.TrimRightFunc(s, unicode.IsSpace)
+}
+
 // Inline code may span physical lines within a paragraph, but not blank
 // lines or interrupting Markdown block markers. Index equal runs within
 // those boundaries once rather than searching from each unmatched run.
@@ -826,7 +883,7 @@ func markdownInlineRuns(s string) (map[int]int, bool) {
 	var commentCloser htmlCloser
 	commentEnd, commentLineEnd := -1, -1
 	standaloneComment := false
-	rawItem := strings.HasPrefix(strings.TrimSpace(s), "<li><div>")
+	rawItem := rawHTMLItem(s)
 	for pos := 0; pos < len(s); {
 		line, _, _ := strings.Cut(s[pos:], "\n")
 		lineEnd := pos + len(line)
@@ -1206,7 +1263,7 @@ func protectQuotedCode(s string) (string, quotedCodeRestore, bool) {
 	// HTML conversion may decode a literal lookalike into a marker. Reserve
 	// against both representations before hiding any quoted spans.
 	prefixSource := s
-	if strings.HasPrefix(strings.TrimSpace(s), "<li><div>") && strings.ContainsRune(s, '&') {
+	if rawHTMLItem(s) && strings.ContainsRune(s, '&') {
 		if decoded := html.UnescapeString(s); decoded != s {
 			prefixSource += "\n" + decoded
 		}
@@ -1222,8 +1279,9 @@ func protectQuotedCode(s string) (string, quotedCodeRestore, bool) {
 	from, listIndent := 0, 0
 	var listIndents []markdownListContainer
 	paragraph := false
+	lineClosedList, commentClosedList := false, false
 	fenceStart, fenceBase, quoteDepth := -1, 0, 0
-	rawItem := strings.HasPrefix(strings.TrimSpace(s), "<li><div>")
+	rawItem := rawHTMLItem(s)
 	var delimiters htmlDelimiters
 	for i := 0; i < len(s); {
 		end := i
@@ -1232,6 +1290,7 @@ func protectQuotedCode(s string) (string, quotedCodeRestore, bool) {
 		// HTML wrappers use indentation for layout. In a Markdown list,
 		// code needs four columns beyond the item's continuation indent.
 		if i == 0 || s[i-1] == '\n' {
+			lineClosedList = false
 			line, _, _ := strings.Cut(s[i:], "\n")
 			quoteBytes, depth := markdownQuotePrefix(line, -1)
 			// Quote containers nested in a preceding list item are not
@@ -1263,6 +1322,7 @@ func protectQuotedCode(s string) (string, quotedCodeRestore, bool) {
 				if strings.Trim(line, " \t\r") != "" {
 					for len(listIndents) > 0 && indent < listIndents[len(listIndents)-1].continuation {
 						listIndents = listIndents[:len(listIndents)-1]
+						lineClosedList = true
 						paragraph = false
 					}
 					listIndent = 0
@@ -1289,7 +1349,15 @@ func protectQuotedCode(s string) (string, quotedCodeRestore, bool) {
 					return s, quotedCodeRestore{}, false
 				}
 				if !paragraph && body != "" && indent >= listIndent+4 {
+					// Removing the standalone outdenting comment would
+					// leave this code's list membership unproved.
+					if commentClosedList {
+						return s, quotedCodeRestore{}, false
+					}
 					end = indentedCodeEnd(s, i+quoteBytes+len(line), listIndent+4, quoteDepth)
+				}
+				if body != "" && !strings.HasPrefix(body, "<!--") {
+					commentClosedList = false
 				}
 				paragraph = end == i && body != "" && !markdownBlockEnd.MatchString(body)
 			}
@@ -1325,6 +1393,7 @@ func protectQuotedCode(s string) (string, quotedCodeRestore, bool) {
 					remainder, following, hasLine := strings.Cut(s[decoration:], "\n")
 					if strings.Trim(remainder, " \t\r") == "" {
 						paragraph = false
+						commentClosedList = commentClosedList || lineClosedList
 					} else if hasLine {
 						// Text on the closing line belongs to the HTML
 						// block. Removing the comment could turn that
@@ -1587,6 +1656,7 @@ func stripPresentationDecoration(s string, pattern *regexp.Regexp, replacement s
 // same finding), HTML comments, icon markup and the HTML around a list-item
 // finding. The finding prose is kept.
 func CompactFindingDetail(detail string) string {
+	keepIndent := leadingIndentedList(detail)
 	out, original, ok := protectQuotedCode(detail)
 	if !ok {
 		return detail
@@ -1613,7 +1683,7 @@ func CompactFindingDetail(detail string) string {
 	if remaining > original.markdownCount {
 		return detail
 	}
-	out, ok = unwrapHTMLItem(strings.TrimSpace(out), original.prefix)
+	out, ok = unwrapHTMLItem(trimCompactDetail(out, keepIndent), original.prefix)
 	// A refused conversion or synthesized marker must never corrupt the
 	// original finding. In particular, preserve the unmodified detail even
 	// if provider decoration was already removed before conversion failed.
@@ -1622,6 +1692,7 @@ func CompactFindingDetail(detail string) string {
 	}
 	// The HTML converter emits Markdown code blocks too. Protect those before
 	// normalizing whitespace, then restore the original quoted spans.
+	keepIndent = keepIndent || leadingIndentedList(out)
 	out, converted, ok := protectQuotedCode(out)
 	if !ok {
 		return detail
@@ -1630,7 +1701,7 @@ func CompactFindingDetail(detail string) string {
 	if !converted.intact(out, converted.markdownCount+converted.htmlCount) {
 		return detail
 	}
-	out = converted.html.Replace(converted.markdown.Replace(strings.TrimSpace(out)))
+	out = converted.html.Replace(converted.markdown.Replace(trimCompactDetail(out, keepIndent)))
 	if !original.intact(out, remaining) || original.joinedMarkers(out) {
 		return detail
 	}
