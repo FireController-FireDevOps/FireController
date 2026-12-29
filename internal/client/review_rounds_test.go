@@ -385,8 +385,9 @@ func TestReviewRoundsReadDerivesOneLaneState(t *testing.T) {
 		}))
 		got, err := newClient(t, srv).ReviewRoundControl(context.Background(), 2, "cli")
 		srv.Close()
-		if err != nil || got.State != tc.want {
-			t.Fatal(tc.want, got.State, got.StateDetail, err)
+		view := client.AgentReviewRounds(got)
+		if err != nil || view.ReviewRoundControl != got || view.State != tc.want || view.StateDetail == "" {
+			t.Fatal(tc.want, view, err)
 		}
 	}
 }

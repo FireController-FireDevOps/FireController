@@ -190,7 +190,7 @@ func validSeverityInput(severity, reason string) bool {
 }
 
 func ValidateReviewDecisionRequest(r ReviewDecisionRequest) error {
-	if !validControlRevision(r.ExpectedRevision) || !validControlRevision(r.ExpectedRouteRevision) || r.Finding < 0 || r.Finding >= 100 || !validSeverityInput(r.Severity, r.SeverityReason) || !oneReviewOf(r.Disposition, "accepted", "rejected", "deferred") || !controlText(r.Reason, 2048, true) {
+	if !validControlRevision(r.ExpectedRevision) || !validControlRevision(r.ExpectedRouteRevision) || r.Finding < 0 || r.Finding >= 100 || !validSeverityInput(r.Severity, r.SeverityReason) || !oneReviewOf(r.Disposition, "accepted", "rejected") || !controlText(r.Reason, 2048, true) {
 		return mutationValidation()
 	}
 	return nil

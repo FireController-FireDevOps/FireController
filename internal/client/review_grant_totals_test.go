@@ -31,8 +31,8 @@ func TestReviewGrantTotalsRequireBoundedCountsOnlyOnGrant(t *testing.T) {
 
 func TestReviewRetainedTaperDoesNotClaimNewStreak(t *testing.T) {
 	r := ReviewRoundControl{Configured: true, InitiallyTapered: true, Tapered: true, Dry: 1, Taper: 3, Closed: true}
-	r.derive()
-	if r.State != RoundStateRetainedTaper || r.StateDetail == "" {
+	view := AgentReviewRounds(r)
+	if view.ReviewRoundControl != r || view.State != RoundStateRetainedTaper || view.StateDetail == "" {
 		t.Fatal(r)
 	}
 }

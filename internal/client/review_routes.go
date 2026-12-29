@@ -141,7 +141,7 @@ func ValidateReviewRouteRequest(r ReviewRouteRequest) error {
 	return nil
 }
 func ValidateReviewRouteDecisionRequest(r ReviewRouteDecisionRequest) error {
-	if r.ExpectedRevision < 1 || !validControlRevision(r.ExpectedRevision) || !validSeverityInput(r.Severity, r.SeverityReason) || !oneReviewOf(r.Disposition, "accepted", "rejected", "deferred") || !controlText(r.Reason, 2048, true) {
+	if r.ExpectedRevision < 1 || !validControlRevision(r.ExpectedRevision) || !validSeverityInput(r.Severity, r.SeverityReason) || !oneReviewOf(r.Disposition, "accepted", "rejected") || !controlText(r.Reason, 2048, true) {
 		return mutationValidation()
 	}
 	return nil

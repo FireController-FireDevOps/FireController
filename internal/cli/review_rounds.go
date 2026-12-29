@@ -139,7 +139,7 @@ func executeReviewRounds(ctx, parent context.Context, c *client.Client, in *revi
 		if err != nil {
 			return reportClientError(stderr, err, parent)
 		}
-		return emit(stdout, stderr, value)
+		return emit(stdout, stderr, client.AgentReviewRounds(value))
 	}
 	value, err := c.ConfigureReviewRoundControl(ctx, in.pull, in.channel, in.key, in.input)
 	if err != nil {

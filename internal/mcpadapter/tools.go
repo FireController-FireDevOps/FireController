@@ -354,7 +354,9 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 			case "review_round_adoption_preview", "review_round_adoption_apply", "review_obligations_list", "review_obligation_read", "review_obligations_import_preview", "review_obligations_import_apply", "review_obligation_retarget", "review_obligation_resolve":
 				value, err = executeAdoption(ctx, service, args.adoption)
 			case "review_rounds_read":
-				value, err = service.ReviewRoundControl(ctx, args.pullNumber, args.roundChannel)
+				var control client.ReviewRoundControl
+				control, err = service.ReviewRoundControl(ctx, args.pullNumber, args.roundChannel)
+				value = client.AgentReviewRounds(control)
 			case "review_rounds_configure":
 				value, err = service.ConfigureReviewRoundControl(ctx, args.pullNumber, args.roundChannel, args.key, args.roundControl)
 			case "review_queue_edit":

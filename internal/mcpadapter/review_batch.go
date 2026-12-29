@@ -30,6 +30,12 @@ func reviewBatchArguments(name string, data json.RawMessage) (arguments, error) 
 	var err error
 	if name == "review_findings_decide" {
 		args.reviewDecisionBatch, err = client.DecodeReviewDecisionBatchRequest(body)
+		// This adapter still describes the original service contract.
+		for _, item := range args.reviewDecisionBatch.Items {
+			if item.Severity != "" || item.SeverityReason != "" {
+				return arguments{}, invalidArguments()
+			}
+		}
 	} else {
 		args.reviewFixBatch, err = client.DecodeReviewFixBatchRequest(body)
 	}

@@ -14,11 +14,6 @@ import (
 
 // ReviewRoundControl is the scoped retained allowance and progress for one channel.
 type ReviewRoundControl struct {
-	// State is the one lane verdict agents should read instead of combining
-	// closed, tapered and the counters; StateDetail says it in the web UI's
-	// words. Derived by the client from the fields below, never sent.
-	State            string `json:"state,omitempty"`
-	StateDetail      string `json:"state_detail,omitempty"`
 	ProjectID        string `json:"project_id"`
 	PullNumber       int64  `json:"pull_number"`
 	Channel          string `json:"channel"`
@@ -58,7 +53,16 @@ const (
 	RoundStateClosed         = "closed"
 )
 
-func (r *ReviewRoundControl) derive() {
+// ReviewRoundView adds a local explanation to an unchanged service reply.
+type ReviewRoundView struct {
+	ReviewRoundControl
+	State       string `json:"state"`
+	StateDetail string `json:"state_detail"`
+}
+
+// AgentReviewRounds applies the same stop order as the website.
+func AgentReviewRounds(control ReviewRoundControl) ReviewRoundView {
+	r := ReviewRoundView{ReviewRoundControl: control}
 	switch {
 	case !r.Configured:
 		r.State, r.StateDetail = RoundStateNotConfigured, "No round limit set for this lane."
@@ -75,6 +79,7 @@ func (r *ReviewRoundControl) derive() {
 	default:
 		r.State, r.StateDetail = RoundStateOpen, fmt.Sprintf("Open: %d of %d used%s.", r.Used, r.Maximum, r.heldText())
 	}
+	return r
 }
 
 func (r *ReviewRoundControl) heldText() string {
@@ -138,16 +143,14 @@ func (c *Client) ReviewRoundControl(ctx context.Context, pull int64, channel str
 	if err := c.requestBounded(ctx, http.MethodGet, c.projectPath("reviews", "rounds", strconv.FormatInt(pull, 10), channel), nil, true, "", nil, http.StatusOK, false, &result, 64<<10, decodeReviewResponse); err != nil {
 		return ReviewRoundControl{}, err
 	}
-	result.State, result.StateDetail = "", ""
 	if !c.validRoundControl(result, pull, channel) {
 		return ReviewRoundControl{}, invalidResponse()
 	}
-	result.derive()
 	return result, nil
 }
 
 func (c *Client) validRoundControl(r ReviewRoundControl, pull int64, channel string) bool {
-	if r.State != "" || r.StateDetail != "" || r.ProjectID != c.identity.ProjectID || r.PullNumber != pull || r.Channel != channel {
+	if r.ProjectID != c.identity.ProjectID || r.PullNumber != pull || r.Channel != channel {
 		return false
 	}
 	if !r.Configured {
