@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from './api';
 import { runMessageWatch, type MessageWatchSource } from './events';
 import type { MessageEventPage } from './types';
-import { refreshEventQueries } from './queries';
+import { refreshEventQueries, throwEventQueryFailures } from './queries';
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -319,4 +319,13 @@ describe('query refresh with the actual message watcher', () => {
       expect(vi.getTimerCount()).toBe(0);
     },
   );
+});
+
+it('reports loss of access ahead of a failed or malformed view', () => {
+  const denied = new ApiError('forbidden', 'Access lost', 403);
+  const invalid = new ApiError('invalid_response', 'Malformed');
+  const failed = new Error('Unavailable');
+  expect(() => throwEventQueryFailures([])).not.toThrow();
+  expect(() => throwEventQueryFailures([failed, invalid])).toThrow(invalid);
+  expect(() => throwEventQueryFailures([failed, invalid, denied])).toThrow(denied);
 });
