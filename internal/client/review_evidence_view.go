@@ -1127,6 +1127,14 @@ func protectQuotedCode(s string) (string, quotedCodeRestore, bool) {
 				}
 			}
 			if quoted := delimiters.quotedCodeEnd(s, i); quoted != i {
+				// A supported pre/code block starting at the container's
+				// block boundary ends its paragraph. Preserve the following
+				// indented example as code, even without a blank separator.
+				// Inline code and the raw HTML-item converter keep their
+				// existing paragraph handling.
+				if !rawItem && i == fenceStart && strings.HasPrefix(s[i:], "<pre><code") {
+					paragraph = false
+				}
 				end, replacements = quoted, &htmlCode
 			} else if decoration := delimiters.decorationEnd(s, i, false); decoration != i {
 				// Leave actual provider decoration intact for later removal.
