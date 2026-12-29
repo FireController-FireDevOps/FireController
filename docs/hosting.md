@@ -36,7 +36,7 @@ Replace the example hostname with the operator's configured hostname. Existing i
 
 Use an owner-private persistent data directory and one controller writer. A deployment update must stop the predecessor before starting its replacement; a one-replica rolling deployment can still overlap writers, so use a replacement strategy that prevents that overlap. Readiness checks use `/readyz`; provider outages do not make local coordination unready.
 
-During shutdown the daemon gives incoming requests one second to start, then closes spare connections that have never started a request. Active requests keep their normal shutdown budget.
+During shutdown the daemon waits one second before its additional cleanup closes spare connections still in the unused state. This is cleanup timing, not a grace period for starting requests: the HTTP server may close a connection without serving its first request once shutdown begins. Active requests keep their normal shutdown budget.
 
 Before reusing or moving a data directory, stop the predecessor and verify its
 locally owned review processes have stopped as well. A replacement running as
