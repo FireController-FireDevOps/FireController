@@ -326,6 +326,9 @@ func (m *Manager) Run(ctx context.Context, report func(error)) error {
 		}
 		err := m.attempt(ctx)
 		m.next = m.now().Add(m.config.Interval)
+		if errors.Is(err, errDeployCancelled) {
+			m.next, err = m.now().Add(deployRetryDelay), nil
+		}
 		settle, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		saved := m.update(settle, func(r *managedRecord, _ *sql.Tx) error {
 			r.Status.State = "scheduled"
@@ -386,7 +389,7 @@ func (m *Manager) pendingRetention(ctx context.Context, db sqlReader) (bool, err
 			m.config.Destination, m.store.InstanceID()).Scan(&pending)
 	}
 	if err != nil {
-		return false, unavailable()
+		return false, managedTransactionReadError(ctx, db, err)
 	}
 	if pending != 0 && pending != 1 {
 		return false, invalid()
@@ -400,9 +403,21 @@ func (m *Manager) storeRetentionScope(ctx context.Context, tx *sql.Tx, pending b
 	return err
 }
 
+var errDeployCancelled = errors.New("managed backup cancelled by deploy")
+
+const deployRetryDelay = time.Minute
+
 func (m *Manager) attempt(parent context.Context) error {
+	parent, stop, watchErr := backupphase.WatchDeploy(parent, m.phaseLease)
+	if watchErr != nil {
+		return unavailable()
+	}
+	defer stop()
 	release, leaseErr := backupphase.Acquire(parent, m.phaseLease)
 	if leaseErr != nil {
+		if managedStop(parent, leaseErr) == backupphase.DeployStop {
+			return errDeployCancelled
+		}
 		return unavailable()
 	}
 	defer release()
@@ -414,7 +429,7 @@ func (m *Manager) attempt(parent context.Context) error {
 	prior, pending, readErr := func() (*managedRecord, bool, error) {
 		tx, err := m.store.DB().BeginTx(readCtx, &sql.TxOptions{ReadOnly: true})
 		if err != nil {
-			return nil, false, unavailable()
+			return nil, false, retentionReadError(readCtx, err)
 		}
 		defer tx.Rollback()
 		prior, err := loadManaged(readCtx, tx)
@@ -424,8 +439,12 @@ func (m *Manager) attempt(parent context.Context) error {
 		pending, err := m.pendingRetention(readCtx, tx)
 		return prior, pending, err
 	}()
+	readStop := managedStop(readCtx, readErr)
 	readDone()
 	if readErr != nil {
+		if readStop == backupphase.DeployStop {
+			return errDeployCancelled
+		}
 		return readErr
 	}
 	carryKeeperWarning := false
@@ -453,6 +472,9 @@ func (m *Manager) attempt(parent context.Context) error {
 		}
 	}
 
+	if backupphase.ContextStop(parent) == backupphase.DeployStop {
+		return errDeployCancelled
+	}
 	ctx, cancel := context.WithTimeout(parent, m.config.Timeout)
 	defer cancel()
 	start := managedStamp(m.now())
@@ -463,6 +485,9 @@ func (m *Manager) attempt(parent context.Context) error {
 		return nil
 	})
 	if err != nil {
+		if managedStop(ctx, err) == backupphase.DeployStop {
+			return errDeployCancelled
+		}
 		return err
 	}
 	var result createdBundle
@@ -485,11 +510,14 @@ func (m *Manager) attempt(parent context.Context) error {
 		}
 	}
 	if err != nil {
+		stopReason := managedStop(ctx, err)
 		reason := "backup_unavailable"
 		state := "failed"
 		if m.publicationHeld {
 			reason = "backup_registration_failed"
-		} else if ctx.Err() != nil {
+		} else if stopReason == backupphase.DeployStop {
+			state, reason = backupphase.CancelledByDeploy, ""
+		} else if stopReason != backupphase.NoStop && stopReason == backupphase.ContextStop(ctx) {
 			reason = "backup_interrupted"
 			state = "interrupted"
 		} else {
@@ -503,6 +531,9 @@ func (m *Manager) attempt(parent context.Context) error {
 		saveErr := m.update(settle, func(r *managedRecord, tx *sql.Tx) error {
 			r.Status.LastAttempt = &AttemptStatus{StartedAt: start, FinishedAt: managedFinish(start, m.now()), State: state, Reason: reason, SourceInstanceID: m.store.InstanceID()}
 			m.settleAttemptStatus(r)
+			if state == backupphase.CancelledByDeploy {
+				r.Status.NextAttemptAt = managedStamp(m.now().Add(deployRetryDelay))
+			}
 			if m.publicationHeld {
 				r.Status.UnregisteredBundle = &result.Summary
 				body, marshalErr := json.Marshal(result.Summary)
@@ -517,6 +548,9 @@ func (m *Manager) attempt(parent context.Context) error {
 		})
 		if saveErr != nil {
 			return saveErr
+		}
+		if state == backupphase.CancelledByDeploy {
+			return errDeployCancelled
 		}
 		return safeManaged(err)
 	}
@@ -536,6 +570,10 @@ type maintenanceResult struct {
 }
 
 func (m *Manager) maintain(parent context.Context, budget time.Duration, carryKeeperWarning bool) (maintenanceResult, error) {
+	return m.maintainWithRetention(parent, budget, carryKeeperWarning, m.retainObserved)
+}
+
+func (m *Manager) maintainWithRetention(parent context.Context, budget time.Duration, carryKeeperWarning bool, retain func(context.Context, *managedRetentionOutcome) error) (maintenanceResult, error) {
 	// Persist activity before hashing; retain prior maintenance debt until a
 	// complete pass, including across cancellation, restart or a true error.
 	startCtx, startDone := context.WithTimeout(context.WithoutCancel(parent), managedSettlementTimeout)
@@ -551,8 +589,17 @@ func (m *Manager) maintain(parent context.Context, budget time.Duration, carryKe
 	// parent cancellation rather than detached from shutdown.
 	retentionCtx, cancelRetention := context.WithTimeout(parent, budget)
 	var outcome managedRetentionOutcome
-	err := m.retainObserved(retentionCtx, &outcome)
+	err := retain(retentionCtx, &outcome)
+	deployCancelled := managedStop(retentionCtx, err) == backupphase.DeployStop
 	cancelRetention()
+	if deployCancelled {
+		// Cancellation can race an unlink or its ledger settlement. Only
+		// report a retryable stop if deletion custody is known to be clear.
+		check, done := context.WithTimeout(context.WithoutCancel(parent), managedSettlementTimeout)
+		held, checkErr := m.deletionCustodyHeld(check)
+		done()
+		deployCancelled = checkErr == nil && !held && outcome.setAside == 0
+	}
 	// A stalled diagnostic sink must not prevent the status update below.
 	defer outcome.log(retentionCtx)
 	if errors.Is(err, errManagedRetentionSafetyFloor) {
@@ -570,6 +617,14 @@ func (m *Manager) maintain(parent context.Context, budget time.Duration, carryKe
 	settle, done := context.WithTimeout(context.Background(), 5*time.Second)
 	defer done()
 	saveErr := m.update(settle, func(r *managedRecord, tx *sql.Tx) error {
+		if deployCancelled {
+			m.settleAttemptStatus(r)
+			r.Status.NextAttemptAt = managedStamp(m.now().Add(deployRetryDelay))
+			if r.Status.Retention == nil || r.Status.Retention.State != "failed" {
+				r.Status.Retention = &RetentionStatus{AttemptedAt: stamp, State: backupphase.CancelledByDeploy}
+			}
+			return nil
+		}
 		r.Status.Retention = &RetentionStatus{AttemptedAt: stamp, State: "complete"}
 		m.settleAttemptStatus(r)
 		if err != nil {
@@ -581,6 +636,9 @@ func (m *Manager) maintain(parent context.Context, budget time.Duration, carryKe
 	})
 	if saveErr != nil {
 		return maintenanceResult{}, saveErr
+	}
+	if deployCancelled {
+		return maintenanceResult{}, errDeployCancelled
 	}
 	if err != nil {
 		if errors.Is(err, errManagedRetentionKeeperSetAside) {

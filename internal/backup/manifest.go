@@ -66,7 +66,7 @@ func exists() error {
 }
 func checkContext(ctx context.Context) error {
 	if ctx == nil || ctx.Err() != nil {
-		return unavailable()
+		return retentionContextError(ctx)
 	}
 	return nil
 }

@@ -51,28 +51,9 @@ func acquire(ctx context.Context, path string, block bool) (func(), error) {
 	if path == "" {
 		return func() {}, nil
 	}
-	if err := ValidatePath(path); err != nil {
-		return nil, err
-	}
-	if !safeParents(path) {
-		return nil, ErrInvalid
-	}
-	before, err := os.Lstat(path)
-	if err != nil || !safeLeaseFile(before) {
-		return nil, ErrInvalid
-	}
-	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	f, valid, err := openLease(path)
 	if err != nil {
-		return nil, ErrInvalid
-	}
-	valid := func() bool {
-		a, e := f.Stat()
-		b, e2 := os.Lstat(path)
-		return e == nil && e2 == nil && safeParents(path) && safeLeaseFile(a) && safeLeaseFile(b) && os.SameFile(before, a) && os.SameFile(a, b)
-	}
-	if !valid() {
-		f.Close()
-		return nil, ErrInvalid
+		return nil, err
 	}
 	wait, cancel := context.WithTimeout(ctx, 24*time.Hour)
 	defer cancel()
@@ -132,4 +113,77 @@ func safeParents(path string) bool {
 
 func trustedUID(uid, effective uint32) bool {
 	return uid == 0 || uid == effective
+}
+
+func openLease(path string) (*os.File, func() bool, error) {
+	if err := ValidatePath(path); err != nil {
+		return nil, nil, err
+	}
+	if !safeParents(path) {
+		return nil, nil, ErrInvalid
+	}
+	before, err := os.Lstat(path)
+	if err != nil || !safeLeaseFile(before) {
+		return nil, nil, ErrInvalid
+	}
+	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		return nil, nil, ErrInvalid
+	}
+	valid := func() bool {
+		a, e := f.Stat()
+		b, e2 := os.Lstat(path)
+		return e == nil && e2 == nil && safeParents(path) && safeLeaseFile(a) && safeLeaseFile(b) && os.SameFile(before, a) && os.SameFile(a, b)
+	}
+	if !valid() {
+		f.Close()
+		return nil, nil, ErrInvalid
+	}
+	return f, valid, nil
+}
+
+var ErrCancelledByDeploy = errors.New("backup cancelled by deploy")
+
+const CancelledByDeploy = "cancelled_by_deploy"
+
+// WatchDeploy follows a Linux host's advisory deploy request while a batch
+// waits or runs. Other supported platforms still monitor lease validity.
+func WatchDeploy(parent context.Context, path string) (context.Context, func(), error) {
+	if path == "" {
+		return parent, func() {}, nil
+	}
+	f, valid, err := openLease(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	ctx, cancel := context.WithCancelCause(parent)
+	check := func() {
+		if !valid() {
+			cancel(ErrInvalid)
+			return
+		}
+		requested, err := deployRequested(f)
+		if err != nil {
+			cancel(ErrInvalid)
+		} else if requested {
+			cancel(ErrCancelledByDeploy)
+		}
+	}
+	check()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer f.Close()
+		ticker := time.NewTicker(100 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				check()
+			}
+		}
+	}()
+	return ctx, func() { cancel(nil); <-done }, nil
 }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"log"
 	"log/slog"
 	"path/filepath"
@@ -16,15 +17,19 @@ import (
 func creationLogs(t *testing.T) *bytes.Buffer {
 	t.Helper()
 	var b bytes.Buffer
+	installDiagnosticHandler(t, slog.NewJSONHandler(&b, nil))
+	return &b
+}
+func installDiagnosticHandler(t *testing.T, handler slog.Handler) {
+	t.Helper()
 	old := slog.Default()
 	writer, flags := log.Writer(), log.Flags()
-	slog.SetDefault(slog.New(slog.NewJSONHandler(&b, nil)))
+	slog.SetDefault(slog.New(handler))
 	t.Cleanup(func() {
 		slog.SetDefault(old)
 		log.SetOutput(writer)
 		log.SetFlags(flags)
 	})
-	return &b
 }
 func phaseRecords(t *testing.T, b *bytes.Buffer) []map[string]any {
 	t.Helper()
@@ -62,12 +67,15 @@ func TestCreationDiagnosticsCancelledPreservesError(t *testing.T) {
 	}
 }
 func TestCreationDiagnosticsDeadlineClassification(t *testing.T) {
-	b := creationLogs(t)
+	sink := queuedDiagnosticLog(t)
 	ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
 	defer cancel()
 	d := beginCreateDiagnostics(ctx, "growth_admission")
 	d.finish(unavailable())
-	r := phaseRecords(t, b)[1]
+	var b bytes.Buffer
+	b.Write(sink.read(t))
+	b.Write(sink.read(t))
+	r := phaseRecords(t, &b)[1]
 	if r["deadline_exceeded"] != true || r["cancelled"] != false || r["failed"] != true {
 		t.Fatal(r)
 	}
@@ -108,5 +116,26 @@ func TestCreationDiagnosticsNilContextPreservesRefusal(t *testing.T) {
 	r := phaseRecords(t, b)[1]
 	if r["failed"] != true || r["cancelled"] != false {
 		t.Fatal(r)
+	}
+}
+
+type immediateDiagnosticWriteError struct {
+	writes int
+}
+
+func (w *immediateDiagnosticWriteError) Write([]byte) (int, error) {
+	w.writes++
+	return 0, errors.New("synthetic diagnostic write error")
+}
+
+func TestCreationDiagnosticsImmediateSinkErrorPreservesRefusal(t *testing.T) {
+	sink := &immediateDiagnosticWriteError{}
+	installDiagnosticHandler(t, slog.NewJSONHandler(sink, nil))
+
+	// The nil context takes the preflight refusal without opening any path.
+	_, err := createBundleWithClock(nil, nil, "test-id", "test-source", "test-destination", time.Now, time.Since)
+	backupCode(t, err, "backup_unavailable")
+	if sink.writes != 2 {
+		t.Fatalf("started and outcome diagnostic attempts = %d; want 2", sink.writes)
 	}
 }

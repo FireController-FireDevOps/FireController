@@ -10,6 +10,9 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/FireController-FireDevOps/FireController/internal/backupphase"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
 func manifestHash(m Manifest) (string, error) {
@@ -28,6 +31,64 @@ type ownedBundle struct{ id, destination, instance, hash, state string }
 var errManagedVerificationInterrupted = unavailable()
 var errManagedCandidateMissing = unavailable()
 var errManagedRemovalNotStarted = unavailable()
+
+// Distinguish a positively observed context stop from an independent
+// unavailable backup error. Both retain the same safe public failure class.
+var errManagedRetentionInterrupted = unavailable()
+
+func retentionContextError(ctx context.Context) error {
+	if stop := backupphase.ContextStop(ctx); stop != backupphase.NoStop {
+		return stop.With(errManagedRetentionInterrupted)
+	}
+	return unavailable()
+}
+
+func managedStop(ctx context.Context, err error) backupphase.Stop {
+	return backupphase.Observe(ctx, err, func(e error) bool {
+		return core.IsClassifiedStorageCancellation(e) || e == errManagedVerificationInterrupted || e == errManagedRemovalNotStarted
+	})
+}
+
+func retentionDeployCancellationOnly(err error) bool {
+	stop := managedStop(nil, err)
+	return stop == backupphase.CallerStop || stop == backupphase.DeployStop
+}
+
+// A stopped read retains its cause across the safe error boundary. Other
+// failures keep their original public classification, even during a deploy.
+func observedReadInterruption(ctx context.Context, err error) error {
+	if stop := managedStop(ctx, err); stop != backupphase.NoStop {
+		return stop.With(errManagedRetentionInterrupted)
+	}
+	return nil
+}
+
+func retentionReadError(ctx context.Context, err error) error {
+	if stopped := observedReadInterruption(ctx, err); stopped != nil {
+		return stopped
+	}
+	return unavailable()
+}
+
+// The private managed readers own the transaction and use its context.
+// database/sql may return ErrTxDone instead of ctx.Err when its automatic
+// rollback wins after grabConn's context check. Only this exact sentinel
+// from that owned transaction, with a stopped context, proves a stop.
+func managedTransactionReadError(ctx context.Context, db sqlReader, err error) error {
+	if _, owned := db.(*sql.Tx); owned && err == sql.ErrTxDone {
+		if stop := backupphase.ContextStop(ctx); stop != backupphase.NoStop {
+			return stop.With(errManagedRetentionInterrupted)
+		}
+	}
+	return retentionReadError(ctx, err)
+}
+
+func validationReadError(ctx context.Context, err error) error {
+	if stopped := observedReadInterruption(ctx, err); stopped != nil {
+		return stopped
+	}
+	return invalid()
+}
 
 // Only read-only deadline exhaustion or a boundary after settled deletions may
 // defer maintenance. Corruption, shutdown cancellation and partial unlink stay errors.
@@ -66,7 +127,7 @@ func (o managedRetentionOutcome) log(ctx context.Context) {
 	if o.phase == "" {
 		return
 	}
-	slog.InfoContext(context.WithoutCancel(ctx), "Managed backup retention phase outcome", "phase", o.phase, "duration_ms", o.elapsed.Milliseconds(), "keepers_verified", o.keepers, "candidates_verified", o.candidates, "bundles_deleted", o.deleted, "keepers_set_aside", o.setAside, "failed", o.result != nil && !errors.Is(o.result, errManagedRetentionSafetyFloor), "safety_floor_over_budget", o.safetyFloorOverBudget, "deferred", errors.Is(o.result, errManagedRetentionDeferred), "deadline_exceeded", errors.Is(o.contextErr, context.DeadlineExceeded), "cancelled", errors.Is(o.contextErr, context.Canceled))
+	emitManagedBackupDiagnostic(ctx, slog.LevelInfo, "Managed backup retention phase outcome", "phase", o.phase, "duration_ms", o.elapsed.Milliseconds(), "keepers_verified", o.keepers, "candidates_verified", o.candidates, "bundles_deleted", o.deleted, "keepers_set_aside", o.setAside, "failed", o.result != nil && !errors.Is(o.result, errManagedRetentionSafetyFloor), "safety_floor_over_budget", o.safetyFloorOverBudget, "deferred", errors.Is(o.result, errManagedRetentionDeferred), "deadline_exceeded", errors.Is(o.contextErr, context.DeadlineExceeded), "cancelled", errors.Is(o.contextErr, context.Canceled))
 }
 
 func (m *Manager) retain(ctx context.Context) error {
@@ -81,9 +142,9 @@ func (m *Manager) retainObserved(ctx context.Context, outcome *managedRetentionO
 	defer func() {
 		outcome.elapsed, outcome.result, outcome.contextErr = time.Since(started), result, ctx.Err()
 	}()
-	if err := checkContext(ctx); err != nil {
+	if checkContext(ctx) != nil {
 		outcome.phase = "admission"
-		return err
+		return retentionContextError(ctx)
 	}
 	for range 8 {
 		outcome.keeperCheckInconclusive = false
@@ -118,33 +179,45 @@ func (m *Manager) managedDestinationWitness(ctx context.Context, missingID, dest
 		FROM managed_backup_bundles WHERE id<>? AND destination IN (SELECT value FROM json_each(?)) AND source_instance_id=? AND state='retained'`+eligibleManagedKeeperSQL+`
 		ORDER BY sequence DESC`, missingID, destinations, m.store.InstanceID())
 	if err != nil {
-		return nil, unavailable()
+		return nil, retentionReadError(ctx, err)
 	}
 	defer rows.Close()
 	// Stream until the first genuine witness under the phase deadline;
 	// absent roots do not use up the opportunities for verification.
 	for rows.Next() {
 		var b ownedBundle
-		if err := rows.Scan(&b.id, &b.destination, &b.instance, &b.hash, &b.state); err != nil || ctx.Err() != nil {
-			return nil, unavailable()
+		if err := rows.Scan(&b.id, &b.destination, &b.instance, &b.hash, &b.state); err != nil {
+			return nil, retentionReadError(ctx, err)
 		}
-		if !m.sameCapacityDestination(ctx, b.destination, before) {
-			return nil, unavailable()
+		if err := m.checkCapacityDestination(ctx, b.destination, before); err != nil {
+			return nil, err
 		}
 		if _, _, err := m.verifyOwnedBundleAtDestination(ctx, b, false); err != nil {
+			if ctx.Err() != nil {
+				return nil, err
+			}
 			continue
 		}
-		if m.sameCapacityDestination(ctx, b.destination, before) && m.sameCapacityDestination(ctx, root, before) {
-			return before, nil
+		if err := m.checkCapacityDestination(ctx, b.destination, before); err != nil {
+			return nil, err
 		}
-		return nil, unavailable()
+		if err := m.checkCapacityDestination(ctx, root, before); err != nil {
+			return nil, err
+		}
+		return before, nil
+	}
+	if err := rows.Err(); err != nil {
+		return nil, retentionReadError(ctx, err)
+	}
+	if ctx.Err() != nil {
+		return nil, retentionContextError(ctx)
 	}
 	return nil, unavailable()
 }
 
 func (m *Manager) setAsideKeeper(ctx context.Context, bad *unusableManagedKeeper) error {
-	if err := checkContext(ctx); err != nil {
-		return err
+	if checkContext(ctx) != nil {
+		return retentionContextError(ctx)
 	}
 	b := bad.bundle
 	if !backupID.MatchString(b.id) || !digest.MatchString(b.hash) ||
@@ -204,7 +277,7 @@ func (m *Manager) retainPass(ctx context.Context, outcome *managedRetentionOutco
 		outcome.deleted += deleted
 	}()
 	if checkContext(ctx) != nil {
-		return unavailable()
+		return retentionContextError(ctx)
 	}
 	// Failed/possibly partial cleanups are not an automatic deletion retry.
 	held, err := m.deletionCustodyHeld(ctx)
@@ -226,7 +299,7 @@ func (m *Manager) retainPass(ctx context.Context, outcome *managedRetentionOutco
 	}
 	var candidate int
 	if err := m.store.DB().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM managed_backup_bundles WHERE destination=? AND source_instance_id=? AND state='retained'`+eligibleManagedKeeperSQL+` ORDER BY sequence DESC LIMIT 1 OFFSET ?)`, m.config.Destination, m.store.InstanceID(), keep).Scan(&candidate); err != nil {
-		return unavailable()
+		return retentionReadError(ctx, err)
 	}
 	if candidate == 0 {
 		if oversized {
@@ -249,7 +322,7 @@ func (m *Manager) retainPass(ctx context.Context, outcome *managedRetentionOutco
 			if deleted > 0 && errors.Is(ctx.Err(), context.DeadlineExceeded) {
 				return errManagedRetentionDeferred
 			}
-			return unavailable()
+			return retentionContextError(ctx)
 		}
 		var b ownedBundle
 		err := m.store.DB().QueryRowContext(ctx, `SELECT id,destination,source_instance_id,manifest_sha256,state FROM managed_backup_bundles WHERE destination=? AND source_instance_id=? AND state='retained'`+eligibleManagedKeeperSQL+` ORDER BY sequence DESC LIMIT 1 OFFSET ?`, m.config.Destination, m.store.InstanceID(), keep).Scan(&b.id, &b.destination, &b.instance, &b.hash, &b.state)
@@ -263,7 +336,7 @@ func (m *Manager) retainPass(ctx context.Context, outcome *managedRetentionOutco
 			if deleted > 0 && errors.Is(err, context.DeadlineExceeded) && errors.Is(ctx.Err(), context.DeadlineExceeded) {
 				return errManagedRetentionDeferred
 			}
-			return unavailable()
+			return retentionReadError(ctx, err)
 		}
 		phase = "candidate_verification"
 		manifest, before, err := m.verifyOwnedBundle(ctx, b)
@@ -307,7 +380,7 @@ func (m *Manager) retainPass(ctx context.Context, outcome *managedRetentionOutco
 		}
 		phase = "unlink"
 		if err = m.remove(ctx, path, manifest); err != nil {
-			if errors.Is(err, errManagedRemovalNotStarted) {
+			if errors.Is(err, errManagedRemovalNotStarted) && managedStop(ctx, err) != backupphase.NoStop {
 				return m.retainUntouched(b)
 			}
 			return m.cleanupFailed(ctx, b.id)
@@ -431,10 +504,11 @@ func (m *Manager) classifyNewestKeeperFailure(ctx context.Context, b ownedBundle
 }
 
 func keeperInventoryReadError(ctx context.Context, err error) error {
-	if errors.Is(err, context.DeadlineExceeded) && errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		return errManagedVerificationInterrupted
+	classified := retentionReadError(ctx, err)
+	if errors.Is(classified, context.DeadlineExceeded) && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return backupphase.TimeoutStop.With(errManagedVerificationInterrupted)
 	}
-	return unavailable()
+	return classified
 }
 
 func (m *Manager) verifyOwnedBundle(ctx context.Context, b ownedBundle) (Manifest, os.FileInfo, error) {
@@ -475,11 +549,8 @@ func (m *Manager) verifyOwnedBundleAtDestination(ctx context.Context, b ownedBun
 	}
 	manifest, err := inspect(ctx, path)
 	if err != nil {
-		// Inspection cannot unlink. Cancellation can obscure a validation
-		// failure inside hashing; defer that judgment, never deletion checks.
-		// The next attempt must inspect the entire bundle again.
-		if ctx.Err() != nil {
-			return zero, nil, errManagedVerificationInterrupted
+		if stop := managedStop(ctx, err); stop != backupphase.NoStop {
+			return zero, nil, stop.With(errManagedVerificationInterrupted)
 		}
 		return zero, nil, err
 	}
@@ -515,7 +586,7 @@ func (m *Manager) retainUntouched(b ownedBundle) error {
 	}); err != nil {
 		return err
 	}
-	return unavailable()
+	return errManagedRemovalNotStarted
 }
 
 func (m *Manager) cleanupFailed(_ context.Context, id string) error {

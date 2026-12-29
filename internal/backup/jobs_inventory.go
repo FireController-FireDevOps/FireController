@@ -207,7 +207,7 @@ func validateJobsOwnedSchema(ctx context.Context, db sqlReader, versions map[str
 		}
 	} else {
 		if err := jobs.ValidateCurrentJobsSchema(ctx, db); err != nil {
-			return validatedSchemaInventoryError(ctx, err)
+			return validatedSchemaTransactionError(ctx, db, err)
 		}
 		if err := validateUnifiedJobProgressPhysicalSchema(ctx, db, true); err != nil {
 			return err

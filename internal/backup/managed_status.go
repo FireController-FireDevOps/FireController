@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/backuphealth"
+	"github.com/FireController-FireDevOps/FireController/internal/backupphase"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
@@ -89,31 +90,47 @@ type managedRecord struct {
 func loadManaged(ctx context.Context, db sqlReader) (*managedRecord, error) {
 	rows, err := db.QueryContext(ctx, `SELECT singleton,CASE WHEN length(CAST(body_json AS BLOB))<=? THEN body_json ELSE NULL END FROM managed_backup_state LIMIT 2`, maxManagedRecordBytes)
 	if err != nil {
-		return nil, unavailable()
+		return nil, managedTransactionReadError(ctx, db, err)
 	}
 	defer rows.Close()
 	var result *managedRecord
 	for rows.Next() {
-		var id int
-		var body sql.NullString
-		if result != nil || rows.Scan(&id, &body) != nil || id != 1 || !body.Valid {
+		if result != nil {
 			return nil, invalid()
 		}
+		body, err := scanManagedStatusRow(ctx, rows)
+		if err != nil {
+			return nil, err
+		}
 		var r managedRecord
-		if strictjson.Validate([]byte(body.String)) != nil || json.Unmarshal([]byte(body.String), &r) != nil {
+		if strictjson.Validate([]byte(body)) != nil || json.Unmarshal([]byte(body), &r) != nil {
 			return nil, invalid()
 		}
 		encoded, e := encodeManaged(r)
-		if e != nil || string(encoded) != body.String {
+		if e != nil || string(encoded) != body {
 			return nil, invalid()
 		}
 		result = &r
 	}
-	if rows.Err() != nil {
-		return nil, unavailable()
+	if err := rows.Err(); err != nil {
+		return nil, managedTransactionReadError(ctx, db, err)
 	}
 	return result, nil
 }
+
+// scanManagedStatusRow reads and validates the retained singleton columns.
+func scanManagedStatusRow(ctx context.Context, rows *sql.Rows) (string, error) {
+	var id int
+	var body sql.NullString
+	if err := rows.Scan(&id, &body); err != nil {
+		return "", validationReadError(ctx, err)
+	}
+	if id != 1 || !body.Valid {
+		return "", invalid()
+	}
+	return body.String, nil
+}
+
 func encodeManaged(r managedRecord) ([]byte, error) {
 	if r.SourceInstanceID != "" && !instanceID.MatchString(r.SourceInstanceID) {
 		return nil, invalid()
@@ -162,7 +179,7 @@ func encodeManaged(r managedRecord) ([]byte, error) {
 				return nil, invalid()
 			}
 			switch a.State {
-			case "complete":
+			case "complete", backupphase.CancelledByDeploy:
 				if a.Reason != "" {
 					return nil, invalid()
 				}
@@ -189,7 +206,7 @@ func encodeManaged(r managedRecord) ([]byte, error) {
 		if _, ok := canonicalTime(v.AttemptedAt); !ok {
 			return nil, invalid()
 		}
-		if v.State == "complete" {
+		if v.State == "complete" || v.State == backupphase.CancelledByDeploy {
 			if v.Reason != "" {
 				return nil, invalid()
 			}

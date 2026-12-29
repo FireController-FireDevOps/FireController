@@ -13,13 +13,53 @@ import (
 	"time"
 )
 
+func leaseTempBase(t *testing.T) string {
+	t.Helper()
+	base, err := filepath.Abs(os.TempDir())
+	if err == nil {
+		base, err = filepath.EvalSymlinks(base)
+	}
+	if err != nil {
+		t.Skipf("lease fixture needs a canonical temporary base: %v", err)
+	}
+	return base
+}
+
 func leaseRoot(t *testing.T) string {
 	t.Helper()
-	dir, err := filepath.EvalSymlinks(t.TempDir())
+	// testing.TempDir follows GOTMPDIR. Lease fixtures instead use the
+	// system temp base, and never change ownership or permissions above
+	// their own directory.
+	base := leaseTempBase(t)
+	dir, err := os.MkdirTemp(base, "fc-phase-lease-")
+	if err != nil {
+		t.Skipf("lease fixture needs a writable temporary base: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := os.RemoveAll(dir); err != nil {
+			t.Error(err)
+		}
+	})
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	_, err = os.Lstat(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
+	if !safeParents(filepath.Join(dir, "phase.lock")) {
+		t.Skip("lease fixture needs a temporary base with trusted ancestors")
+	}
 	return dir
+}
+
+func TestLeaseFixtureUsesSystemTempBase(t *testing.T) {
+	base := leaseTempBase(t)
+	override := leaseRoot(t)
+	t.Setenv("GOTMPDIR", override)
+	if dir := leaseRoot(t); filepath.Dir(dir) != base || filepath.Dir(dir) == override {
+		t.Fatalf("lease fixture unexpectedly used GOTMPDIR: got %q, want parent %q", dir, base)
+	}
 }
 
 func leaseFile(t *testing.T) string {
@@ -177,5 +217,29 @@ func TestValidatePathMatchesLeaseConfigurationSyntax(t *testing.T) {
 		if err := ValidatePath(bad); !errors.Is(err, ErrInvalid) {
 			t.Fatalf("invalid lease path: %q: %v", bad, err)
 		}
+	}
+}
+
+// The storage lease itself must never be interpreted as a deploy request.
+// WatchDeploy checks synchronously at startup and again while the lease is held.
+func TestWatchDeployIgnoresHeldPhaseLease(t *testing.T) {
+	path := leaseFile(t)
+	release, err := Acquire(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	ctx, stop, err := WatchDeploy(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	if cause := context.Cause(ctx); cause != nil {
+		t.Fatalf("the storage lease was mistaken for a deploy request at startup: %v", cause)
+	}
+	select {
+	case <-ctx.Done():
+		t.Fatalf("the storage lease was mistaken for a deploy request during work: %v", context.Cause(ctx))
+	case <-time.After(250 * time.Millisecond):
 	}
 }
