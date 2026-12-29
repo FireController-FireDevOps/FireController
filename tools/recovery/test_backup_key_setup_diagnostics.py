@@ -14,6 +14,37 @@ class BackupKeySetupDiagnostics(unittest.TestCase):
         self.fixture.setUp()
         self.addCleanup(self.fixture.doCleanups)
 
+    def test_optional_drop_ins_still_require_main_units(self):
+        root = self.fixture.host
+        unit = "etc/systemd/system/firecontroller-a.service"
+        directory = root / (unit + ".d")
+        (directory / "10-b.conf").unlink()
+        with patch.object(backup_key, "cluster_inventory", return_value=[]):
+            for absent in (False, True):
+                if absent:
+                    directory.rmdir()
+                body, failures = backup_key.setup_files(root, [], "fixture")
+                self.assertEqual(failures, [])
+                with zipfile.ZipFile(io.BytesIO(body)) as archive:
+                    self.assertIn("files/" + unit, archive.namelist())
+                    self.assertFalse(any(".d/" in name for name in archive.namelist()))
+            (root / unit).unlink()
+            with self.assertRaisesRegex(backup_key.Failed, "no set-up file matches etc/systemd"):
+                backup_key.setup_files(root, [], "fixture")
+
+    def test_selected_drop_in_read_error_still_fails(self):
+        read = backup_key.read_local
+
+        def read_unless_drop_in(path):
+            if path.name == "10-b.conf":
+                raise PermissionError("fixture drop-in")
+            return read(path)
+
+        with patch.object(backup_key, "cluster_inventory", return_value=[]), \
+                patch.object(backup_key, "read_local", side_effect=read_unless_drop_in):
+            with self.assertRaisesRegex(PermissionError, "fixture drop-in"):
+                backup_key.setup_files(self.fixture.host, [], "fixture")
+
     def test_names_distinguish_unknown_files_without_exporting_unsafe_names(self):
         f = self.fixture
         for name in ("future-a.json", "future-b.json", "line\nbreak.json",

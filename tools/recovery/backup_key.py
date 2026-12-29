@@ -35,17 +35,25 @@ NOTE_FETCH_END = "   Then fetch the newest backup and restore it (make the confi
 MAX_NOTE_BYTES, MAX_NOTE_SELECTORS = 1 << 20, 64
 MAX_KEY_BYTES = 1 << 20
 MAX_LOCAL_BYTES = 4 << 20
+MAX_SETUP_BYTES = 16 << 20
 MAX_OUTPUT_BYTES = 16 << 20
 # A folder of its own: rclone puts a new file meant for the top of a OneDrive
 # connection's chosen folder at the top of the whole drive instead.
 FOLDER = "how-to-restore"
 # Settings of a cloud connection that say where it points, not who may use it.
 PUBLIC = ("type", "provider", "region", "endpoint", "drive_type", "drive_id", "root_folder_id", "team_drive")
+# Only rclone options used by crypt. Never carry unrelated login fields.
+CRYPT_OPTIONS = {
+    "type", "remote", "password", "password2", "filename_encryption", "directory_name_encryption",
+    "filename_encoding", "suffix", "no_data_encryption", "strict_names", "pass_bad_blocks",
+    "server_side_across_configs", "show_mapping",
+}
 ROOT = "/var/lib/firecontroller"
 # How the last run went, for FireController to read.
 RESULT = "var/lib/firecontroller/operator-health/backup-key.json"
 # The set-up files, relative to the server's root folder. Nothing else is copied.
-SETUP_FILES = ("etc/systemd/system/firecontroller-*", "etc/systemd/system/firecontroller-*.d/*.conf", "etc/firecontroller/*.json")
+SYSTEMD_DROP_INS = "etc/systemd/system/firecontroller-*.d/*.conf"
+SETUP_FILES = ("etc/systemd/system/firecontroller-*", SYSTEMD_DROP_INS, "etc/firecontroller/*.json")
 LEGACY_DESTINATIONS = "var/lib/firecontroller/operator-offsite-v1/*/offsite.json"
 KINDS = "deployments,services,ingresses,configmaps,networkpolicies,persistentvolumeclaims"
 OPTIONAL_KINDS = ("certificates.cert-manager.io", "ingressroutes.traefik.io", "middlewares.traefik.io")
@@ -823,6 +831,15 @@ def setup_files(root, kubectl, namespace, *, paths=()):
     if not known:
         raise Failed("this server's own secrets could not be read, so nothing can be checked against them")
 
+    remaining = MAX_SETUP_BYTES
+
+    def retain(name, text):
+        nonlocal remaining
+        remaining -= len(text.encode("utf-8"))
+        if remaining < 0:
+            raise Failed("combined setup input exceeds the supported size")
+        files[name] = text
+
     def screened(label, reason):
         left_out.append(f"{label} {reason}")
         omitted.append(label + " (screened out)")
@@ -842,7 +859,7 @@ def setup_files(root, kubectl, namespace, *, paths=()):
         if problem:
             screened(labels[name], "holds " + problem)
             continue
-        files[name] = json.dumps(item, indent=1, sort_keys=True) + "\n"
+        retain(name, json.dumps(item, indent=1, sort_keys=True) + "\n")
         named_views[name] = middleware_named_view(item)
     local_index = 0
 
@@ -863,13 +880,13 @@ def setup_files(root, kubectl, namespace, *, paths=()):
             else:
                 omitted.append(f"unsupported local setup file (name withheld) #{local_index}")
             return
-        files[name] = read_local(path)
+        retain(name, read_local(path))
 
     for relative in hosted_settings(root, items):
         add_local(root / relative)
     for pattern in (*SETUP_FILES, LEGACY_DESTINATIONS):
         found = sorted(path for path in root.glob(pattern) if path.is_file())
-        if not found and pattern != LEGACY_DESTINATIONS:
+        if not found and pattern not in (SYSTEMD_DROP_INS, LEGACY_DESTINATIONS):
             raise Failed("no set-up file matches " + pattern)
         for path in found:
             add_local(path)
@@ -933,7 +950,7 @@ def documents(config, settings):
             sections_to_keep.append(section_text(cloud, {"type": kind, "remote": remote}))
         elif kind == "crypt" and base is None:
             base = remote
-            sections_to_keep.append(section_text(cloud, dict(section)))
+            sections_to_keep.append(section_text(cloud, {k: v for k, v in section.items() if k in CRYPT_OPTIONS}))
         else:
             raise Failed("unsupported recovery remote chain")
     if base is None:
@@ -1015,10 +1032,12 @@ def shared_note(previous, note, config, settings, base, key):
     invalid = "existing recovery note selectors could not be validated; previous note retained"
     if len(note.encode()) > MAX_NOTE_BYTES:
         raise Failed("generated recovery note exceeds the size limit")
+    if not valid_note_selector(current["remote"]):
+        raise Failed("invalid recovery selector")
     if previous is None or previous == note.encode():
         return note
     try:
-        if len(previous) > MAX_NOTE_BYTES or not valid_note_selector(current["remote"]):
+        if len(previous) > MAX_NOTE_BYTES:
             raise ValueError()
         old = previous.decode("utf-8")
         if not old.startswith("How to restore FireController from these backups\n"):
@@ -1142,6 +1161,13 @@ class Folder:
             raise RetryableFailed(name + " did not read back as written")
 
 
+def recovery_chain(settings):
+    # Compare the actual stored bindings, independently of password rotations
+    # and of which sections are still present in the local configuration.
+    return {name: (settings[name].get("type"), settings[name].get("remote"))
+            for name in settings.sections()}
+
+
 def keep(config_path, now, setup=None, *, lock_fd=None):
     config = read_destination(config_path)
     text = read_local(config["rclone_config"])
@@ -1168,10 +1194,15 @@ def keep(config_path, now, setup=None, *, lock_fd=None):
             preserve = False
             if old is not None:
                 try:
-                    preserve = sections(old.decode()) != sections(key)
+                    prior = sections(old.decode())
                 except (ValueError, configparser.Error):
                     # Retain the exact damaged bytes before replacing them.
                     preserve = True
+                else:
+                    updated = sections(key)
+                    if recovery_chain(prior) != recovery_chain(updated):
+                        raise Failed("recovery remote chain changed; previous key retained")
+                    preserve = prior != updated
             if preserve:
                 # Keep names distinct even for same-second rotations or retries;
                 # the suffix is random, not derived from any key material.

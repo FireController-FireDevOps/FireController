@@ -51,3 +51,29 @@ func TestArgumentDiagnosticNamesAllMissingRequiredFields(t *testing.T) {
 		t.Fatal("changed a schema-accepted argument error")
 	}
 }
+
+func TestArgumentDiagnosticDescribesStringLengths(t *testing.T) {
+	for _, tc := range []struct {
+		name, raw, want string
+		property        map[string]any
+	}{
+		{"range short", `{"label":"a"}`, "label must be a string, from 2 through 5 characters long.", map[string]any{"type": "string", "minLength": 2, "maxLength": 5}},
+		{"range long", `{"label":"abcdef"}`, "label must be a string, from 2 through 5 characters long.", map[string]any{"type": "string", "minLength": 2, "maxLength": 5}},
+		{"minimum only", `{"label":"a"}`, "label must be a string, at least 2 characters long.", map[string]any{"type": "string", "minLength": 2}},
+		{"maximum only", `{"label":"abcdef"}`, "label must be a string, at most 5 characters long.", map[string]any{"type": "string", "maxLength": 5}},
+		{"exact length", `{"label":"a"}`, "label must be a string, exactly 2 characters long.", map[string]any{"type": "string", "minLength": 2, "maxLength": 2}},
+		{"no length bounds", `{"label":1}`, "label must be a string.", map[string]any{"type": "string"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			schema := map[string]any{"type": "object", "properties": map[string]any{"label": tc.property}}
+			d := explainInvalidArguments(invalidArguments(), schema, json.RawMessage(tc.raw)).(*Diagnostic)
+			if d.Message != tc.want {
+				t.Fatalf("got %q want %q", d.Message, tc.want)
+			}
+			original := invalidArguments()
+			if explainInvalidArguments(original, schema, json.RawMessage(`{"label":"ab"}`)) != original {
+				t.Fatal("changed a schema-accepted argument error")
+			}
+		})
+	}
+}
