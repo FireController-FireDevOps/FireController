@@ -423,3 +423,57 @@ func TestBrotliCopyIsSentOnlyToBrowsersThatNameIt(t *testing.T) {
 		assertJSONError(t, request(t, handler, http.MethodGet, direct), http.StatusNotFound, "not_found")
 	}
 }
+
+func TestImmutableBundlePrefersHighestAvailableEncodingQuality(t *testing.T) {
+	path := "/assets/app-Ab12_c-D.js"
+	source := bytes.Repeat([]byte("export const fixture = true;\n"), 200)
+	handler := handlerFS(fstest.MapFS{
+		"index.html":     {Data: []byte("fixture")},
+		path[1:]:         {Data: source},
+		path[1:] + ".br": {Data: []byte("brotli fixture")},
+	}, nil)
+	for _, tc := range []struct {
+		name   string
+		fields []string
+		want   string
+	}{
+		{"gzip higher", []string{"br;q=0.1, gzip;q=1, identity;q=0"}, "gzip"},
+		{"gzip higher across fields", []string{"br;q=0.7", "gzip;q=0.8", "identity;q=0.5"}, "gzip"},
+		{"brotli higher", []string{"br;q=0.9, gzip;q=0.8, identity;q=0.5"}, "br"},
+		{"tie", []string{"br;q=0.8, gzip;q=0.8, identity;q=0.5"}, "br"},
+		{"identity higher", []string{"br;q=0.8, gzip;q=0.9, identity;q=1"}, ""},
+		{"wildcard gzip higher", []string{"br;q=0.2, *;q=0.7, identity;q=0"}, "gzip"},
+		{"brotli exclusion", []string{"br;q=0, br;q=1, gzip;q=0.7, identity;q=0"}, "gzip"},
+		{"gzip exclusion", []string{"gzip;q=0, gzip;q=1, br;q=0.7, identity;q=0"}, "br"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			get := request(t, handler, http.MethodGet, path, tc.fields...)
+			if get.Code != http.StatusOK || get.Header().Get("Content-Encoding") != tc.want ||
+				get.Header().Get("Vary") != "Accept-Encoding" ||
+				get.Header().Get("Content-Length") != strconv.Itoa(get.Body.Len()) {
+				t.Fatalf("GET encoding = %q, want %q; headers %v", get.Header().Get("Content-Encoding"), tc.want, get.Header())
+			}
+			switch tc.want {
+			case "gzip":
+				assertGzipBytes(t, get, source)
+			case "br":
+				if get.Body.String() != "brotli fixture" {
+					t.Fatal("Brotli body changed")
+				}
+			default:
+				if !bytes.Equal(get.Body.Bytes(), source) {
+					t.Fatal("identity body changed")
+				}
+			}
+			head := request(t, handler, http.MethodHead, path, tc.fields...)
+			if head.Code != http.StatusOK || head.Body.Len() != 0 {
+				t.Fatal("HEAD wrote a body or failed")
+			}
+			for _, key := range []string{"Content-Encoding", "Content-Length", "Content-Type", "Cache-Control", "Vary"} {
+				if head.Header().Get(key) != get.Header().Get(key) {
+					t.Fatalf("HEAD %s disagrees with GET", key)
+				}
+			}
+		})
+	}
+}

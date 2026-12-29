@@ -6,6 +6,8 @@ import (
 	"errors"
 	"log/slog"
 	"time"
+
+	"github.com/FireController-FireDevOps/FireController/internal/backupphase"
 )
 
 type backgroundWriteDiagnostic struct {
@@ -99,7 +101,7 @@ func (s *Store) backgroundWriteWithCommitStarted(ctx context.Context, fn func(co
 	case s.admission <- struct{}{}:
 		defer func() { <-s.admission }()
 	case <-ctx.Done():
-		failure := storageError(ctx.Err())
+		failure := backgroundStorageError(ctx.Err())
 		if admissionFailure != nil {
 			return admissionFailure(failure)
 		}
@@ -107,7 +109,7 @@ func (s *Store) backgroundWriteWithCommitStarted(ctx context.Context, fn func(co
 	}
 	tx, err := s.writer.BeginTx(ctx, nil)
 	if err != nil {
-		return backgroundWriteError(ctx, err)
+		return backgroundWriteBoundaryError(ctx, err, true)
 	}
 	defer tx.Rollback()
 	changes.tx = tx
@@ -116,14 +118,14 @@ func (s *Store) backgroundWriteWithCommitStarted(ctx context.Context, fn func(co
 		return backgroundWriteError(ctx, err)
 	}
 	if ctx.Err() != nil {
-		return storageError(ctx.Err())
+		return backgroundStorageError(ctx.Err())
 	}
 	stage = "commit"
 	if commitStarted != nil {
 		*commitStarted = true
 	}
 	if err = tx.Commit(); err != nil {
-		return backgroundWriteError(ctx, err)
+		return backgroundWriteBoundaryError(ctx, err, true)
 	}
 	s.notifyEvents(changes)
 	return nil
@@ -133,23 +135,101 @@ func (s *Store) backgroundWriteWithCommitStarted(ctx context.Context, fn func(co
 // failure into an observed cancellation just because their deadline raced it.
 // Public mutation normalization remains unchanged.
 func backgroundWriteError(ctx context.Context, err error) error {
+	return backgroundWriteBoundaryError(ctx, err, false)
+}
+
+func backgroundWriteBoundaryError(ctx context.Context, err error, driverFailure bool) error {
+	// A trusted callback may already have recorded its stop before
+	// transaction cleanup. Normalize the public error without losing that
+	// reason or exposing the original callback error.
+	switch stop := backupphase.RecordedStop(err); stop {
+	case backupphase.CallerStop, backupphase.DeployStop:
+		return stop.With(storageError(context.Canceled))
+	case backupphase.TimeoutStop:
+		return stop.With(storageError(context.DeadlineExceeded))
+	}
 	if cause := ctx.Err(); cause != nil && backgroundErrorOnly(err, func(leaf error) bool {
 		return errors.Is(leaf, cause) || errors.Is(leaf, sql.ErrTxDone) ||
-			errors.Is(cause, context.Canceled) && IsClassifiedStorageCancellation(leaf)
+			backgroundClassifiedStopCause(leaf) == cause
 	}) {
-		return storageError(cause)
+		return backgroundStorageError(cause)
 	}
 	for _, cause := range []error{context.Canceled, context.DeadlineExceeded} {
-		if backgroundErrorOnly(err, func(leaf error) bool { return errors.Is(leaf, cause) }) {
-			return storageError(cause)
+		if backgroundErrorOnly(err, func(leaf error) bool {
+			return errors.Is(leaf, cause) || backgroundClassifiedStopCause(leaf) == cause
+		}) {
+			return backgroundStorageError(cause)
 		}
 	}
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || backgroundHasClassifiedStop(err) {
 		// A cancellation joined with another failure is not exclusive proof
 		// of cancellation. Retain a safe failure without exposing raw errors.
 		return storageError(nil)
 	}
+	if ctx.Err() != nil {
+		// Cancellation raced an independent failure. Preserve a single
+		// already-public domain/storage error, but never its private wrapper
+		// text or an arbitrary joined error's first classification.
+		for current := err; current != nil; current = errors.Unwrap(current) {
+			switch current := current.(type) {
+			case interface{ Unwrap() []error }:
+				return storageError(nil)
+			case *Error:
+				return current
+			case *classifiedStorageOverload:
+				return current
+			}
+		}
+		return storageError(err)
+	}
+	// Transaction begin and commit failures are storage failures even if the
+	// driver supplies no recognized sentinel or code. Callback errors retain
+	// their existing uncanceled-domain contract.
+	if driverFailure {
+		return storageError(err)
+	}
 	return mutationError(context.WithoutCancel(ctx), err)
+}
+
+// Only the exact internal marker stores independently observed provenance.
+func backgroundClassifiedStopCause(err error) error {
+	if stored, ok := err.(*classifiedStorageOverload); ok {
+		switch stored.cause {
+		case "canceled":
+			return context.Canceled
+		case "deadline":
+			return context.DeadlineExceeded
+		}
+	}
+	return nil
+}
+
+func backgroundHasClassifiedStop(err error) bool {
+	if backgroundClassifiedStopCause(err) != nil {
+		return true
+	}
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		for _, child := range joined.Unwrap() {
+			if backgroundHasClassifiedStop(child) {
+				return true
+			}
+		}
+		return false
+	}
+	if err == nil {
+		return false
+	}
+	return backgroundHasClassifiedStop(errors.Unwrap(err))
+}
+
+// Keep a positively observed deadline distinct from cancellation and busy
+// overload. The normalized public error deliberately contains no raw cause.
+func backgroundStorageError(cause error) error {
+	err := storageError(cause)
+	if cause == context.DeadlineExceeded {
+		return backupphase.TimeoutStop.With(err)
+	}
+	return err
 }
 
 func backgroundErrorOnly(err error, leaf func(error) bool) bool {
@@ -168,7 +248,13 @@ func backgroundErrorOnly(err error, leaf func(error) bool) bool {
 		}
 		return true
 	}
-	if leaf(err) && IsClassifiedStorageCancellation(err) {
+	// The caller has already handled unanimous recorded stops. Never
+	// reinterpret an individual record's sanitized underlying error
+	// when a join did not establish that consensus.
+	if backupphase.RecordedStop(err) != backupphase.NoStop {
+		return false
+	}
+	if leaf(err) && backgroundClassifiedStopCause(err) != nil {
 		return true
 	}
 	if wrapped, ok := err.(interface{ Unwrap() error }); ok && wrapped.Unwrap() != nil {

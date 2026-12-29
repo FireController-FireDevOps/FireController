@@ -33,16 +33,16 @@ func TestViewReviewEvidencePagesAndCompacts(t *testing.T) {
 }
 
 func TestCompactFindingDetailUnwrapsHTMLListItem(t *testing.T) {
-	// The second finding of Hosted #8 on FireController #236, as stored.
-	stored := `<li><div><strong>Document hostname resolution for the remote-service recipe.</strong></div>
-<div><code>docs/page-pictures.md</code>, lines <code>70</code> · <strong>Functional Correctness</strong> · <strong>Minor</strong> · <strong>Low value</strong></div>
-<div>Without <code>FC_PAGE_PICTURE_CONNECT_TO</code>, Chromium resolves the FireController hostname normally. If the recommended egress restriction prevents access to the configured resolver, captures fail unless a suitable host mapping already exists.</div>
-<div>Document that this recipe requires hostname resolution compatible with the isolation rules, for example a static host mapping. Whether the current setup fails depends on the operator&apos;s resolver and network configuration.</div>
-<!-- cr-comment:v1:896935e7ad343b92dc602465 --></li>`
-	want := "**Document hostname resolution for the remote-service recipe.**\n\n" +
-		"`docs/page-pictures.md`, lines `70` · **Functional Correctness** · **Minor** · **Low value**\n\n" +
-		"Without `FC_PAGE_PICTURE_CONNECT_TO`, Chromium resolves the FireController hostname normally. If the recommended egress restriction prevents access to the configured resolver, captures fail unless a suitable host mapping already exists.\n\n" +
-		"Document that this recipe requires hostname resolution compatible with the isolation rules, for example a static host mapping. Whether the current setup fails depends on the operator's resolver and network configuration."
+	// Synthetic fixture with the provider's supported HTML list-item shape.
+	stored := `<li><div><strong>Explain the sample widget's fallback.</strong></div>
+<div><code>docs/example-widget.md</code>, lines <code>12</code> · <strong>Functional Correctness</strong> · <strong>Minor</strong> · <strong>Low value</strong></div>
+<div>Without <code>FIXTURE_WIDGET_MODE</code>, the sample uses its default path. If a fixture setting disables the default path, the example result may differ.</div>
+<div>Document the fixture's expected option, for example an explicit mode setting. The observed result depends on the generator&apos;s configuration.</div>
+<!-- synthetic-fixture-decoration --></li>`
+	want := "**Explain the sample widget's fallback.**\n\n" +
+		"`docs/example-widget.md`, lines `12` · **Functional Correctness** · **Minor** · **Low value**\n\n" +
+		"Without `FIXTURE_WIDGET_MODE`, the sample uses its default path. If a fixture setting disables the default path, the example result may differ.\n\n" +
+		"Document the fixture's expected option, for example an explicit mode setting. The observed result depends on the generator's configuration."
 	if got := CompactFindingDetail(stored); got != want {
 		t.Fatalf("compact detail = %q", got)
 	}
@@ -340,5 +340,228 @@ func TestCompactFindingDetailKeepsHTMLListCode(t *testing.T) {
 		if got := CompactFindingDetail(tc.input); got != tc.want {
 			t.Errorf("HTML list code = %q, want %q", got, tc.want)
 		}
+	}
+}
+
+func TestCompactFindingDetailUnsafeJoinedInlineCode(t *testing.T) {
+	for _, input := range []string{
+		"<li><div>Path C:\\<code>dir</code></div></li>",
+		"<li><div>`a`<code>b</code></div></li>",
+		"<li><div><code>a</code>`b`</div></li>",
+		"`a`<!-- metadata -->`b`",
+	} {
+		if got := CompactFindingDetail(input); got != input {
+			t.Errorf("unsafe inline code: got %q, want original %q", got, input)
+		}
+	}
+	for _, tc := range []struct{ input, want string }{
+		{"<li><div>Path C:\\\\<code>dir</code></div></li>", "Path C:\\\\`dir`"},
+		{"<li><div>`a` <code>b</code></div></li>", "`a` `b`"},
+		{"<li><div><code>a</code> and `b`</div></li>", "`a` and `b`"},
+		{"`a`<!-- metadata --> `b`", "`a` `b`"},
+	} {
+		if got := CompactFindingDetail(tc.input); got != tc.want {
+			t.Errorf("safe inline code: got %q, want %q", got, tc.want)
+		}
+	}
+}
+
+func TestCompactFindingDetailAmbiguousHTMLItemContinuation(t *testing.T) {
+	for _, input := range []string{
+		"<li><div>Steps</div><ul><li><div>First</div>More</li></ul></li>",
+		"<li><div>Steps</div><ul><li>A<ul><li>b</li></ul>tail</li></ul></li>",
+		"<li><div>Steps</div><ul><li><pre><code>a</code></pre>tail</li></ul></li>",
+		"<li><div>Steps</div><ul><li><div>First</div><code>More</code></li></ul></li>",
+	} {
+		if got := CompactFindingDetail(input); got != input {
+			t.Errorf("ambiguous continuation: got %q, want original %q", got, input)
+		}
+	}
+}
+
+func TestCompactFindingDetailPreservesLiteralEmphasisPunctuation(t *testing.T) {
+	for _, input := range []string{
+		"<li><div><em>_</em></div></li>",
+		"<li><div><strong>*</strong></div></li>",
+		"<li><div><strong>Literal *word* punctuation.</strong></div></li>",
+		"<li><div><em>Literal _word_ punctuation.</em></div></li>",
+	} {
+		if got := CompactFindingDetail(input); got != input {
+			t.Errorf("ambiguous emphasis: got %q, want original %q", got, input)
+		}
+	}
+	for _, tc := range []struct{ input, want string }{
+		{"<li><div><strong>ordinary text</strong> and <em>ordinary text</em></div></li>", "**ordinary text** and _ordinary text_"},
+		{"<li><div><strong>Code <code>*</code></strong> and <em>&#95;</em></div></li>", "**Code `*`** and _&#95;_"},
+	} {
+		if got := CompactFindingDetail(tc.input); got != tc.want {
+			t.Errorf("safe emphasis: got %q, want %q", got, tc.want)
+		}
+	}
+}
+
+func TestCompactFindingDetailStandaloneCommentBoundary(t *testing.T) {
+	for _, tc := range []struct {
+		input, want string
+		ambiguous   bool
+	}{
+		{"Unmatched `tick\n<!-- metadata -->\nUse `<!-- literal -->`.", "Unmatched `tick\n\nUse `<!-- literal -->`.", true},
+		{"Unmatched `tick\n<!-- metadata -->\nUse `prefix <!-- literal --> suffix`.", "Unmatched `tick\n\nUse `prefix <!-- literal --> suffix`.", true},
+		{"Unmatched `tick\n\n<!-- metadata -->\nUse `<!-- literal -->`.", "Unmatched `tick\n\nUse `<!-- literal -->`.", false},
+		{"Unmatched `tick\n<!-- metadata\n`inside comment` -->\nUse `<!-- literal -->`.", "Unmatched `tick\n\nUse `<!-- literal -->`.", true},
+		{"Use `inline <!-- literal -->` here. <!-- metadata -->", "Use `inline <!-- literal -->` here.", false},
+	} {
+		// Original fallback is also appropriate if removing the boundary
+		// would make the previously distinct spans ambiguous.
+		if got := CompactFindingDetail(tc.input); got != tc.want && (!tc.ambiguous || got != tc.input) {
+			t.Errorf("comment boundary: got %q, want %q or safe fallback", got, tc.want)
+		}
+	}
+}
+
+func TestCompactFindingDetailPreservesNonASCIICodePadding(t *testing.T) {
+	for _, tc := range []struct{ input, want string }{
+		{"<li><div><code> &#160; </code></div></li>", "`  \u00a0  `"},
+		{"<li><div><code> &#8195; </code></div></li>", "`  \u2003  `"},
+		{"<li><div><code>   </code></div></li>", "`   `"},
+		{"<li><div><code> a </code></div></li>", "`  a  `"},
+	} {
+		if got := CompactFindingDetail(tc.input); got != tc.want {
+			t.Errorf("code padding: got %q, want %q", got, tc.want)
+		}
+	}
+}
+
+func TestCompactFindingDetailRetainsUnsupportedHTMLListContainers(t *testing.T) {
+	for _, input := range []string{
+		"<li><div>Steps</div><ol start=\"3\"><li>Third</li></ol></li>",
+		"<!-- decoration -->\n<li><div>Steps</div><ul class=\"steps\"><li>First</li></ul></li>",
+		"<li><div>Steps</div><ol><li value=\"3\">Third</li></ol></li>",
+		"<li><div>Steps</div><OL><li>First</li></ol></li>",
+	} {
+		if got := CompactFindingDetail(input); got != input {
+			t.Errorf("unsupported HTML list: got %q, want original %q", got, input)
+		}
+	}
+	for _, tc := range []struct{ input, want string }{
+		{"<li><div>Steps</div><ol><li>First</li></ol></li>", "Steps\n\n1. First"},
+		{"<li><div>Example <code>&lt;ol start=\"3\"&gt;</code></div></li>", "Example `<ol start=\"3\">`"},
+	} {
+		if got := CompactFindingDetail(tc.input); got != tc.want {
+			t.Errorf("supported HTML: got %q, want %q", got, tc.want)
+		}
+	}
+}
+
+func TestCompactFindingDetailRetainsQuoteTabLayouts(t *testing.T) {
+	for _, input := range []string{
+		">\t  <!-- literal -->\n<!-- decoration -->",
+		"> >\t  <!-- literal -->\n<!-- decoration -->",
+		">\tProse\n<!-- decoration -->",
+	} {
+		if got := CompactFindingDetail(input); got != input {
+			t.Errorf("quote tab layout: got %q, want original %q", got, input)
+		}
+	}
+	if got := CompactFindingDetail("> Prose\n<!-- decoration -->"); got != "> Prose" {
+		t.Errorf("ordinary quote: got %q", got)
+	}
+}
+
+func TestCompactFindingDetailRetainsUnsupportedConvertedWrappers(t *testing.T) {
+	for _, input := range []string{
+		"<li><div>Title</div><div class=\"note\">Explanation</div></li>",
+		"<!-- decoration -->\n<li><div>Title</div><details open><summary>More</summary>Explanation</details></li>",
+		"<li><div>Title</div><details><summary class=\"note\">More</summary>Explanation</details></li>",
+		"<li><div><strong class=\"note\">Explanation</strong></div></li>",
+	} {
+		if got := CompactFindingDetail(input); got != input {
+			t.Errorf("unsupported wrapper: got %q, want original %q", got, input)
+		}
+	}
+}
+
+func TestCompactFindingDetailRetainsUnsafeEmphasisBoundaries(t *testing.T) {
+	for _, input := range []string{
+		"<li><div><em> text </em></div></li>",
+		"<li><div><strong> text</strong></div></li>",
+		"<li><div><em>text </em></div></li>",
+		"<li><div>a<em>word</em>z</div></li>",
+		"<li><div><em>word</em>z</div></li>",
+		"<li><div><strong><div>word</div></strong></div></li>",
+	} {
+		if got := CompactFindingDetail(input); got != input {
+			t.Errorf("unsafe emphasis boundary: got %q, want original %q", got, input)
+		}
+	}
+	if got := CompactFindingDetail("<li><div>(<em>word</em>) and <strong>more</strong>.</div></li>"); got != "(_word_) and **more**." {
+		t.Errorf("ordinary emphasis = %q", got)
+	}
+}
+
+func TestCompactFindingDetailRetainsFollowingInlineCodeDelimiter(t *testing.T) {
+	input := "<li><div>Use <code>a</code>` in text.</div></li>"
+	if got := CompactFindingDetail(input); got != input {
+		t.Errorf("joined trailing delimiter: got %q, want original %q", got, input)
+	}
+}
+
+func TestCompactFindingDetailRetainsBackticksInHTMLAttributes(t *testing.T) {
+	for _, input := range []string{
+		"See <span title=\"`\">name</span> and `prefix <!-- literal --> suffix`.\n<!-- decoration -->",
+		"See <span title='x > `'>name</span> and `prefix <!-- literal --> suffix`.\n<!-- decoration -->",
+		"See <span title=\"` name and `prefix <!-- literal --> suffix`.\n<!-- decoration -->",
+	} {
+		if got := CompactFindingDetail(input); got != input {
+			t.Errorf("ambiguous inline attribute: got %q, want original %q", got, input)
+		}
+	}
+	want := "See <span title=\"ordinary\">name</span> and `prefix <!-- literal --> suffix`."
+	if got := CompactFindingDetail(want + "\n<!-- decoration -->"); got != want {
+		t.Errorf("ordinary inline attributes = %q, want %q", got, want)
+	}
+}
+
+func TestCompactFindingDetailPictureSeparator(t *testing.T) {
+	for _, tc := range []struct{ input, want string }{
+		{"Check<picture>icon</picture> this path.", "Check this path."},
+		{"Read café<picture>icon</picture> now.", "Read café now."},
+		{"Check<picture>one</picture><picture>two</picture> this path.", "Check this path."},
+		{"Check<picture>icon</picture>\nNext path.", "Check\nNext path."},
+		{"Check <picture>icon</picture>this path.", "Check this path."},
+		{"**<picture>icon</picture> Minor**", "**Minor**"},
+	} {
+		t.Run(tc.input, func(t *testing.T) {
+			if got := CompactFindingDetail(tc.input); got != tc.want {
+				t.Fatalf("compact = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestCompactFindingDetailRetainsCommentLikeHTMLAttributes(t *testing.T) {
+	for _, input := range []string{
+		"See <span title=\"<!-- sample -->\">sample</span>.",
+		"<!-- decoration --> See <span title='> <!-- sample -->'>sample</span>.",
+		"See <span title=\"<!-- ai-agent-prompt:start -->sample<!-- ai-agent-prompt:end -->\">sample</span>.",
+	} {
+		t.Run(input, func(t *testing.T) {
+			if got := CompactFindingDetail(input); got != input {
+				t.Fatalf("compact = %q, want original %q", got, input)
+			}
+		})
+	}
+}
+
+func TestCompactFindingDetailRetainsLiteralHTMLEmphasisPunctuation(t *testing.T) {
+	for _, input := range []string{
+		"<li><div>Use *.* for the match.</div></li>",
+		"<!-- decoration --><li><div>Use _sample_ here.</div></li>",
+	} {
+		t.Run(input, func(t *testing.T) {
+			if got := CompactFindingDetail(input); got != input {
+				t.Fatalf("compact = %q, want original %q", got, input)
+			}
+		})
 	}
 }

@@ -17,6 +17,7 @@ import io
 import json
 import os
 import re
+import selectors
 import signal
 import subprocess
 import sys
@@ -28,6 +29,13 @@ from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 KEY, NOTE, SETUP = "backup-key.conf", "HOW-TO-RESTORE.txt", "set-up-files.zip"
+NOTE_SINGLE_FETCH = "4. Save this as /PRIVATE/offsite.json:\n\n"
+NOTE_SHARED_FETCH = "4. Choose exactly one backup selector below and save that object as /PRIVATE/offsite.json:\n\n"
+NOTE_FETCH_END = "   Then fetch the newest backup and restore it (make the configuration private first):\n"
+MAX_NOTE_BYTES, MAX_NOTE_SELECTORS = 1 << 20, 64
+MAX_KEY_BYTES = 1 << 20
+MAX_LOCAL_BYTES = 4 << 20
+MAX_OUTPUT_BYTES = 16 << 20
 # A folder of its own: rclone puts a new file meant for the top of a OneDrive
 # connection's chosen folder at the top of the whole drive instead.
 FOLDER = "how-to-restore"
@@ -37,8 +45,8 @@ ROOT = "/var/lib/firecontroller"
 # How the last run went, for FireController to read.
 RESULT = "var/lib/firecontroller/operator-health/backup-key.json"
 # The set-up files, relative to the server's root folder. Nothing else is copied.
-SETUP_FILES = ("etc/systemd/system/firecontroller-*", "etc/systemd/system/firecontroller-*.d/*.conf", "etc/firecontroller/*.json",
-               "var/lib/firecontroller/operator-offsite-v1/*/offsite.json")
+SETUP_FILES = ("etc/systemd/system/firecontroller-*", "etc/systemd/system/firecontroller-*.d/*.conf", "etc/firecontroller/*.json")
+LEGACY_DESTINATIONS = "var/lib/firecontroller/operator-offsite-v1/*/offsite.json"
 KINDS = "deployments,services,ingresses,configmaps,networkpolicies,persistentvolumeclaims"
 OPTIONAL_KINDS = ("certificates.cert-manager.io", "ingressroutes.traefik.io", "middlewares.traefik.io")
 CLUSTER_KINDS = ("clusterissuers.cert-manager.io",)
@@ -50,20 +58,24 @@ SERVER_NOTES = ("kubectl.kubernetes.io/last-applied-configuration", "deployment.
 # Files whose values must never appear in a set-up file.
 SECRET_FILES = ("operator-hosted-v1/*.token", "operator-hosted-v1/*.secret", "operator-hosted-v1/*.pem", "operator-hosted-v1/*.url",
                 "operator-offsite-v1/*/rclone.conf", "operator-coderabbit-*/**/auth.json")
+# Anchor the variable-length scheme/name prefixes at the start of their
+# maximal ASCII run. Starting again after each hyphen would rescan the suffix
+# quadratically. A scheme run still matches if it contains a lowercase letter,
+# as the old unanchored pattern could start at any such letter in that run.
+# For a name, consume at most its initial word or nonword segment to reach
+# the earliest original word boundary; never retry the suffix at later ones.
 LOOKS_SECRET = (
     ("a private key", r"-----BEGIN [A-Z ]*PRIVATE KEY"),
     ("a GitHub token", r"\b(?:gh[pousr]_[A-Za-z0-9]{30}|github_pat_[A-Za-z0-9_]{30})"),
     ("an AWS key", r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b"),
     ("a login token", r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.|(?i:\bbearer\s+[A-Za-z0-9._~+/-]{16,})"),
-    ("a password in an address", r"[a-z][a-z0-9+.-]*://[^/\s:@\"']*:[^/\s@\"']+@"),
-    ("a token in an address", r"https?://(?:[^/\s\"']*\.)?(?:ntfy\.sh|hc-ping\.com)/[^\s\"']+|https?://[^\s\"'?]+\?[^\s\"']*(?i:token|key|secret|sig|auth)[^\s\"'=]*=[^\s\"'&]+"
-                              r"|https?://[^/\s\"']+/(?:[^\s\"']*/)?(?=[A-Za-z0-9_-]*[0-9])(?=[A-Za-z0-9_-]*[A-Za-z])[A-Za-z0-9_-]{20,}"),
-    ("a named secret", r"(?i)[\"']?\b[a-z0-9_.-]*(?:password|passwd|secret|secret[_-]?key|token|api[_-]?key|private[_-]?key)[\"']?\s*[:=]\s*[\"']?(?=[^\s\"']*[0-9])[A-Za-z0-9+_=-][A-Za-z0-9+/_=.-]{15,}"),
+    ("a password in an address", r"(?<![a-z0-9+.-])(?=[a-z0-9+.-]*[a-z])[a-z0-9+.-]+://[^/\s:@\"']*:[^/\s@\"']+@"),
+    ("a named secret", r"(?i)(?<![a-z0-9_.-])[\"']?(?:(?=\b)|[a-z0-9_]+(?=[.-])|[.-]+(?=[a-z0-9_]))\b[a-z0-9_.-]*(?:password|passwd|secret|secret[_-]?key|token|api[_-]?key|private[_-]?key)[\"']?\s*[:=]\s*[\"']?(?=[^\s\"']*[0-9])[A-Za-z0-9+_=-][A-Za-z0-9+/_=.-]{15,}"),
 )
 
 
 class InterruptedRun(SystemExit):
-    """SIGTERM requested orderly process exit."""
+    """A termination or hangup signal requested orderly process exit."""
 
 
 class Failed(Exception):
@@ -74,20 +86,35 @@ class RetryableFailed(Failed):
     """A remote operation or verification failed and can be tried again."""
 
 
+class SelectedDestinationUnavailable(Failed):
+    """Setup cannot be screened; the exact destination still gets its own check."""
+
+    def __init__(self, path):
+        super().__init__("selected destination settings could not be read")
+        self.path = path
+
+
 class KubernetesQueryFailed(RetryableFailed):
     """A kubectl GET exited unsuccessfully, distinct from invalid returned data."""
 
 
-def sections(text):
-    parser = configparser.RawConfigParser()
+def rclone_parser():
+    # Every INI section names a separate rclone remote, even [DEFAULT].
+    # No remote may supply implicit values (including login credentials)
+    # to another. None cannot match a textual section name.
+    parser = configparser.RawConfigParser(default_section=None)
     parser.optionxform = str
+    return parser
+
+
+def sections(text):
+    parser = rclone_parser()
     parser.read_string(text)
     return parser
 
 
 def section_text(name, values):
-    parser = configparser.RawConfigParser()
-    parser.optionxform = str
+    parser = rclone_parser()
     parser[name] = values
     out = io.StringIO()
     parser.write(out)
@@ -199,30 +226,80 @@ def secret_file_values(path, text):
             return set()
         return {line.strip() for line in match[2].splitlines() if line.strip()} | values(match[2])
     if path.name == "rclone.conf":
-        found = set()
-        for section in sections(text).values():
-            for name, value in section.items():
-                if not re.search("pass|secret|token|key|client_id", name, re.IGNORECASE) or not value.strip():
-                    continue
-                # OAuth tokens are stored as a JSON object in rclone's INI,
-                # not a single opaque token. Exclude public metadata.
-                if value.lstrip().startswith("{"):
-                    found.update(named_secret_values(json.loads(value)))
-                else:
-                    found.add(value.strip())
-                found.update(values(value))
-        return found
+        return rclone_secret_values(text)
     if path.name == "auth.json":
-        return set(named_secret_values(json.loads(text))) | values(text)
+        return credential_json_values(text) | values(text)
     return set()
 
 
-def secrets(root):
+def credential_json_values(text):
+    try:
+        return set(named_secret_values(json.loads(text)))
+    except RecursionError:
+        raise Failed("credential JSON exceeds the supported nesting") from None
+
+
+def rclone_secret_values(text):
+    """Read comparison values regardless of the operator-selected INI filename."""
+    found = set()
+    for section in sections(text).values():
+        for name, value in section.items():
+            if not re.search("pass|secret|token|key|client_id", name, re.IGNORECASE) or not value.strip():
+                continue
+            # OAuth tokens are stored as a JSON object in rclone's INI,
+            # not a single opaque token. Exclude public metadata.
+            if value.lstrip().startswith("{"):
+                found.update(credential_json_values(value))
+            else:
+                found.add(value.strip())
+            found.update(values(value))
+    return found
+
+
+def read_local(path):
+    """Bound encoded bytes before decoding, preserving universal newlines."""
+    with Path(path).open("rb") as source:
+        body = source.read(MAX_LOCAL_BYTES + 1)
+    if len(body) > MAX_LOCAL_BYTES:
+        raise Failed("local recovery input exceeds the supported size")
+    return body.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+
+
+def read_local_json(path):
+    try:
+        return json.loads(read_local(path), object_pairs_hook=unique_json_object)
+    except RecursionError:
+        raise Failed("invalid settings: JSON nesting too deep") from None
+
+
+def read_destination(path):
+    config = read_local_json(path)
+    if (not isinstance(config, dict) or any(not isinstance(config.get(name), str)
+            or not config[name].strip() or "\x00" in config[name]
+            for name in ("rclone_config", "rclone_binary", "remote", "instance_id"))):
+        raise Failed("invalid destination settings")
+    return config
+
+
+def secrets(root, paths=()):
     """Every recognized secret value on this server, to look for in the set-up files."""
     found = set()
+    # Follow only the existing selection (batch or --only), never other JSON
+    # files or paths supplied by remote content. These files are comparison
+    # inputs, not new setup archive members.
+    for path in paths:
+        try:
+            config = read_destination(path)
+            text = read_local(config["rclone_config"])
+        except (OSError, Failed, KeyError, ValueError, configparser.Error):
+            raise SelectedDestinationUnavailable(path) from None
+        here = rclone_secret_values(text)
+        if not here:
+            raise Failed("no comparison values found in a selected destination's credential file")
+        found |= here
     for pattern in SECRET_FILES:
         for path in (root / ROOT[1:]).glob(pattern):
-            here = secret_file_values(path, path.read_text())
+            here = secret_file_values(path, read_local(path))
             if not here:
                 raise Failed("found nothing to check for in " + path.name)
             found |= here
@@ -253,30 +330,57 @@ def matches_known(value, text):
     return value in text
 
 
+def address_token(text):
+    # Consume each run once, even if it contains many embedded URLs.
+    # Host matches cannot cross a slash, and each query field ends at '='.
+    for match in re.finditer(r"""https?://([^\s"']+)""", text):
+        address = match[1]
+        if re.search(r"https?://(?:[^/]*\.)?(?:ntfy\.sh|hc-ping\.com)/.", match[0]):
+            return True
+        _, _, query = address.partition("?")
+        start = 0
+        for end in re.finditer("=", query):
+            if (end.end() < len(query) and query[end.end()] != "&" and
+                    re.search(r"(?i)token|key|secret|sig|auth", query[start:end.start()])):
+                return True
+            start = end.end()
+        for segment in re.finditer(r"/([A-Za-z0-9_-]{20,})", address):
+            if re.search("[0-9]", segment[1]) and re.search("[a-zA-Z]", segment[1]):
+                return True
+    return False
+
+
 def looks_secret(text, known, named_view=None):
     """What in this text looks secret, in words, or None. Never the value."""
     named_text = text
     try:
         data = json.loads(text)
+    except RecursionError:
+        return "unreadable structured data"
     except ValueError:
         strings = named_strings = [text]
     else:
-        strings = list(json_text_values(data))
-        if named_view is not None:
-            # The caller has identified exact reference fields in a typed
-            # Kubernetes object. Only the named-field checks exclude them.
-            named_text = json.dumps(named_view)
-            named_strings = list(json_text_values(named_view))
-            data = named_view
-        else:
-            named_strings = strings
-        if any(named_secret_values(data)):
-            return "a named secret"
+        try:
+            strings = list(json_text_values(data))
+            if named_view is not None:
+                # The caller has identified exact reference fields in a typed
+                # Kubernetes object. Only the named-field checks exclude them.
+                named_text = json.dumps(named_view)
+                named_strings = list(json_text_values(named_view))
+                data = named_view
+            else:
+                named_strings = strings
+            if any(named_secret_values(data)):
+                return "a named secret"
+        except RecursionError:
+            return "unreadable structured data"
     if any(matches_known(value, candidate) for candidate in [text, *strings] for value in known):
         return "one of this server's own secrets"
     if any(ASSIGNED_SECRET.search(candidate) or SPACE_SECRET.search(candidate) or yaml_named_pair(candidate)
            for candidate in named_strings):
         return "a named secret"
+    if any(address_token(candidate) for candidate in [text, *strings]):
+        return "a token in an address"
     return next((what for what, pattern in LOOKS_SECRET
                  if any(re.search(pattern, candidate) for candidate in
                         ([named_text, *named_strings] if what == "a named secret" else [text, *strings]))), None)
@@ -346,13 +450,43 @@ def embedded_json_problem(text, known, name="", level=0):
     return None
 
 
+def bounded_output(command, *, limit, timeout, description, pass_fds=(), env=None):
+    # Bound local buffering even if the remote command returns more than
+    # requested. Stderr can contain private data and is never retained.
+    deadline = time.monotonic() + timeout
+    body = bytearray()
+    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                          pass_fds=pass_fds, env=env) as process:
+        try:
+            with selectors.DefaultSelector() as selector:
+                selector.register(process.stdout, selectors.EVENT_READ)
+                while True:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0 or not selector.select(remaining):
+                        raise subprocess.TimeoutExpired(command, timeout)
+                    part = os.read(process.stdout.fileno(), min(65536, limit + 1 - len(body)))
+                    if not part:
+                        break
+                    body.extend(part)
+                    if len(body) > limit:
+                        raise Failed(description + " exceeds the supported size")
+            process.wait(timeout=max(0, deadline - time.monotonic()))
+        except BaseException:
+            # Includes timeout and orderly SIGTERM/SIGHUP. Keep lock
+            # inheritance until the child has stopped.
+            process.kill()
+            process.wait()
+            raise
+        return process.returncode, bytes(body)
+
 def cluster(kubectl, args, allow_empty=False):
-    result = subprocess.run([*kubectl, *args, "-o", "json"], capture_output=True, timeout=60)
-    if result.returncode:
-        raise KubernetesQueryFailed("the Kubernetes objects could not be read (exit %d)" % result.returncode)
+    code, body = bounded_output([*kubectl, *args, "-o", "json"], limit=MAX_OUTPUT_BYTES,
+                                timeout=60, description="Kubernetes object list")
+    if code:
+        raise KubernetesQueryFailed("the Kubernetes objects could not be read (exit %d)" % code)
     items = []
     try:
-        raw = json.loads(result.stdout)["items"]
+        raw = json.loads(body, object_pairs_hook=unique_json_object)["items"]
         if not isinstance(raw, list):
             raise ValueError("invalid object list")
         for item in raw:
@@ -367,7 +501,7 @@ def cluster(kubectl, args, allow_empty=False):
             for name in SERVER_NOTES:
                 (meta.get("annotations") or {}).pop(name, None)
             items.append(item)
-    except (ValueError, KeyError, TypeError, AttributeError):
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
         raise RetryableFailed("the Kubernetes objects could not be read (invalid response)") from None
     if not items and not allow_empty:
         raise Failed("there were no Kubernetes objects to copy")
@@ -377,10 +511,11 @@ def cluster(kubectl, args, allow_empty=False):
 def available_resources(kubectl):
     # api-resources defaults to fresh, unfiltered server discovery. Do not
     # mistake a failed/partial/malformed response for an absent optional CRD.
-    result = subprocess.run([*kubectl, "api-resources", "-o", "name"], capture_output=True, timeout=60)
+    code, body = bounded_output([*kubectl, "api-resources", "-o", "name"], limit=MAX_OUTPUT_BYTES,
+                                timeout=60, description="Kubernetes resource types")
     try:
-        names = result.stdout.decode("utf-8").splitlines()
-        if (result.returncode or not BUILTIN_RESOURCES.issubset(names)
+        names = body.decode("utf-8").splitlines()
+        if (code or not BUILTIN_RESOURCES.issubset(names)
                 or len(set(names)) != len(names)
                 or any(not re.fullmatch(r"[a-z0-9]+(?:[.-][a-z0-9]+)*", name) for name in names)):
             raise ValueError("invalid resource discovery")
@@ -451,10 +586,13 @@ def kubernetes_embedded_json_problem(item, known):
     # All resource kinds may carry encoded JSON, for example in an env value,
     # command argument or annotation. Plain strings are ignored by the bounded
     # JSON scanner; the original resource still goes through looks_secret.
-    for text in json_text_values(item):
-        problem = embedded_json_problem(text, known)
-        if problem:
-            return problem
+    try:
+        for text in json_text_values(item):
+            problem = embedded_json_problem(text, known)
+            if problem:
+                return problem
+    except RecursionError:
+        return "unreadable structured data"
     return None
 
 
@@ -562,8 +700,10 @@ def project_unit(text, path, omitted):
                 if section is not None:
                     result.append(line)
                     continue
-            key, _, value = line.partition("=")
-            if section and key in section and section[key](value):
+            key, separator, value = line.partition("=")
+            # Empty assignments reset systemd lists (notably ExecStart in
+            # drop-ins). Preserve the reset, never an unrecognized directive.
+            if separator and section and key in section and (not value.strip() or section[key](value)):
                 result.append(line)
                 continue
         continued = tail
@@ -572,10 +712,24 @@ def project_unit(text, path, omitted):
     return "".join(line + "\n" for line in result)
 
 
-def supported_setup(name, text, omitted):
+def local_setup_rule(name):
+    if name == "files/var/lib/firecontroller/operator-hosted-v1/catalog.json":
+        return catalog_fields
+    if name == "files/var/lib/firecontroller/operator-hosted-v1/merge-gate.json":
+        return {"version": number, "app_id": number, "installation_id": number, "private_key_file": local_path}
+    if (re.fullmatch(r"files/etc/firecontroller/(?:offsite(?:-[a-zA-Z0-9_-]+)?|batch)\.json", name)
+            or re.fullmatch(r"files/var/lib/firecontroller/operator-offsite-v1/[a-zA-Z0-9_-]+/offsite\.json", name)):
+        return host_fields
+    return None
+
+
+def supported_setup(name, text, omitted, known):
     if name.startswith("files/etc/systemd/"):
         return project_unit(text, name, omitted)
-    data = json.loads(text, object_pairs_hook=unique_json_object)
+    try:
+        data = json.loads(text, object_pairs_hook=unique_json_object)
+    except RecursionError:
+        raise Failed("setup JSON exceeds the supported nesting") from None
     if name.startswith("kubernetes/"):
         kind = data["kind"]
         if kind not in spec_fields:
@@ -586,15 +740,14 @@ def supported_setup(name, text, omitted):
             spec = {key: {"secret": identifier} for key in ("basicAuth", "digestAuth")}
         rule = {"apiVersion": matches(r"[a-zA-Z0-9.-]+(?:/[a-zA-Z0-9.-]+)?"), "kind": identifier,
                 "metadata": metadata, "spec": spec}
-    elif name == "files/var/lib/firecontroller/operator-hosted-v1/catalog.json":
-        rule = catalog_fields
-    elif name == "files/var/lib/firecontroller/operator-hosted-v1/merge-gate.json":
-        rule = {"version": number, "app_id": number, "installation_id": number, "private_key_file": local_path}
-    elif (re.fullmatch(r"files/etc/firecontroller/(?:offsite(?:-[a-zA-Z0-9_-]+)?|batch)\.json", name)
-          or re.fullmatch(r"files/var/lib/firecontroller/operator-offsite-v1/[a-zA-Z0-9_-]+/offsite\.json", name)):
-        rule = host_fields
-    else:
-        omitted.append("unsupported local setup file")
+    elif (rule := local_setup_rule(name)) is None:
+        # These names are operator-controlled and can themselves contain
+        # private text or control characters. Identify ordinary paths only.
+        candidate = re.fullmatch(r"files/etc/firecontroller/([A-Za-z0-9][A-Za-z0-9_.-]{0,252})\.json", name)
+        if candidate and not (looks_secret(name, known) or looks_secret(candidate[1], known)):
+            omitted.append("unsupported local setup file: " + name)
+        else:
+            omitted.append("unsupported local setup file (name withheld)")
         return None
     safe = project_fields(data, rule, name, omitted)
     if safe is not None:
@@ -627,9 +780,9 @@ def hosted_settings(root, items):
         yield name
 
 
-def setup_files(root, kubectl, namespace):
+def setup_files(root, kubectl, namespace, *, paths=()):
     """The set-up files as one archive, the same bytes while they are the same, and what was left out."""
-    files, left_out, known = {}, [], secrets(root)
+    files, left_out, known = {}, [], secrets(root, paths)
     named_views, omitted, labels = {}, [], {}
     if not known:
         raise Failed("this server's own secrets could not be read, so nothing can be checked against them")
@@ -639,7 +792,10 @@ def setup_files(root, kubectl, namespace):
             omitted.append(f"Kubernetes resource #{index}")
             continue
         name = "kubernetes/%s-%s.json" % (item["kind"].lower(), item["metadata"]["name"])
-        labels[name] = f"Kubernetes resource #{index}"
+        labels[name] = f"Kubernetes resource #{index} ({item['kind']})"
+        if looks_secret(item["metadata"]["name"], known) or looks_secret(name, known):
+            left_out.append(labels[name] + " has a private or unsafe filename")
+            continue
         problem = (binary_data_problem(item, known) or configmap_data_problem(item, known)
                    or kubernetes_embedded_json_problem(item, known))
         if problem:
@@ -647,14 +803,35 @@ def setup_files(root, kubectl, namespace):
             continue
         files[name] = json.dumps(item, indent=1, sort_keys=True) + "\n"
         named_views[name] = middleware_named_view(item)
+    local_index = 0
+
+    def add_local(path):
+        nonlocal local_index
+        local_index += 1
+        relative = path.relative_to(root)
+        name = "files/" + str(relative)
+        # A selected filename can itself contain a credential. Screen it
+        # before it can enter an archive name, projection path or diagnostic.
+        if (not re.fullmatch(r"files/(?:[a-zA-Z0-9_.@-]+/)*[a-zA-Z0-9_.@-]+", name)
+                or looks_secret(name, known)
+                or any(looks_secret(part, known) for part in relative.parts)):
+            if name.startswith("files/etc/systemd/") or local_setup_rule(name) is not None:
+                label = f"Local setup file #{local_index}"
+                left_out.append(label + " has a private or unsafe filename")
+                omitted.append(label + " (name withheld)")
+            else:
+                omitted.append(f"unsupported local setup file (name withheld) #{local_index}")
+            return
+        files[name] = read_local(path)
+
     for relative in hosted_settings(root, items):
-        files["files/" + relative] = (root / relative).read_text()
-    for pattern in SETUP_FILES:
-        found = [path for path in root.glob(pattern) if path.is_file()]
-        if not found:
+        add_local(root / relative)
+    for pattern in (*SETUP_FILES, LEGACY_DESTINATIONS):
+        found = sorted(path for path in root.glob(pattern) if path.is_file())
+        if not found and pattern != LEGACY_DESTINATIONS:
             raise Failed("no set-up file matches " + pattern)
         for path in found:
-            files["files/" + str(path.relative_to(root))] = path.read_text()
+            add_local(path)
     for name, text in sorted(files.items()):
         if name.startswith("files/") and name.lower().endswith(".json"):
             # These are explicit JSON setup files, just like JSON stored
@@ -666,7 +843,7 @@ def setup_files(root, kubectl, namespace):
             left_out.append("%s holds what looks like %s" % (labels.get(name, name), what))
             del files[name]
             continue
-        projected = supported_setup(name, text, omitted)
+        projected = supported_setup(name, text, omitted, known)
         if projected is None:
             del files[name]
         else:
@@ -680,7 +857,20 @@ def setup_files(root, kubectl, namespace):
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as archive:
         for name in sorted(files):
             archive.writestr(zipfile.ZipInfo(name, (2000, 1, 1, 0, 0, 0)), files[name], zipfile.ZIP_DEFLATED)
+    if out.tell() > MAX_OUTPUT_BYTES:
+        raise Failed("generated setup archive exceeds the supported size")
     return out.getvalue(), left_out
+
+
+def recovery_fetch(config):
+    # Preserve the actual transfer/recovery bound. Older minimal key-helper
+    # metadata did not carry this field; keep its previous default only then.
+    limit = config.get("max_bundle_bytes", 16 << 30)
+    if type(limit) is not int or not 1024 <= limit <= 1 << 40:
+        raise Failed("invalid recovery size limit")
+    return {"version": 1, "source_root": "/PRIVATE/none", "instance_id": config["instance_id"], "state_dir": "/PRIVATE/state",
+            "rclone_binary": "/PRIVATE/rclone", "rclone_config": "/PRIVATE/rclone.conf", "remote": config["remote"],
+            "keep": 1, "timeout": "60m", "max_bundle_bytes": limit}
 
 
 def documents(config, settings):
@@ -709,14 +899,7 @@ def documents(config, settings):
         return None
     key = "# Opens the FireController backups beside this folder. HOW-TO-RESTORE.txt says how.\n" + "\n".join(sections_to_keep)
     where = section_text(cloud, {k: v for k, v in settings[cloud].items() if k in PUBLIC})
-    # Preserve the actual transfer/recovery bound. Older minimal key-helper
-    # metadata did not carry this field; keep its previous default only then.
-    limit = config.get("max_bundle_bytes", 16 << 30)
-    if type(limit) is not int or not 1024 <= limit <= 1 << 40:
-        raise Failed("invalid recovery size limit")
-    fetch = json.dumps({"version": 1, "source_root": "/PRIVATE/none", "instance_id": config["instance_id"], "state_dir": "/PRIVATE/state",
-                        "rclone_binary": "/PRIVATE/rclone", "rclone_config": "/PRIVATE/rclone.conf", "remote": config["remote"],
-                        "keep": 1, "timeout": "60m", "max_bundle_bytes": limit}, indent=2)
+    fetch = json.dumps(recovery_fetch(config), indent=2)
     note = f"""How to restore FireController from these backups
 ===============================================
 
@@ -778,6 +961,78 @@ def indent(text):
     return "".join("       " + line + "\n" for line in text.splitlines())
 
 
+def valid_note_selector(remote):
+    return (isinstance(remote, str) and len(remote) <= 16 << 10
+            and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*:[A-Za-z0-9][A-Za-z0-9/_-]*", remote)
+            and "//" not in remote and not remote.endswith("/"))
+
+
+def shared_note(previous, note, config, settings, base, key):
+    """Keep generated selector records, never previous remote prose or commands."""
+    current = recovery_fetch(config)
+    invalid = "existing recovery note selectors could not be validated; previous note retained"
+    if len(note.encode()) > MAX_NOTE_BYTES:
+        raise Failed("generated recovery note exceeds the size limit")
+    if previous is None or previous == note.encode():
+        return note
+    try:
+        if len(previous) > MAX_NOTE_BYTES or not valid_note_selector(current["remote"]):
+            raise ValueError()
+        old = previous.decode("utf-8")
+        if not old.startswith("How to restore FireController from these backups\n"):
+            raise ValueError()
+        headings = [marker for marker in (NOTE_SINGLE_FETCH, NOTE_SHARED_FETCH) if marker in old]
+        if len(headings) != 1 or old.count(headings[0]) != 1:
+            raise ValueError()
+        heading = headings[0]
+        body, separator, _ = old.split(heading, 1)[1].partition(NOTE_FETCH_END)
+        if not separator:
+            raise ValueError()
+        parsed = json.loads(body, object_pairs_hook=unique_json_object)
+        if body != indent(json.dumps(parsed, indent=2)) + "\n":
+            raise ValueError()
+        records = parsed if heading == NOTE_SHARED_FETCH else [parsed]
+        if not isinstance(records, list) or not 1 <= len(records) <= MAX_NOTE_SELECTORS:
+            raise ValueError()
+        if heading == NOTE_SHARED_FETCH and len(records) < 2:
+            raise ValueError()
+        retained = {}
+        for record in records:
+            if not isinstance(record, dict) or record.get("instance_id") != config["instance_id"]:
+                raise ValueError()
+            remote = record.get("remote")
+            if not valid_note_selector(remote) or remote in retained:
+                raise ValueError()
+            canonical = recovery_fetch(record)
+            if record.keys() != canonical.keys() or any(
+                    type(record[name]) is not type(value) or record[name] != value
+                    for name, value in canonical.items()):
+                raise ValueError()
+            # Resolve a retained selector exclusively using the current local
+            # configuration. Do not let a remote note introduce a different
+            # cloud folder or a key/alias chain this note cannot restore.
+            derived = documents(record, settings)
+            if derived is None or derived[0] != base or derived[1] != key:
+                raise ValueError()
+            retained[remote] = canonical
+        retained[current["remote"]] = current
+        if len(retained) == 1:
+            return note
+        if len(retained) > MAX_NOTE_SELECTORS:
+            raise ValueError()
+        choices = [retained[remote] for remote in sorted(retained)]
+        prefix, separator, suffix = note.partition(NOTE_SINGLE_FETCH)
+        _, end, after = suffix.partition(NOTE_FETCH_END)
+        if not separator or not end:
+            raise ValueError()
+        combined = prefix + NOTE_SHARED_FETCH + indent(json.dumps(choices, indent=2)) + "\n" + end + after
+        if len(combined.encode()) > MAX_NOTE_BYTES:
+            raise ValueError()
+        return combined
+    except (Failed, ValueError, KeyError, TypeError, RecursionError, configparser.Error):
+        raise Failed(invalid) from None
+
+
 class Folder:
     """The cloud folder, reached with a private copy of the login so the server's own file is never written."""
 
@@ -786,21 +1041,55 @@ class Folder:
         self.lock_fd = lock_fd
         self.base = (base if base.endswith(":") else base.rstrip("/") + "/") + FOLDER + "/"
 
+    @staticmethod
+    def key_document(name):
+        return name == KEY or (name.startswith("backup-key-until-") and name.endswith(".conf"))
+
     def run(self, *args):
         # An in-flight copy must retain the writer lock even if the helper is
         # hard-killed. Closing the parent's descriptor alone must not free it.
-        result = subprocess.run([self.binary, "--config", str(self.conf), *args], capture_output=True,
-                                timeout=300, pass_fds=() if self.lock_fd is None else (self.lock_fd,))
-        if result.returncode == 3 and args[0] == "lsjson":  # the folder is not there yet
+        command = [self.binary, "--config", str(self.conf), *args]
+        pass_fds = () if self.lock_fd is None else (self.lock_fd,)
+        limit, description = MAX_OUTPUT_BYTES, "rclone response"
+        if args[0] == "cat":
+            name = args[1].removeprefix(self.base)
+            if self.key_document(name):
+                limit, description = MAX_KEY_BYTES, "remote recovery key"
+            elif name == NOTE:
+                limit, description = MAX_NOTE_BYTES, "remote recovery note"
+        # Match the transfer process in internal/offsite/rclone.go. Inherited
+        # provider options must not redirect both the copy and its read-back.
+        allowed = ("PATH", "SystemRoot", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",
+                   "http_proxy", "https_proxy", "no_proxy", "SSL_CERT_FILE", "SSL_CERT_DIR")
+        env = {key: os.environ[key] for key in allowed if key in os.environ}
+        env.update(HOME=str(self.work), XDG_CACHE_HOME=str(self.work), TMPDIR=str(self.work),
+                   LANG="C.UTF-8", NO_COLOR="1")
+        returncode, body = bounded_output(command, limit=limit, timeout=300,
+                                          description=description, pass_fds=pass_fds, env=env)
+        if returncode == 3 and args[0] == "lsjson":  # the folder is not there yet
             return b"[]"
-        if result.returncode:
-            raise RetryableFailed("rclone %s failed (exit %d)" % (args[0], result.returncode))  # its message can hold private details
-        return result.stdout
+        if returncode:
+            raise RetryableFailed("rclone %s failed (exit %d)" % (args[0], returncode))  # its message can hold private details
+        return body
 
     def names(self):
-        return {item["Name"] for item in json.loads(self.run("lsjson", self.base, "--files-only", "--max-depth", "1"))}
+        raw = self.run("lsjson", self.base, "--files-only", "--max-depth", "1")
+        try:
+            items = json.loads(raw)
+        except RecursionError:
+            raise Failed("rclone listing exceeds the supported nesting") from None
+        if not isinstance(items, list) or any(not isinstance(item, dict) or not isinstance(item.get("Name"), str)
+                                              for item in items):
+            raise Failed("rclone listing is invalid")
+        return {item["Name"] for item in items}
 
     def read(self, name):
+        # A note has an explicit validation bound. Request one extra byte so a
+        # valid-looking truncated prefix cannot be accepted as the entire note.
+        if name == NOTE:
+            return self.run("cat", self.base + name, "--head", str(MAX_NOTE_BYTES + 1))
+        if self.key_document(name):
+            return self.run("cat", self.base + name, "--head", str(MAX_KEY_BYTES + 1))
         return self.run("cat", self.base + name)
 
     def write(self, name, body, *, immutable=False):
@@ -812,24 +1101,27 @@ class Folder:
 
 
 def keep(config_path, now, setup=None, *, lock_fd=None):
-    config = json.loads(Path(config_path).read_text())
-    if (not isinstance(config, dict) or any(not isinstance(config.get(name), str)
-            or not config[name].strip() or "\x00" in config[name]
-            for name in ("rclone_config", "rclone_binary", "remote", "instance_id"))):
-        raise Failed("invalid destination settings")
-    text = Path(config["rclone_config"]).read_text()
-    found = documents(config, sections(text))
+    config = read_destination(config_path)
+    text = read_local(config["rclone_config"])
+    settings = sections(text)
+    found = documents(config, settings)
     if found is None:
         return "not encrypted, so there is no key to store"
     base, key, note = found
+    current = key.encode()
+    if len(current) > MAX_KEY_BYTES:
+        raise Failed("generated recovery key exceeds the supported size")
     with tempfile.TemporaryDirectory() as work:  # private to this user
         conf = Path(work, "rclone.conf")
         conf.touch(0o600)
         conf.write_text(text)
         folder = Folder(config["rclone_binary"], conf, base, Path(work), lock_fd)
         names, done = folder.names(), []
+        previous_note = folder.read(NOTE) if NOTE in names else None
+        # Validate retained selectors before changing the shared recovery key
+        # or note. The invocation lock also covers manual --only and retries.
+        note = shared_note(previous_note, note, config, settings, base, key)
         old = folder.read(KEY) if KEY in names else None
-        current = key.encode()
         if old != current:
             preserve = False
             if old is not None:
@@ -847,7 +1139,7 @@ def keep(config_path, now, setup=None, *, lock_fd=None):
             folder.write(KEY, current)
             done.append("key written")
         for name, body, what in ((NOTE, note.encode(), "note"), (SETUP, setup, "set-up files")):
-            if body is not None and (name not in names or folder.read(name) != body):
+            if body is not None and (name not in names or (previous_note if name == NOTE else folder.read(name)) != body):
                 folder.write(name, body)
                 done.append(what + " written")
     return "; ".join(done) or "up to date"
@@ -859,8 +1151,10 @@ def report(root, failed, now):
     result = {"version": 1, "observed_at": stamp}
     if failed:
         try:
-            since = json.loads(path.read_text()).get("failing_since")
-        except (OSError, ValueError, AttributeError):
+            since = read_local_json(path).get("failing_since")
+        except (OSError, ValueError, AttributeError, Failed):
+            since = None
+        if not isinstance(since, str):
             since = None
         result.update(failing_since=since or stamp, problem=re.sub("[^a-z0-9 ,_-]", "-", ", ".join(failed).lower())[:100])
     owner = path.parent.stat()
@@ -881,11 +1175,12 @@ def attempt(paths, setup_from, tries=1, pause=300, *, lock_fd=None):
     failed, terminal, setup = {}, set(), None
     setup_pending = bool(setup_from)
     pending = list(paths)
+    setup_blocked = None
     for left in reversed(range(max(1, tries))):
         if setup_pending:
             setup_pending = False
             try:
-                setup, left_out = setup_files(*setup_from)
+                setup, left_out = setup_files(*setup_from, paths=paths)
                 if left_out:
                     failed[None] = "set-up files"
                 else:
@@ -895,13 +1190,21 @@ def attempt(paths, setup_from, tries=1, pause=300, *, lock_fd=None):
                 # A recovered setup archive must also reach destinations whose keys/notes
                 # succeeded on an earlier attempt. Never retry a deterministic local failure.
                 pending = [path for path in paths if path not in terminal]
+            except SelectedDestinationUnavailable as error:
+                # The per-destination check below already reports this exact
+                # unreadable configuration. Never publish an unscreened archive.
+                setup_blocked = error.path
+                setup = None
             except (Failed, OSError, KeyError, ValueError, configparser.Error, subprocess.SubprocessError) as error:
                 failed[None] = "set-up files"  # keys/notes still go; last good setup stays
                 setup_pending = isinstance(error, (RetryableFailed, subprocess.SubprocessError))
                 print("set-up files: FAILED: %s" % (error if isinstance(error, Failed) else type(error).__name__), file=sys.stderr, flush=True)
         retry = []
         for path in pending:
-            name = Path(path).parent.name
+            destination = Path(path)
+            label = destination.parent.name if destination.name == "offsite.json" else destination.stem
+            # The result is names-only, and the same label goes to the journal.
+            name = re.sub(r"[^a-zA-Z0-9_-]", "-", label) or "destination"
             try:
                 print("%s: %s" % (name, keep(path, datetime.datetime.now(datetime.timezone.utc), setup, lock_fd=lock_fd)), flush=True)
                 failed.pop(path, None)
@@ -917,6 +1220,12 @@ def attempt(paths, setup_from, tries=1, pause=300, *, lock_fd=None):
             break
         if left:
             time.sleep(pause)
+    if setup_blocked is not None and setup_blocked not in failed:
+        # A concurrent local correction may let the destination check succeed,
+        # but this run did not create a screened setup archive.
+        failed[None] = "set-up files"
+        print("set-up files: FAILED: selected destination settings could not be read",
+              file=sys.stderr, flush=True)
     return [failed[path] for path in (None, *paths) if path in failed]
 
 
@@ -955,11 +1264,11 @@ def main(argv=None):
 def run_locked(args, lock_fd):
     try:
         try:
-            paths = [args.only] if args.only else json.loads(args.batch.read_text())["configs"]
+            paths = [args.only] if args.only else read_local_json(args.batch)["configs"]
             if not args.only and (not isinstance(paths, list) or not paths or
                                   any(not isinstance(path, str) or not path.strip() or "\x00" in path for path in paths)):
                 raise ValueError("invalid batch settings")
-        except (OSError, ValueError, KeyError, TypeError):
+        except (OSError, ValueError, KeyError, TypeError, Failed):
             # Do not expose malformed configuration or leave an old success.
             print("batch settings: FAILED: configuration could not be read", file=sys.stderr, flush=True)
             failed = ["batch settings"]
@@ -980,12 +1289,27 @@ def run_locked(args, lock_fd):
 
 
 def terminate(signum, _frame):
-    # timeout/systemd may signal both the process and its group. Unwind once
-    # without allowing another TERM to interrupt removal of the private copy.
+    # timeout/systemd or the terminal may signal both the process and its
+    # group. Neither a repeated nor a different signal may interrupt cleanup.
     signal.signal(signum, signal.SIG_IGN)
+    for other in (signal.SIGTERM, signal.SIGHUP):
+        if other != signum:
+            signal.signal(other, signal.SIG_IGN)
     raise InterruptedRun(128 + signum)
 
 
+def main_with_signals(argv=None):
+    previous = {sig: signal.getsignal(sig) for sig in (signal.SIGTERM, signal.SIGHUP)}
+    try:
+        signal.signal(signal.SIGTERM, terminate)
+        # Preserve nohup's inherited ignore disposition.
+        if previous[signal.SIGHUP] != signal.SIG_IGN:
+            signal.signal(signal.SIGHUP, terminate)
+        return main(argv)
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+
+
 if __name__ == "__main__":
-    signal.signal(signal.SIGTERM, terminate)
-    sys.exit(main())
+    sys.exit(main_with_signals())

@@ -12,6 +12,33 @@ from pathlib import Path
 import test_backup_key
 
 
+# Run the unchanged manual entry point in an isolated child. Observe actual
+# flock contention before allowing the batch to release its lock.
+OBSERVE_MANUAL_LOCK = """
+import fcntl
+import runpy
+import sys
+from pathlib import Path
+
+marker = Path(sys.argv.pop(1))
+sys.argv = sys.argv[1:]
+flock = fcntl.flock
+
+def observe(fd, operation):
+    if operation == fcntl.LOCK_EX:
+        try:
+            flock(fd, operation | fcntl.LOCK_NB)
+        except BlockingIOError:
+            marker.touch()
+            return flock(fd, operation)
+        return
+    return flock(fd, operation)
+
+fcntl.flock = observe
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+
+
 class BackupKeyLock(unittest.TestCase):
     def setUp(self):
         f = self.fixture = test_backup_key.BackupKey()
@@ -54,12 +81,14 @@ class BackupKeyLock(unittest.TestCase):
         shutil.copyfile(args[0], at(args[1]))''')
         rclone.write_text(script)
 
-    def start(self, *, only=False):
+    def start(self, *, only=False, observe_lock=False):
         f = self.fixture
         args = [sys.executable, "-I", str(test_backup_key.TOOL), "--batch", str(f.batch),
                 "--root", str(f.host), "--kubectl", str(f.kubectl)]
         if only:
             args.extend(("--only", str(self.config)))
+        if observe_lock:
+            args[2:2] = ["-c", OBSERVE_MANUAL_LOCK, str(f.root / "manual-lock-blocked")]
         p = subprocess.Popen(args, env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                              text=True, start_new_session=True)
         self.children.append(p)
@@ -79,7 +108,7 @@ class BackupKeyLock(unittest.TestCase):
     def wait_marker(self, name):
         deadline = time.monotonic() + 8
         while not (self.fixture.root / name).exists():
-            self.assertLess(time.monotonic(), deadline, f"fake rclone never reached {name}")
+            self.assertLess(time.monotonic(), deadline, f"child never reached {name}")
             time.sleep(0.01)
 
     def finish(self, p, expected=0):
@@ -116,7 +145,7 @@ class BackupKeyLock(unittest.TestCase):
         batch = self.start()
         self.wait_marker("second-read")
         f.key("third-key")
-        manual = self.start(only=True)
+        manual = self.start(only=True, observe_lock=True)
         # On the old implementation, force both writers to read A before
         # either can replace it. The corrected invocation owns the actual inode
         # lock at the first read, so the second cannot reach its remote read.
@@ -124,6 +153,7 @@ class BackupKeyLock(unittest.TestCase):
         if not locked:
             self.wait_marker("third-read")
         else:
+            self.wait_marker("manual-lock-blocked")
             self.assertIsNone(manual.poll())
             self.assertFalse((f.root / "third-read").exists())
         (f.root / "second-release").touch()

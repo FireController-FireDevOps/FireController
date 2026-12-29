@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/FireController-FireDevOps/FireController/internal/backupphase"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
@@ -216,6 +217,90 @@ func TestAdministrationSchemaCancellationIsUnavailableAndRetryable(t *testing.T)
 			}
 			if _, err := validateSchema(t.Context(), store.DB(), false); err != nil {
 				t.Fatal("retry failed", err)
+			}
+		})
+	}
+}
+
+// The actual managed scheduler must retain its earlier verified copy and use
+// the deploy interruption path when a private snapshot administration query stops.
+func TestManagedCreationAdministrationDeployStopRetainsSuccess(t *testing.T) {
+	_, m := newManagedFixture(t, 1)
+	if err := m.attempt(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	before, err := ReadStoreStatus(t.Context(), m.store)
+	if err != nil || before.LastSuccess == nil {
+		t.Fatal(before, err)
+	}
+	parent, cancel := context.WithCancelCause(t.Context())
+	defer cancel(nil)
+	var selected *administrationOperationCancellation
+	m.create = func(ctx context.Context, store *core.Store, source, destination string) (createdBundle, error) {
+		selected = &administrationOperationCancellation{
+			Context: ctx, cancel: func() { cancel(backupphase.ErrCancelledByDeploy) },
+			phase: "project_management", operation: "managed_create", target: destination,
+		}
+		return createManaged(selected, store, source, destination)
+	}
+	err = m.attempt(parent)
+	if selected == nil || !selected.fired.Load() {
+		t.Fatal("actual creation did not reach the administration read", err)
+	}
+	got, readErr := ReadStoreStatus(t.Context(), m.store)
+	if readErr != nil || got.LastAttempt == nil || got.LastSuccess == nil || *got.LastSuccess != *before.LastSuccess {
+		t.Fatal(got, readErr)
+	}
+	if !errors.Is(err, errDeployCancelled) || got.LastAttempt.State != backupphase.CancelledByDeploy || got.LastAttempt.Reason != "" {
+		t.Fatalf("administration deploy stop lost its provenance: %+v %v", got.LastAttempt, err)
+	}
+}
+
+type administrationIndependentFailureReader struct {
+	sqlReader
+	cancel context.CancelCauseFunc
+	err    error
+}
+
+func (r administrationIndependentFailureReader) QueryContext(context.Context, string, ...any) (*sql.Rows, error) {
+	r.cancel(backupphase.ErrCancelledByDeploy)
+	return nil, r.err
+}
+
+func (r administrationIndependentFailureReader) QueryRowContext(ctx context.Context, _ string, _ ...any) *sql.Row {
+	// Read a conclusive invalid-row count independently of cancellation, then
+	// race the deploy before the validator consumes the already returned row.
+	row := r.sqlReader.QueryRowContext(context.WithoutCancel(ctx), "SELECT 1")
+	r.cancel(backupphase.ErrCancelledByDeploy)
+	return row
+}
+
+func TestAdministrationIndependentFailureSurvivesRacingDeploy(t *testing.T) {
+	store, err := core.Open(t.Context(), filepath.Join(t.TempDir(), "source"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	for _, tc := range []struct {
+		name    string
+		version string
+		failure error
+	}{
+		{"retirement SQL error", "worker_retirements", errors.New("synthetic independent failure")},
+		{"retirement mixed error", "worker_retirements", errors.Join(context.Canceled, errors.New("synthetic independent failure"))},
+		{"invalid grant count", "project_management", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancelCause(t.Context())
+			defer cancel(nil)
+			reader := administrationIndependentFailureReader{sqlReader: store.DB(), cancel: cancel, err: tc.failure}
+			err := validateAdministrationContent(ctx, reader, map[string]int{tc.version: 1})
+			if context.Cause(ctx) != backupphase.ErrCancelledByDeploy {
+				t.Fatal("selected failure did not race a deploy", err)
+			}
+			backupCode(t, err, "backup_invalid")
+			if managedStop(ctx, err) != backupphase.NoStop {
+				t.Fatal("independent administration failure became deploy interruption", err)
 			}
 		})
 	}

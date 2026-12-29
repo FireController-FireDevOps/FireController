@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/FireController-FireDevOps/FireController/internal/backuphealth"
 	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
 
@@ -91,6 +92,12 @@ func (h *batchHealth) forBatch(b BatchConfig, configs []Config) *batchHealth {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
+			// A report that cannot be written must not reserve its
+			// destination or output against a later usable entry.
+			if !backuphealth.ValidLabel(report.Label) {
+				slog.Error("Offsite status label is invalid; skipping report")
+				continue
+			}
 			if slices.ContainsFunc(filtered.Reports, func(r batchHealthReport) bool { return r.Config == report.Config }) {
 				continue // Only the first usable entry per destination is used.
 			}
@@ -98,6 +105,11 @@ func (h *batchHealth) forBatch(b BatchConfig, configs []Config) *batchHealth {
 				sourcePathOverlaps(source, report.File) ||
 				slices.ContainsFunc(reserved, func(path string) bool { return pathsOverlap(report.File, path) }) {
 				slog.Error("Offsite status output conflicts with batch paths or another report; skipping report")
+				continue
+			}
+			// A missing report still needs a usable parent directory.
+			if err := backuphealth.CheckMirrorOutput(report.File); err != nil {
+				slog.Error("Offsite status output is unavailable or invalid; skipping report")
 				continue
 			}
 			filtered.Reports = append(filtered.Reports, report)

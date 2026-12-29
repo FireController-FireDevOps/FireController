@@ -51,3 +51,17 @@ it('keeps a wide range an ordinary typed box', () => {
     '<label>Bytes<input type="number" min="1" max="9999" value="4"/></label>',
   );
 });
+
+it('selects the generated numeric option for equivalent typed values without changing the field', () => {
+  const onChange = vi.fn();
+  const field = (value: string, wheel = true, shown = true) =>
+    renderToStaticMarkup(
+      <StepNumberField wheel={wheel} label="Rounds" min={1} max={9} value={value} onChange={onChange} shown={shown} />,
+    );
+  expect(field('04')).toContain('<option selected="">4</option>');
+  expect(field('04', true, false)).toContain('<option selected="">4</option>');
+  expect(field('')).toContain('<option value="" selected=""></option>');
+  expect(field('04', false)).toContain('value="04"');
+  expect(field('10')).toContain('<option selected="">10</option>');
+  expect(onChange).not.toHaveBeenCalled();
+});

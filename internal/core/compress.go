@@ -129,13 +129,33 @@ func (w *jsonGzipWriter) close() {
 
 // AcceptsGzip reports whether an Accept-Encoding list prefers gzip at least as
 // much as identity, honouring q=0 exclusions and the wildcard.
-func AcceptsGzip(fields []string) bool { return acceptsEncoding(fields, "gzip", true) }
+func AcceptsGzip(fields []string) bool { return preferredEncodingQuality(fields, "gzip", true) > 0 }
 
 // AcceptsBrotli is AcceptsGzip for Brotli, except that a client must name it:
 // a bare wildcard keeps getting gzip.
-func AcceptsBrotli(fields []string) bool { return acceptsEncoding(fields, "br", false) }
+func AcceptsBrotli(fields []string) bool { return preferredEncodingQuality(fields, "br", false) > 0 }
 
-func acceptsEncoding(fields []string, coding string, wildcard bool) bool {
+// PreferredPrecompressedEncoding selects the highest-quality available
+// compressed representation at least as acceptable as identity. Brotli must
+// be named and wins ties. An empty result preserves the identity fallback.
+func PreferredPrecompressedEncoding(fields []string, hasBrotli, hasGzip bool) string {
+	brQ, gzipQ := 0, 0
+	if hasBrotli {
+		brQ = preferredEncodingQuality(fields, "br", false)
+	}
+	if hasGzip {
+		gzipQ = preferredEncodingQuality(fields, "gzip", true)
+	}
+	if brQ > 0 && brQ >= gzipQ {
+		return "br"
+	}
+	if gzipQ > 0 {
+		return "gzip"
+	}
+	return ""
+}
+
+func preferredEncodingQuality(fields []string, coding string, wildcard bool) int {
 	codingQ, wildcardQ, identityQ := -1, -1, -1
 	for _, field := range fields {
 		for _, item := range strings.Split(field, ",") {
@@ -178,7 +198,10 @@ func acceptsEncoding(fields []string, coding string, wildcard bool) bool {
 		}
 	}
 	// Preserve the existing identity fallback when the coding is unavailable.
-	return codingQ > 0 && identityQ <= codingQ
+	if codingQ > 0 && identityQ <= codingQ {
+		return codingQ
+	}
+	return 0
 }
 
 // Parse the HTTP qvalue grammar, not floats (which accept NaN and exponents).
