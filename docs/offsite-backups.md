@@ -119,4 +119,6 @@ The drop-in runs the helper when the batch command exits successfully. This incl
 
 The helper reads the required Kubernetes objects separately from optional cert-manager and Traefik objects. An empty optional list is fine. If an optional request fails, discovery must confirm that the type is absent before the helper skips it. A failed batch configuration read replaces the previous result with a failure.
 
+The helper reads at most 4 MiB per local settings, comparison or report file. Kubernetes and rclone responses and the generated setup ZIP are limited to 16 MiB each. Remote notes and keys each have a 1 MiB limit. An unreadable destination leaves the previous setup archive in place. Other destinations can still refresh their keys and notes. Check the batch health report for failures, including unreadable batch settings.
+
 Check the setup helper's output for `LEFT OUT` entries. The helper screens literal `PASS` and `passphrase` values, including short ones. A suspected credential excludes the whole file from the setup archive and the helper reports failure. Use references to secret files in place of literal passwords. The private server kit lists skipped paths in `kit.json` and prints them after saving. An unreadable folder means the kit may lack every file under that path. Check permissions and save a fresh kit before relying on it.

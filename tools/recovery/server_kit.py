@@ -135,6 +135,8 @@ def directory_files(path, parent, expected):
                 descend.append((child, info))
             elif stat.S_ISLNK(info.st_mode) or stat.S_ISREG(info.st_mode):
                 yield child, None, info, descriptor, None
+            else:
+                yield child, "unsupported file type", None, None, None
         for child, info in descend:
             yield from directory_files(child, descriptor, info)
         # The descriptor protected reads even if its public name moved.
@@ -343,10 +345,38 @@ def credential_members(archive, path, offsite_root):
         os.close(root_fd)
 
 
+class KitPaths:
+    """Apply the same record exclusions before walking or opening any source."""
+
+    def __init__(self, root, host_config):
+        try:
+            self.roots = {root, root.resolve()}
+            self.records = {p for base in self.roots for p in (base / "data", base / "managed-backups")}
+            self.records.update([p.resolve() for p in self.records])
+            settings = {host_config, host_config.resolve()}
+        except (OSError, RuntimeError):
+            raise SystemExit("cannot resolve private kit folders; nothing was saved") from None
+        if any(a == b or a in b.parents or b in a.parents
+               for a in settings for b in self.roots | self.records):
+            raise SystemExit("host settings and data folders overlap; nothing was saved")
+
+    def exclusion(self, path):
+        try:
+            candidates = {path, path.resolve()}
+        except (OSError, RuntimeError):
+            return "unresolved; put it back by hand"
+        if any(p == record or record in p.parents for p in candidates for record in self.records):
+            return "records excluded; recover from backups"
+        if any(p == root or p in root.parents for p in candidates for root in self.roots | self.records):
+            return "contains data root; put other contents back by hand"
+        return None
+
+
 def collect(settings, output, systemd=Path("/etc/systemd/system"), host_config=Path("/etc/firecontroller"),
             offsite_root=Path("/var/lib/firecontroller-offsite")):
     """Runs on the server: write the archive to output."""
     root = Path(settings["data_root"])
+    paths = KitPaths(root, host_config)
     kubectl, namespace = settings["kubectl"], ["-n", settings["namespace"]]
     skipped, saved, directories, mounted, checks, total = [], [], [], [], [], 0
     manifest = {"version": 1, "settings": settings, "mounted": mounted,
@@ -391,6 +421,8 @@ def collect(settings, output, systemd=Path("/etc/systemd/system"), host_config=P
                 record(skipped, str(path) + ": operator folder linked; target contents not saved")
             elif stat.S_ISDIR(info.st_mode):
                 folders.append((path, info))
+            else:
+                record(skipped, str(path) + ": not an operator folder")
         try:
             host_info = host_config.lstat()
         except OSError:
@@ -405,25 +437,9 @@ def collect(settings, output, systemd=Path("/etc/systemd/system"), host_config=P
                 record(mounted, path)
                 mounted_seen.add(path)
         mounted.sort()
-        protected = (root / "data", root / "managed-backups")
-        resolved_root = root.resolve()
-        resolved_protected = tuple(p.resolve() for p in protected)
         for path in map(Path, mounted):
-            # Never walk the retained records or a broad mount that could
-            # contain them. Check aliases as well as the declared path.
-            try:
-                resolved = path.resolve()
-            except (OSError, RuntimeError):
-                record(skipped, str(path) + ": mounted, unresolved; put it back by hand")
-                continue
-            if (any(p == path or p in path.parents for p in protected)
-                    or any(p == resolved or p in resolved.parents for p in resolved_protected)):
-                record(skipped, str(path) + ": mounted, records excluded; recover from backups")
-                continue
-            if (path == root or path in root.parents or resolved == resolved_root
-                    or resolved in resolved_root.parents
-                    or any(resolved in p.parents for p in resolved_protected)):
-                record(skipped, str(path) + ": mounted, contains data root; put other contents back by hand")
+            if reason := paths.exclusion(path):
+                record(skipped, str(path) + ": mounted, " + reason)
                 continue
             if path.is_symlink() and path.is_dir():
                 record(skipped, str(path) + ": mounted folder linked; target contents not saved")
@@ -437,14 +453,38 @@ def collect(settings, output, systemd=Path("/etc/systemd/system"), host_config=P
             except OSError:
                 pass
             record(skipped, str(path) + ": mounted, not a folder; put it back by hand")
+
+        def selected(path, *, folder=False, expected=None):
+            if reason := paths.exclusion(path):
+                yield path, reason, None, None, None
+            elif folder:
+                yield from folder_files(path, expected)
+            else:
+                yield from single_file(path)
+
+        def unit_files():
+            for path in sorted(systemd.glob("firecontroller-*")):
+                if path.is_dir():
+                    if path.name.endswith(".d"):
+                        yield from selected(path, folder=True)
+                    else:
+                        record(skipped, str(path) + ": not a unit drop-in folder")
+                else:
+                    yield from selected(path)
+
         files = chain(
-            (item for folder, expected in folders for item in folder_files(folder, expected)),
-            (item for p in sorted(systemd.glob("firecontroller-*")) if p.is_file()
-             for item in single_file(p)),
-            (item for d in sorted(systemd.glob("firecontroller-*.d")) for item in folder_files(d)),
-            single_file(Path(settings["instance_file"])))
+            (item for folder, expected in folders for item in selected(folder, folder=True, expected=expected)),
+            unit_files(), selected(Path(settings["instance_file"])))
         # The instance file and a mounted folder can also be in host_config.
         seen, regular_paths, configs = set(), set(), {}
+
+        def save_member(path, member, body):
+            # Every source uses the same budget, manifest and archive write.
+            # A failed tar write must abort even if the source was optional.
+            charge(member_charge(archive, member))
+            record(directories if member.isdir() else saved, str(path))
+            archive.addfile(member, body)
+
         for path, reason, info, parent, descriptor in files:
             if path in seen:
                 continue
@@ -453,6 +493,9 @@ def collect(settings, output, systemd=Path("/etc/systemd/system"), host_config=P
                 try:
                     name = "files" + str(path)
                     directory = stat.S_ISDIR(info.st_mode)
+                    if directory and descriptor is None:
+                        record(skipped, str(path) + ": not a regular file")
+                        continue
                     body = None
                     if directory:
                         member = archive.gettarinfo(arcname=name,
@@ -479,13 +522,10 @@ def collect(settings, output, systemd=Path("/etc/systemd/system"), host_config=P
                 except OSError as error:
                     reason = "unreadable: " + (error.strerror or "error")
                 else:
-                    charge(member_charge(archive, member))
-                    record(directories if directory else saved, str(path))
-                    # Do not catch a tar write error here. Once a header may
-                    # have been emitted, only aborting the whole kit is safe.
-                    archive.addfile(member, body)
+                    save_member(path, member, body)
                     continue
             record(skipped, "%s: %s" % (path, reason))
+
         def dependency_skip(path, reason):
             record(skipped, "%s: %s" % (path, reason))
 
@@ -499,7 +539,7 @@ def collect(settings, output, systemd=Path("/etc/systemd/system"), host_config=P
                 continue
             parents = {offsite_root, path.parent}
             if (path in seen or any(p in seen and str(p) not in directories for p in parents)
-                    or any(p == path or p in path.parents for p in protected + resolved_protected)):
+                    or paths.exclusion(path)):
                 dependency_skip(path, "credential dependency not saved as a private regular file")
                 continue
             try:
@@ -513,9 +553,7 @@ def collect(settings, output, systemd=Path("/etc/systemd/system"), host_config=P
                 if member_path in seen:
                     continue
                 seen.add(member_path)
-                charge(member_charge(archive, member))
-                record(directories if member.isdir() else saved, str(member_path))
-                archive.addfile(member, body)
+                save_member(member_path, member, body)
         # Last, so an archive cut short is recognised by its absence.
         add_bytes(archive, "kit.json", json.dumps(manifest, indent=1).encode())
 
