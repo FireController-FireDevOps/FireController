@@ -838,3 +838,28 @@ func BenchmarkCompactFindingDetailLongLineDecorationPrefix(b *testing.B) {
 		})
 	}
 }
+
+func TestCompactFindingDetailDeclinesUnprovedDecorationAndHTMLJoins(t *testing.T) {
+	const prompt = "<!-- ai-agent-prompt:start -->metadata<!-- ai-agent-prompt:end -->"
+	for _, input := range []string{
+		"Before <" + prompt + "!-- required action --> after.",
+		"Before <pic" + prompt + "ture>required action</picture> after.",
+		"<li><div><p>Use <code>x</code>.</p></div></li>",
+		"<li><div><table><tr><td><strong>Use this</strong></td></tr></table></div></li>",
+		"<li><div><blockquote>Use <em>this</em>.</blockquote></div></li>",
+	} {
+		if got := CompactFindingDetail(input); got != input {
+			t.Errorf("compact = %q, want original %q", got, input)
+		}
+	}
+	for _, tc := range []struct{ input, want string }{
+		{"Before " + prompt + "<!-- metadata --><picture>icon</picture> after.", "Before after."},
+		{"<li><div>Use <code>&lt;p&gt;</code>.</div></li>", "Use `<p>`."},
+		{"<li><div>Use <strong>this</strong>.</div></li>", "Use **this**."},
+		{"<li><div>Use x &lt; y.</div></li>", "Use x &lt; y."},
+	} {
+		if got := CompactFindingDetail(tc.input); got != tc.want {
+			t.Errorf("compact = %q, want %q", got, tc.want)
+		}
+	}
+}
