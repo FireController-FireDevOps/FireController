@@ -98,8 +98,10 @@ func AgentReviewOperationStatus(value ReviewOperationStatus) ReviewOperationStat
 		hint = currentQueueHint(hint, waitHint, value.Wait, value.Channel, value.Reason, value.queuedCause, boundQueuedReservation(value.queuedReservation, value.ID, value.Channel))
 	}
 	if value.State == "queued" && value.deploymentDraining {
-		hint = deploymentDrainDiagnostic()
-		value.NextAction = "wait_for_deployment"
+		hint = queuedDeploymentDiagnostic(value.Wait, value.Channel, value.Reason)
+		if value.Wait == nil || !value.Wait.Paused || value.NextAction != "resume_or_cancel" {
+			value.NextAction = "wait_for_deployment"
+		}
 	}
 	return ReviewOperationStatusOutput{value, hint}
 }
@@ -158,7 +160,7 @@ func AgentReviewOperation(value ReviewOperation) ReviewOperationOutput {
 		hint = currentQueueHint(hint, waitHint, value.Wait, value.Channel, value.Reason, value.queuedCause, boundQueuedReservation(value.queuedReservation, value.ID, value.Channel))
 	}
 	if value.State == "queued" && value.deploymentDraining {
-		hint = deploymentDrainDiagnostic()
+		hint = queuedDeploymentDiagnostic(value.Wait, value.Channel, value.Reason)
 	}
 	return ReviewOperationOutput{value, hint}
 }
@@ -195,6 +197,18 @@ func currentQueueHint(hint, waitHint *ReviewOperationDiagnostic, wait *ReviewOpe
 
 func deploymentDrainDiagnostic() *ReviewOperationDiagnostic {
 	return &ReviewOperationDiagnostic{"The controller is draining new dispatch for deployment. Stored request and review state are unchanged.", "Continue other work and collect this same operation later. The replacement resumes queued work under the normal checks; do not submit a duplicate request or change review controls."}
+}
+
+// A deployment drain does not release an explicit operation pause. Keep the
+// existing pause guidance, and describe the drain as an independent fact.
+func queuedDeploymentDiagnostic(wait *ReviewOperationWait, channel, reason string) *ReviewOperationDiagnostic {
+	if wait == nil || !wait.Paused {
+		return deploymentDrainDiagnostic()
+	}
+	hint := operationWaitDiagnostic(wait, channel, reason)
+	hint.Explanation += " The controller is also draining new dispatch for deployment."
+	hint.NextAction += " Deployment completion does not resume this paused operation."
+	return hint
 }
 
 // Keep receipts flat and invalid unions rejected by their original marshaler.

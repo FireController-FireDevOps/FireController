@@ -660,3 +660,35 @@ func TestAgentSelectionExplainsPredecessorHold(t *testing.T) {
 		t.Fatalf("missing actionable predecessor hold: %+v", got)
 	}
 }
+
+func TestDeploymentDrainPreservesExplicitPauseDisplay(t *testing.T) {
+	for _, wait := range []*ReviewOperationWait{
+		{Paused: true},
+		{Paused: true, SourceRetry: &ReviewSourceRetry{}},
+	} {
+		want := operationWaitDiagnostic(wait, "hosted", "")
+		want.Explanation += " The controller is also draining new dispatch for deployment."
+		want.NextAction += " Deployment completion does not resume this paused operation."
+		full := ReviewOperation{State: "queued", Channel: "hosted", Wait: wait, deploymentDraining: true}
+		compact := ReviewOperationStatus{State: "queued", Channel: "hosted", NextAction: "resume_or_cancel", Wait: wait, deploymentDraining: true}
+		selection := ReviewRunState{Selection: ReviewRunSelection{State: "selected"}, Operation: &full}
+		gotFull := AgentReviewOperation(full)
+		gotCompact := AgentReviewOperationStatus(compact)
+		gotSelection := AgentReviewSelection(selection)
+		if !reflect.DeepEqual(gotFull.ReviewOperation, full) || !reflect.DeepEqual(gotFull.Diagnostic, want) {
+			t.Error("full paused operation lost original facts or combined guidance")
+		}
+		if !reflect.DeepEqual(gotCompact.ReviewOperationStatus, compact) || !reflect.DeepEqual(gotCompact.Diagnostic, want) {
+			t.Error("compact paused operation lost original facts, action or combined guidance")
+		}
+		if !reflect.DeepEqual(gotSelection.ReviewRunState, selection) || !reflect.DeepEqual(gotSelection.Operation, &gotFull) ||
+			!reflect.DeepEqual(gotSelection.Operation.Diagnostic, want) {
+			t.Error("selected paused operation lost original facts or combined guidance")
+		}
+	}
+	unpaused := ReviewOperationStatus{State: "queued", Channel: "hosted", NextAction: "wait", deploymentDraining: true}
+	got := AgentReviewOperationStatus(unpaused)
+	if got.NextAction != "wait_for_deployment" || !reflect.DeepEqual(got.Diagnostic, deploymentDrainDiagnostic()) {
+		t.Error("unpaused drain guidance changed")
+	}
+}
