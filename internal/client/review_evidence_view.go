@@ -834,6 +834,19 @@ func markdownInlineRuns(s string) (map[int]int, bool) {
 			}
 		}
 		body = strings.TrimRight(body[content:], " \t\r")
+		// Use the same fence boundary as the protection pass. Do not
+		// index literal ticks, comments or block markers inside code,
+		// or pair an inline run across a fenced block.
+		if !rawItem && indent >= listIndent && indent <= listIndent+3 && body != "" &&
+			(body[0] == '`' || body[0] == '~') {
+			start := pos + quoteBytes + content
+			if end, fenced := markdownFenceEnd(s, start, start+sameByteRun(body, 0), listIndent, depth); fenced {
+				breakBlock()
+				explicitQuote = 0
+				pos = end + 1
+				continue
+			}
+		}
 		// The inline-run index does not parse HTML block contents. In a
 		// mixed layout, a tick inside a block-start pre/code element must
 		// not pair with surrounding Markdown. Retain the original rather
@@ -1091,12 +1104,15 @@ func unsupportedPre(s string) bool {
 	if !strings.Contains(strings.TrimSpace(s), "\n\n\n") && !strings.Contains(s, "<!--") && !strings.Contains(s, "<picture>") {
 		return false
 	}
+	var closer htmlCloser
 	for from := 0; from < len(s); {
 		match := preTag.FindStringIndex(s[from:])
 		if match == nil {
 			return false
 		}
-		if !htmlPreCodeStart.MatchString(s[from+match[0]:]) {
+		start := from + match[0]
+		opener := htmlPreCodeStart.FindStringIndex(s[start:])
+		if opener == nil || closer.find(s, start+opener[1], "</code></pre>") < 0 {
 			return true
 		}
 		from += match[1]
@@ -1362,10 +1378,10 @@ func stableDecorationBoundary(left, right string, removedFirst, removedLast rune
 	if before == after && (before == '*' || before == '_' || before == '`') {
 		return false
 	}
-	// Joining a closing text bracket to an opening parenthesis or
-	// bracket can turn ordinary separated prose into Markdown syntax.
+	// Joining a closing text bracket to a parenthesis, bracket or colon
+	// can turn ordinary visible prose into Markdown syntax.
 	// Preserve the original boundary without interpreting either text.
-	if before == ']' && (after == '(' || after == '[') || before == '!' && after == '[' {
+	if before == ']' && (after == '(' || after == '[' || after == ':') || before == '!' && after == '[' {
 		return false
 	}
 	if before == '*' || before == '_' {
