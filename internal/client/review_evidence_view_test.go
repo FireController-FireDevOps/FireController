@@ -706,3 +706,28 @@ func TestCompactFindingDetailPreservesLiteralPresentationBoundaries(t *testing.T
 		}
 	}
 }
+
+func TestCompactFindingDetailRetainsAmbiguousDecorationContexts(t *testing.T) {
+	for _, input := range []string{
+		"Read !<!-- note -->[guide](/docs).",
+		"[guide](/docs \"The ` character\") and `prefix <!-- literal --> suffix`.",
+		"[guide](/docs 'The ` character') and `prefix <!-- literal --> suffix`.",
+		"[guide](/docs (The ` character)) and `prefix <!-- literal --> suffix`.",
+		"<pre>alpha\n\n\nbeta</pre>",
+		"<PRE class=\"example\">alpha\n\n\nbeta</PRE>",
+		"`<!-- note -->``\nNext",
+	} {
+		if got := CompactFindingDetail(input); got != input {
+			t.Errorf("compact = %q, want original %q", got, input)
+		}
+	}
+	for _, tc := range []struct{ input, want string }{
+		{`Path C:\\<picture>icon</picture> next.`, `Path C:\\ next.`},
+		{`Path C:\<picture>icon</picture> next.`, `Path C:\<picture>icon</picture> next.`},
+		{"[guide](/docs \"Ordinary title\") and `prefix <!-- literal --> suffix`.\n<!-- metadata -->", "[guide](/docs \"Ordinary title\") and `prefix <!-- literal --> suffix`."},
+	} {
+		if got := CompactFindingDetail(tc.input); got != tc.want {
+			t.Errorf("compact = %q, want %q", got, tc.want)
+		}
+	}
+}

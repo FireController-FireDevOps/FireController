@@ -46,8 +46,8 @@ var (
 	htmlComment      = regexp.MustCompile(`(?s)<!--.*?-->`)
 	// Remove only picture markup, keeping prose separators and physical
 	// line boundaries. Preserve the established removal of redundant horizontal
-	// padding after leading bold severity icons, whitespace and escaped markup.
-	pictureTag       = regexp.MustCompile(`(?s)(\*\*|[ \t\\])(?:<picture>.*?</picture>)+[ \t]?|<picture>.*?</picture>`)
+	// padding after leading bold severity icons and whitespace.
+	pictureTag       = regexp.MustCompile(`(?s)(\*\*|[ \t])(?:<picture>.*?</picture>)+[ \t]?|<picture>.*?</picture>`)
 	extraBlankLines  = regexp.MustCompile(`\n{3,}`)
 	htmlPreCodeStart = regexp.MustCompile(`^<pre><code(?: class="language-[\w-]+")?>`)
 )
@@ -1032,8 +1032,80 @@ func ambiguousHTMLAttribute(s string) bool {
 	return false
 }
 
+// Link destinations and titles can contain literal ticks. The inline-run
+// index does not parse their grammar. Refuse a possible target containing a
+// tick instead of allowing it to pair with a delimiter in the surrounding text.
+func ambiguousLinkTarget(s string) bool {
+	if !strings.ContainsRune(s, '`') {
+		return false
+	}
+	for from := 0; from < len(s); {
+		start := strings.Index(s[from:], "](")
+		if start < 0 {
+			return false
+		}
+		from += start + 2
+		depth := 1
+		var quote byte
+		for from < len(s) && depth > 0 {
+			c := s[from]
+			if c == '`' {
+				return true
+			}
+			if c == '\\' && from+1 < len(s) {
+				// An escaped tick is still ambiguous for the run index.
+				if s[from+1] == '`' {
+					return true
+				}
+				from += 2
+				continue
+			}
+			if quote != 0 {
+				if c == quote {
+					quote = 0
+				}
+			} else {
+				switch c {
+				case '"', '\'':
+					if from > 0 && (s[from-1] == ' ' || s[from-1] == '\t' || s[from-1] == '\n') {
+						quote = c
+					}
+				case '(':
+					depth++
+				case ')':
+					depth--
+				}
+			}
+			from++
+		}
+	}
+	return false
+}
+
+var preTag = regexp.MustCompile(`(?i)<pre[\s/>]`)
+
+// Keep the established no-cleanup handling of incomplete pre/code markup.
+// If subsequent decoration or blank-line cleanup could change the literal
+// contents of an unrecognized pre shape, preserve the original instead.
+func unsupportedPre(s string) bool {
+	if !strings.Contains(strings.TrimSpace(s), "\n\n\n") && !strings.Contains(s, "<!--") && !strings.Contains(s, "<picture>") {
+		return false
+	}
+	for from := 0; from < len(s); {
+		match := preTag.FindStringIndex(s[from:])
+		if match == nil {
+			return false
+		}
+		if !htmlPreCodeStart.MatchString(s[from+match[0]:]) {
+			return true
+		}
+		from += match[1]
+	}
+	return false
+}
+
 func protectQuotedCode(s string) (string, quotedCodeRestore, bool) {
-	if ambiguousHTMLAttribute(s) {
+	if ambiguousHTMLAttribute(s) || ambiguousLinkTarget(s) || unsupportedPre(s) {
 		return s, quotedCodeRestore{}, false
 	}
 	// The protection scanners operate on LF/CRLF lines. A bare CR may
@@ -1287,13 +1359,13 @@ func stableDecorationBoundary(left, right string, removedFirst, removedLast rune
 	if right != "" {
 		after, _ = utf8.DecodeRuneInString(right)
 	}
-	if before == after && (before == '*' || before == '_') {
+	if before == after && (before == '*' || before == '_' || before == '`') {
 		return false
 	}
 	// Joining a closing text bracket to an opening parenthesis or
 	// bracket can turn ordinary separated prose into Markdown syntax.
 	// Preserve the original boundary without interpreting either text.
-	if before == ']' && (after == '(' || after == '[') {
+	if before == ']' && (after == '(' || after == '[') || before == '!' && after == '[' {
 		return false
 	}
 	if before == '*' || before == '_' {
