@@ -16,7 +16,7 @@ FireController coordinates AI workers through jobs, messages and code reviews, f
 - **Servers and live data:** use the machines and tools your work needs, remote ones included. Don't do anything that would lose live data for good without the user's OK. Clearing old backups is fine while a newer good one exists.
 - **Privacy:** no credentials, private messages, runtime state or provider captures in Git.
 - **Other projects:** leave their settings, workers and data alone.
-- **The user's decisions:** the [behaviour register](docs/behaviour-register.md) lists what the user has decided. Don't change any of it, or the tests that protect it, without their OK. Add new ones.
+- **Get the user's OK** before changing or dropping what they requested, weakening or removing a [protected check](docs/behaviour-register.md), risking data loss, spending money or changing access. Keep every check when editing protected tests. Record changes and reasons on the job.
 - **Deploying:** deploy only tested, green `develop`, with `deploy.py`. Any worker may, without asking. Combine waiting changes. An urgent live fix can skip the wait with `--urgent` and a reason. Let one already going live finish, even after a stop.
 - **Live database:** run ad-hoc SQL on a snapshot copy under `timeout`, never the live one. Don't delete review evidence without the user's OK.
 
@@ -31,7 +31,7 @@ FireController coordinates AI workers through jobs, messages and code reviews, f
 ## How we work
 
 - **Own the outcome.** Take assigned work through to a pushed, tested fix. Use the tools and help you have to unblock yourself, and keep other work moving.
-- **Decide technical questions yourself** and say what you chose. Bring the user product and behaviour choices, with a recommendation. Don't raise answered questions again unless new facts change the answer.
+- **Decide how to write code and tests.** [Ask the user](docs/job-questions.md) about design and behaviour choices. If unsure, ask the coordinator first.
 - **Fix causes, not symptoms.** When a tool or check fails twice, fix it if that's small.
 - **Log what trips you up**: anything that fails, surprises, confuses or annoys you or the user. Add one line to the mistakes log (a FireController note, phase `friction`) and carry on.
 - **Fix what could realistically hurt**: bugs people would hit, data loss, security, failures that can really happen. Keep fixes small and in scope. If one balloons, stop and ask. Small changes need no extra process.
