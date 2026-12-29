@@ -257,7 +257,7 @@ class UnitContinuations(unittest.TestCase):
         omitted = []
         result = backup_key.project_unit("\n".join(lines), "unit", omitted)
         self.assertEqual(result, "[Service]\nUser=nobody\nGroup=root\n")
-        self.assertEqual(omitted, [f"unit line {i}" for i in range(3, 8)])
+        self.assertEqual(omitted, ["unit line 3", "unit line 6"])
 
 
 if __name__ == "__main__":

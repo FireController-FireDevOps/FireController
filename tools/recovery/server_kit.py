@@ -392,7 +392,9 @@ class KitPaths:
         try:
             self.roots = {root, root.resolve()}
             self.offsite = {offsite_root, offsite_root.resolve()}
-            self.records = {p for base in self.roots for p in (base / "data", base / "managed-backups")}
+            # Deployment snapshots and migration rehearsals also contain the database.
+            records = ("data", "managed-backups", "predeploy", "predeploy-work")
+            self.records = {base / name for base in self.roots for name in records}
             self.records.update([p.resolve() for p in self.records])
             settings = {host_config, host_config.resolve()}
         except (OSError, RuntimeError):
