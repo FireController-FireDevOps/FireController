@@ -636,3 +636,23 @@ func TestCompactFindingDetailHTMLBlockParagraphBoundary(t *testing.T) {
 		})
 	}
 }
+
+func TestCompactFindingDetailRetainsUnprovedPresentationBoundaries(t *testing.T) {
+	for _, tc := range []struct{ name, input string }{
+		{"HTML indentation", "<li><div>Intro.</div><div>    Keep this as prose.</div></li>"},
+		{"HTML tab", "<li><div>Intro.</div><div>\tKeep this as prose.</div></li>"},
+		{"HTML block and unmatched inline tick", "Unmatched `tick\n<pre><code>`\nfirst line\n\n\nsecond line</code></pre>"},
+		{"emphasis picture boundary", "*alpha*<picture>icon</picture>*beta*"},
+		{"emphasis comment boundary", "_alpha_<!-- note -->_beta_"},
+		{"adjacent decorations", "*alpha*<picture>icon</picture><!-- note -->*beta*"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := CompactFindingDetail(tc.input); got != tc.input {
+				t.Fatalf("compact = %q, want original %q", got, tc.input)
+			}
+		})
+	}
+	if got := CompactFindingDetail("*alpha* <picture>icon</picture> *beta*"); got != "*alpha* *beta*" {
+		t.Fatalf("separated emphasis = %q", got)
+	}
+}

@@ -133,7 +133,8 @@ func unwrapHTMLItem(detail, protectedPrefix string) (string, bool) {
 		// pass through this raw-text check.
 		for line := range strings.SplitSeq(text, "\n") {
 			body := strings.TrimSpace(line)
-			if markdownBlockEnd.MatchString(body) || markdownListPrefix.MatchString(body) ||
+			if body != "" && markdownIndent(line, 0) >= 4 ||
+				markdownBlockEnd.MatchString(body) || markdownListPrefix.MatchString(body) ||
 				strings.HasPrefix(body, ">") || strings.HasPrefix(body, "~~~") {
 				return true
 			}
@@ -802,6 +803,14 @@ func markdownInlineRuns(s string) (map[int]int, bool) {
 			}
 		}
 		body = strings.TrimRight(body[content:], " \t\r")
+		// The inline-run index does not parse HTML block contents. In a
+		// mixed layout, a tick inside a block-start pre/code element must
+		// not pair with surrounding Markdown. Retain the original rather
+		// than assigning either role to a run in this unsupported layout.
+		// The separately supported HTML-item converter is unchanged.
+		if !rawItem && indent >= listIndent && indent <= listIndent+3 && htmlPreCodeStart.MatchString(body) {
+			return nil, false
+		}
 		if !rawItem && indent >= listIndent && indent <= listIndent+3 && strings.HasPrefix(body, "<!--") {
 			start := pos + quoteBytes + content + len("<!--")
 			if close := commentCloser.find(s, start, "-->"); close >= 0 {
@@ -1217,6 +1226,44 @@ func protectQuotedCode(s string) (string, quotedCodeRestore, bool) {
 	}, true
 }
 
+// stripPresentationDecoration refuses deletion that joins unprotected
+// emphasis runs. Like quotedCodeRestore.joinedMarkers, this preserves the
+// original grammar boundary instead of guessing how Markdown will render it.
+// Scan each consumed match once, retaining only the existing picture prefix.
+func stripPresentationDecoration(s string, pattern *regexp.Regexp, replacement string) (string, bool) {
+	var out strings.Builder
+	afterRemoval := false
+	write := func(text string) bool {
+		if text == "" {
+			return true
+		}
+		if afterRemoval && out.Len() > 0 && (text[0] == '*' || text[0] == '_') &&
+			out.String()[out.Len()-1] == text[0] {
+			return false
+		}
+		out.WriteString(text)
+		afterRemoval = false
+		return true
+	}
+	for from := 0; from < len(s); {
+		rest := s[from:]
+		match := pattern.FindStringSubmatchIndex(rest)
+		if match == nil {
+			if !write(rest) {
+				return s, false
+			}
+			break
+		}
+		if !write(rest[:match[0]]) ||
+			!write(string(pattern.ExpandString(nil, replacement, rest, match))) {
+			return s, false
+		}
+		afterRemoval = true
+		from += match[1]
+	}
+	return out.String(), true
+}
+
 // CompactFindingDetail drops only provider presentation that repeats or
 // decorates the finding: CodeRabbit's agent-prompt block (a restatement of the
 // same finding), HTML comments, icon markup and the HTML around a list-item
@@ -1226,9 +1273,17 @@ func CompactFindingDetail(detail string) string {
 	if !ok {
 		return detail
 	}
-	out = agentPromptBlock.ReplaceAllString(out, "")
-	out = htmlComment.ReplaceAllString(out, "")
-	out = pictureTag.ReplaceAllString(out, "$1")
+	// Each presentation transformation is best effort. Preserve the
+	// original if deleting decoration would alter a delimiter boundary.
+	for _, decoration := range []struct {
+		pattern     *regexp.Regexp
+		replacement string
+	}{{agentPromptBlock, ""}, {htmlComment, ""}, {pictureTag, "$1"}} {
+		out, ok = stripPresentationDecoration(out, decoration.pattern, decoration.replacement)
+		if !ok {
+			return detail
+		}
+	}
 	// A decoration can legitimately remove a protected escaped closer
 	// along with its wrapper. What survives HTML restoration is the
 	// Markdown marker count the converter must preserve exactly.
