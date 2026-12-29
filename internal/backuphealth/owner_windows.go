@@ -2,14 +2,27 @@ package backuphealth
 
 import (
 	"os"
+	"strings"
 
 	"golang.org/x/sys/windows"
 )
 
 func keepOwner(*os.File, os.FileInfo) error { return nil }
 
+// mirrorOutput has already checked for an absolute, clean path. Match
+// Go's extended paths when CreateFileW is subject to MAX_PATH.
+func directoryPath(dir string) string {
+	if len(dir) < 248 || strings.HasPrefix(dir, `\\?\`) || strings.HasPrefix(dir, `\\.\`) {
+		return dir
+	}
+	if tail, ok := strings.CutPrefix(dir, `\\`); ok {
+		return `\\?\UNC\` + tail
+	}
+	return `\\?\` + dir
+}
+
 func canPublishIn(dir string) bool {
-	path, err := windows.UTF16PtrFromString(dir)
+	path, err := windows.UTF16PtrFromString(directoryPath(dir))
 	if err != nil {
 		return false
 	}

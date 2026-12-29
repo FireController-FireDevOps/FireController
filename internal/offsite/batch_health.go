@@ -6,11 +6,13 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sync"
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/backuphealth"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
 
@@ -24,6 +26,7 @@ type batchHealth struct {
 	MaxAgeSeconds int64               `json:"max_age_seconds"`
 	Reports       []batchHealthReport `json:"reports"`
 	configs       []string
+	fallbacks     []batchHealthReport
 }
 
 type batchHealthReport struct {
@@ -84,11 +87,16 @@ func (h *batchHealth) forBatch(b BatchConfig, configs []Config) *batchHealth {
 	}
 	filtered := *h
 	filtered.Reports = nil
+	filtered.fallbacks = nil
 	reports := slices.Clone(h.Reports)
 	members := slices.Clone(b.Configs)
 	source := configs[0].SourceRoot
 	err := healthSlots.run(context.Background(), healthTimeout, func(ctx context.Context) error {
-		for _, report := range reports {
+		// Reserve every primary before considering alternates. A duplicate
+		// must not take the only available path of another destination.
+		primaryCount := len(reports)
+		for i := 0; i < len(reports); i++ {
+			report := reports[i]
 			if err := ctx.Err(); err != nil {
 				return err
 			}
@@ -98,8 +106,13 @@ func (h *batchHealth) forBatch(b BatchConfig, configs []Config) *batchHealth {
 				slog.Error("Offsite status label is invalid; skipping report")
 				continue
 			}
-			if slices.ContainsFunc(filtered.Reports, func(r batchHealthReport) bool { return r.Config == report.Config }) {
-				continue // Only the first usable entry per destination is used.
+			if i < primaryCount && slices.ContainsFunc(filtered.Reports, func(r batchHealthReport) bool { return r.Config == report.Config }) {
+				// On Windows inherited permissions can allow file creation
+				// but deny the later rename of the staged file.
+				if runtime.GOOS == "windows" {
+					reports = append(reports, report)
+				}
+				continue
 			}
 			if !absolute(report.File) || !slices.Contains(members, report.Config) ||
 				sourcePathOverlaps(source, report.File) ||
@@ -112,7 +125,11 @@ func (h *batchHealth) forBatch(b BatchConfig, configs []Config) *batchHealth {
 				slog.Error("Offsite status output is unavailable or invalid; skipping report")
 				continue
 			}
-			filtered.Reports = append(filtered.Reports, report)
+			if i < primaryCount {
+				filtered.Reports = append(filtered.Reports, report)
+			} else {
+				filtered.fallbacks = append(filtered.fallbacks, report)
+			}
 			reserved = append(reserved, report.File)
 		}
 		return nil
@@ -136,7 +153,23 @@ func (h *batchHealth) report(ctx context.Context, destination int) {
 	target := h.Reports[at]
 	maxAge := time.Duration(h.MaxAgeSeconds) * time.Second
 	err := writeBatchHealth(ctx, target.File, func(writeCtx context.Context) error {
-		_, err := ReadStatusAndWriteHealth(writeCtx, target.Config, target.File, target.Label, maxAge)
+		publish := func(report batchHealthReport) error {
+			_, err := ReadStatusAndWriteHealth(writeCtx, report.Config, report.File, report.Label, maxAge)
+			return err
+		}
+		err := publish(target)
+		for _, alternate := range h.fallbacks {
+			if alternate.Config != target.Config {
+				continue
+			}
+			var diagnostic *core.Error
+			if writeCtx.Err() != nil || !errors.As(err, &diagnostic) || diagnostic.Code != "offsite_health_unavailable" {
+				break
+			}
+			// Use the same worker and deadline, retaining exclusive use of
+			// the alternate output even when its rename outlives the wait.
+			err = withHealthOutput(alternate.File, func() error { return publish(alternate) })
+		}
 		return err
 	})
 	if err != nil {
@@ -150,12 +183,16 @@ var activeHealthWrites sync.Map
 
 func writeBatchHealth(ctx context.Context, path string, write func(context.Context) error) error {
 	return healthSlots.run(ctx, healthTimeout, func(writeCtx context.Context) error {
-		if _, busy := activeHealthWrites.LoadOrStore(path, struct{}{}); busy {
-			return failure("offsite_health_unavailable")
-		}
-		defer activeHealthWrites.Delete(path)
-		return write(writeCtx)
+		return withHealthOutput(path, func() error { return write(writeCtx) })
 	})
+}
+
+func withHealthOutput(path string, write func() error) error {
+	if _, busy := activeHealthWrites.LoadOrStore(path, struct{}{}); busy {
+		return failure("offsite_health_unavailable")
+	}
+	defer activeHealthWrites.Delete(path)
+	return write()
 }
 
 // A filesystem call can outlive its deadline. Stop waiting without giving a
