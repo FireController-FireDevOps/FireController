@@ -134,6 +134,6 @@ class BackupKeyConfigMapAndRepair(unittest.TestCase):
                 self.assertNotIn("Traceback", said)
                 self.assertIn("key written", said)
                 result = json.loads(f.result.read_text())
-                self.assertEqual(result["problem"], "bad-settings")
+                self.assertEqual(result["problem"], "destination-1")
                 self.assertEqual(result["failing_since"], result["observed_at"])
                 self.assertNotEqual(result["observed_at"], "2026-01-02T00:00:00Z")

@@ -1,6 +1,8 @@
 package offsite
 
 import (
+	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -149,5 +151,31 @@ func TestOffsiteHardKilledHelperStopsRclone(t *testing.T) {
 		if time.Now().After(deadline) {
 			t.Fatal("rclone outlived its hard-killed helper", err)
 		}
+	}
+}
+
+func TestOffsiteCancellationRequiresMatchingSignal(t *testing.T) {
+	for _, sig := range []syscall.Signal{syscall.SIGTERM, syscall.SIGKILL} {
+		t.Run(sig.String(), func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			cmd := exec.CommandContext(ctx, "sh", "-c", "echo ready; exec sleep 5")
+			// Trigger cancellation only once the child has started.
+			cmd.Stdout = &boundedOutput{stop: cancel}
+			processGroup(cmd)
+			if sig != syscall.SIGKILL {
+				// Model a successful callback but an independent signal winning the race.
+				cmd.Cancel = func() error { return cmd.Process.Signal(sig) }
+			}
+			err := runOffsiteChild(ctx, cmd)
+			if sig == syscall.SIGKILL {
+				wantCode(t, err, "offsite_cancelled")
+				return
+			}
+			var exit *exec.ExitError
+			if !errors.As(err, &exit) || exit.Sys().(syscall.WaitStatus).Signal() != sig {
+				t.Fatalf("lost independent signal %v: %v", sig, err)
+			}
+		})
 	}
 }

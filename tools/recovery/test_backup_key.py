@@ -181,7 +181,7 @@ class BackupKey(unittest.TestCase):
         said = self.run_tool("--tries", "3", "--pause", "0", code=1)
         self.assertEqual(said.count("FAILED: FileNotFoundError"), 1)
         self.assertFalse((self.root / "calls").exists())
-        self.assertEqual(json.loads(self.result.read_text())["problem"], self.root.name.lower())
+        self.assertEqual(json.loads(self.result.read_text())["problem"], "destination-1")
 
     def test_mixed_failures_retry_only_remote_destination_and_preserve_local_failure(self):
         missing_path = self.root / "local-config" / "offsite.json"
@@ -189,9 +189,15 @@ class BackupKey(unittest.TestCase):
         self.batch.write_text(json.dumps({"configs": [str(missing_path), str(self.root / "offsite.json")]}))
         (self.root / "down").touch()
         said = self.run_tool("--tries", "3", "--pause", "0", code=1)
-        self.assertEqual(said.count("local-config: FAILED:"), 1)
+        self.assertEqual(said.count("destination-1: FAILED:"), 1)
+        self.assertIn("destination-1: FAILED: FileNotFoundError", said)
+        self.assertEqual(said.count("destination-2: FAILED:"), 3)
+        self.assertEqual([line.split(":")[0] for line in said.splitlines() if ": FAILED:" in line],
+                         ["destination-1", "destination-2", "destination-2", "destination-2"])
+        for private in (missing_path.parent.name, self.root.name):
+            self.assertNotIn(private, said + self.result.read_text())
         self.assertEqual((self.root / "calls").read_text().split(), ["lsjson"] * 3)
-        self.assertEqual(json.loads(self.result.read_text())["problem"], "local-config, " + self.root.name.lower())
+        self.assertEqual(json.loads(self.result.read_text())["problem"], "destination-1, destination-2")
 
     def test_transient_setup_failure_retries_and_delivers_setup_to_already_updated_destination(self):
         (self.root / "cluster-down-once").touch()
@@ -210,7 +216,7 @@ class BackupKey(unittest.TestCase):
         (self.root / "down").touch()
         (self.root / "cluster-down").touch()
         self.run_tool(code=1)
-        self.assertEqual(told()["problem"], "set-up files, " + self.root.name.lower())
+        self.assertEqual(told()["problem"], "set-up files, destination-1")
         self.assertEqual(told()["failing_since"], told()["observed_at"])
         self.result.write_text(json.dumps({**told(), "failing_since": "2026-12-01T00:00:00Z"}))
         self.run_tool(code=1)
