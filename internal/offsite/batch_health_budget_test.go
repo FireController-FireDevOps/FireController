@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -111,4 +112,46 @@ func TestBatchRunningHealthWaitDoesNotSpendTransferBudget(t *testing.T) {
 			})
 		})
 	}
+}
+
+// A parent with a slow stop hook models time spent detaching the
+// destination timer before the independent running report starts.
+type slowDetachParent struct {
+	context.Context
+	done  chan struct{}
+	first sync.Once
+}
+
+func (p *slowDetachParent) Done() <-chan struct{} { return p.done }
+func (p *slowDetachParent) AfterFunc(func()) func() bool {
+	return func() bool {
+		p.first.Do(func() { time.Sleep(200 * time.Millisecond) })
+		return true
+	}
+}
+
+func TestBatchRunningHealthChargesTimerStop(t *testing.T) {
+	_, _, configs, transports := batchFixture(t)
+	c := configs[0]
+	c.Timeout = "1s"
+	work := t.TempDir()
+	synctest.Test(t, func(t *testing.T) {
+		parent := &slowDetachParent{Context: context.Background(), done: make(chan struct{})}
+		reported, delayed := false, false
+		shared := &batchPreparation{
+			work:    work,
+			started: func() { reported = true },
+			space: func(string) (uint64, error) {
+				if reported && !delayed {
+					delayed = true
+					time.Sleep(900 * time.Millisecond)
+				}
+				return 1 << 40, nil
+			},
+		}
+		got, err := pushPrepared(parent, c, transports[0], shared)
+		if !delayed || backupphase.RecordedStop(err) != backupphase.TimeoutStop {
+			t.Fatalf("timer stop plus transfer exceeded one second: delayed=%v result=%+v err=%v", delayed, got, err)
+		}
+	})
 }

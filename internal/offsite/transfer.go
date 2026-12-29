@@ -652,9 +652,11 @@ func pushPrepared(ctx context.Context, c Config, t transport, shared *batchPrepa
 		// The durable running report has its own bounded I/O budget.
 		// Stop the destination timer only for that wait, retaining the
 		// admission time already spent and the original parent's deadline.
-		remaining := time.Until(transferDeadline)
-		if remaining > 0 && ctx.Err() == nil {
+		if ctx.Err() == nil && time.Now().Before(transferDeadline) {
 			cancel()
+			// Stopping the timer can itself take time. A nonpositive
+			// remainder makes the resumed context expire immediately.
+			remaining := time.Until(transferDeadline)
 			// If the old timer or a parent stop won the cancellation race,
 			// preserve it rather than renewing an already-stopped attempt.
 			resume := context.Cause(ctx) == context.Canceled
