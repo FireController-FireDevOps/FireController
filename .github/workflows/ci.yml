@@ -446,6 +446,10 @@ jobs:
           go build -trimpath -o "$FC_SMOKE_BIN_DIR/fcd$exe" ./cmd/fcd
           go build -trimpath -o "$FC_SMOKE_BIN_DIR/fcmcp$exe" ./cmd/fcmcp
           printf 'FC_SMOKE_BIN_DIR=%s\n' "$FC_SMOKE_BIN_DIR" >> "$GITHUB_ENV"
+      - name: Verify Windows backup report fallback
+        if: runner.os == 'Windows'
+        timeout-minutes: 2
+        run: go test -v -run '^TestBatchHealthWindowsDeniedCreationUsesFallback$' -count=1 -timeout=60s ./internal/offsite
       - name: Smoke native coordination binaries
         timeout-minutes: 2
         env:
