@@ -24,3 +24,25 @@ func TestReviewRouteChronology(t *testing.T) {
 		})
 	}
 }
+
+func TestDeferredRouteReadOnly(t *testing.T) {
+	r := ReviewFindingRoute{
+		ID: "review_route_0123456789abcdef0123456789abcdef", Revision: 2, State: "active",
+		TargetPullNumber: 3, Disposition: "deferred", Actor: "worker-one",
+		Reason: "Later", DecidedAt: "2026-12-11T00:00:00Z",
+	}
+	if !validCompactFindingRoute(r) {
+		t.Fatal("deferred route rejected")
+	}
+	r.Reason = ""
+	if validCompactFindingRoute(r) {
+		t.Fatal("deferred without reason")
+	}
+	r.Reason, r.FixSHA, r.FixedAt, r.ProofNote = "Later", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", r.DecidedAt, "test"
+	if validCompactFindingRoute(r) {
+		t.Fatal("deferred with fix")
+	}
+	if ValidateReviewRouteDecisionRequest(ReviewRouteDecisionRequest{ExpectedRevision: 1, Disposition: "deferred", Reason: "Later"}) == nil {
+		t.Fatal("write contract changed")
+	}
+}

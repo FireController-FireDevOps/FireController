@@ -225,7 +225,7 @@ func validRouteSourceFinding(f ReviewEvidenceFinding) bool {
 // A stored finding may carry an explicitly unassigned route. The response
 // shape checks require an explicit non-null target before this validation.
 func validCompactFindingRoute(r ReviewFindingRoute) bool {
-	if ValidateReviewRouteID(r.ID) != nil || r.TargetPullNumber != 0 && !validPullNumber(r.TargetPullNumber) || r.Revision < 1 || !oneReviewOf(r.State, "active", "superseded") || !oneReviewOf(r.Disposition, "unadjudicated", "accepted", "rejected") || !controlText(r.Reason, 2048, false) || !controlText(r.ProofNote, 2048, false) {
+	if ValidateReviewRouteID(r.ID) != nil || r.TargetPullNumber != 0 && !validPullNumber(r.TargetPullNumber) || r.Revision < 1 || !oneReviewOf(r.State, "active", "superseded") || !oneReviewOf(r.Disposition, "unadjudicated", "accepted", "rejected", "deferred") || !controlText(r.Reason, 2048, false) || !controlText(r.ProofNote, 2048, false) {
 		return false
 	}
 	if r.Disposition == "unadjudicated" {
