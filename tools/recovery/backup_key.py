@@ -322,7 +322,7 @@ def secrets(root, paths=()):
         for path in (root / ROOT[1:]).glob(pattern):
             here = secret_file_values(path, read_local(path))
             if not here:
-                raise Failed("found nothing to check for in " + path.name)
+                raise Failed("found nothing to check for in a comparison file")
             found |= here
     return found
 
@@ -812,6 +812,11 @@ def setup_files(root, kubectl, namespace, *, paths=()):
     named_views, omitted, labels = {}, [], {}
     if not known:
         raise Failed("this server's own secrets could not be read, so nothing can be checked against them")
+
+    def screened(label, reason):
+        left_out.append(f"{label} {reason}")
+        omitted.append(label + " (screened out)")
+
     items = cluster_inventory(kubectl, namespace)
     for index, item in enumerate(items, 1):
         if item["kind"] not in spec_fields or not identifier(item["metadata"]["name"]):
@@ -820,12 +825,12 @@ def setup_files(root, kubectl, namespace, *, paths=()):
         name = "kubernetes/%s-%s.json" % (item["kind"].lower(), item["metadata"]["name"])
         labels[name] = f"Kubernetes resource #{index} ({item['kind']})"
         if looks_secret(item["metadata"]["name"], known) or looks_secret(name, known):
-            left_out.append(labels[name] + " has a private or unsafe filename")
+            screened(labels[name], "has a private or unsafe filename")
             continue
         problem = (binary_data_problem(item, known) or configmap_data_problem(item, known)
                    or kubernetes_embedded_json_problem(item, known))
         if problem:
-            left_out.append("%s holds %s" % (labels[name], problem))
+            screened(labels[name], "holds " + problem)
             continue
         files[name] = json.dumps(item, indent=1, sort_keys=True) + "\n"
         named_views[name] = middleware_named_view(item)
@@ -866,7 +871,7 @@ def setup_files(root, kubectl, namespace, *, paths=()):
         else:
             what = looks_secret(text, known, named_views.get(name))
         if what:
-            left_out.append("%s holds what looks like %s" % (labels.get(name, name), what))
+            screened(labels.get(name, name), "holds what looks like " + what)
             del files[name]
             continue
         projected = supported_setup(name, text, omitted, known)
@@ -878,7 +883,7 @@ def setup_files(root, kubectl, namespace, *, paths=()):
         files["OMITTED.txt"] = ("Partial recovery settings. Recreate omitted settings before use. "
                                 "Field numbers start at one in the source JSON or in sorted key order for Kubernetes.\n" +
                                 "\n".join(sorted(omitted)) + "\n")
-        print(f"Recovery archive skipped {len(omitted)} unsupported fields or lines. See OMITTED.txt.", file=sys.stderr)
+        print(f"Recovery archive skipped {len(omitted)} items. See OMITTED.txt.", file=sys.stderr)
     out = io.BytesIO()
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as archive:
         for name in sorted(files):

@@ -189,6 +189,41 @@ def single_file(path):
         os.close(parent)
 
 
+def selected_hardlinks(files, charge):
+    """Only read multiply linked files when every link is a selected entry."""
+    groups = {}
+    for path, reason, info, parent, descriptor in files:
+        if reason or not stat.S_ISREG(info.st_mode) or info.st_nlink == 1:
+            yield path, reason, info, parent, descriptor
+            continue
+        # Overlapping selections and bind mounts cannot stand in for an
+        # unselected link. Count distinct directory entries, not path strings.
+        folder = os.fstat(parent)
+        group = groups.setdefault((info.st_dev, info.st_ino), {})
+        if path not in group:
+            # Reserve the manifest space while the path is pending.
+            size = len(json.dumps(str(path)).encode()) + 5
+            charge(size)
+            group[path] = (info, (folder.st_dev, folder.st_ino, path.name), size)
+
+    for group in groups.values():
+        count = len({entry for _, entry, _ in group.values()})
+        for path, (expected, entry, size) in group.items():
+            charge(-size)
+            if count != expected.st_nlink:
+                yield path, "hardlink outside selected settings", None, None, None
+                continue
+            # The original traversal closed its descriptors. Reopen the same
+            # entry without following links and retain the original snapshot.
+            for _, reason, info, parent, _ in single_file(path):
+                if reason or regular_snapshot(info) != regular_snapshot(expected):
+                    raise SystemExit("a private hardlink changed during collection; nothing was saved")
+                folder = os.fstat(parent)
+                if (folder.st_dev, folder.st_ino, path.name) != entry:
+                    raise SystemExit("a private hardlink folder changed during collection; nothing was saved")
+                yield path, None, expected, parent, None
+
+
 def link_member(archive, path, name, expected, parent):
     # tarfile gets symlink metadata via the anchored parent, not the
     # independently mutable absolute path. Verify identity before and after
@@ -499,7 +534,7 @@ def collect(settings, output, systemd=Path("/etc/systemd/system"), host_config=P
             record(directories if member.isdir() else saved, str(path))
             archive.addfile(member, body)
 
-        for path, reason, info, parent, descriptor in files:
+        for path, reason, info, parent, descriptor in selected_hardlinks(files, charge):
             if path in seen:
                 continue
             seen.add(path)
