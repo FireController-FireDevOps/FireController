@@ -299,6 +299,10 @@ jobs:
         working-directory: webapp
         timeout-minutes: 5
         run: npx --no-install playwright install chromium
+      - name: Verify mounted browser continuity and interaction contracts
+        working-directory: webapp
+        timeout-minutes: 3
+        run: node scripts/test-browser-continuity.mjs
       - name: Smoke embedded browser lifecycle
         # Four independently bounded Go invocations, plus compile/startup headroom.
         timeout-minutes: 6
