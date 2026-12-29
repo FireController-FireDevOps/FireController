@@ -55,7 +55,7 @@ func queuePriorityDefinitions() []definition {
 			"pull_numbers":      map[string]any{"type": "array", "minItems": 1, "maxItems": 100, "uniqueItems": true, "items": map[string]any{"type": "integer", "minimum": 1, "maximum": math.MaxInt32}},
 			"priority":          map[string]any{"type": "boolean"},
 			"expected_revision": map[string]any{"type": "integer", "minimum": 0, "description": "The current priority revision; 0 if no mark was ever set."},
-			"idempotency_key":   map[string]any{"type": "string", "minLength": 1, "maxLength": 128, "description": "Keep the original key with the exact request after an unknown outcome."},
+			"idempotency_key":   map[string]any{"type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[!-~]([ -~]{0,126}[!-~])?$", "description": "One to 128 printable ASCII bytes with no leading or trailing space. Retain the original key with the exact request after an unknown outcome."},
 		}, "pull_numbers", "priority", "expected_revision", "idempotency_key")},
 	}
 }

@@ -4,7 +4,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"slices"
+	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // AutoEnrollRound is the review rounds one channel gets when a PR is added:
@@ -36,12 +40,13 @@ func ParseAutoEnrollRules(value string) ([]AutoEnrollRule, error) {
 	dec := json.NewDecoder(bytes.NewReader([]byte(value)))
 	dec.DisallowUnknownFields()
 	var rules []AutoEnrollRule
-	if dec.Decode(&rules) != nil || dec.More() || len(rules) == 0 || len(rules) > MaxAutoEnrollRules {
+	if dec.Decode(&rules) != nil || dec.Decode(new(json.RawMessage)) != io.EOF || len(rules) == 0 || len(rules) > MaxAutoEnrollRules {
 		return nil, errAutoEnroll
 	}
 	seen := map[int64]bool{}
 	for _, rule := range rules {
-		if rule.AuthorID <= 0 || seen[rule.AuthorID] || len(rule.Login) > 100 || len(rule.Rounds) == 0 {
+		if rule.AuthorID <= 0 || seen[rule.AuthorID] || len(rule.Login) > 100 ||
+			!utf8.ValidString(rule.Login) || strings.ContainsFunc(rule.Login, unicode.IsControl) || len(rule.Rounds) == 0 {
 			return nil, errAutoEnroll
 		}
 		seen[rule.AuthorID] = true
