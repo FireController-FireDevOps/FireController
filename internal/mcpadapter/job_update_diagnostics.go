@@ -117,6 +117,15 @@ func invalidJobUpdatePatch(fields map[string]json.RawMessage) *Diagnostic {
 		}
 	}
 	if raw, present := fields["what_changed"]; present {
+		var summary map[string]json.RawMessage
+		if json.Unmarshal(raw, &summary) == nil {
+			if value, present := summary["expected_revision"]; present {
+				var revision *int64
+				if json.Unmarshal(value, &revision) != nil || revision == nil || *revision < 0 || *revision == math.MaxInt64 {
+					return jobUpdateDiagnostic("what_changed.expected_revision", "Use an integer at least 0 and below 9223372036854775807, or omit this member.")
+				}
+			}
+		}
 		var note client.WhatChanged
 		if strictjson.Decode(raw, &note) != nil || client.ValidateJobPatch(client.UpdateJobRequest{ExpectedRevision: 1, WhatChanged: &note}) != nil {
 			return jobUpdateDiagnostic("what_changed", "Supply both title and body within 240 and 2000 UTF-8 bytes respectively. Both empty clears the summary.")
