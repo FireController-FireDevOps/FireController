@@ -1,6 +1,7 @@
 """Recovery input limits and consistency, using an isolated fake cloud."""
 import datetime
 import json
+import os
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -45,6 +46,33 @@ class RecoveryInputs(unittest.TestCase):
         self.addCleanup(f.doCleanups)
         self.config = f.root / "offsite.json"
         self.now = datetime.datetime.now(datetime.timezone.utc)
+
+    def test_inaccessible_folder_keeps_previous_setup_but_still_copies_key(self):
+        f = self.fixture
+        f.run_tool()
+        before = f.setup_files()
+        recursive = f.put("var/lib/firecontroller/operator-coderabbit-test/nested/cache/info", "")
+        scan = os.scandir
+
+        def checked(path):
+            if path == blocked:
+                raise PermissionError("private directory")
+            return scan(path)
+
+        for blocked in (f.catalog.parent, recursive.parent, f.host / "etc/systemd/system/firecontroller-a.service.d"):
+            with self.subTest(folder=blocked), patch("os.scandir", side_effect=checked):
+                key = f.cloud / "place" / backup_key.FOLDER / backup_key.KEY
+                key.unlink()
+                result = backup_key.attempt([str(self.config)], (f.host, [str(f.kubectl)], "firecontroller"), 1, 0)
+                self.assertEqual(result, ["set-up files"])
+                self.assertIn("password = first-key", key.read_text())
+                self.assertEqual(f.setup_files(), before)
+
+    def test_recovery_copy_runs_even_after_failed_oneshot(self):
+        unit = Path(__file__).with_name("95-backup-key.conf").read_text()
+        self.assertNotIn("ExecStartPost=", unit)
+        self.assertIn("TimeoutStopSec=46min", unit)
+        self.assertRegex(unit, r"(?m)^ExecStopPost=-/usr/bin/timeout --kill-after=30s 45m .*backup_key\.py --tries 3$")
 
     def test_prior_single_selector_is_upgraded_without_reusing_instructions(self):
         f = self.fixture
