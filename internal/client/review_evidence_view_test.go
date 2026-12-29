@@ -521,3 +521,47 @@ func TestCompactFindingDetailRetainsBackticksInHTMLAttributes(t *testing.T) {
 		t.Errorf("ordinary inline attributes = %q, want %q", got, want)
 	}
 }
+
+func TestCompactFindingDetailPictureSeparator(t *testing.T) {
+	for _, tc := range []struct{ input, want string }{
+		{"Check<picture>icon</picture> this path.", "Check this path."},
+		{"Read café<picture>icon</picture> now.", "Read café now."},
+		{"Check<picture>one</picture><picture>two</picture> this path.", "Check this path."},
+		{"Check<picture>icon</picture>\nNext path.", "Check\nNext path."},
+		{"Check <picture>icon</picture>this path.", "Check this path."},
+		{"**<picture>icon</picture> Minor**", "**Minor**"},
+	} {
+		t.Run(tc.input, func(t *testing.T) {
+			if got := CompactFindingDetail(tc.input); got != tc.want {
+				t.Fatalf("compact = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestCompactFindingDetailRetainsCommentLikeHTMLAttributes(t *testing.T) {
+	for _, input := range []string{
+		"See <span title=\"<!-- sample -->\">sample</span>.",
+		"<!-- decoration --> See <span title='> <!-- sample -->'>sample</span>.",
+		"See <span title=\"<!-- ai-agent-prompt:start -->sample<!-- ai-agent-prompt:end -->\">sample</span>.",
+	} {
+		t.Run(input, func(t *testing.T) {
+			if got := CompactFindingDetail(input); got != input {
+				t.Fatalf("compact = %q, want original %q", got, input)
+			}
+		})
+	}
+}
+
+func TestCompactFindingDetailRetainsLiteralHTMLEmphasisPunctuation(t *testing.T) {
+	for _, input := range []string{
+		"<li><div>Use *.* for the match.</div></li>",
+		"<!-- decoration --><li><div>Use _sample_ here.</div></li>",
+	} {
+		t.Run(input, func(t *testing.T) {
+			if got := CompactFindingDetail(input); got != input {
+				t.Fatalf("compact = %q, want original %q", got, input)
+			}
+		})
+	}
+}
