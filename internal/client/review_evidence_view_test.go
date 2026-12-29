@@ -914,3 +914,32 @@ func TestCompactFindingDetailRetainsSynthesizedLiteralAndIndentation(t *testing.
 		}
 	}
 }
+
+func TestCompactFindingDetailPreservesLeadingAndContainerLayout(t *testing.T) {
+	for _, tc := range []struct{ input, want string }{
+		{"  - First\n  - Second", "  - First\n  - Second"},
+		{"\n\n  1. First\n  2. Second\n\n", "  1. First\n  2. Second"},
+		{"\n   - ~~~\n     <!-- literal -->\n     ~~~\n", "   - ~~~\n     <!-- literal -->\n     ~~~"},
+		{"  Ordinary prose.  ", "Ordinary prose."},
+		{"  <li><div>Finding</div></li>  ", "Finding"},
+		{"<li><div>Finding</div>\n\n    <!-- metadata -->\n<div>End</div></li>", "Finding\n\n    \n\nEnd"},
+		{"<!-- d -->\n<li><div>Finding</div>\n\n    <!-- metadata -->\n<div>End</div></li>", "Finding\n\n    \n\nEnd"},
+		{"<picture>icon</picture>\n<li><div>Finding</div>\n\n    <!-- metadata -->\n<div>End</div></li>", "Finding\n\n    \n\nEnd"},
+		{"<!-- ai-agent-prompt:start -->restatement<!-- ai-agent-prompt:end -->\n<li><div>Finding</div>\n\n    <!-- metadata -->\n<div>End</div></li>", "Finding\n\n    \n\nEnd"},
+		{"- Item\n\n<!-- metadata -->", "- Item"},
+	} {
+		if got := CompactFindingDetail(tc.input); got != tc.want {
+			t.Errorf("compact = %q, want %q", got, tc.want)
+		}
+	}
+	for _, input := range []string{
+		"<li><div>Steps</div><ul><li>First<hr>More</li></ul></li>",
+		"<li><div>Steps</div><ul><li>First<details><summary>More</summary>Extra</details></li></ul></li>",
+		"- Item\n\n<!-- metadata -->\n\n    <!-- literal -->",
+		"- Item\n\n<!-- metadata -->\n\n\n    example",
+	} {
+		if got := CompactFindingDetail(input); got != input {
+			t.Errorf("compact = %q, want original %q", got, input)
+		}
+	}
+}
