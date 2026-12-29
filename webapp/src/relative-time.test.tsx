@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { RelativeTime, relativeAge } from './relative-time';
+import { RelativeTime, UpcomingTime, exactTime, relativeAge, relativeMoment, subscribeMinute } from './relative-time';
 const now = Date.parse('2026-10-19T08:00:00Z');
 describe('relative review ages', () => {
   it('uses a valid HTML instant for retained spellings and no time element for invalid dates', () => {
@@ -20,6 +20,32 @@ describe('relative review ages', () => {
       /^<span title="Decided: [^"]+">[^<]+<\/span>$/u,
     );
   });
+  it('says how long until a coming time, with the exact time on hover', () => {
+    expect(relativeMoment(Date.parse('2026-10-19T08:15:30Z'), now)).toBe('in 16m');
+    expect(relativeMoment(Date.parse('2026-10-19T09:20:00Z'), now)).toBe('in 1h 20m');
+    expect(relativeMoment(Date.parse('2026-10-19T07:57:00Z'), now)).toBe('3m ago');
+    const value = '2099-01-01T00:00:00Z';
+    expect(renderToStaticMarkup(<UpcomingTime value={value} />)).toMatch(
+      /^<time dateTime="2099-01-01T00:00:00Z" title="[^"]+">in \d+d \d+h<\/time>$/u,
+    );
+    expect(exactTime(Date.parse(value))).toBe(new Date(value).toLocaleString());
+  });
+  it('normalizes a supported upcoming timestamp without changing its label or invalid fallback', () => {
+    const value = '2026-12-20T00:00:00.123456789Z';
+    const normalized = '2026-12-20T00:00:00.123Z';
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    try {
+      const html = renderToStaticMarkup(<UpcomingTime value={value} />);
+      expect(html).toContain(`dateTime="${normalized}"`);
+      expect(html).toBe(renderToStaticMarkup(<UpcomingTime value={normalized} />));
+    } finally {
+      clock.mockRestore();
+    }
+    expect(renderToStaticMarkup(<UpcomingTime value="not a timestamp" />)).toBe('<span>Date unknown</span>');
+    expect(renderToStaticMarkup(<UpcomingTime value="0001-01-01T00:00:00+24:00" />)).toMatch(
+      /^<span title="[^"]+">[^<]+<\/span>$/u,
+    );
+  });
   it('distinguishes unknown, future, recent and older dates', () => {
     expect(relativeAge('', now)).toBe('Date unknown');
     expect(relativeAge('2026-10-19T08:01:00Z', now)).toBe('Future date');
@@ -30,4 +56,24 @@ describe('relative review ages', () => {
     expect(relativeAge('2026-10-19T06:30:00Z', now)).toBe('1h 30m ago');
     expect(relativeAge('2026-10-17T07:00:00Z', now)).toBe('2d 1h ago');
   });
+});
+
+it('shares one minute timer across a full page and stops when the page closes', () => {
+  vi.useFakeTimers();
+  const ticks = Array<number>(100).fill(0);
+  const leave = ticks.map((_, i) => subscribeMinute(() => ticks[i]++));
+  try {
+    expect(vi.getTimerCount()).toBe(1);
+    vi.advanceTimersByTime(60_000);
+    expect(ticks.every((count) => count === 1)).toBe(true);
+    leave[0]();
+    vi.advanceTimersByTime(60_000);
+    expect(ticks[0]).toBe(1);
+    expect(ticks.slice(1).every((count) => count === 2)).toBe(true);
+    for (const unsubscribe of leave) unsubscribe();
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    for (const unsubscribe of leave) unsubscribe();
+    vi.useRealTimers();
+  }
 });

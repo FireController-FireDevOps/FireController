@@ -1,14 +1,8 @@
-import { ApiError, type Api } from "./api";
-import { WorkerOrderRefreshMismatch } from "./project-metadata";
-import type {
-  Presentation,
-  PresentationSnapshot,
-  ProjectMetadataPage,
-  LiveStatus,
-  Project,
-} from "./types";
+import { ApiError, type Api } from './api';
+import { WorkerOrderRefreshMismatch } from './project-metadata';
+import type { Presentation, PresentationSnapshot, ProjectMetadataPage, LiveStatus, Project } from './types';
 
-type MetadataSource = Pick<Api, "presentation" | "watchProjectMetadata">;
+type MetadataSource = Pick<Api, 'presentation' | 'watchProjectMetadata'>;
 type MetadataOwner = {
   lifetime: AbortSignal;
   current(): boolean;
@@ -28,7 +22,7 @@ type MetadataOwner = {
 // Read the current canonical name without changing the connected project or
 // provider identity. Delayed reads from a departed project cannot publish.
 export async function refreshRepositoryName(
-  source: Pick<Api, "projectMetadata">,
+  source: Pick<Api, 'projectMetadata'>,
   expected: Project,
   signal: AbortSignal,
   current: () => boolean,
@@ -37,14 +31,8 @@ export async function refreshRepositoryName(
   if (signal.aborted || !current()) return;
   const value = await source.projectMetadata(signal);
   if (signal.aborted || !current()) return;
-  if (
-    value.id !== expected.id ||
-    value.github_repository_id !== expected.github_repository_id
-  )
-    throw new ApiError(
-      "invalid_response",
-      "The project repository identity changed unexpectedly.",
-    );
+  if (value.id !== expected.id || value.github_repository_id !== expected.github_repository_id)
+    throw new ApiError('invalid_response', 'The project repository identity changed unexpectedly.');
   publish(value.repository);
 }
 
@@ -62,40 +50,32 @@ export function startMetadataAttempt(
   const fail = (error: unknown) => {
     if (!current()) return;
     controller.abort();
-    owner.status("closed");
+    owner.status('closed');
     owner.failure(error);
   };
   const done = (async () => {
     if (!current()) return;
-    owner.status("connecting");
+    owner.status('connecting');
     const snapshot = owner.retry ? await source.presentation(signal) : initial;
     if (!current()) return;
     let firstSnapshot = true;
     let presentation = snapshot.presentation;
-    const refresh = async (
-      page: ProjectMetadataPage | undefined,
-      visible: Presentation,
-    ): Promise<Presentation> => {
+    const refresh = async (page: ProjectMetadataPage | undefined, visible: Presentation): Promise<Presentation> => {
       let candidate = visible;
       for (let retries = 0; current(); retries++) {
         try {
           await owner.refresh(page, signal, candidate, fail);
           return candidate;
         } catch (error) {
-          if (!(error instanceof WorkerOrderRefreshMismatch) || !current())
-            throw error;
+          if (!(error instanceof WorkerOrderRefreshMismatch) || !current()) throw error;
           if (retries >= 2) {
             // The stream can reconnect from its last acknowledged cursor. A
             // snapshot cannot acknowledge a page it has not delivered.
             if (page)
-              throw new ApiError(
-                "stream_disconnected",
-                "Worker order kept changing while applying the event page.",
-              );
+              throw new ApiError('stream_disconnected', 'Worker order kept changing while applying the event page.');
             throw error.failure;
           }
-          const { presentation: replacement } =
-            await source.presentation(signal);
+          const { presentation: replacement } = await source.presentation(signal);
           if (!current()) return candidate;
           if (replacement.revision <= candidate.revision) throw error.failure;
           // Refresh the original page under the new revision, not the cursor
@@ -118,9 +98,7 @@ export function startMetadataAttempt(
           await owner.refreshProject?.(signal);
           if (!current()) return;
           const visible =
-            owner.retry || !firstSnapshot
-              ? await refresh(undefined, value.presentation)
-              : value.presentation;
+            owner.retry || !firstSnapshot ? await refresh(undefined, value.presentation) : value.presentation;
           firstSnapshot = false;
           if (current()) {
             presentation = visible;
@@ -129,23 +107,14 @@ export function startMetadataAttempt(
         },
         events: async (page) => {
           if (!current() || page.items.length === 0) return;
-          if (
-            page.items.some(
-              (item) => item.event_type === "projects.repository_followed",
-            )
-          )
+          if (page.items.some((item) => item.event_type === 'projects.repository_followed'))
             await owner.refreshProject?.(signal);
           if (!current()) return;
-          const updated = page.items.some(
-            (item) => item.event_type === "project.presentation_changed",
-          )
+          const updated = page.items.some((item) => item.event_type === 'project.presentation_changed')
             ? await source.presentation(signal)
             : undefined;
           if (!current()) return;
-          const visible = await refresh(
-            page,
-            updated?.presentation ?? presentation,
-          );
+          const visible = await refresh(page, updated?.presentation ?? presentation);
           if (current() && visible !== presentation) {
             presentation = visible;
             owner.appearance(presentation);

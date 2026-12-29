@@ -127,6 +127,10 @@ func parseArguments(name string, data json.RawMessage) (arguments, error) {
 	if json.Unmarshal(data, &fields) != nil || fields == nil {
 		return args, invalidArguments()
 	}
+	if name == "job_update" {
+		// The patch decoder rejects null members and can identify the field.
+		return jobProgressArguments(name, data)
+	}
 	for _, raw := range fields {
 		if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
 			return args, invalidArguments()
@@ -167,6 +171,9 @@ func parseArguments(name string, data json.RawMessage) (arguments, error) {
 	if name == "job_changes_list" {
 		return jobChangesArguments(data)
 	}
+	if name == "job_summary_read" || name == "job_summary_set" {
+		return jobSummaryArguments(name, data)
+	}
 	if jobProgressTool(name) {
 		return jobProgressArguments(name, data)
 	}
@@ -193,8 +200,10 @@ func parseArguments(name string, data json.RawMessage) (arguments, error) {
 		dst = new(assignedInput)
 	case "job_read":
 		dst = new(jobReadInput)
-	case "job_status_read", "job_summary_read":
-		dst = new(jobInput)
+	case "job_status_read":
+		return jobStatusArguments(data)
+	case "job_revision_read":
+		return jobRevisionArguments(data)
 	case "inbox_message_read", "inbox_delivery_read":
 		dst = new(messageReadInput)
 	case "job_history":
@@ -224,8 +233,6 @@ func parseArguments(name string, data json.RawMessage) (arguments, error) {
 		limit, args.cursor, args.status = v.Limit, v.Cursor, v.Status
 	case *jobReadInput:
 		args.id, args.includeBlockers = v.JobID, v.IncludeBlockers
-	case *jobInput:
-		args.id = v.JobID
 	case *messageReadInput:
 		args.id = v.MessageID
 	case *historyInput:
@@ -282,7 +289,7 @@ func parseArguments(name string, data json.RawMessage) (arguments, error) {
 	if _, ok := fields["status"]; ok && !validStatus(args.status) {
 		return args, invalidArguments()
 	}
-	if name == "job_read" || name == "job_status_read" || name == "job_summary_read" || name == "job_history" || name == "inbox_thread" || name == "inbox_message_read" || name == "inbox_delivery_read" {
+	if name == "job_read" || name == "job_history" || name == "inbox_thread" || name == "inbox_message_read" || name == "inbox_delivery_read" {
 		if !validID(args.id) {
 			return args, invalidArguments()
 		}
@@ -294,7 +301,7 @@ func mutationTool(name string) bool {
 	if name == "review_start" {
 		return true
 	}
-	if name == "job_primary_replace" || name == "job_update" || name == "job_checklist_replace" {
+	if name == "job_primary_replace" || name == "job_update" || name == "job_checklist_replace" || name == "job_summary_set" || name == "job_checklist_item_update" {
 		return true
 	}
 	switch name {
@@ -424,13 +431,11 @@ func toolDefinitions() []definition {
 	return append([]definition{
 		{"presentation_read", "Read the bound project appearance and metadata watermark explicitly. No ordinary job or inbox call includes settings; no provider work or mutation.", schema(map[string]any{})},
 		{"context", "Inspect the immutable local profile configuration; no service verification or credential read.", schema(map[string]any{})},
-		{"doctor", "Verify the configured service instance, project and worker without provider work.", schema(map[string]any{})},
+		{"doctor", "Verify the bound identity and check its pause state. Returns instance/project/worker, worker_pause (revision, paused and private reason), the worker's role_brief (who it is and how it works), and running client source revision/state. No provider work or pause changes.", schema(map[string]any{})},
 		{"workers_list", "Read one compact active-worker page; include_retired explicitly includes retained historical identities.", schema(map[string]any{"limit": limit, "cursor": cursor, "include_retired": map[string]any{"type": "boolean"}})},
 		{"jobs_list", "Read one compact job page with explicit optional worker/status filters.", schema(map[string]any{"limit": limit, "cursor": cursor, "worker_id": id, "status": status})},
 		{"jobs_assigned", "Read one compact job page assigned to the bound worker; no primary/resume-context claim.", schema(map[string]any{"limit": limit, "cursor": cursor, "status": status})},
 		{"job_read", "Read explicit full detail and brief for one job; optionally include typed live waits.", schema(map[string]any{"job_id": id, "include_blockers": map[string]any{"type": "boolean"}}, "job_id")},
-		{"job_summary_read", "Read one deliberately authored shareable job summary, private until selected for publication. Missing summary returns revision zero and empty prose; never copies the private brief.", schema(map[string]any{"job_id": id}, "job_id")},
-		{"job_status_read", "Read compact current job status and bounded progress/next/blocker previews, without loading the brief, checklist, notes or history.", schema(map[string]any{"job_id": id}, "job_id")},
 		{"job_history", "Read one bounded history page or select an exact retained revision instead of limit/cursor.", schema(map[string]any{"job_id": id, "limit": limit, "cursor": cursor, "revision": map[string]any{"type": "integer", "minimum": 1, "description": "Exact positive signed 64-bit revision as a plain JSON integer (for example, 7; no decimal point or exponent)."}}, "job_id")},
 		{"inbox_message_read", "Read one selected full immutable message with project read permission; never mark seen or acknowledged.", schema(map[string]any{"message_id": id}, "message_id")},
 		{"inbox_delivery_read", "Read exact recipient receipt and retained workflow independently; no state change.", schema(map[string]any{"message_id": id}, "message_id")},

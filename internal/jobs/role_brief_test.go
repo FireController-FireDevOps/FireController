@@ -47,3 +47,10 @@ func TestRoleBriefRevisionedReplace(t *testing.T) {
 		t.Fatalf("brief = %+v", got)
 	}
 }
+
+func TestRoleBriefPreservesQueryErrorAndScope(t *testing.T) {
+	a, p, token, w, _, _, _ := primaryFixture(t)
+	path := "/api/v1/projects/" + p + "/workers/" + w + "/role-brief?extra=1"
+	primaryError(t, a.call("GET", path, "", "", nil), 401, "unauthorized")
+	primaryError(t, a.call("GET", path, token, "", nil), 400, "validation_failed")
+}

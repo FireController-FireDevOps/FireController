@@ -49,8 +49,10 @@ Create a separate job, added as a `job` blocker where it gates this one, when ne
 
 ## Edit only what changed
 
+Use `job_revision_read` with the job ID and revision when the original brief matters. A separately authored summary uses `job_summary_read` and `job_summary_set`. Read both revisions before replacing it. Writing a summary does not publish it.
+
 `job_update` takes a partial `progress` object with optional `summary`, `next`, `blocker` and `evidence`. CLI `--progress` writes summary and `--blocker` writes the blocker text; omitted fields stay unchanged. Explicit empty values clear old next/blocker/evidence. Use current revisions and retain the exact request/key if its result is unknown.
 
-For one completion or reopen, read the full ordered checklist with `jobs checklist JOB_ID` or `job_checklist_read`; it includes completed item IDs. CLI: `jobs checklist-item --done true|false --expect-checklist-revision N --key KEY -- JOB_ID ITEM_ID`. The `--` delimiter keeps a leading hyphen in an item ID literal. MCP: `job_checklist_replace` with the current `expected_job_revision` and checklist `expected_revision`, explicit `idempotency_key`, and the full ordered `items` array. Preserve each item’s ID and text, changing only the selected completion state. Checklist edits do not advance the job revision.
+For one completion or reopen, read the full ordered checklist with `jobs checklist JOB_ID` or `job_checklist_read`; it includes completed item IDs. CLI: `jobs checklist-item --done true|false --expect-checklist-revision N --key KEY -- JOB_ID ITEM_ID`. The `--` delimiter keeps a leading hyphen in an item ID literal. In MCP, use `job_checklist_item_update` with the job ID, item ID, done flag, checklist revision and an explicit idempotency key. Use `job_checklist_replace` for an entire ordered plan, with both the job and checklist revisions. Checklist edits do not advance the job revision.
 
 Update at a material milestone, changed plan, blocker, handoff or completion. There is no required update after each command, test or merge, and no extra end-of-turn ritual. Progress is not a live ticker: several updates an hour mean it is being used as a log. Complete a job when its outcome is achieved and record useful evidence and any actual unproven boundary. A worker's optional primary focus and pause remain separate from job status.

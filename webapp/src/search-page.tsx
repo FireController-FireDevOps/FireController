@@ -32,15 +32,35 @@ function searchQueryScope(key: readonly string[], query: string, kind?: SearchKi
 // An explicit repeat of the current valid search refreshes its active page,
 // including when the cached result is still fresh but indexing is incomplete.
 // Leave its URL and paging state alone, and do not restart an in-flight read.
-export function refreshSameSearch(client: QueryClient, key: readonly string[], query: string, next: string, kind: SearchKind | undefined, valid: boolean) {
+export function refreshSameSearch(
+  client: QueryClient,
+  key: readonly string[],
+  query: string,
+  next: string,
+  kind: SearchKind | undefined,
+  valid: boolean,
+) {
   if (!valid || !query || next !== query) return;
-  return client.invalidateQueries({ queryKey: searchQueryScope(key, query, kind), refetchType: 'active' }, { cancelRefetch: false });
+  return client.invalidateQueries(
+    { queryKey: searchQueryScope(key, query, kind), refetchType: 'active' },
+    { cancelRefetch: false },
+  );
 }
 
 // Invalidate the cached first page without retrying the expired cursor,
 // then reset the paging trail so the next read starts a fresh ranking.
-export function restartSearch(client: QueryClient, key: readonly string[], query: string, kind: SearchKind | undefined, reset: () => void) {
-  void client.invalidateQueries({queryKey: [...searchQueryScope(key, query, kind), ''], exact: true, refetchType: 'none'});
+export function restartSearch(
+  client: QueryClient,
+  key: readonly string[],
+  query: string,
+  kind: SearchKind | undefined,
+  reset: () => void,
+) {
+  void client.invalidateQueries({
+    queryKey: [...searchQueryScope(key, query, kind), ''],
+    exact: true,
+    refetchType: 'none',
+  });
   reset();
 }
 
@@ -86,7 +106,9 @@ function SearchRow({ item, query }: { item: SearchItem; query: string }) {
         <p className="search-detail">
           <DetailJoin
             parts={[
-              item.pull_number ? `PR #${item.pull_number}` : undefined,
+              item.pull_number ? (
+                <Link to={`${home}/reviews/pulls/${item.pull_number}`}>PR #{item.pull_number}</Link>
+              ) : undefined,
               item.field === 'earlier_progress' ? 'Earlier progress' : undefined,
               <RelativeTime value={item.at} />,
             ]}
@@ -136,14 +158,22 @@ function SearchResultsView({ query, kind }: { query: string; kind?: SearchKind }
         AbortSignal.any([signalFor(session, signal), session.projectController.signal]),
       ),
     staleTime: 30_000,
-    retry: retryOverloaded, retryDelay,
+    retry: retryOverloaded,
+    retryDelay,
   });
-  const results = read.data?.project_id === session.project.id && read.data.query === query && read.data.kind === kind ? read.data : undefined;
+  const results =
+    read.data?.project_id === session.project.id && read.data.query === query && read.data.kind === kind
+      ? read.data
+      : undefined;
   if (read.error instanceof ApiError && read.error.code === 'search_cursor_changed')
     return (
       <div className="notice" role="alert">
         <p>Search results changed. Restart the search from the first page.</p>
-        <button type="button" disabled={read.isFetching} onClick={() => restartSearch(client, key, query, kind, paging.reset)}>
+        <button
+          type="button"
+          disabled={read.isFetching}
+          onClick={() => restartSearch(client, key, query, kind, paging.reset)}
+        >
           Restart search
         </button>
       </div>
@@ -160,7 +190,11 @@ function SearchResultsView({ query, kind }: { query: string; kind?: SearchKind }
                 : errorText(read.error)}
           </p>
           {!(read.error instanceof ApiError && read.error.code === 'search_too_broad') && (
-            <button type="button" disabled={read.isFetching} onClick={() => void read.refetch({ cancelRefetch: false })}>
+            <button
+              type="button"
+              disabled={read.isFetching}
+              onClick={() => void read.refetch({ cancelRefetch: false })}
+            >
               Retry
             </button>
           )}
@@ -207,7 +241,9 @@ function SearchResultsView({ query, kind }: { query: string; kind?: SearchKind }
           )}
           {!results.has_more && (kind ? results.counts[kind] : found) > 0 && results.items.length === 0 && (
             <section className="panel">
-              <p className="empty">No current matches on this page. The indexed count may include records that have changed.</p>
+              <p className="empty">
+                No current matches on this page. The indexed count may include records that have changed.
+              </p>
             </section>
           )}
           {kind && (paging.number > 1 || results.has_more) && (
@@ -273,7 +309,9 @@ export function SearchPage() {
       {query &&
         (tooManyBytes || invalidWords ? (
           <p className="notice" role="status">
-            {tooManyBytes ? `Search text must be at most ${maxBytes} UTF-8 bytes.` : `Search for 1 to ${maxWords} words.`}
+            {tooManyBytes
+              ? `Search text must be at most ${maxBytes} UTF-8 bytes.`
+              : `Search for 1 to ${maxWords} words.`}
           </p>
         ) : (
           <SearchResultsView key={JSON.stringify([key, kind, query])} query={query} kind={kind} />

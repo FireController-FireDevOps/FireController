@@ -480,7 +480,7 @@ func (w *deadlineRecordingResponse) SetWriteDeadline(at time.Time) error {
 
 func TestRemoteResponseSetsShortDeadlineBeforeEachOutput(t *testing.T) {
 	out := &deadlineRecordingResponse{ResponseRecorder: httptest.NewRecorder()}
-	scoped := privateRemoteResponse{out}
+	scoped := privateRemoteResponse{out, time.Now().Add(remoteLifetime)}
 	started := time.Now()
 	scoped.WriteHeader(http.StatusOK)
 	if _, err := scoped.Write([]byte("ordinary response")); err != nil {
@@ -533,5 +533,17 @@ func TestEventWorkerWatchReacquiresAfterOrdinaryRelease(t *testing.T) {
 	fallback.close()
 	if watchCalls != 3 || releaseCalls != 2 {
 		t.Fatalf("registrations=%d releases=%d", watchCalls, releaseCalls)
+	}
+}
+
+func TestResponseWritesStayWithinRemoteLifetime(t *testing.T) {
+	out := &deadlineRecordingResponse{ResponseRecorder: httptest.NewRecorder()}
+	end := time.Now().Add(time.Second)
+	scoped := privateRemoteResponse{out, end}
+	if err := scoped.FlushError(); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.deadlines) != 1 || !out.deadlines[0].Equal(end) {
+		t.Fatal("flush outlives request", out.deadlines)
 	}
 }

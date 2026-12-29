@@ -339,7 +339,7 @@ func reviewExecutionDefinitions() []definition {
 			"pull_number":                     map[string]any{"type": "integer", "minimum": 1, "maximum": 2147483647},
 			"channel":                         map[string]any{"type": "string", "enum": []string{"cli", "hosted"}},
 			"head_sha":                        map[string]any{"type": "string", "pattern": "^[a-f0-9]{40}$"},
-			"wait_seconds":                    map[string]any{"type": "integer", "minimum": 0, "maximum": maxToolWaitSeconds, "default": 2, "description": "Wait quietly for a terminal result; zero detaches immediately. MCP applies at most 180 seconds and reports wait_capped for a longer request. Changing this preference never starts another review."},
+			"wait_seconds":                    map[string]any{"type": "integer", "minimum": 0, "maximum": maxToolWaitSeconds, "default": 2, "description": "Wait quietly for a terminal result; zero detaches immediately. MCP applies at most 90 seconds and reports wait_capped for a longer request. Changing this preference never starts another review."},
 		}, "idempotency_key", "expected_configuration_revision", "pull_number", "channel", "head_sha")},
 	}
 }

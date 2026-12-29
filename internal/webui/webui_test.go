@@ -18,14 +18,16 @@ import (
 
 func browserFixture() http.Handler {
 	return handlerFS(fstest.MapFS{
-		"index.html":                   {Data: []byte("<!doctype html><title>Embedded browser fixture</title>")},
-		"third-party-licenses.txt":     {Data: []byte("Bundled dependency licenses\n")},
-		"assets/large-Ab12_c-D.js":     {Data: bytes.Repeat([]byte("export const fixture = true;\n"), 200)},
-		"assets/large-0123abcd.css":    {Data: bytes.Repeat([]byte("body { color: red; }\n"), 200)},
-		"assets/large.js":              {Data: bytes.Repeat([]byte("export const fixture = true;\n"), 200)},
-		"assets/large-Ab12_c-D.svg":    {Data: bytes.Repeat([]byte("fixture"), 200)},
-		"assets/large-Ab12_c-D.woff2":  {Data: bytes.Repeat([]byte("fixture"), 200)},
-		"assets/large-Ab12_c-D.js.br":  {Data: []byte("not a direct asset")},
+		"index.html":                  {Data: []byte("<!doctype html><title>Embedded browser fixture</title>")},
+		"third-party-licenses.txt":    {Data: []byte("Bundled dependency licenses\n")},
+		"assets/large-Ab12_c-D.js":    {Data: bytes.Repeat([]byte("export const fixture = true;\n"), 200)},
+		"assets/large-0123abcd.css":   {Data: bytes.Repeat([]byte("body { color: red; }\n"), 200)},
+		"assets/large.js":             {Data: bytes.Repeat([]byte("export const fixture = true;\n"), 200)},
+		"assets/large-Ab12_c-D.svg":   {Data: bytes.Repeat([]byte("fixture"), 200)},
+		"assets/large-Ab12_c-D.woff2": {Data: bytes.Repeat([]byte("fixture"), 200)},
+		// Keep the gzip-only fixtures above separate from the prebuilt Brotli copy.
+		"assets/paired-Ab12_c-D.js":    {Data: bytes.Repeat([]byte("export const paired = true;\n"), 200)},
+		"assets/paired-Ab12_c-D.js.br": {Data: []byte("not a direct asset")},
 		"assets/index-Ab12_c-D.js":     {Data: []byte("export const fixture = true;\n")},
 		"assets/index-0123abcd.css":    {Data: []byte("body { color: red; }\n")},
 		"assets/logo.svg":              {Data: []byte("<svg xmlns=\"http://www.w3.org/2000/svg\"/>")},
@@ -353,7 +355,7 @@ func TestGzipLeavesOtherResourcesAndErrorsUnchanged(t *testing.T) {
 		"/assets/index-Ab12_c-D.js", "/assets/index-0123abcd.css", // gzip would be larger
 		"/assets/large.js", "/assets/large-Ab12_c-D.svg", "/assets/large-Ab12_c-D.woff2",
 		"/assets/nested/index.js", "/assets/site.webmanifest", "/assets/missing-Ab12_c-D.js",
-		"/api/v1/projects/p", "/assets/index-Ab12_c-D.js.map", "/assets/%69ndex-Ab12_c-D.js", "/assets/large-Ab12_c-D.js.br",
+		"/api/v1/projects/p", "/assets/index-Ab12_c-D.js.map", "/assets/%69ndex-Ab12_c-D.js", "/assets/large-Ab12_c-D.js.br", "/assets/paired-Ab12_c-D.js.br",
 	} {
 		for _, method := range []string{http.MethodGet, http.MethodHead, http.MethodPost} {
 			plain := request(t, handler, method, path)
@@ -392,4 +394,86 @@ func TestImmutableGzipDoesNotTransformOAuthShellOrAPIWrapper(t *testing.T) {
 	}
 	encoded := request(t, h, http.MethodGet, "/assets/app-Ab12_c-D.js", "gzip")
 	assertGzipBytes(t, encoded, files["assets/app-Ab12_c-D.js"].Data)
+}
+
+func TestBrotliCopyIsSentOnlyToBrowsersThatNameIt(t *testing.T) {
+	path := "/assets/app-Ab12_c-D.js"
+	source := bytes.Repeat([]byte("export const fixture = true;\n"), 200)
+	handler := handlerFS(fstest.MapFS{
+		"index.html":       {Data: []byte("fixture")},
+		path[1:]:           {Data: source},
+		path[1:] + ".br":   {Data: []byte("brotli fixture")},
+		"assets/x.js.br":   {Data: []byte("no script beside it")},
+		"assets/x.html.br": {Data: []byte("not an asset")},
+	}, nil)
+	browser := request(t, handler, http.MethodGet, path, "gzip, deflate, br, zstd")
+	if browser.Header().Get("Content-Encoding") != "br" || browser.Body.String() != "brotli fixture" || browser.Header().Get("Content-Length") != "14" || browser.Header().Get("Vary") != "Accept-Encoding" || browser.Header().Get("Content-Type") != "text/javascript; charset=utf-8" {
+		t.Fatalf("browser did not get the Brotli copy: %v", browser.Header())
+	}
+	head := request(t, handler, http.MethodHead, path, "br")
+	if head.Code != http.StatusOK || head.Body.Len() != 0 || head.Header().Get("Content-Length") != "14" || head.Header().Get("Content-Encoding") != "br" {
+		t.Fatalf("Brotli HEAD disagrees with GET: %v", head.Header())
+	}
+	assertGzipBytes(t, request(t, handler, http.MethodGet, path, "br;q=0, gzip"), source)
+	assertGzipBytes(t, request(t, handler, http.MethodGet, path, "gzip"), source)
+	if plain := request(t, handler, http.MethodGet, path); !bytes.Equal(plain.Body.Bytes(), source) || plain.Header().Get("Content-Encoding") != "" {
+		t.Fatal("a client that names no encoding got a compressed file")
+	}
+	for _, direct := range []string{path + ".br", "/assets/x.js.br", "/assets/x.html.br"} {
+		assertJSONError(t, request(t, handler, http.MethodGet, direct), http.StatusNotFound, "not_found")
+	}
+}
+
+func TestImmutableBundlePrefersHighestAvailableEncodingQuality(t *testing.T) {
+	path := "/assets/app-Ab12_c-D.js"
+	source := bytes.Repeat([]byte("export const fixture = true;\n"), 200)
+	handler := handlerFS(fstest.MapFS{
+		"index.html":     {Data: []byte("fixture")},
+		path[1:]:         {Data: source},
+		path[1:] + ".br": {Data: []byte("brotli fixture")},
+	}, nil)
+	for _, tc := range []struct {
+		name   string
+		fields []string
+		want   string
+	}{
+		{"gzip higher", []string{"br;q=0.1, gzip;q=1, identity;q=0"}, "gzip"},
+		{"gzip higher across fields", []string{"br;q=0.7", "gzip;q=0.8", "identity;q=0.5"}, "gzip"},
+		{"brotli higher", []string{"br;q=0.9, gzip;q=0.8, identity;q=0.5"}, "br"},
+		{"tie", []string{"br;q=0.8, gzip;q=0.8, identity;q=0.5"}, "br"},
+		{"identity higher", []string{"br;q=0.8, gzip;q=0.9, identity;q=1"}, ""},
+		{"wildcard gzip higher", []string{"br;q=0.2, *;q=0.7, identity;q=0"}, "gzip"},
+		{"brotli exclusion", []string{"br;q=0, br;q=1, gzip;q=0.7, identity;q=0"}, "gzip"},
+		{"gzip exclusion", []string{"gzip;q=0, gzip;q=1, br;q=0.7, identity;q=0"}, "br"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			get := request(t, handler, http.MethodGet, path, tc.fields...)
+			if get.Code != http.StatusOK || get.Header().Get("Content-Encoding") != tc.want ||
+				get.Header().Get("Vary") != "Accept-Encoding" ||
+				get.Header().Get("Content-Length") != strconv.Itoa(get.Body.Len()) {
+				t.Fatalf("GET encoding = %q, want %q; headers %v", get.Header().Get("Content-Encoding"), tc.want, get.Header())
+			}
+			switch tc.want {
+			case "gzip":
+				assertGzipBytes(t, get, source)
+			case "br":
+				if get.Body.String() != "brotli fixture" {
+					t.Fatal("Brotli body changed")
+				}
+			default:
+				if !bytes.Equal(get.Body.Bytes(), source) {
+					t.Fatal("identity body changed")
+				}
+			}
+			head := request(t, handler, http.MethodHead, path, tc.fields...)
+			if head.Code != http.StatusOK || head.Body.Len() != 0 {
+				t.Fatal("HEAD wrote a body or failed")
+			}
+			for _, key := range []string{"Content-Encoding", "Content-Length", "Content-Type", "Cache-Control", "Vary"} {
+				if head.Header().Get(key) != get.Header().Get(key) {
+					t.Fatalf("HEAD %s disagrees with GET", key)
+				}
+			}
+		})
+	}
 }

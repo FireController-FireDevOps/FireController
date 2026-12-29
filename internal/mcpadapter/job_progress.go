@@ -10,7 +10,7 @@ import (
 
 func jobProgressTool(name string) bool {
 	switch name {
-	case "job_update", "job_progress_history", "job_checklist_read", "job_checklist_replace", "job_checklist_history":
+	case "job_update", "job_progress_history", "job_checklist_read", "job_checklist_replace", "job_checklist_item_update", "job_checklist_history":
 		return true
 	}
 	return false
@@ -21,18 +21,21 @@ func jobProgressArguments(name string, data json.RawMessage) (arguments, error) 
 	switch name {
 	case "job_update":
 		var fields map[string]json.RawMessage
-		if strictjson.Validate(data) != nil || json.Unmarshal(data, &fields) != nil {
-			return args, invalidArguments()
+		if strictjson.Validate(data) != nil || json.Unmarshal(data, &fields) != nil || fields == nil {
+			return args, jobUpdateDiagnostic("job_update", "Use one JSON object with unique declared keys and valid Unicode.")
 		}
-		if json.Unmarshal(fields["job_id"], &args.id) != nil || json.Unmarshal(fields["idempotency_key"], &args.key) != nil || !validID(args.id) || !validKey(args.key) {
-			return args, invalidArguments()
+		if json.Unmarshal(fields["job_id"], &args.id) != nil || !validID(args.id) {
+			return args, jobUpdateDiagnostic("job_id", "Use the complete job ID returned by the service.")
+		}
+		if json.Unmarshal(fields["idempotency_key"], &args.key) != nil || !validKey(args.key) {
+			return args, jobUpdateDiagnostic("idempotency_key", "Use an explicit printable ASCII key of 1–128 bytes without surrounding whitespace.")
 		}
 		delete(fields, "job_id")
 		delete(fields, "idempotency_key")
 		body, _ := json.Marshal(fields)
 		patch, err := client.DecodeJobPatch(body)
 		if err != nil {
-			return args, invalidArguments()
+			return args, invalidJobUpdatePatch(fields)
 		}
 		args.patch = patch
 	case "job_checklist_replace":
@@ -55,6 +58,22 @@ func jobProgressArguments(name string, data json.RawMessage) (arguments, error) 
 			return args, invalidArguments()
 		}
 		args.id, args.key = in.ID, in.Key
+	case "job_checklist_item_update":
+		var in struct {
+			ID       string `json:"job_id"`
+			ItemID   string `json:"item_id"`
+			Key      string `json:"idempotency_key"`
+			Revision *int64 `json:"expected_revision"`
+			Done     *bool  `json:"done"`
+		}
+		if strictjson.Decode(data, &in) != nil || !validID(in.ID) || !client.ValidChecklistItemID(in.ItemID) || !validKey(in.Key) || in.Revision == nil || in.Done == nil {
+			return args, invalidArguments()
+		}
+		args.checklistItem = client.UpdateChecklistItemRequest{ExpectedRevision: *in.Revision, Done: *in.Done}
+		if client.ValidateChecklistItemRequest(args.checklistItem) != nil {
+			return args, invalidArguments()
+		}
+		args.id, args.itemID, args.key = in.ID, in.ItemID, in.Key
 	case "job_checklist_read":
 		var in jobInput
 		if strictjson.Decode(data, &in) != nil || !validID(in.JobID) {
@@ -101,10 +120,11 @@ func jobProgressDefinitions() []definition {
 	}
 	item := schema(map[string]any{"id": map[string]any{"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"}, "text": text(1024), "done": map[string]any{"type": "boolean"}}, "id", "text", "done")
 	return []definition{
-		{"job_update", "Update selected job metadata and current progress with one revision guard and explicit key. Empty progress fields clear values; omitted members are preserved. Optional what_changed supplies both title (at most 240 UTF-8 bytes) and body (at most 2,000 UTF-8 bytes) and may include the current independent summary expected_revision to prevent stale summary replacement; omission retains legacy last-write-wins summary behavior under the job revision guard. Both empty clears it. Add or resolve a single typed wait under the same revision guard. Returns only a receipt, with no automatic retry.", jobUpdateSchema()},
+		{"job_update", "Supply at least one edit to metadata or progress with a revision guard and explicit key. Empty progress fields clear values; omitted members are preserved. Optional what_changed supplies both title (at most 240 UTF-8 bytes) and body (at most 2,000 UTF-8 bytes) and may include the current independent summary expected_revision to prevent stale summary replacement; omission retains legacy last-write-wins summary behavior under the job revision guard. Both empty clears it. Add one typed blocker (job, person or text) or clear one with its ID and reason. Returns only a receipt, with no automatic retry.", jobUpdateSchema()},
 		{"job_progress_history", "Read one explicit current-progress archive page, newest first; no automatic continuation or source-archive fanout.", schema(map[string]any{"job_id": id, "limit": limit, "cursor": cursor}, "job_id")},
 		{"job_checklist_read", "Read the current ordered checklist and current job revision; an empty initial checklist has revision zero.", schema(map[string]any{"job_id": id}, "job_id")},
 		{"job_checklist_replace", "Replace the ordered checklist using explicit job/checklist revision guards and key; stable item IDs preserve identity across completion, reopen and reorder. Does not edit the brief.", schema(map[string]any{"job_id": id, "idempotency_key": key, "expected_job_revision": revision, "expected_revision": map[string]any{"type": "integer", "minimum": 0, "maximum": int64(math.MaxInt64 - 1)}, "items": map[string]any{"type": "array", "maxItems": 100, "items": item}}, "job_id", "idempotency_key", "expected_job_revision", "expected_revision", "items")},
+		{"job_checklist_item_update", "Complete or reopen one existing checklist item using only the checklist revision and explicit key. Preserves all text, IDs and order; unrelated job progress edits do not invalidate this guard.", schema(map[string]any{"job_id": id, "item_id": map[string]any{"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"}, "idempotency_key": key, "expected_revision": map[string]any{"type": "integer", "minimum": 1, "maximum": int64(math.MaxInt64 - 1)}, "done": map[string]any{"type": "boolean"}}, "job_id", "item_id", "idempotency_key", "expected_revision", "done")},
 		{"job_checklist_history", "Read one explicit checklist revision archive page, newest first; full prior ordered states remain available after removals.", schema(map[string]any{"job_id": id, "limit": limit, "cursor": cursor}, "job_id")},
 	}
 }
@@ -121,10 +141,9 @@ func jobUpdateSchema() map[string]any {
 	}}
 	properties["add_blocker"] = map[string]any{"type": "object", "additionalProperties": false, "required": []string{"kind"}, "properties": map[string]any{"kind": map[string]any{"type": "string", "enum": []string{"job", "person", "text"}}, "job_id": text(128), "worker_id": text(128), "text": text(4096)}}
 	properties["clear_blocker"] = map[string]any{"type": "object", "additionalProperties": false, "required": []string{"id", "reason"}, "properties": map[string]any{"id": text(128), "reason": map[string]any{"type": "string", "maxLength": 4096, "description": "Resolution reason, at most 4,096 UTF-8 bytes (fewer characters when they use multiple bytes)."}}}
-	choices := []any{}
-	for _, name := range []string{"title", "brief", "worker_id", "status", "progress", "blocked_by", "add_blocker", "clear_blocker", "what_changed"} {
-		choices = append(choices, map[string]any{"required": []string{name}})
-	}
-	schema["anyOf"] = choices
+	// Some MCP hosts cannot discover the root object fields through a
+	// union. The three required fields are guards. DecodeJobPatch verifies
+	// the fourth and subsequent fields constitute an actual edit.
+	schema["minProperties"] = 4
 	return schema
 }

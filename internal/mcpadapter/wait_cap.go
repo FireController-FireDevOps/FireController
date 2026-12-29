@@ -9,7 +9,7 @@ import (
 
 // Public MCP waits are bounded below host timeouts; the caller can explicitly
 // continue an interrupted read with the same cursor or retained identity.
-const mcpWaitCeilingSeconds = 180
+const mcpWaitCeilingSeconds = 90
 const maxSourceToolWaitSeconds = 60
 
 func toolWaitDefault(clientDefault int) int { return min(clientDefault, mcpWaitCeilingSeconds) }

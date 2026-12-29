@@ -93,12 +93,15 @@ const token = /[\p{L}\p{N}\p{Co}]/u;
 // Node 22.22/ICU 77 engine has Unicode 16.0. These are exactly the 26 ranges
 // added to L/N/Co between those editions (4,657 code points, no removals),
 // checked against Go's pinned tables; holes and new symbols remain separators.
-const unicode17TokenAdditions = /[\u{088f}\u{0c5c}\u{0cdc}\u{a7ce}-\u{a7cf}\u{a7d2}\u{a7d4}\u{a7f1}\u{10940}-\u{10959}\u{10ec5}-\u{10ec7}\u{11db0}-\u{11ddb}\u{11de0}-\u{11de9}\u{16ea0}-\u{16eb8}\u{16ebb}-\u{16ed3}\u{16ff2}-\u{16ff6}\u{187f8}-\u{187ff}\u{18d09}-\u{18d1e}\u{18d80}-\u{18df2}\u{1e6c0}-\u{1e6de}\u{1e6e0}-\u{1e6e2}\u{1e6e4}-\u{1e6e5}\u{1e6e7}-\u{1e6ed}\u{1e6f0}-\u{1e6f4}\u{1e6fe}-\u{1e6ff}\u{2b73a}-\u{2b73f}\u{2cea2}-\u{2cead}\u{323b0}-\u{33479}]/u;
+const unicode17TokenAdditions =
+  /[\u{088f}\u{0c5c}\u{0cdc}\u{a7ce}-\u{a7cf}\u{a7d2}\u{a7d4}\u{a7f1}\u{10940}-\u{10959}\u{10ec5}-\u{10ec7}\u{11db0}-\u{11ddb}\u{11de0}-\u{11de9}\u{16ea0}-\u{16eb8}\u{16ebb}-\u{16ed3}\u{16ff2}-\u{16ff6}\u{187f8}-\u{187ff}\u{18d09}-\u{18d1e}\u{18d80}-\u{18df2}\u{1e6c0}-\u{1e6de}\u{1e6e0}-\u{1e6e2}\u{1e6e4}-\u{1e6e5}\u{1e6e7}-\u{1e6ed}\u{1e6f0}-\u{1e6f4}\u{1e6fe}-\u{1e6ff}\u{2b73a}-\u{2b73f}\u{2cea2}-\u{2cead}\u{323b0}-\u{33479}]/u;
 const cherokee = /\p{Script=Cherokee}/u;
 
 function words(text: string): Word[] {
   const result: Word[] = [];
-  let at = 0, start = -1, folded = '';
+  let at = 0,
+    start = -1,
+    folded = '';
   const finish = () => {
     if (start < 0) return;
     result.push({ text: folded, start, end: at });
@@ -110,7 +113,10 @@ function words(text: string): Word[] {
       if (start < 0) start = at;
       // Lowercase one code point at a time (not contextual final sigma).
       // Cherokee case was added after Unicode 6.1; preserve it as SQLite does.
-      folded += latinFold.get(character) ?? unicode61CaseOverrides.get(character) ?? (cherokee.test(character) ? character : character.toLowerCase());
+      folded +=
+        latinFold.get(character) ??
+        unicode61CaseOverrides.get(character) ??
+        (cherokee.test(character) ? character : character.toLowerCase());
     } else if (!diacritic.test(character)) finish();
     at += character.length;
   }

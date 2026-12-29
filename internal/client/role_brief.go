@@ -78,3 +78,22 @@ func (c *Client) ReplaceRoleBrief(ctx context.Context, key string, request Repla
 	}
 	return value, nil
 }
+
+// DoctorRoleBrief returns the bound worker's role brief for doctor, or nil
+// when an ordinary optional read fails (an older service, for example).
+// A cancelled or expired caller context is returned to doctor.
+func (c *Client) DoctorRoleBrief(ctx context.Context) (*RoleBrief, error) {
+	brief, err := c.RoleBrief(ctx)
+	return doctorRoleBriefResult(ctx, brief, err)
+}
+
+// Keep the optional-read decision separate from the transport.
+func doctorRoleBriefResult(ctx context.Context, brief RoleBrief, err error) (*RoleBrief, error) {
+	if callerErr := ctx.Err(); callerErr != nil {
+		return nil, callerErr
+	}
+	if err != nil {
+		return nil, nil
+	}
+	return &brief, nil
+}

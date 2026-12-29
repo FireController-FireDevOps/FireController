@@ -166,3 +166,48 @@ func TestRemoteConnectorEvents(t *testing.T) {
 	case <-time.After(time.Second):
 	}
 }
+
+// The callback can finish after the HTTP server's ordinary write deadline.
+// The caller must still receive the subscription it just created.
+func TestRemoteConnectorSlowEventVerification(t *testing.T) {
+	const connectorWriteTimeout = 500 * time.Millisecond
+	receiver := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(connectorWriteTimeout + 100*time.Millisecond)
+		_, _ = io.Copy(w, r.Body) // Echo the verification challenge.
+	}))
+	t.Cleanup(receiver.Close)
+	release, restore := mcpadapter.UseTestEventCallbacks(receiver.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs)
+	defer restore()
+	f, service, _, _, _ := connectorFixtureWithWriteTimeout(t, connectorWriteTimeout)
+	restore()
+	release()
+	if err := f.store.EnsureConnectorEventsSchema(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	bearer := core.NewID("synthetic")
+	connectorGrant(t, f, bearer, f.recipient, "slow-events", []string{"read"}, http.StatusOK)
+	secret := "whsec_" + base64.StdEncoding.EncodeToString(make([]byte, 32))
+	body := `{"jsonrpc":"2.0","id":7,"method":"events/subscribe","params":{
+		"name":"worker.attention","arguments":{"project":"` + f.project + `"},
+		"delivery":{"mode":"webhook","url":"` + receiver.URL + `/cb","secret":"` + secret + `"}}}`
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, service.URL+"/mcp", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	req.Host = "connector.example.test"
+	req.Header.Set("Authorization", "Bearer "+bearer)
+	resp, err := service.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var reply struct {
+		ID     int
+		Result struct{ ID string }
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&reply); err != nil || resp.StatusCode != http.StatusOK || reply.ID != 7 || !strings.HasPrefix(reply.Result.ID, "sub_") {
+		t.Fatalf("delayed subscription response: status %d, reply %+v, error %v", resp.StatusCode, reply, err)
+	}
+}
