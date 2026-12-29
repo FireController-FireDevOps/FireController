@@ -656,3 +656,30 @@ func TestCompactFindingDetailRetainsUnprovedPresentationBoundaries(t *testing.T)
 		t.Fatalf("separated emphasis = %q", got)
 	}
 }
+
+func TestCompactFindingDetailRetainsUnprovedMembershipAndFlanking(t *testing.T) {
+	for _, tc := range []struct{ name, input string }{
+		{"closing underscore", "_alpha_<!-- note -->beta"},
+		{"opening underscore", "alpha<!-- note -->_beta_"},
+		{"closing underscore across pictures", "_alpha_<picture>icon</picture><!-- note -->beta"},
+		{"multiline item", "<li><div>Steps</div><ul><li><div>First\n\nSecond</div></li></ul></li>"},
+		{"multiline item text", "<li><div>Steps</div><ol><li>First\nSecond</li></ol></li>"},
+		{"implicit item sibling", "<li><div>Steps</div><ol><li>One<li>Two</ol></li>"},
+		{"implicit last item", "<li><div>Steps</div><ol><li>One</ol></li>"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := CompactFindingDetail(tc.input); got != tc.input {
+				t.Fatalf("compact = %q, want original %q", got, tc.input)
+			}
+		})
+	}
+	for _, tc := range []struct{ input, want string }{
+		{"_alpha_ <!-- note -->beta", "_alpha_ beta"},
+		{"**<picture>icon</picture> Minor**", "**Minor**"},
+		{"<li><div>Steps</div><ol><li>One</li><li>Two</li></ol></li>", "Steps\n\n1. One\n2. Two"},
+	} {
+		if got := CompactFindingDetail(tc.input); got != tc.want {
+			t.Fatalf("compact = %q, want %q", got, tc.want)
+		}
+	}
+}
