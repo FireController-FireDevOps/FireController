@@ -31,3 +31,23 @@ func TestArgumentDiagnosticUsesOnlyDeclaredFields(t *testing.T) {
 		t.Fatal("changed shared schema")
 	}
 }
+
+func TestArgumentDiagnosticNamesAllMissingRequiredFields(t *testing.T) {
+	schema := map[string]any{"type": "object", "properties": map[string]any{
+		"first":  map[string]any{"type": "integer"},
+		"second": map[string]any{"type": "integer"},
+	}, "required": []string{"first", "second"}}
+	for _, tc := range []struct{ raw, want string }{
+		{`{}`, "first, second are required."},
+		{`{"first":1}`, "second is required."},
+	} {
+		d := explainInvalidArguments(invalidArguments(), schema, json.RawMessage(tc.raw)).(*Diagnostic)
+		if d.Message != tc.want {
+			t.Fatalf("got %q want %q", d.Message, tc.want)
+		}
+	}
+	original := invalidArguments()
+	if explainInvalidArguments(original, schema, json.RawMessage(`{"first":1,"second":2}`)) != original {
+		t.Fatal("changed a schema-accepted argument error")
+	}
+}

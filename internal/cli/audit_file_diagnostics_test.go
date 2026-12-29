@@ -54,9 +54,18 @@ func TestAuditNotesFileDiagnosticsStayLocal(t *testing.T) {
 					}
 					mode = 0000
 				}
+				var initialMode os.FileMode
 				if cause != "missing" {
 					if err := os.WriteFile(path, []byte(body), mode); err != nil {
 						t.Fatal(err)
+					}
+					info, err := os.Stat(path)
+					if err != nil || !info.Mode().IsRegular() {
+						t.Fatalf("initial fixture is not a regular file: %v", err)
+					}
+					initialMode = info.Mode()
+					if runtime.GOOS != "windows" && initialMode.Perm() != mode {
+						t.Fatal("initial fixture permissions differ from requested mode")
 					}
 				}
 				if cause == "unreadable" {
@@ -100,7 +109,7 @@ func TestAuditNotesFileDiagnosticsStayLocal(t *testing.T) {
 				if cause != "missing" && cause != "unreadable" {
 					data, err := os.ReadFile(path)
 					info, statErr := os.Stat(path)
-					if err != nil || statErr != nil || string(data) != body || info.Mode().Perm() != mode {
+					if err != nil || statErr != nil || string(data) != body || info.Mode() != initialMode {
 						t.Fatal("rejection changed input")
 					}
 				}
