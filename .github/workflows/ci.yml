@@ -403,7 +403,7 @@ jobs:
       - name: Verify Windows backup report fallback
         if: runner.os == 'Windows'
         timeout-minutes: 2
-        run: go test -v -run '^TestBatchHealthWindowsDeniedCreationUsesFallback$' -count=1 -timeout=60s ./internal/offsite
+        run: go test -v -run '^Test(BatchHealthWindows.*|WindowsHealthDirectoryPath)$' -count=1 -timeout=60s ./internal/backuphealth ./internal/offsite
       - name: Smoke native coordination binaries
         timeout-minutes: 2
         env:

@@ -65,3 +65,52 @@ it('selects the generated numeric option for equivalent typed values without cha
   expect(field('10')).toContain('<option selected="">10</option>');
   expect(onChange).not.toHaveBeenCalled();
 });
+
+it.each([false, true])('keeps a read-only value in a named non-editable input (wheel=%s)', (wheel) => {
+  const onChange = vi.fn();
+  const html = renderToStaticMarkup(
+    <StepNumberField
+      wheel={wheel}
+      label="Rounds"
+      min={1}
+      max={9}
+      value="4"
+      readOnly
+      name="rounds"
+      form="settings"
+      required
+      onChange={onChange}
+    />,
+  );
+  expect(html).not.toContain('<select');
+  expect(html).toMatch(/<input[^>]*readOnly=""[^>]*>/iu);
+  expect(html).toContain('name="rounds"');
+  expect(html).toContain('form="settings"');
+  expect(html).toContain('required=""');
+  expect(html).toContain('value="4"');
+  expect(html.match(/<button[^>]*disabled=""[^>]*>/gu) ?? []).toHaveLength(2);
+  expect(onChange).not.toHaveBeenCalled();
+});
+
+it.each([false, true])('retains native form attributes (wheel=%s)', (wheel) => {
+  const html = renderToStaticMarkup(
+    <StepNumberField
+      wheel={wheel}
+      label="Rounds"
+      min={1}
+      max={9}
+      value=""
+      name="rounds"
+      form="settings"
+      required
+      allowEmpty
+      onChange={vi.fn()}
+    />,
+  );
+  const control = html.match(wheel ? /<select[^>]*>/u : /<input[^>]*>/u)?.[0];
+  expect(control).toBeDefined();
+  expect(control).toContain('name="rounds"');
+  expect(control).toContain('form="settings"');
+  expect(control).toContain('required=""');
+  if (wheel) expect(html).toContain('<option value="" selected=""></option>');
+});
