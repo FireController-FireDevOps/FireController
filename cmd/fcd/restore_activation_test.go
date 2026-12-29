@@ -278,7 +278,14 @@ func activationWorkRows(t *testing.T, dir string) map[string][]byte {
 	return result
 }
 
+const activationStartupBudget = 8 * time.Second
+
 func activationStart(t *testing.T, f activationCommandFixture, options ...string) (string, func()) {
+	t.Helper()
+	return activationStartWithin(t, f, activationStartupBudget, options...)
+}
+
+func activationStartWithin(t *testing.T, f activationCommandFixture, startupBudget time.Duration, options ...string) (string, func()) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	out := &output{ready: make(chan struct{})}
@@ -292,7 +299,7 @@ func activationStart(t *testing.T, f activationCommandFixture, options ...string
 	case code := <-done:
 		cancel()
 		t.Fatalf("held startup failed: %d %s", code, diagnostics.String())
-	case <-time.After(8 * time.Second):
+	case <-time.After(startupBudget):
 		cancel()
 		t.Fatal("held startup deadline")
 	}

@@ -20,7 +20,7 @@ func TestRestoreActivationManagedScheduleKeepsAllProviderWorkHeld(t *testing.T) 
 	work := activationWorkRows(t, f.dir)
 	destination := filepath.Join(t.TempDir(), "restored-generation-backups")
 	options := []string{"--backup-destination", destination, "--backup-interval", "1m", "--backup-keep", "1"}
-	_, stop := activationStart(t, f, options...)
+	_, stop := activationStartWithin(t, f, managedRestoreStartupBudget, options...)
 	status, err := backup.ReadStatus(t.Context(), f.dir)
 	if err != nil || status.State != "scheduled" || status.LastSuccess != nil || status.NextAttemptAt == "" {
 		t.Fatal("held schedule unavailable or inherited work dispatched", status, err)
@@ -47,7 +47,7 @@ func TestRestoreActivationManagedScheduleKeepsAllProviderWorkHeld(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	base, stop := activationStart(t, f, options...)
+	base, stop := activationStartWithin(t, f, managedRestoreStartupBudget, options...)
 	code, result := activationHTTP(t, base, "GET", "/readyz", f.token, f.instance, f.worker, nil)
 	if code != 200 {
 		t.Fatal("coordination readiness while scheduled", code, result)
@@ -122,7 +122,7 @@ func TestRestoreActivationFutureRunningBackupDoesNotBlockCoordination(t *testing
 	runBackupResult(t, f.args()...)
 	work := activationWorkRows(t, f.dir)
 	destination := filepath.Join(t.TempDir(), "future-running-history")
-	_, stop := activationStart(t, f, "--backup-destination", destination, "--backup-interval", "1m", "--backup-keep", "1")
+	_, stop := activationStartWithin(t, f, managedRestoreStartupBudget, "--backup-destination", destination, "--backup-interval", "1m", "--backup-keep", "1")
 	stop()
 	// Retain a valid predecessor attempt whose effective clock was ahead of the
 	// new daemon. It must be interrupted without claiming a negative duration.
