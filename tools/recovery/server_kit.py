@@ -440,6 +440,14 @@ def collect(settings, output, systemd=Path("/etc/systemd/system"), host_config=P
         charge(len(json.dumps(value).encode()) + 5)
         entries.append(value)
 
+    def matching(directory, prefix):
+        # glob can silently turn an unreadable source into an empty match.
+        try:
+            return sorted(path for path in directory.iterdir() if path.name.startswith(prefix))
+        except OSError:
+            record(skipped, str(directory) + ": unreadable folder")
+            return []
+
     with tarfile.open(fileobj=output, mode="w|gz") as archive:
         # The private-file budget covers the manifest as well as members. Its
         # empty lists form a fixed scaffold; reserve the kit header and maximum
@@ -457,7 +465,7 @@ def collect(settings, output, systemd=Path("/etc/systemd/system"), host_config=P
             except RuntimeError:
                 record(skipped, kind + ": not on this server or not readable")
         folders = []
-        for path in sorted(root.glob("operator-*")):
+        for path in matching(root, "operator-"):
             try:
                 info = path.lstat()
             except OSError:
@@ -509,7 +517,7 @@ def collect(settings, output, systemd=Path("/etc/systemd/system"), host_config=P
                 yield from single_file(path)
 
         def unit_files():
-            for path in sorted(systemd.glob("firecontroller-*")):
+            for path in matching(systemd, "firecontroller-"):
                 if path.is_dir():
                     if path.name.endswith(".d"):
                         yield from selected(path, folder=True)
