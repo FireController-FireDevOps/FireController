@@ -308,10 +308,17 @@ func (o *browserOutput) safePhase() string {
 			return record.Phase
 		case "fixture-update", "live-update", "metadata-failure", "metadata-reconnect", "metadata-live-update", "live-jobs", "live-workers", "live-notes", "live-reviews", "reload", "disconnect", "explicit-actions-connect", "explicit-actions-send", "explicit-actions-settings", "explicit-actions-uncertain":
 			if record.Phase == "disconnect" {
+				detail := record.Phase
+				// Only fixed test-owned checkpoint labels are diagnostic output.
+				switch record.Checkpoint {
+				case "readonly-settings", "signout-click", "signout-form", "signout-cookie-cleared", "signout-default-appearance", "signout-title", "signout-binding-cleared", "signout-path", "signout-session-counts", "signout-no-unexpected":
+					detail += "/" + record.Checkpoint
+				}
 				switch record.FailureKind {
 				case "assertion", "timeout", "driver":
-					return fmt.Sprintf("%s kind=%s", record.Phase, record.FailureKind)
+					detail += " kind=" + record.FailureKind
 				}
+				return detail
 			}
 			if record.Phase == "reload" {
 				switch record.Checkpoint {
@@ -633,4 +640,36 @@ func TestBrowserOutputSafeDisconnectKind(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestBrowserOutputSafeDisconnectCheckpoint(t *testing.T) {
+	const private = "PRIVATE_FIXTURE_DATA"
+	check := func(t *testing.T, checkpoint, kind, want string) {
+		t.Helper()
+		raw, err := json.Marshal(map[string]any{
+			"state": "FAIL", "phase": "disconnect", "checkpoint": checkpoint, "failure_kind": kind,
+			"body": private, "url": private, "message": private,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := &browserOutput{}
+		_, _ = out.Write(append(raw, '\n'))
+		if got := out.safePhase(); got != want || strings.Contains(got, private) {
+			t.Fatal("unexpected sanitized disconnect checkpoint diagnostic", got)
+		}
+	}
+	for _, checkpoint := range []string{"readonly-settings", "signout-click", "signout-form", "signout-cookie-cleared", "signout-default-appearance", "signout-title", "signout-binding-cleared", "signout-path", "signout-session-counts", "signout-no-unexpected"} {
+		for _, kind := range []string{"assertion", "timeout", "driver"} {
+			t.Run(checkpoint+"/"+kind, func(t *testing.T) {
+				check(t, checkpoint, kind, "disconnect/"+checkpoint+" kind="+kind)
+			})
+		}
+	}
+	t.Run("fallback-24", func(t *testing.T) { check(t, private, "assertion", "disconnect kind=assertion") })
+	t.Run("fallback-25", func(t *testing.T) { check(t, "", "timeout", "disconnect kind=timeout") })
+	t.Run("fallback-26", func(t *testing.T) { check(t, "readonly-settings", private, "disconnect/readonly-settings") })
+	t.Run("fallback-27", func(t *testing.T) { check(t, "readonly-settings", "", "disconnect/readonly-settings") })
+	t.Run("fallback-28", func(t *testing.T) { check(t, private, private, "disconnect") })
+	t.Run("fallback-29", func(t *testing.T) { check(t, "", "", "disconnect") })
 }
