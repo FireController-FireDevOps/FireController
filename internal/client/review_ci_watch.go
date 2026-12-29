@@ -248,8 +248,11 @@ func decodeCIWatchResponse(data []byte, dst any) error {
 		}
 		changed := false
 		for _, target := range targets {
-			raw, ok := target["failed_job_tests"]
-			if ok && decodeReviewResponse(raw, new([]CIWatchFailedJob)) != nil {
+			jobs, state := target["failed_job_tests"], target["failure_detail_state"]
+			if jobs != nil && decodeReviewResponse(jobs, new([]CIWatchFailedJob)) != nil ||
+				state != nil && decodeReviewResponse(state, new(string)) != nil {
+				// The state describes these rows. Discard the pair together.
+				delete(target, "failure_detail_state")
 				delete(target, "failed_job_tests")
 				changed = true
 			}

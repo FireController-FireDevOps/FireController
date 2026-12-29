@@ -152,6 +152,8 @@ func ciWatchDiagnostic(item CIWatchTargetResult) (string, *ReviewOperationDiagno
 	// The exact stack test-merge producer shares this reason with a watch
 	// that has not been observed. Only the former carries observed pending checks.
 	observedStackPending := item.Selection == "test_merge" && item.CICommitSHA != "" &&
+		item.ObservedHeadSHA != "" && item.ObservedHeadSHA == item.HeadSHA &&
+		item.ObservedBaseSHA != "" && (item.BaseSHA == "" || item.ObservedBaseSHA == item.BaseSHA) &&
 		item.ObservedAt != "" && item.Pending > 0 && item.Failed == 0 && item.Unproven == 0
 	switch {
 	case item.Reason == "ci_watch_check_pending" && !observedStackPending:
