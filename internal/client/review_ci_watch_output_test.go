@@ -319,6 +319,10 @@ func TestAgentCIWatchShowsObservedPendingStackChecks(t *testing.T) {
 		out.Targets[0].Diagnostic == nil || !strings.Contains(out.Targets[0].Diagnostic.Explanation, "GitHub checks still pending as of observed_at") {
 		t.Fatalf("lost the observed pending checks or changed the verdict: %+v", out.Targets[0])
 	}
+	raw.Targets[0].BaseSHA = ""
+	if got := client.AgentCIWatch(raw); got.Targets[0].Phase != "checks_pending" || got.AllTargetsPassed {
+		t.Fatal("first observed base should establish the comparison")
+	}
 }
 
 func TestAgentCIWatchMainJobDisplayPreservesJobPhaseAndVerdict(t *testing.T) {
@@ -341,6 +345,10 @@ func TestAgentCIWatchIncompleteObservedPendingFactsRetainUnknownDisplay(t *testi
 		name   string
 		change func(*client.CIWatchTargetResult)
 	}{
+		{"changed head", func(x *client.CIWatchTargetResult) { x.ObservedHeadSHA = strings.Repeat("d", 40) }},
+		{"changed base", func(x *client.CIWatchTargetResult) { x.ObservedBaseSHA = strings.Repeat("d", 40) }},
+		{"missing head", func(x *client.CIWatchTargetResult) { x.ObservedHeadSHA = "" }},
+		{"missing base", func(x *client.CIWatchTargetResult) { x.ObservedBaseSHA = "" }},
 		{"selection", func(x *client.CIWatchTargetResult) { x.Selection = "head" }},
 		{"commit", func(x *client.CIWatchTargetResult) { x.CICommitSHA = "" }},
 		{"observed_at", func(x *client.CIWatchTargetResult) { x.ObservedAt = "" }},
@@ -350,6 +358,8 @@ func TestAgentCIWatchIncompleteObservedPendingFactsRetainUnknownDisplay(t *testi
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			item := client.CIWatchTargetResult{
+				HeadSHA: strings.Repeat("a", 40), BaseSHA: strings.Repeat("b", 40),
+				ObservedHeadSHA: strings.Repeat("a", 40), ObservedBaseSHA: strings.Repeat("b", 40),
 				Selection: "test_merge", CICommitSHA: strings.Repeat("c", 40),
 				ObservedAt: "2026-11-01T00:00:00Z", State: "pending", Reason: "ci_watch_check_pending",
 				Required: 1, Pending: 1,

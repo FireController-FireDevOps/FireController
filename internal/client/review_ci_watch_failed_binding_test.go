@@ -58,7 +58,7 @@ func TestCIWatchFailedResultRequiresPinnedSelection(t *testing.T) {
 }
 
 func TestCIWatchOptionalFailureDetailsKeepPinnedVerdict(t *testing.T) {
-	for _, mode := range []string{"plain", "single", "multiple", "unsolicited tests", "wrong gate", "wrong job URL", "invalid test", "missing workflow", "null tests", "bad required", "bad workflow", "duplicate"} {
+	for _, mode := range []string{"plain", "single", "multiple", "unsolicited tests", "wrong gate", "wrong job URL", "invalid test", "missing workflow", "bad state", "plain bad state", "both malformed", "null tests", "bad required", "bad workflow", "duplicate"} {
 		t.Run(mode, func(t *testing.T) {
 			pin, response := ciWatchChangeSample()
 			pin.AfterObservationKey = ""
@@ -91,7 +91,8 @@ func TestCIWatchOptionalFailureDetailsKeepPinnedVerdict(t *testing.T) {
 					handshake(w)
 					return
 				}
-				jobs, tests := mode != "plain", mode != "plain" && len(pins) == 1
+				plain := mode == "plain" || mode == "plain bad state"
+				jobs, tests := !plain, !plain && len(pins) == 1
 				if (r.Header.Get("X-FC-CI-Failed-Jobs") == "1") != jobs || (r.Header.Get("X-FC-CI-Failed-Tests") == "1") != tests {
 					t.Error("wrong failure detail request")
 				}
@@ -99,6 +100,11 @@ func TestCIWatchOptionalFailureDetailsKeepPinnedVerdict(t *testing.T) {
 				body, _ := json.Marshal(response)
 				raw := string(body)
 				switch mode {
+				case "bad state", "plain bad state", "both malformed":
+					raw = strings.Replace(raw, `"failure_detail_state":"available"`, `"failure_detail_state":42`, 1)
+					if mode == "both malformed" {
+						raw = strings.Replace(raw, `"tests":["TestExample"]`, `"tests":null`, 1)
+					}
 				case "missing workflow":
 					raw = strings.Replace(raw, `"workflow_id":1,`, "", 1)
 				case "null tests", "bad required", "bad workflow", "duplicate":
@@ -117,7 +123,7 @@ func TestCIWatchOptionalFailureDetailsKeepPinnedVerdict(t *testing.T) {
 			defer service.Close()
 			c := newClient(t, service)
 			watch := c.WatchCIWithFailedJobs
-			if mode == "plain" {
+			if mode == "plain" || mode == "plain bad state" {
 				watch = c.WatchCI
 			}
 			got, err := watch(t.Context(), pins, 0)
@@ -134,7 +140,7 @@ func TestCIWatchOptionalFailureDetailsKeepPinnedVerdict(t *testing.T) {
 					expected.FailedJobTests = nil
 					expected.FailureDetailState = "unavailable"
 				}
-				if mode == "plain" {
+				if mode == "plain" || mode == "plain bad state" {
 					expected.FailureDetailState = ""
 				}
 			}
