@@ -193,7 +193,7 @@ func integrate(ctx context.Context, provider *reviewprovider.GitHub, manager *re
 			return reviewexec.IntegrationOutcome{Outcome: "parent_pending", Tip: tip}, nil
 		}
 	}
-	inventory, err := provider.ActionsRunsForHead(ctx, repo.FullName, repo.ID, pull.HeadSHA)
+	inventory, err := provider.ActionsRunsForComparison(ctx, reviewprovider.CITarget{Repository: repo.FullName, RepositoryID: repo.ID, PullNumber: t.PullNumber, HeadSHA: pull.HeadSHA, BaseSHA: pull.BaseSHA}, pull.HeadSHA)
 	if err != nil {
 		return reviewexec.IntegrationOutcome{}, err
 	}

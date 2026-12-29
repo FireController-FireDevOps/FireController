@@ -49,12 +49,14 @@ func (g *GitHub) collectCIBodyWithResults(ctx context.Context, candidate CICandi
 			out.Results = &results
 		}
 		*stage = "actions"
-		actions, readErr := g.ActionsRunsForHead(ctx, target.Repository, target.RepositoryID, out.SelectedCommitSHA)
+		actions, readErr := g.ActionsRunsForComparison(ctx, target, out.SelectedCommitSHA)
 		if readErr != nil {
 			out.Reason = "ci_actions_unavailable"
 			return readErr
 		}
 		out.Actions = &actions
+		selected := actions.comparisonResults(*out.Results)
+		out.Results = &selected
 		*stage = "workflow_identity"
 		latest, readErr := LatestActionsRuns(actions)
 		if readErr != nil {
@@ -120,11 +122,11 @@ func (g *GitHub) finishCIResultsWithReader(ctx context.Context, candidate CICand
 	if out.Results != nil {
 		*stage = "results_recheck"
 		results, readErr := read(ctx, target.Repository, out.SelectedCommitSHA)
-		if readErr != nil || !sameCIResults(*out.Results, results) {
+		if readErr != nil || !sameCIResults(*out.Results, out.Actions.comparisonResults(results)) {
 			return readErr
 		}
 		*stage = "actions_recheck"
-		actions, readErr := g.ActionsRunsForHead(ctx, target.Repository, target.RepositoryID, out.SelectedCommitSHA)
+		actions, readErr := g.ActionsRunsForComparison(ctx, target, out.SelectedCommitSHA)
 		if readErr != nil || !sameCIActions(*out.Actions, actions) {
 			return readErr
 		}

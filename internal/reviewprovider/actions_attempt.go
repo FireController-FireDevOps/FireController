@@ -82,6 +82,7 @@ func (a ActionsAttempt) JobsWithoutMachine() []string {
 
 type githubActionsRun struct {
 	pullRequests json.RawMessage
+	DisplayTitle string  `json:"display_title"`
 	ID           int64   `json:"id,required"`
 	HeadSHA      string  `json:"head_sha,required"`
 	HeadBranch   *string `json:"head_branch"`

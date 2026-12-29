@@ -91,6 +91,7 @@ func mainJobPullAssociation(raw githubActionsRun) int64 {
 }
 
 type ActionsHeadRun struct {
+	comparison                                                        runComparison
 	mainJobPull                                                       int64
 	namedPull                                                         namedRunPull
 	ID, CheckSuiteID, WorkflowID, RunNumber, RunAttempt, RepositoryID int64
@@ -102,11 +103,12 @@ type ActionsHeadRun struct {
 // ActionsHeadInventory is a complete bounded selected-head inventory, not a
 // latest-run, event-applicability, required-check, or passing-CI verdict.
 type ActionsHeadInventory struct {
-	Repository   string
-	HeadSHA      string
-	RepositoryID int64
-	ObservedAt   time.Time
-	Runs         []ActionsHeadRun
+	otherBaseSuites map[int64]int64
+	Repository      string
+	HeadSHA         string
+	RepositoryID    int64
+	ObservedAt      time.Time
+	Runs            []ActionsHeadRun
 }
 
 // ActionsRunsForHead retains all workflows, suites, events and current rerun
@@ -178,7 +180,7 @@ func (g *GitHub) actionsHeadRuns(ctx context.Context, path, repository string, r
 					return nil, invalidResponse(false, http.StatusOK)
 				}
 			}
-			rows = append(rows, ActionsHeadRun{HeadBranch: branch, namedPull: actionsRunPull(raw), mainJobPull: mainJobPullAssociation(raw), ID: raw.ID, CheckSuiteID: raw.CheckSuiteID, WorkflowID: raw.WorkflowID, RunNumber: raw.RunNumber, RunAttempt: raw.RunAttempt, RepositoryID: raw.Repository.ID, Repository: raw.Repository.FullName, HeadSHA: raw.HeadSHA, Event: raw.Event, Status: raw.Status, Conclusion: conclusion, CreatedAt: created, UpdatedAt: updated})
+			rows = append(rows, ActionsHeadRun{comparison: eventComparison(raw), HeadBranch: branch, namedPull: actionsRunPull(raw), mainJobPull: mainJobPullAssociation(raw), ID: raw.ID, CheckSuiteID: raw.CheckSuiteID, WorkflowID: raw.WorkflowID, RunNumber: raw.RunNumber, RunAttempt: raw.RunAttempt, RepositoryID: raw.Repository.ID, Repository: raw.Repository.FullName, HeadSHA: raw.HeadSHA, Event: raw.Event, Status: raw.Status, Conclusion: conclusion, CreatedAt: created, UpdatedAt: updated})
 		}
 		next, more, err := nextPageWithQuery(headers.Values("Link"), g.baseURL, path, page, fixed)
 		if err != nil || more && (next != page+1 || len(envelope.Runs) == 0 || int64(len(rows)) >= total) {
