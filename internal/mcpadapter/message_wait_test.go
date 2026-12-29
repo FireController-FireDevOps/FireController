@@ -211,6 +211,12 @@ func TestMessageWaitToolsInvalidBeforeCredentialsOrHTTP(t *testing.T) {
 	identity := localContext()
 	identity.ServerURL = service.URL
 	session := connect(t, adapter(t, profiles(t, map[string]profile.Context{"alpha": identity}, "missing-credential"), "alpha"), "")
+	for _, bad := range []int{0, client.MessageWaitMaxSeconds + 1} {
+		d := diagnosticResult(t, call(t, session, "wait_for_messages", map[string]any{"cursor": "PRIVATE", "wait_seconds": bad}), "invalid_arguments", false)
+		if !strings.Contains(d.Message, "wait_seconds") || !strings.Contains(d.Message, "1 through 60") || strings.Contains(d.Message, "PRIVATE") {
+			t.Fatal(d)
+		}
+	}
 	for _, raw := range []string{`{}`, `null`, `{"cursor":null}`, `{"cursor":""}`, `{"cursor":" x"}`, `{"cursor":"x\n"}`, `{"cursor":"\ud800"}`, `{"cursor":"x","cursor":"y"}`, `{"Cursor":"x"}`, `{"cursor":"` + strings.Repeat("é", 2048) + `x"}`, `{"cursor":"x","limit":0}`, `{"cursor":"x","limit":101}`, `{"cursor":"x","limit":null}`, `{"cursor":"x","limit":1.0}`, `{"cursor":"x","wait_seconds":0}`, `{"cursor":"x","wait_seconds":61}`, `{"cursor":"x","wait_seconds":null}`, `{"cursor":"x","wait_seconds":"1"}`, `{"cursor":"x","wait_seconds":1e0}`, `{"cursor":"x","wait_seconds":1,"wait_seconds":2}`, `{"cursor":"x","worker_id":"other"}`, `{"cursor":"x","unread":true}`} {
 		diagnosticResult(t, call(t, session, "wait_for_messages", json.RawMessage(raw)), "invalid_arguments", false)
 	}

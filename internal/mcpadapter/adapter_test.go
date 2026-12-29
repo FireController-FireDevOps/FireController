@@ -277,6 +277,7 @@ func TestDiscoveryAndLocalContextAcrossSDKProtocolVersions(t *testing.T) {
 			for _, name := range []string{"worker_role_read", "worker_role_replace", "project_roles_list", "project_role_set", "project_role_history"} {
 				expected[name] = true
 			}
+			expected["job_summary_set"], expected["job_checklist_item_update"], expected["job_revision_read"] = true, true, true
 			if len(first.Tools) != len(expected) {
 				t.Fatalf("first discovery page has %d tools, expected complete inventory of %d", len(first.Tools), len(expected))
 			}
@@ -299,7 +300,7 @@ func TestDiscoveryAndLocalContextAcrossSDKProtocolVersions(t *testing.T) {
 			writes["review_hosted_release"] = true
 
 			writes["note_create"], writes["note_update"] = true, true
-			writes["job_checklist_replace"] = true
+			writes["job_checklist_replace"], writes["job_summary_set"], writes["job_checklist_item_update"] = true, true, true
 			writes["review_request"], writes["review_source_refresh"] = true, true
 			writes["review_start"] = true
 			writes["review_finding_decide"], writes["review_finding_fix"], writes["review_source_finalize"] = true, true, true
@@ -323,7 +324,7 @@ func TestDiscoveryAndLocalContextAcrossSDKProtocolVersions(t *testing.T) {
 				if want := tool.Name != "health_test_push"; a.IdempotentHint != want {
 					t.Errorf("%s idempotentHint: want %v, got %v", tool.Name, want, a.IdempotentHint)
 				}
-				wantDestructive := tool.Name == "project_repository_set" || tool.Name == "worker_wake_location_claim" || tool.Name == "worker_wake_location_clear" || tool.Name == "review_hosted_release" || tool.Name == "health_settings_replace" || tool.Name == "review_queue_remove" || tool.Name == "review_operation_control" || tool.Name == "review_policy_configure" || tool.Name == "review_execution_configure" || tool.Name == "worker_retire" || tool.Name == "project_credential_update" || tool.Name == "project_credential_revoke" || tool.Name == "presentation_replace" || tool.Name == "publication_apply" || tool.Name == "publication_unpublish" || tool.Name == "review_import_apply" || tool.Name == "review_transfer_apply" || tool.Name == "review_round_adoption_apply" || tool.Name == "review_obligations_import_apply" || tool.Name == "review_obligation_retarget" || tool.Name == "review_obligation_resolve" || tool.Name == "review_rounds_configure" || tool.Name == "review_queue_edit" || tool.Name == "worker_pause_replace" || tool.Name == "worker_role_replace" || tool.Name == "project_role_set" || tool.Name == "job_primary_replace" || tool.Name == "map_entry_replace" || tool.Name == "map_entry_update" || tool.Name == "job_workstream_replace" || tool.Name == "note_update" || tool.Name == "job_update" || tool.Name == "job_checklist_replace" || tool.Name == "review_finding_decide" || tool.Name == "review_finding_fix" || tool.Name == "review_finding_route" || tool.Name == "review_route_decide" || tool.Name == "review_route_fix"
+				wantDestructive := tool.Name == "project_repository_set" || tool.Name == "worker_wake_location_claim" || tool.Name == "worker_wake_location_clear" || tool.Name == "review_hosted_release" || tool.Name == "health_settings_replace" || tool.Name == "review_queue_remove" || tool.Name == "review_operation_control" || tool.Name == "review_policy_configure" || tool.Name == "review_execution_configure" || tool.Name == "worker_retire" || tool.Name == "project_credential_update" || tool.Name == "project_credential_revoke" || tool.Name == "presentation_replace" || tool.Name == "publication_apply" || tool.Name == "publication_unpublish" || tool.Name == "review_import_apply" || tool.Name == "review_transfer_apply" || tool.Name == "review_round_adoption_apply" || tool.Name == "review_obligations_import_apply" || tool.Name == "review_obligation_retarget" || tool.Name == "review_obligation_resolve" || tool.Name == "review_rounds_configure" || tool.Name == "review_queue_edit" || tool.Name == "worker_pause_replace" || tool.Name == "worker_role_replace" || tool.Name == "project_role_set" || tool.Name == "job_primary_replace" || tool.Name == "map_entry_replace" || tool.Name == "map_entry_update" || tool.Name == "job_workstream_replace" || tool.Name == "note_update" || tool.Name == "job_update" || tool.Name == "job_checklist_replace" || tool.Name == "job_summary_set" || tool.Name == "job_checklist_item_update" || tool.Name == "review_finding_decide" || tool.Name == "review_finding_fix" || tool.Name == "review_finding_route" || tool.Name == "review_route_decide" || tool.Name == "review_route_fix"
 				if a.DestructiveHint == nil {
 					t.Errorf("%s destructiveHint: want %v, got nil", tool.Name, wantDestructive)
 				} else if *a.DestructiveHint != wantDestructive {

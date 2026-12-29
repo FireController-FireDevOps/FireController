@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
 	"io"
 	"log/slog"
 	"strings"
@@ -25,6 +26,16 @@ func actionsReadTool(name string) bool {
 const maxToolWaitSeconds = 900
 
 type arguments struct {
+	decisionBefore             int64
+	following                  client.ConfigureReviewFollowingRequest
+	queuePriority              client.ReviewQueuePriorityChange
+	reviewDecisionBatch        client.ReviewDecisionBatchRequest
+	reviewFixBatch             client.ReviewFixBatchRequest
+	reviewPullScheduling       client.ConfigureReviewPullSchedulingRequest
+	reviewWatch                client.ReviewWatchOptions
+	workStyle                  workStyleArguments
+	setting                    settingsmodel.SetRequest
+	settingProject             string
 	ask                        client.AskJobQuestionRequest
 	file                       client.AddJobFileRequest
 	question                   client.UpdateJobQuestionRequest
@@ -78,6 +89,8 @@ type arguments struct {
 	send                       client.SendMessageRequest
 	patch                      client.UpdateJobRequest
 	checklist                  client.ReplaceChecklistRequest
+	checklistItem              client.UpdateChecklistItemRequest
+	summary                    client.SetJobSummaryRequest
 	primary                    client.ReplacePrimaryJobRequest
 	pause                      client.ReplaceWorkerPauseRequest
 	wakeLocation               client.WakeLocationClaim
@@ -118,6 +131,9 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 	definitions = append(definitions, queueEditDefinition())
 	definitions = append(definitions, queueChangeDefinitions()...)
 	definitions = append(definitions, jobProgressDefinitions()...)
+	definitions = append(definitions, jobSummaryDefinitions()...)
+	definitions = append(definitions, jobStatusDefinitions()...)
+	definitions = append(definitions, jobRevisionDefinition())
 	definitions = append(definitions, searchDefinition(), jobChangesDefinition(), pagePictureDefinition())
 	definitions = append(definitions, primaryJobDefinitions()...)
 	definitions = append(definitions, workerPauseDefinitions()...)
@@ -148,7 +164,7 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 			tool = multiProjectDefinition(tool)
 		}
 		openWorld := tool.name == "project_repository_set" || actionsReadTool(tool.name) || existingManagementExternal(tool.name) || tool.name == "health_test_push" || tool.name == "wait_for_ci" || tool.name == "review_start" || checkpointWrite(tool.name) || tool.name == "review_request" || tool.name == "review_source_refresh"
-		destructive := wakeLocationWrite(tool.name) || tool.name == "health_settings_replace" || tool.name == "review_queue_remove" || ownerManagementDestructive(tool.name) || existingManagementDestructive(tool.name) || tool.name == "review_operation_control" || adoptionDestructive(tool.name) || tool.name == "review_rounds_configure" || tool.name == "review_queue_edit" || tool.name == "worker_pause_replace" || tool.name == "worker_role_replace" || tool.name == "project_role_set" || tool.name == "job_primary_replace" || tool.name == "map_entry_replace" || tool.name == "map_entry_update" || tool.name == "job_workstream_replace" || tool.name == "note_update" || tool.name == "job_update" || tool.name == "job_checklist_replace" || tool.name == "review_finding_decide" || tool.name == "review_finding_fix" || tool.name == "review_finding_route" || tool.name == "review_route_decide" || tool.name == "review_route_fix"
+		destructive := wakeLocationWrite(tool.name) || tool.name == "health_settings_replace" || tool.name == "review_queue_remove" || ownerManagementDestructive(tool.name) || existingManagementDestructive(tool.name) || tool.name == "review_operation_control" || adoptionDestructive(tool.name) || tool.name == "review_rounds_configure" || tool.name == "review_queue_edit" || tool.name == "worker_pause_replace" || tool.name == "worker_role_replace" || tool.name == "project_role_set" || tool.name == "job_primary_replace" || tool.name == "map_entry_replace" || tool.name == "map_entry_update" || tool.name == "job_workstream_replace" || tool.name == "note_update" || tool.name == "job_update" || tool.name == "job_checklist_replace" || tool.name == "job_summary_set" || tool.name == "job_checklist_item_update" || tool.name == "review_finding_decide" || tool.name == "review_finding_fix" || tool.name == "review_finding_route" || tool.name == "review_route_decide" || tool.name == "review_route_fix"
 		handler := func(ctx context.Context, request *mcp.CallToolRequest) (response *mcp.CallToolResult, protocolErr error) {
 			var args arguments
 			var err error
@@ -262,6 +278,9 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 				args, err = parseArguments(tool.name, raw)
 			}
 			if err != nil {
+				if queueChange || reviewControlTool(tool.name) || reviewSchedulingTool(tool.name) || noteTool(tool.name) || tool.name == "wait_for_messages" {
+					err = explainInvalidArguments(err, tool.schema, raw)
+				}
 				return resultFailure(err), nil
 			}
 			var cappedWait int
@@ -275,7 +294,7 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 			}
 			timeout, admissionBudget := toolWaitBudgets(tool.name, args)
 			// Identity recovery gets up to ten seconds; operations keep their own limits.
-			ctx, cancel, _ := toolDispatchContext(ctx, tool.name, timeout)
+			ctx, cancel, _ := toolDispatchContext(ctx, connector, tool.name, timeout)
 			defer cancel()
 			var service *client.Client
 			if connector == nil {
@@ -352,12 +371,19 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 			case "presentation_read":
 				value, err = service.Presentation(ctx)
 			case "doctor":
-				if _, err = service.Worker(ctx); err == nil {
+				var pause client.WorkerPause
+				if pause, err = service.WorkerPause(ctx); err == nil {
+					var brief *client.RoleBrief
+					if brief, err = service.DoctorRoleBrief(ctx); err != nil {
+						break
+					}
 					value = struct {
 						profile.Context
 						Verified bool `json:"verified"`
 						buildinfo.Connection
-					}{service.Identity(), true, buildinfo.ConnectionInfo(Version)}
+						WorkerPause client.WorkerPause `json:"worker_pause"`
+						RoleBrief   *client.RoleBrief  `json:"role_brief,omitempty"`
+					}{service.Identity(), true, buildinfo.ConnectionInfo(Version), pause, brief}
 				}
 			case "review_execution_read":
 				value, err = service.ReviewExecution(ctx)
@@ -386,7 +412,8 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 			case "review_operation_read":
 				value, err = executeOperationStatus(ctx, service, args.operationStatus)
 			case "review_request":
-				value, err = service.RequestReview(ctx, args.key, args.reviewRequest, args.reviewSourceWait)
+				result, requestErr := service.RequestReview(ctx, args.key, args.reviewRequest, args.reviewSourceWait)
+				value, err = client.AgentReviewRequestResult(result), requestErr
 			case "review_checkpoint_publish":
 				value, err = service.RequestReviewCheckpoint(ctx, args.key, args.reviewCheckpoint, args.reviewSourceWait)
 			case "review_checkpoint_read":
@@ -458,11 +485,11 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 			case "project_role_history":
 				value, err = service.ProjectRoleHistory(ctx, args.id, options)
 			case "worker_pause_read":
-				value, err = service.WorkerPause(ctx)
+				value, err = service.WorkerPause(ctx, args.worker)
 			case "worker_pause_replace":
-				value, err = service.ReplaceWorkerPause(ctx, args.key, args.pause)
+				value, err = service.ReplaceWorkerPause(ctx, args.key, args.pause, args.worker)
 			case "worker_pause_history":
-				value, err = service.WorkerPauseHistory(ctx, options)
+				value, err = service.WorkerPauseHistory(ctx, options, args.worker)
 			case "workers_list":
 				value, err = service.WorkersWithRetired(ctx, options, args.includeRetired)
 			case "jobs_list":
@@ -470,15 +497,19 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 			case "jobs_assigned":
 				value, err = service.Jobs(ctx, options, client.JobFilter{WorkerID: binding.Context.WorkerID, Status: args.status})
 			case "job_primary_read":
-				value, err = service.PrimaryJob(ctx)
+				value, err = service.PrimaryJob(ctx, args.worker)
 			case "job_primary_history":
-				value, err = service.PrimaryJobHistory(ctx, options)
+				value, err = service.PrimaryJobHistory(ctx, options, args.worker)
 			case "job_primary_replace":
-				value, err = service.ReplacePrimaryJob(ctx, args.key, args.primary)
+				value, err = service.ReplacePrimaryJob(ctx, args.key, args.primary, args.worker)
 			case "job_summary_read":
 				value, err = service.JobSummary(ctx, args.id)
+			case "job_summary_set":
+				value, err = service.SetJobSummary(ctx, args.key, args.id, args.summary)
+			case "job_revision_read":
+				value, err = service.JobRevision(ctx, args.id, args.jobRevision)
 			case "job_status_read":
-				value, err = service.JobStatus(ctx, args.id)
+				value, err = runJobStatus(ctx, service, args)
 			case "job_read":
 				if args.includeBlockers {
 					value, err = service.JobWithBlockers(ctx, args.id)
@@ -503,6 +534,8 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 				value, err = service.JobChecklist(ctx, args.id)
 			case "job_checklist_replace":
 				value, err = service.ReplaceJobChecklist(ctx, args.key, args.id, args.checklist)
+			case "job_checklist_item_update":
+				value, err = service.UpdateJobChecklistItem(ctx, args.key, args.id, args.itemID, args.checklistItem)
 			case "job_checklist_history":
 				value, err = service.JobChecklistHistory(ctx, args.id, options)
 			case "inbox_message_read":
@@ -610,7 +643,7 @@ func toolWaitBudgets(name string, args arguments) (dispatch, admission time.Dura
 	case name == pagePictureTool:
 		admission = pagepicturemodel.RequestBudget
 		setup = 10 * time.Second
-	case name == "wait_for_ci":
+	case name == "wait_for_ci" || name == "wait_for_reviews":
 		admission = toolCallBudget(args)
 	case name == "wait_for_messages":
 		admission = client.MessageWaitBudget(args.messageWaitSeconds)

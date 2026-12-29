@@ -12,7 +12,7 @@ func ownerManagementHelp(operation string) (operationHelpResponse, bool) {
 		out.Semantics = []string{"Project-manager access changes use this bound project. Grant accepts only a digest or local private credential-file reference; update preserves an existing binding under an exact permission-set guard. No raw token arguments or instance administration."}
 		out.Documentation = "docs/local-api.md"
 	case "workers help":
-		out.Optional = []string{"workers create --help", "workers retirement --help", "workers retire --help", "workers list [--include-retired]", "workers wake-report --help"}
+		out.Optional = []string{"workers create --help", "workers retirement --help", "workers retire --help", "workers list [--include-retired]", "workers wake-report --help", "workers pause-state --help", "workers pause-history --help", "workers pause --help", "workers resume --help"}
 		out.Semantics = []string{"Local worker command index; no profile, credential or service access. Use operation --help for permissions and retirement guards."}
 		out.Documentation = "docs/worker-retirement.md"
 	case "reviews help":

@@ -420,9 +420,12 @@ func (c *Client) requestBounded(ctx context.Context, method string, segments []s
 // validates its own limit before transport; ordinary request budgets and shared
 // transport state remain unchanged.
 type sourceWaitOptions struct {
+	reviewWatch, incomingRoutes, ownPendingFixes       bool
 	workerLaunch                                       bool
 	operationWait                                      bool
+	sourceRefusalV4                                    bool
 	queuedCause                                        *string
+	queuedReservation                                  **queuedReservation
 	ciWatchChange, ciWorkflowDetails, ciMainJobDetails bool
 	hostedObserver                                     bool
 	seconds                                            int
@@ -533,12 +536,24 @@ func (c *Client) requestWithResponseBudgets(ctx context.Context, method string, 
 		} else if wait.ciWorkflowDetails {
 			r.Header.Set("X-FC-CI-Workflow-Details", "3")
 		}
+		if wait.operationWait || wait.sourceRefusalV4 {
+			r.Header.Set("X-FC-Source-Refusal", "v4")
+		}
 		if wait.operationWait {
 			r.Header.Set("X-FC-Operation-Wait", "3")
 			r.Header.Set("X-FC-Operation-Source-Retry", "1")
 		}
 		if wait.hostedObserver && method == http.MethodGet {
 			r.Header.Set("X-FC-Hosted-Observer", "1")
+		}
+		if wait.incomingRoutes {
+			r.Header.Set("X-FC-Incoming-Routes", "1")
+			r.Header.Set("X-FC-Hosted-Running", "1")
+		}
+		if wait.ownPendingFixes {
+			r.Header.Set("X-FC-Subagent-Findings", "1")
+			r.Header.Set("X-FC-Own-Pending-Fixes", "1")
+			r.Header.Set("X-FC-Own-Undecided-Findings", "1")
 		}
 		r.Header.Set("Prefer", "wait="+strconv.Itoa(wait.seconds))
 	}
@@ -610,8 +625,11 @@ func (c *Client) requestWithResponseBudgets(ctx context.Context, method string, 
 	}
 	if wait != nil && wait.queuedCause != nil {
 		*wait.queuedCause = ""
-		if response.Header.Get("X-FC-Review-Queued") == "cli_quota_wait" {
-			*wait.queuedCause = "cli_quota_wait"
+		if values := response.Header.Values("X-FC-Review-Queued"); len(values) == 1 {
+			*wait.queuedCause = recognizedQueuedCause(values[0])
+		}
+		if wait.queuedReservation != nil {
+			*wait.queuedReservation = readQueuedReservation(response.Header, *wait.queuedCause)
 		}
 	}
 	if response.StatusCode >= 300 && response.StatusCode < 400 {
@@ -627,7 +645,7 @@ func (c *Client) requestWithResponseBudgets(ctx context.Context, method string, 
 		return failure
 	}
 	media, _, err := mime.ParseMediaType(response.Header.Get("Content-Type"))
-	if wait != nil && wait.workerLaunch && response.StatusCode == http.StatusNotFound && err == nil && media == "text/plain" && response.Header.Get("Content-Encoding") == "" {
+	if wait != nil && (wait.reviewWatch || wait.workerLaunch) && response.StatusCode == http.StatusNotFound && err == nil && media == "text/plain" && response.Header.Get("Content-Encoding") == "" {
 		body, readErr := io.ReadAll(io.LimitReader(response.Body, 64))
 		if readErr != nil {
 			if cause := requestContextError(ctx, readErr); cause != nil {
@@ -636,7 +654,10 @@ func (c *Client) requestWithResponseBudgets(ctx context.Context, method string, 
 			return invalidResponse()
 		}
 		if string(body) == "404 page not found\n" {
-			return workerLaunchRouteUnavailable()
+			if wait.workerLaunch {
+				return workerLaunchRouteUnavailable()
+			}
+			return fail("unsupported_operation", "Review watch is unavailable at this service route.", "Use matching deployed server and client releases; reconnect an older MCP session after installation. No review watch is active. Existing reviews operations and reviews operation reads remain available.", http.StatusNotFound)
 		}
 		return invalidResponse()
 	}
@@ -846,6 +867,24 @@ func (c *Client) serviceWaitError(data []byte, status int, historyRead, historyP
 	}
 	if status == http.StatusConflict {
 		switch result.Code {
+		case "review_round_capacity":
+			result.Message = "No unreserved review capacity is available for this PR/channel; existing work may already occupy the remaining allocation."
+			result.Action = "Use review_operations_list filtered by pull_number and channel with status: all (CLI: reviews operations --pr NUMBER --channel CHANNEL --all) to find existing queued, active or completed-unfinalized work, then read its original operation. Read review_rounds_read (CLI: reviews rounds read --pr NUMBER --channel CHANNEL) separately for configured limits and completed counts. Do not submit duplicate reviews, cancel existing work or change grants automatically."
+		case "review_round_closed":
+			result.Message = "This PR review channel is explicitly closed."
+			result.Action = "Read review_rounds_read (CLI: reviews rounds read --pr NUMBER --channel CHANNEL) and finish any existing evidence/finding obligations. Reopening requires an authorized deliberate grant; do not retry the review request or reset taper automatically."
+		case "review_round_complete":
+			result.Message = "This PR review channel has reached its configured discovery stop."
+			result.Action = "Read review_rounds_read (CLI: reviews rounds read --pr NUMBER --channel CHANNEL) to distinguish maximum usage from taper completion, and collect unfinished results with review_operations_list filtered by pull_number and channel with status: all (CLI: reviews operations --pr NUMBER --channel CHANNEL --all), including completed work awaiting finalization. More reviews require an authorized deliberate additional grant; changed commits do not reset earned progress."
+		case "review_round_changed":
+			result.Message = "This review request is bound to a different round allocation."
+			result.Action = "Read the original review operation and current review_rounds_read controls (CLI: reviews rounds read --pr NUMBER --channel CHANNEL). Preserve the original identity and resolve its actual stop before requesting replacement work; do not duplicate active reviews or reset taper."
+		case "reviews_ci_unavailable":
+			result.Message = "No completed retained source observation with CI is available for this PR."
+			result.Action = "For current CI checking, use wait_for_ci (CLI: reviews ci-wait) with the current PR/head/base pins; it returns required-check details using the final merge branch's gate without a separate source refresh. ci-assess only reads retained selected-base CI. If that assessment is intended, collect an already-pending CI-enabled refresh with review_source_refresh_read (CLI: reviews source-operation), or request review_source_refresh with include_ci:true (CLI: reviews source-refresh --ci) and current configuration/head, then assess after it completes. This read did not contact GitHub or start a review; credentials need no change."
+		case "reviews_source_unavailable":
+			result.Message = "No completed stored source observation is available for this PR."
+			result.Action = "Collect any already-pending original refresh with review_source_refresh_read (CLI: reviews source-operation). Otherwise request review_source_refresh (CLI: reviews source-refresh) using the current configuration/head, then collect its result. Reassess after the refresh completes. Assessment only reads stored data; it does not refresh GitHub or start a review. Do not change credentials or submit duplicate refreshes."
 		case "revision_conflict", "checklist_revision_conflict", "job_workstream_revision_conflict",
 			"note_revision_conflict", "primary_job_revision_conflict", "project_presentation_revision_conflict",
 			"publication_revision_conflict", "summary_revision_conflict", "worker_pause_revision_conflict":
@@ -909,6 +948,13 @@ func (c *Client) serviceWaitError(data []byte, status int, historyRead, historyP
 				}
 			}
 		}
+	}
+	if status == http.StatusConflict && result.Code == "review_result_unsettled" {
+		result.Message = "The complete captured result awaits settlement of its original review attempt."
+		result.Action = "Read the original review operation and retained evidence. Resolve its local settlement hold before retrying finalization; contact the controller owner if it persists. Do not rerun the provider review or change credentials."
+	}
+	if result.Code == "review_conflict" && status == http.StatusConflict {
+		reviewConflictDiagnostic(result)
 	}
 	if result.Code == "review_busy" {
 		if status != http.StatusConflict {
@@ -1003,6 +1049,11 @@ func (c *Client) safeDetails(value any, code string) any {
 		return nil
 	}
 	result := make(map[string]any)
+	if code == "review_conflict" {
+		for key, item := range safeReviewConflictDetails(object) {
+			result[key] = item
+		}
+	}
 	if code == "credential_permissions_changed" {
 		for key, item := range safeCredentialPermissionDetails(object) {
 			result[key] = item

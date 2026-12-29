@@ -95,13 +95,53 @@ func TestPrimaryJobCommandsUseBoundFocusAndRecoverOriginalKey(t *testing.T) {
 
 func TestPrimaryJobCommandsValidateBeforeProfileIO(t *testing.T) {
 	for _, args := range [][]string{
-		{"jobs", "primary", "job-one"}, {"jobs", "primary", "--worker", "other"}, {"jobs", "primary-history", "--limit", "0"}, {"jobs", "primary-history", "--limit", "101"}, {"jobs", "primary-history", "--cursor", " bad"}, {"jobs", "primary-history", "--cursor", ""}, {"jobs", "primary-history", "--limit", "1", "--limit", "2"},
+		{"jobs", "primary", "job-one"}, {"jobs", "primary", "--worker", "bad/worker"}, {"jobs", "primary-history", "--limit", "0"}, {"jobs", "primary-history", "--limit", "101"}, {"jobs", "primary-history", "--cursor", " bad"}, {"jobs", "primary-history", "--cursor", ""}, {"jobs", "primary-history", "--limit", "1", "--limit", "2"},
 		{"jobs", "primary-set", "job-one", "--key", "explicit"}, {"jobs", "primary-set", "job-one", "--expect-revision", "0"}, {"jobs", "primary-set", "bad/job", "--expect-revision", "0", "--key", "explicit"}, {"jobs", "primary-set", "", "--expect-revision", "0", "--key", "explicit"},
-		{"jobs", "primary-clear", "job-one", "--expect-revision", "0", "--key", "explicit"}, {"jobs", "primary-clear", "--expect-revision", "-1", "--key", "explicit"}, {"jobs", "primary-clear", "--expect-revision", "9223372036854775807", "--key", "explicit"}, {"jobs", "primary-clear", "--expect-revision", "0", "--key", "a", "--key", "b"}, {"jobs", "primary-clear", "--expect-revision", "0", "--key", "explicit", "--worker", "other"},
+		{"jobs", "primary-clear", "job-one", "--expect-revision", "0", "--key", "explicit"}, {"jobs", "primary-clear", "--expect-revision", "-1", "--key", "explicit"}, {"jobs", "primary-clear", "--expect-revision", "9223372036854775807", "--key", "explicit"}, {"jobs", "primary-clear", "--expect-revision", "0", "--key", "a", "--key", "b"}, {"jobs", "primary-clear", "--expect-revision", "0", "--key", "explicit", "--worker", "bad/worker"},
 	} {
 		code, out, err := run(append([]string{"--profiles-file", "/unavailable/private.json", "--profile", "absent"}, args...), nil)
 		if code != cli.ExitUsage || out != "" || !strings.Contains(err, "invalid_arguments") {
 			t.Fatalf("preflight %q: %d %s %s", args, code, out, err)
 		}
+	}
+}
+
+func TestPrimaryJobAndPauseCommandsKeepTheActingWorker(t *testing.T) {
+	f := setupServiceFixture(t)
+	p := f.project(t, "target-cli")
+	actor, target := f.worker(t, p, "Builder"), f.worker(t, p, "Reviewer")
+	job := f.call(t, "POST", "/api/v1/projects/"+p+"/jobs", f.admin, actor, map[string]any{"title": "Review", "brief": "Read changes", "worker_id": target})["id"].(string)
+	service := httptest.NewServer(f.handler)
+	defer service.Close()
+	path := mutationProfiles(t, f, service.URL, map[string][2]string{"builder": {p, actor}})
+	run := func(result any, args ...string) {
+		t.Helper()
+		code, out, diagnostic := mutationInvoke(t, path, "builder", args...)
+		if code != cli.ExitSuccess || diagnostic != "" || json.Unmarshal([]byte(out), result) != nil {
+			t.Fatalf("%v: %d %s %s", args, code, out, diagnostic)
+		}
+	}
+	var focus client.PrimaryJob
+	var pause client.WorkerPause
+	var set client.PrimaryJobReceipt
+	var stopped client.WorkerPauseReceipt
+	run(&set, "jobs", "primary-set", job, "--worker", target, "--expect-revision", "0", "--key", "other-focus")
+	run(&stopped, "workers", "pause", "--worker", target, "--reason", "review", "--expect-revision", "0", "--key", "other-pause")
+	run(&focus, "jobs", "primary", "--worker", target)
+	run(&pause, "workers", "pause-state", "--worker", target)
+	if set.ID != target || stopped.ID != target || focus.JobID != job || !pause.Paused {
+		t.Fatal(set, stopped, focus, pause)
+	}
+	var jobs client.Page[client.PrimaryJobHistoryEntry]
+	var pauses client.Page[client.WorkerPauseHistoryEntry]
+	run(&jobs, "jobs", "primary-history", "--worker", target)
+	run(&pauses, "workers", "pause-history", "--worker", target)
+	if len(jobs.Items) != 1 || jobs.Items[0].WorkerID != target || jobs.Items[0].ActorWorkerID != actor || len(pauses.Items) != 1 || pauses.Items[0].WorkerID != target || pauses.Items[0].ActorWorkerID != actor {
+		t.Fatal(jobs, pauses)
+	}
+	run(&focus, "jobs", "primary")
+	run(&pause, "workers", "pause-state")
+	if focus.WorkerID != actor || focus.JobID != "" || pause.WorkerID != actor || pause.Paused {
+		t.Fatal(focus, pause)
 	}
 }

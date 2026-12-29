@@ -7,21 +7,23 @@ import (
 
 // ReviewOperationStatus omits private configuration and capture contents.
 type ReviewOperationStatus struct {
-	queuedCause    string
-	Wait           *ReviewOperationWait        `json:"wait,omitempty"`
-	RetryNotBefore string                      `json:"retry_not_before,omitempty"`
-	Observer       *ReviewHostedObserverStatus `json:"observer,omitempty"`
-	ID             string                      `json:"id"`
-	PullNumber     int64                       `json:"pull_number"`
-	Channel        string                      `json:"channel"`
-	State          string                      `json:"state"`
-	Revision       int64                       `json:"revision"`
-	Stage          string                      `json:"stage"`
-	Reason         string                      `json:"reason"`
-	AttemptID      string                      `json:"attempt_id"`
-	EvidenceID     string                      `json:"evidence_id,omitempty"`
-	UpdatedAt      string                      `json:"updated_at"`
-	NextAction     string                      `json:"next_action"`
+	SourceRefusal     *ReviewSourceRefusal `json:"source_refusal,omitempty"`
+	queuedCause       string
+	queuedReservation *queuedReservation
+	Wait              *ReviewOperationWait        `json:"wait,omitempty"`
+	RetryNotBefore    string                      `json:"retry_not_before,omitempty"`
+	Observer          *ReviewHostedObserverStatus `json:"observer,omitempty"`
+	ID                string                      `json:"id"`
+	PullNumber        int64                       `json:"pull_number"`
+	Channel           string                      `json:"channel"`
+	State             string                      `json:"state"`
+	Revision          int64                       `json:"revision"`
+	Stage             string                      `json:"stage"`
+	Reason            string                      `json:"reason"`
+	AttemptID         string                      `json:"attempt_id"`
+	EvidenceID        string                      `json:"evidence_id,omitempty"`
+	UpdatedAt         string                      `json:"updated_at"`
+	NextAction        string                      `json:"next_action"`
 }
 
 func (c *Client) ReviewOperationStatus(ctx context.Context, id string) (ReviewOperationStatus, error) {
@@ -35,7 +37,7 @@ func (c *Client) WaitReviewOperationStatus(ctx context.Context, id string, secon
 	var status int
 	err := resumeResultWait(ctx, seconds, func(ctx context.Context, remaining int) error {
 		value = ReviewOperationStatus{}
-		return c.requestBoundedOptions(ctx, http.MethodGet, c.projectPath("reviews", "operations", id, "status"), nil, true, "", nil, http.StatusOK, false, &value, 16<<10, decodeReviewResponse, &sourceWaitOptions{seconds: remaining, status: &status, hostedObserver: true, operationWait: true, queuedCause: &value.queuedCause})
+		return c.requestBoundedOptions(ctx, http.MethodGet, c.projectPath("reviews", "operations", id, "status"), nil, true, "", nil, http.StatusOK, false, &value, 16<<10, decodeReviewResponse, &sourceWaitOptions{seconds: remaining, status: &status, hostedObserver: true, operationWait: true, queuedCause: &value.queuedCause, queuedReservation: &value.queuedReservation})
 	})
 	if err != nil {
 		return ReviewOperationStatus{}, reviewWaitTargetError(err, id)
@@ -46,6 +48,9 @@ func (c *Client) WaitReviewOperationStatus(ctx context.Context, id string, secon
 	return value, nil
 }
 func validCompactOperationStatus(v ReviewOperationStatus) bool {
+	if !validReviewSourceRefusal(v.SourceRefusal, v.State, v.Reason, v.PullNumber) {
+		return false
+	}
 	if !validReviewOperationWait(v.Wait, v.Channel, v.State, v.AttemptID) {
 		return false
 	}

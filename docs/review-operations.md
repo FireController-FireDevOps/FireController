@@ -4,6 +4,8 @@ For an explanation of a lane without operating on it, read the [retained lane au
 
 ## Discovery and compact status
 
+CLI and MCP can add a `diagnostic` with an explanation and a next step. A queue hint describes the scheduler at read time. A reservation in another project supplies no identifying details. Missing or inconsistent hints leave the original receipt usable. A retained pause takes priority over the queue hint. Building a queue hint may require an additional bounded local status read; these explanations start no provider reads or retries and grant no permission to dispatch.
+
 The service exposes provider-free discovery of retained operations through `GET /api/v1/projects/{project_id}/reviews/operations`, the bound CLI `reviews operations`, and MCP `review_operations_list`. Each call reads one newest-first page, defaulting to five pending operations. Pending includes queued, preparing, posting, active and uncertain operations, plus held operations that retain an execution reservation. Use CLI `--all` or MCP `status: all` to include terminal and held history when recovering a lost operation receipt.
 
 Pending discovery traverses the existing live-state index and retained execution reservations, then sorts only matching candidates. Its work grows with live operations across projects and retained reservations, not completed or unreserved-held history. Project, PR, channel and cursor filtering remain exact. All-history pages use the project/time listing index. These are query-plan guarantees, not a constant-time promise or a fleet throughput benchmark.

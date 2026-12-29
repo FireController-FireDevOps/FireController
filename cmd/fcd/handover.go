@@ -181,10 +181,7 @@ func (u *unusedConnections) closeUnused() {
 
 func newHandoverServer(signalContext context.Context, handler http.Handler) *http.Server {
 	srv := newHTTPServer(signalContext, handler)
-	// Shutdown waits five seconds for a connection that never sent a request,
-	// such as a browser's spare one, which is our whole deadline. Close those a
-	// second into the stop: long enough for a request already on its way.
-	var unused unusedConnections
+	track := srv.ConnState
 	// Go keeps serving a connection whose context was canceled, by a passed read
 	// deadline for example, and every later request on it starts canceled. A
 	// proxy reuses its connections, so close such a one after its response.
@@ -205,11 +202,7 @@ func newHandoverServer(signalContext context.Context, handler http.Handler) *htt
 				_ = conn.Close()
 			}
 		}
-		unused.state(conn, state)
+		track(conn, state)
 	}
-	srv.RegisterOnShutdown(func() {
-		time.Sleep(time.Second)
-		unused.closeUnused()
-	})
 	return srv
 }

@@ -695,12 +695,22 @@ try {
   await page.getByText('This connection does not permit project appearance changes.',{exact:true}).waitFor();
   need(await page.getByRole('button',{name:'Save appearance',exact:true}).count() === 0);
   checkpoint = 'none';
+  checkpoint = 'signout-click';
   await page.getByRole('button', {name:'Disconnect', exact:true}).click();
+  checkpoint = 'signout-form';
   await page.getByRole('button', {name:'Connect to project', exact:true}).waitFor();
+  checkpoint = 'signout-cookie-cleared';
   await expect.poll(async () => (await context.cookies()).some(value => value.name === cookieName), {timeout:5000}).toBe(false);
+  checkpoint = 'signout-default-appearance';
+  // The short sign-in page loses the tall workspace's header colour when
+  // ResizeObserver runs, which can be after the form and cookie checks.
+  await expect(page.locator('html')).not.toHaveClass(/\bheader-edge\b/, {timeout:5000});
   await defaults();
+  checkpoint = 'signout-title';
   need((await appearance()).title === 'FireController');
+  checkpoint = 'signout-binding-cleared';
   need(await page.evaluate(key => sessionStorage.getItem(key), bindingKey) === null);
+  checkpoint = 'signout-session-counts';
   need(sessionPosts === 1 && sessionDeletes === 1 && forbiddenWrites === 0 && errors === 0 && external === 0);
 
 

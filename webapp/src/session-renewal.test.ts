@@ -1,9 +1,5 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
-import {
-  BrowserSessionRenewal,
-  listenForSessionActivity,
-  renewalThrottleMilliseconds,
-} from "./session-renewal";
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { BrowserSessionRenewal, listenForSessionActivity, renewalThrottleMilliseconds } from './session-renewal';
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -18,8 +14,8 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-describe("activity-driven browser renewal", () => {
-  it("renews a visible resume once, bounds overlapping activity, and never renews from elapsed time alone", async () => {
+describe('activity-driven browser renewal', () => {
+  it('renews a visible resume once, bounds overlapping activity, and never renews from elapsed time alone', async () => {
     vi.useFakeTimers();
     let now = 0,
       visible = true;
@@ -42,9 +38,9 @@ describe("activity-driven browser renewal", () => {
     now = renewalThrottleMilliseconds * 2;
     expect(owner.activity()).toBe(first);
     expect(renew).toHaveBeenCalledTimes(1);
-    reply.resolve("valid");
+    reply.resolve('valid');
     await first;
-    expect(success).toHaveBeenCalledWith("valid");
+    expect(success).toHaveBeenCalledWith('valid');
     expect(failure).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(renewalThrottleMilliseconds * 10);
     expect(renew).toHaveBeenCalledTimes(1);
@@ -58,14 +54,11 @@ describe("activity-driven browser renewal", () => {
     owner.stop();
   });
 
-  it("counts fresh login as recent renewal and retries transient failures only on later eligible activity", async () => {
+  it('counts fresh login as recent renewal and retries transient failures only on later eligible activity', async () => {
     let now = 100;
     const failure = vi.fn(),
       success = vi.fn(),
-      renew = vi
-        .fn()
-        .mockRejectedValueOnce(new Error("temporary"))
-        .mockResolvedValue("valid");
+      renew = vi.fn().mockRejectedValueOnce(new Error('temporary')).mockResolvedValue('valid');
     const owner = new BrowserSessionRenewal({
       renew,
       current: () => true,
@@ -88,12 +81,12 @@ describe("activity-driven browser renewal", () => {
     expect(renew).toHaveBeenCalledTimes(1);
     await owner.activity();
     expect(renew).toHaveBeenCalledTimes(2);
-    expect(success).toHaveBeenCalledWith("valid");
+    expect(success).toHaveBeenCalledWith('valid');
     owner.stop();
   });
 
-  it("ignores a disconnected owner before dispatch and late success or failure after replacement", async () => {
-    const never = vi.fn(async () => "never");
+  it('ignores a disconnected owner before dispatch and late success or failure after replacement', async () => {
+    const never = vi.fn(async () => 'never');
     const stopped = new BrowserSessionRenewal({
       renew: never,
       current: () => true,
@@ -126,8 +119,8 @@ describe("activity-driven browser renewal", () => {
       current = false;
       owner.stop();
       expect(signal?.aborted).toBe(true);
-      if (failed) reply.reject(new Error("late"));
-      else reply.resolve("late");
+      if (failed) reply.reject(new Error('late'));
+      else reply.resolve('late');
       await request;
       expect(success).not.toHaveBeenCalled();
       expect(failure).not.toHaveBeenCalled();
@@ -135,12 +128,12 @@ describe("activity-driven browser renewal", () => {
     }
   });
 
-  it("uses pointer, keyboard, visible return and page visits while removing all listeners on disconnect", async () => {
+  it('uses pointer, keyboard, visible return and page visits while removing all listeners on disconnect', async () => {
     let now = 0,
       visible = true;
     const target = new EventTarget(),
       visibility = new EventTarget(),
-      renew = vi.fn(async () => "valid");
+      renew = vi.fn(async () => 'valid');
     const owner = new BrowserSessionRenewal({
       renew,
       current: () => true,
@@ -149,7 +142,7 @@ describe("activity-driven browser renewal", () => {
       failure: vi.fn(),
       now: () => now,
     });
-    const activity = vi.spyOn(owner, "activity");
+    const activity = vi.spyOn(owner, 'activity');
     const stop = listenForSessionActivity(owner, target, visibility);
     const dispatch = async (source: EventTarget, kind: string) => {
       const count = activity.mock.calls.length;
@@ -158,30 +151,29 @@ describe("activity-driven browser renewal", () => {
       // Await the actual listener's admission, never invoke activity manually.
       await activity.mock.results[count].value;
     };
-    await dispatch(target, "pointerdown");
+    await dispatch(target, 'pointerdown');
     expect(renew).toHaveBeenCalledTimes(1);
-    await dispatch(target, "keydown");
+    await dispatch(target, 'keydown');
     expect(renew).toHaveBeenCalledTimes(1);
     now += renewalThrottleMilliseconds;
-    await dispatch(target, "keydown");
+    await dispatch(target, 'keydown');
     expect(renew).toHaveBeenCalledTimes(2);
     now += renewalThrottleMilliseconds;
     visible = false;
-    await dispatch(visibility, "visibilitychange");
-    await dispatch(target, "keydown");
+    await dispatch(visibility, 'visibilitychange');
+    await dispatch(target, 'keydown');
     expect(renew).toHaveBeenCalledTimes(2);
     visible = true;
-    await dispatch(visibility, "visibilitychange");
+    await dispatch(visibility, 'visibilitychange');
     expect(renew).toHaveBeenCalledTimes(3);
     now += renewalThrottleMilliseconds;
-    await dispatch(target, "pageshow");
+    await dispatch(target, 'pageshow');
     expect(renew).toHaveBeenCalledTimes(4);
     const calls = activity.mock.calls.length;
     stop();
     now += renewalThrottleMilliseconds;
-    for (const kind of ["pointerdown", "keydown", "pageshow"])
-      target.dispatchEvent(new Event(kind));
-    visibility.dispatchEvent(new Event("visibilitychange"));
+    for (const kind of ['pointerdown', 'keydown', 'pageshow']) target.dispatchEvent(new Event(kind));
+    visibility.dispatchEvent(new Event('visibilitychange'));
     await Promise.resolve();
     // The spy proves removal independently of stop() refusing an invocation.
     expect(activity).toHaveBeenCalledTimes(calls);
@@ -189,9 +181,9 @@ describe("activity-driven browser renewal", () => {
   });
 });
 
-it("does not dispatch an activity that becomes hidden before the request starts", async () => {
+it('does not dispatch an activity that becomes hidden before the request starts', async () => {
   let visible = true;
-  const renew = vi.fn(async () => "valid");
+  const renew = vi.fn(async () => 'valid');
   const owner = new BrowserSessionRenewal({
     renew,
     current: () => true,

@@ -141,6 +141,13 @@ func emitOperationHelp(operation string, stdout, stderr io.Writer) int {
 		usage = "<bound launcher> reviews start --channel cli|hosted --key KEY [--expect-pr NUMBER] [--expected-configuration-revision N] [--wait-seconds N]"
 		semantics = "Explicitly select at most one review. Expected PR is an assertion, never a forced target. Wait 0-900 seconds, default two. Preserve the exact key and arguments after uncertain output. Terminal holds do not resume automatically."
 	}
+	if operation == "request" {
+		usage = "<bound launcher> reviews request PR --channel cli|hosted --head SHA --expect-config N --key KEY [--wait-seconds N]"
+		semantics = "Use the full 40-character lowercase hexadecimal head SHA. A queued receipt confirms acceptance only. Keep the original key and arguments if the outcome is unclear."
+	}
+	if operation == "start" || operation == "request" || operation == "operation" {
+		semantics += " A CLI quota wait or Hosted cooldown can keep the same accepted operation for automatic rechecks of the original comparison. It does not authorize another CLI PR or round."
+	}
 	if operation == "run-read" {
 		usage = "<bound launcher> reviews run-read --selection-id ID [--wait-seconds N]"
 		semantics = "Read one retained selection and its linked operation. Wait 0-900 seconds, default zero. No new selection, provider work or automatic retry. Preserve original identities."

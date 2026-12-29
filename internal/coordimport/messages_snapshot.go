@@ -10,11 +10,25 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/inbox"
 )
 
-func validateMessageSnapshot(ctx context.Context, db SnapshotReader, state map[string]int64, snapshotTx *sql.Tx) error {
-	var checkedInboxBoundary bool
-	type ref struct {
-		project, source, key, hash, at string
-		revision                       int64
+const snapshotMessageMappingPageSQL = `SELECT
+	CASE WHEN typeof(project_id)='text' AND length(CAST(project_id AS BLOB))<=128*` + importStorageTextScale + ` THEN project_id END,
+	CASE WHEN typeof(source)='text' AND length(CAST(source AS BLOB))<=200*` + importStorageTextScale + ` THEN source END,
+	CASE WHEN typeof(source_key)='text' AND length(CAST(source_key AS BLOB))<=200*` + importStorageTextScale + ` THEN source_key END,
+	import_revision,
+	CASE WHEN typeof(source_sha256)='text' AND length(CAST(source_sha256 AS BLOB))=64*` + importStorageTextScale + ` THEN source_sha256 END,
+	CASE WHEN typeof(created_at)='text' AND length(CAST(created_at AS BLOB))<=64*` + importStorageTextScale + ` THEN created_at END
+FROM coordination_import_messages
+WHERE (project_id,source,source_key)>(? COLLATE BINARY,? COLLATE BINARY,? COLLATE BINARY) ORDER BY project_id COLLATE BINARY,source COLLATE BINARY,source_key COLLATE BINARY LIMIT 25`
+
+func validateMessageMappingBudget(ctx context.Context, db SnapshotReader) error {
+	// Apply the same stored-byte bound as the page projection before grouping
+	// raw project keys. Keep the existing binary per-revision cardinality check.
+	var oversizedKey bool
+	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM coordination_import_messages WHERE typeof(project_id)<>'text' OR length(CAST(project_id AS BLOB))>128*`+importStorageTextScale+`)`).Scan(&oversizedKey); err != nil {
+		return err
+	}
+	if oversizedKey {
+		return conflict()
 	}
 	var oversized bool
 	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM coordination_import_messages GROUP BY project_id COLLATE BINARY,import_revision HAVING count(*)>100)`).Scan(&oversized); err != nil {
@@ -22,6 +36,18 @@ func validateMessageSnapshot(ctx context.Context, db SnapshotReader, state map[s
 	}
 	if oversized {
 		return conflict()
+	}
+	return nil
+}
+
+func validateMessageSnapshot(ctx context.Context, db SnapshotReader, state map[string]int64, snapshotTx *sql.Tx) error {
+	var checkedInboxBoundary bool
+	type ref struct {
+		project, source, key, hash, at string
+		revision                       int64
+	}
+	if err := validateMessageMappingBudget(ctx, db); err != nil {
+		return err
 	}
 	var expectedRows int64
 	if snapshotTx != nil {
@@ -45,7 +71,7 @@ func validateMessageSnapshot(ctx context.Context, db SnapshotReader, state map[s
 	var checkedRows int64
 	lastProject, lastSource, lastKey := "", "", ""
 	for {
-		rows, err := db.QueryContext(ctx, `SELECT CASE WHEN typeof(project_id)='text' AND length(CAST(project_id AS BLOB))<=128*`+importStorageTextScale+` THEN project_id END,CASE WHEN typeof(source)='text' AND length(CAST(source AS BLOB))<=200*`+importStorageTextScale+` THEN source END,CASE WHEN typeof(source_key)='text' AND length(CAST(source_key AS BLOB))<=200*`+importStorageTextScale+` THEN source_key END,import_revision,CASE WHEN typeof(source_sha256)='text' AND length(CAST(source_sha256 AS BLOB))=64*`+importStorageTextScale+` THEN source_sha256 END,CASE WHEN typeof(created_at)='text' AND length(CAST(created_at AS BLOB))<=64*`+importStorageTextScale+` THEN created_at END FROM coordination_import_messages WHERE (project_id,source,source_key)>(? COLLATE BINARY,? COLLATE BINARY,? COLLATE BINARY) ORDER BY project_id COLLATE BINARY,source COLLATE BINARY,source_key COLLATE BINARY LIMIT 25`, lastProject, lastSource, lastKey)
+		rows, err := db.QueryContext(ctx, snapshotMessageMappingPageSQL, lastProject, lastSource, lastKey)
 		if err != nil {
 			return err
 		}

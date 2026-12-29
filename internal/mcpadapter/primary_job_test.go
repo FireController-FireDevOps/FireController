@@ -41,7 +41,7 @@ func TestPrimaryJobToolsSDKStdioBoundReplayAndPages(t *testing.T) {
 	if err != nil || len(tools.Tools) == 0 || tools.NextCursor != "" {
 		t.Fatal("discovery", err)
 	}
-	want := map[string]int{"job_primary_read": 0, "job_primary_replace": 3, "job_primary_history": 2}
+	want := map[string]int{"job_primary_read": 1, "job_primary_replace": 4, "job_primary_history": 3}
 	for _, tool := range tools.Tools {
 		fields, ok := want[tool.Name]
 		if !ok {
@@ -125,12 +125,41 @@ func TestPrimaryJobToolsStrictArgumentsBeforeCredentialAndHTTP(t *testing.T) {
 	identity.ServerURL = service.URL
 	session := connect(t, adapter(t, profiles(t, map[string]profile.Context{"alpha": identity}, "missing-private-credential"), "alpha"), "")
 	for _, v := range []struct{ name, raw string }{
-		{"job_primary_read", `{"worker_id":"other"}`}, {"job_primary_read", `null`}, {"job_primary_history", `{"limit":0}`}, {"job_primary_history", `{"limit":101}`}, {"job_primary_history", `{"cursor":null}`}, {"job_primary_history", `{"cursor":""}`}, {"job_primary_history", `{"job_id":"job-one"}`},
-		{"job_primary_replace", `{"idempotency_key":"k","expected_revision":0}`}, {"job_primary_replace", `{"idempotency_key":"k","expected_revision":0,"job_id":null}`}, {"job_primary_replace", `{"idempotency_key":"k","job_id":""}`}, {"job_primary_replace", `{"idempotency_key":"k","expected_revision":null,"job_id":""}`}, {"job_primary_replace", `{"idempotency_key":"k","expected_revision":-1,"job_id":""}`}, {"job_primary_replace", `{"idempotency_key":"k","expected_revision":9223372036854775807,"job_id":""}`}, {"job_primary_replace", `{"idempotency_key":"k","expected_revision":0,"job_id":"bad/job"}`}, {"job_primary_replace", `{"idempotency_key":"k","expected_revision":0,"Job_id":""}`}, {"job_primary_replace", `{"idempotency_key":"k","expected_revision":0,"job_id":"","job_id":""}`}, {"job_primary_replace", `{"idempotency_key":"k","expected_revision":0,"job_id":"","worker_id":"other"}`}, {"job_primary_replace", `{"idempotency_key":"k","expected_revision":0.0,"job_id":""}`},
+		{"job_primary_read", `{"worker_id":"bad/worker"}`}, {"job_primary_read", `null`}, {"job_primary_history", `{"limit":0}`}, {"job_primary_history", `{"limit":101}`}, {"job_primary_history", `{"cursor":null}`}, {"job_primary_history", `{"cursor":""}`}, {"job_primary_history", `{"job_id":"job-one"}`},
+		{"job_primary_replace", `{"idempotency_key":"k","expected_revision":0}`}, {"job_primary_replace", `{"idempotency_key":"k","expected_revision":0,"job_id":null}`}, {"job_primary_replace", `{"idempotency_key":"k","job_id":""}`}, {"job_primary_replace", `{"idempotency_key":"k","expected_revision":null,"job_id":""}`}, {"job_primary_replace", `{"idempotency_key":"k","expected_revision":-1,"job_id":""}`}, {"job_primary_replace", `{"idempotency_key":"k","expected_revision":9223372036854775807,"job_id":""}`}, {"job_primary_replace", `{"idempotency_key":"k","expected_revision":0,"job_id":"bad/job"}`}, {"job_primary_replace", `{"idempotency_key":"k","expected_revision":0,"Job_id":""}`}, {"job_primary_replace", `{"idempotency_key":"k","expected_revision":0,"job_id":"","job_id":""}`}, {"job_primary_replace", `{"idempotency_key":"k","expected_revision":0,"job_id":"","worker_id":"bad/worker"}`}, {"job_primary_replace", `{"idempotency_key":"k","expected_revision":0.0,"job_id":""}`},
 	} {
 		diagnosticResult(t, call(t, session, v.name, json.RawMessage(v.raw)), "invalid_arguments", false)
 	}
 	if requests.Load() != 0 {
 		t.Fatal("invalid tools accessedHTTP", requests.Load())
+	}
+}
+
+func TestPrimaryJobAndPauseToolsKeepTheActingWorker(t *testing.T) {
+	f := mutationFixture(t)
+	service := httptest.NewServer(f.handler)
+	defer service.Close()
+	identity := profile.Context{Profile: "chosen", ServerURL: service.URL, InstanceID: f.store.InstanceID(), ProjectID: f.project, WorkerID: f.sender}
+	session := reviewControlsStdio(t, profiles(t, map[string]profile.Context{"chosen": identity}, f.credential), "chosen")
+	var job client.JobReceipt
+	decodeResult(t, call(t, session, "jobs_create", map[string]any{"idempotency_key": "target-job", "title": "Review", "worker_id": f.recipient}), &job)
+	var set client.PrimaryJobReceipt
+	var stopped client.WorkerPauseReceipt
+	decodeResult(t, call(t, session, "job_primary_replace", map[string]any{"idempotency_key": "target-focus", "worker_id": f.recipient, "expected_revision": 0, "job_id": job.ID}), &set)
+	decodeResult(t, call(t, session, "worker_pause_replace", map[string]any{"idempotency_key": "target-pause", "worker_id": f.recipient, "paused": true, "reason": "review", "expected_revision": 0}), &stopped)
+	target := map[string]any{"worker_id": f.recipient}
+	var focus client.PrimaryJob
+	var pause client.WorkerPause
+	decodeResult(t, call(t, session, "job_primary_read", target), &focus)
+	decodeResult(t, call(t, session, "worker_pause_read", target), &pause)
+	if set.ID != f.recipient || stopped.ID != f.recipient || focus.JobID != job.ID || !pause.Paused {
+		t.Fatal(set, stopped, focus, pause)
+	}
+	var jobs client.Page[client.PrimaryJobHistoryEntry]
+	var pauses client.Page[client.WorkerPauseHistoryEntry]
+	decodeResult(t, call(t, session, "job_primary_history", target), &jobs)
+	decodeResult(t, call(t, session, "worker_pause_history", target), &pauses)
+	if len(jobs.Items) != 1 || jobs.Items[0].WorkerID != f.recipient || jobs.Items[0].ActorWorkerID != f.sender || len(pauses.Items) != 1 || pauses.Items[0].WorkerID != f.recipient || pauses.Items[0].ActorWorkerID != f.sender {
+		t.Fatal(jobs, pauses)
 	}
 }

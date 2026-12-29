@@ -105,6 +105,8 @@ func TestProjectRepositoryTransferManagerAuthorityAtReceiptAndCommit(t *testing.
 		return require(t, request(f.handler, "POST", "/api/v1/projects/"+id+"/credentials", f.admin, key, "", `{"token_sha256":"`+hex.EncodeToString(digest[:])+`","permissions":["manage"]}`), 200)["id"].(string)
 	}
 	id := grant(project, "manager")
+	// Leave a personal manager so the concurrent downgrade can succeed.
+	projectManagerGrant(t, f, project, "synthetic-remaining-manager-token")
 
 	path := "/api/v1/projects/" + project + "/repository"
 	body := `{"repository":"neworg/one"}`

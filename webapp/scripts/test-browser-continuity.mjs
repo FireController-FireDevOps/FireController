@@ -17,15 +17,16 @@ const server = await createServer({
       load(id) {
         if (id !== virtual) return null;
         return [
-          "import { createElement as h, useRef } from 'react';",
+          "import { createElement as h, useEffect, useRef } from 'react';",
           "import { Jobs } from '/src/App.tsx';",
           "import { useReadingPosition } from '/src/reading-position.ts';",
           "import { createRoot } from 'react-dom/client';",
-          "import { BrowserUpdate } from '/src/browser-update.tsx';",
+          "import { BrowserUpdate, browserUpdateSafe } from '/src/browser-update.tsx';",
+          "import { PullRefresh } from '/src/pull-refresh.tsx';",
           "import { NotesView, WorkerCoordinationView } from '/src/coordination.tsx';",
           "import { SearchPage } from '/src/search-page.tsx';",
           "import { WorkspaceContext } from '/src/workspace.tsx';",
-          "import { BrowserActionMemory } from '/src/browser-actions.tsx';",
+          "import { BrowserActionMemory, MessageComposer } from '/src/browser-actions.tsx';",
           "import { BrowserRouter, MemoryRouter, Route, Routes } from 'react-router';",
           "import { QueryClient, QueryClientProvider } from '@tanstack/react-query';",
           'const controller = new AbortController();',
@@ -33,7 +34,73 @@ const server = await createServer({
           "const context = { key: ['fixture'], home: '/project-fixture', fail: error => { throw error; },",
           "  session: { controller, projectController: controller, project: { id: 'project-fixture' }, api: { search: async ({query, kind}) => { window.searchReads = (window.searchReads || 0) + 1; return { project_id: 'project-fixture', query, kind, counts: { job: 0, note: 0, finding: 0 }, items: [], has_more: false }; }, notes: async ({cursor}) => ({ items: [{id: cursor ? 'second' : 'first', kind: 'source', status: 'pending', revision: 1, body_preview: cursor ? 'Note page two' : 'Note page one'}], has_more: !cursor, cursor: cursor ? undefined : 'next_note' }), jobs: async ({cursor}) => ({ items: [{id: cursor ? 'second' : 'first', title: cursor ? 'Job page two' : 'Job page one', status: 'active', revision: 1}], has_more: !cursor, cursor: cursor ? undefined : 'next_job' }) } } };",
           "const mode = new URLSearchParams(location.search);",
-          "if (mode.has('management')) {",
+          String.raw`if (mode.has('pull-refresh')) {
+  document.querySelector('#draft-editor').remove();
+  document.querySelector('#dismiss').remove();
+  document.body.insertAdjacentHTML('beforeend', '<button id="pull-surface">Page</button><input id="pull-input"><dialog id="pull-popup">Menu</dialog><div id="pull-scroll" style="height:40px;overflow:auto"><div id="pull-inner" style="height:200px">Scrollable content</div></div><div style="height:1200px"></div>');
+  const root = createRoot(document.querySelector('#root'));
+  let refreshes = 0;
+  // Track only the four public document listeners, including their capture flag.
+  // Forward every call to the real DOM; this does not simulate listener behavior.
+  const types = new Set(['pointerdown', 'touchstart', 'touchend', 'touchcancel']);
+  const listeners = new Map();
+  const listenerSet = (type, options) => {
+    const capture = typeof options === 'boolean' ? options : !!options?.capture;
+    const key = type + ':' + capture;
+    if (!listeners.has(key)) listeners.set(key, new Set());
+    return listeners.get(key);
+  };
+  const add = document.addEventListener.bind(document);
+  const remove = document.removeEventListener.bind(document);
+  document.addEventListener = (type, listener, options) => {
+    if (types.has(type)) listenerSet(type, options).add(listener);
+    return add(type, listener, options);
+  };
+  document.removeEventListener = (type, listener, options) => {
+    if (types.has(type)) listenerSet(type, options).delete(listener);
+    return remove(type, listener, options);
+  };
+  function PullFixture({ mounted, refreshing, ready }) {
+    useEffect(() => { ready(); }, [ready]);
+    return mounted ? h(PullRefresh, { refreshing, refresh: () => { refreshes++; } }) : null;
+  }
+  const popup = document.querySelector('#pull-popup');
+  window.pullFixture = {
+    render: ({ standalone, mounted = true, refreshing = false }) => {
+      Object.defineProperty(navigator, 'standalone', { configurable: true, value: standalone });
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('PullRefresh fixture did not commit')), 5000);
+        root.render(h(PullFixture, { mounted, refreshing, ready: () => { clearTimeout(timer); resolve(); } }));
+      });
+    },
+    gesture: ({ selector = '#pull-surface', x = 104, y = 320, multitouch = false, cancel = false, closePopup = false } = {}) => {
+      const target = document.querySelector(selector);
+      const touch = (identifier, clientX, clientY) => new Touch({ identifier, target, clientX, clientY });
+      const start = touch(1, 100, 200);
+      const touches = multitouch ? [start, touch(2, 150, 200)] : [start];
+      target.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerType: 'touch' }));
+      if (closePopup) popup.close();
+      target.dispatchEvent(new TouchEvent('touchstart', { bubbles: true, touches, targetTouches: touches, changedTouches: touches }));
+      if (cancel) target.dispatchEvent(new TouchEvent('touchcancel', { bubbles: true, changedTouches: touches }));
+      target.dispatchEvent(new TouchEvent('touchend', { bubbles: true, changedTouches: [touch(1, x, y)] }));
+    },
+    count: () => refreshes,
+    listeners: () => Array.from(listeners.values()).reduce((sum, set) => sum + set.size, 0),
+  };
+} else`,
+          "if (mode.has('composer')) {",
+          "  document.querySelector('#draft-editor').remove();",
+          "  document.querySelector('#dismiss').remove();",
+          "  const sends = [];",
+          "  window.composerFixture = { safe: browserUpdateSafe, sends: () => sends };",
+          "  const composer = { ...context, session: { ...context.session, worker: { id: 'worker_fixture', name: 'Builder' },",
+          "    actions: new BrowserActionMemory(() => 'browser_action_fixture'), api: { browserCapabilities: { allow_writes: true },",
+          "      sendMessage: async (worker, recipient, body, replyTo, actionKey) => { sends.push({ worker, recipient, body, replyTo, actionKey });",
+          "        return { id: 'message_fixture', conversation_id: 'conversation_fixture', outcome: 'sent', recipient_worker_id: recipient }; },",
+          "    } } };",
+          "  createRoot(document.querySelector('#root')).render(h(MemoryRouter, null,",
+          "    h(QueryClientProvider, { client: query }, h(WorkspaceContext.Provider, { value: composer }, h(MessageComposer)))));",
+          "} else if (mode.has('management')) {",
           "  const target = { id: 'worker_one', project_id: 'project_one', name: 'Exact Worker', retired: false };",
           "  const workerKey = ['fixture-management'];",
           "  let pendingRead, pauseRead = false, writes = 0;",
@@ -234,6 +301,116 @@ try {
   assert.equal(await management.evaluate(() => window.workerManagementFixture.writeCount()), 0);
   await management.close();
 
+  // Exercise the actual composer controls, state transitions and update safety
+  // predicate. Only the message transport is a fixture; no service is contacted.
+  const drafts = await browser.newPage();
+  drafts.setDefaultTimeout(8000);
+  await drafts.goto('http://127.0.0.1:' + port + '/test-browser-continuity?composer');
+  const composer = drafts.getByRole('region', { name: 'New message composer' });
+  const toggle = composer.getByRole('button', { name: 'New message' });
+  await toggle.waitFor();
+  assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
+  assert.equal(await composer.getAttribute('data-browser-dirty'), null);
+  assert.equal(await drafts.evaluate(() => window.composerFixture.safe()), true);
+  await toggle.click();
+  const recipient = composer.getByRole('textbox', { name: 'Recipient worker ID' });
+  const message = composer.getByRole('textbox', { name: 'Message', exact: true });
+  await recipient.fill('recipient_fixture');
+  await message.fill('Private unsent fixture draft');
+  assert.equal(await composer.getAttribute('data-browser-dirty'), 'true');
+  await toggle.click();
+  await message.waitFor({ state: 'detached' });
+  assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
+  assert.equal(await composer.locator('form').count(), 0);
+  assert.equal(await composer.getAttribute('data-browser-dirty'), 'true');
+  assert.equal(await drafts.evaluate(() => window.composerFixture.safe()), false);
+  assert.equal((await composer.innerHTML()).includes('Private unsent fixture draft'), false);
+  assert.deepEqual(await drafts.evaluate(() => window.composerFixture.sends()), []);
+  await toggle.click();
+  assert.equal(await recipient.inputValue(), 'recipient_fixture');
+  assert.equal(await message.inputValue(), 'Private unsent fixture draft');
+  await composer.getByRole('button', { name: 'Send message' }).click();
+  const sent = composer.getByRole('status');
+  await sent.waitFor();
+  assert.match(await sent.textContent(), /Message sent\./u);
+  assert.equal(await message.inputValue(), '');
+  assert.equal(await recipient.inputValue(), 'recipient_fixture');
+  assert.deepEqual(await drafts.evaluate(() => window.composerFixture.sends()), [
+    { worker: 'worker_fixture', recipient: 'recipient_fixture', body: 'Private unsent fixture draft', replyTo: '', actionKey: 'browser_action_fixture' },
+  ]);
+  await toggle.click();
+  await message.waitFor({ state: 'detached' });
+  assert.equal(await composer.locator('form').count(), 0);
+  assert.equal(await composer.getAttribute('data-browser-dirty'), null);
+  assert.equal(await drafts.evaluate(() => window.composerFixture.safe()), true);
+  await drafts.close();
+
+  // Exercise complete public gestures on the real mounted PullRefresh, without a service.
+  const pull = await browser.newPage({ hasTouch: true });
+  pull.setDefaultTimeout(8000);
+  try {
+    await pull.goto('http://127.0.0.1:' + port + '/test-browser-continuity?pull-refresh');
+    await pull.waitForFunction(() => window.pullFixture !== undefined);
+    const renderPull = (options) => pull.evaluate((options) => window.pullFixture.render(options), options);
+    const gesture = (options = {}) => pull.evaluate((options) => window.pullFixture.gesture(options), options);
+    const refreshCount = () => pull.evaluate(() => window.pullFixture.count());
+    const listenerCount = () => pull.evaluate(() => window.pullFixture.listeners());
+    await renderPull({ standalone: false });
+    await gesture();
+    assert.equal(await refreshCount(), 0, 'ordinary browser must not handle the gesture');
+    assert.equal(await listenerCount(), 0);
+    await renderPull({ standalone: false, mounted: false });
+    await renderPull({ standalone: true });
+    assert.equal(await listenerCount(), 4, 'one listener for each gesture phase');
+    await gesture();
+    assert.equal(await refreshCount(), 1, 'eligible standalone pull refreshes once');
+    await gesture({ x: 220 });
+    await gesture({ y: 250 });
+    await gesture({ multitouch: true });
+    await gesture({ cancel: true });
+    await pull.locator('#pull-input').focus();
+    await gesture();
+    await pull.locator('#pull-input').blur();
+    await gesture({ selector: '#pull-input' });
+    await pull.evaluate(() => {
+      document.querySelector('#pull-popup').show();
+      window.scrollTo(0, 0);
+    });
+    assert.equal(await pull.evaluate(() => window.scrollY), 0);
+    await gesture({ closePopup: true });
+    await pull.evaluate(() => {
+      document.querySelector('#pull-scroll').scrollTop = 20;
+    });
+    assert.ok(await pull.locator('#pull-scroll').evaluate((element) => element.scrollTop > 0));
+    await gesture({ selector: '#pull-inner' });
+    await pull.evaluate(() => window.scrollTo(0, 100));
+    assert.ok(await pull.evaluate(() => window.scrollY > 0));
+    await gesture();
+    await pull.evaluate(() => window.scrollTo(0, 0));
+    assert.equal(await refreshCount(), 1, 'blocked gestures do not refresh');
+    await renderPull({ standalone: true, refreshing: true });
+    await gesture();
+    assert.equal(await refreshCount(), 1, 'an active refresh suppresses a second pull');
+    await renderPull({ standalone: true });
+    await gesture();
+    assert.equal(await refreshCount(), 2, 'refresh is available again after completion');
+    await renderPull({ standalone: true, mounted: false });
+    assert.equal(await listenerCount(), 0, 'all gesture listeners are removed on unmount');
+    await gesture();
+    assert.equal(await refreshCount(), 2);
+    await renderPull({ standalone: true });
+    assert.equal(await listenerCount(), 4, 'remount does not accumulate listeners');
+    await gesture();
+    assert.equal(await refreshCount(), 3);
+    await renderPull({ standalone: true, mounted: false });
+    assert.equal(await listenerCount(), 0);
+    await gesture();
+    assert.equal(await refreshCount(), 3, 'no refresh after final unmount');
+  } finally {
+    await pull.close();
+  }
+
+  console.log('Pull refresh: standalone gating, blocked gestures, refresh suppression and listener cleanup');
   console.log(
     'Browser continuity: blurred draft protected; real Notes filter preserves its applied URL through one reload',
   );

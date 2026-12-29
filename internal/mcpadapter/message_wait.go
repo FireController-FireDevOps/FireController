@@ -40,7 +40,10 @@ func messageWaitArguments(data json.RawMessage) (arguments, error) {
 	if in.WaitSeconds != nil {
 		args.messageWaitSeconds = *in.WaitSeconds
 	}
-	if client.ValidateMessageWait(args.cursor, args.limit, args.messageWaitSeconds) != nil || args.messageWaitSeconds > client.MessageWaitMaxSeconds {
+	if args.messageWaitSeconds < 1 || args.messageWaitSeconds > client.MessageWaitMaxSeconds {
+		return args, fieldDiagnostic("wait_seconds", fmt.Sprintf("an integer from 1 through %d", client.MessageWaitMaxSeconds))
+	}
+	if client.ValidateMessageWait(args.cursor, args.limit, args.messageWaitSeconds) != nil {
 		return args, invalidArguments()
 	}
 	return args, nil
