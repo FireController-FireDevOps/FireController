@@ -20,6 +20,8 @@ The collector performs only GraphQL queries, with no mutations, comments, allowa
 
 ## Composition boundary
 
+For a known inconclusive CI observation, CLI and MCP can return `ci_diagnostic` beside the compact assessment. It explains the recorded reason and suggests what to check next. It cannot change a hold, refresh GitHub or authorize a merge.
+
 Fresh provider review-state collection must fall within its source observation interval and the bounded current-clock tolerance. Once retained, source, CI and review-state observations remain readable after a host clock correction. Local reads validate each timestamp and the exact comparison, configuration, policy and inventory bindings without imposing wall-clock ordering between independently retained facts or a later evaluation. They preserve the original times, perform no provider work and grant no new freshness or review credit. The assessment exposes the observation times so an agent can decide whether to request a fresh collection.
 
 A combined assessment must evaluate current local policy, retained native PR/channel completion, accepted and routed obligations, complete retained thread state, required CI, provider merge state and explicitly applicable holds in one authorized local snapshot. Imported browser history grants no native review credit. Pausing review execution does not erase previously valid credit. Missing or contradictory inputs remain holds; an unconfigured review policy cannot pass vacuously. Humans perform merges.

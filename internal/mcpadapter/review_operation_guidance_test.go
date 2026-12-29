@@ -27,6 +27,9 @@ func TestReviewOperationStatusMCPWaitsForScheduledObservation(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]string{"instance_id": binding.InstanceID})
 			return
 		}
+		if r.Header.Get("X-FC-Review-Blockers") != "true" || r.Header.Get("X-FC-Hosted-Observer") != "1" {
+			t.Error("missing original operation diagnostics")
+		}
 		if r.Method != "GET" || r.URL.Path != "/api/v1/projects/"+binding.ProjectID+"/reviews/operations/"+id+"/status" || r.Header.Get("Prefer") != "wait=0" || r.Header.Get("Idempotency-Key") != "" || r.Header.Get("X-FC-Worker") != binding.WorkerID {
 			t.Error("SDK status guidance changed read semantics")
 		}

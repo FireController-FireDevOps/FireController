@@ -105,3 +105,15 @@ func finalGateQueueClient(t *testing.T, fields string) *client.Client {
 	t.Cleanup(c.Close)
 	return c
 }
+
+func TestReviewQueueCIClockIsIndependentOfRetainedState(t *testing.T) {
+	c := finalGateQueueClient(t, `"ci_gate_ref":"main","ci_gate_state":"pending","ci_review_check":"holding","ci_timing":{"started_at":"2026-10-16T00:00:00Z","typical_seconds":95}`)
+	queue, err := c.ReviewQueue(t.Context(), client.PageOptions{Limit: 100})
+	if err != nil || len(queue.Items) != 1 {
+		t.Fatal(err)
+	}
+	item := queue.Items[0]
+	if item.CIState != "not_required" || item.Observation == nil || item.Observation.CIReviewCheck != "holding" || item.Observation.CITiming == nil || item.Observation.CITiming.TypicalSeconds != 95 {
+		t.Fatal("lost CI timing or changed the stored verdict", item)
+	}
+}

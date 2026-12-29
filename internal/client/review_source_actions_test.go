@@ -22,3 +22,16 @@ func TestParentMovedActionChecksBaseRepairSetting(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestSourceActionOnlyDescribesTheRetainedHold(t *testing.T) {
+	v := ReviewSourceOperation{State: "held", Reason: "parent_moved"}
+	direct := AgentReviewSourceOperation(v)
+	terminal, ok := AgentReviewSourceResult(ReviewSourceResult{Operation: &v}).(ReviewSourceOperationOutput)
+	if !ok || direct.Action == "" || terminal.Action != direct.Action || direct.Action != sourceHoldAction(v.State, v.Reason) {
+		t.Fatal("missing source guidance")
+	}
+	v.State = "completed"
+	if AgentReviewSourceOperation(v).Action != "" {
+		t.Fatal("advised repair after completion")
+	}
+}

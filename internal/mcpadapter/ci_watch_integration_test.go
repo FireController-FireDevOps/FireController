@@ -40,6 +40,9 @@ func TestCIWatchSDKReadRouteResultAndLongCancellation(t *testing.T) {
 		if r.Method != "POST" || r.URL.Path != "/api/v1/projects/project-one/reviews/ci/watch" || r.URL.RawQuery != "" || r.Header.Get("X-FC-Worker") != identity.WorkerID || r.Header.Get("Idempotency-Key") != "" || json.NewDecoder(r.Body).Decode(&body) != nil || !reflect.DeepEqual(body.Targets, pins) {
 			t.Error("watch read lost exact route/targets or became a keyed mutation")
 		}
+		if r.Header.Get("X-FC-CI-Failed-Jobs") != "1" || (r.Header.Get("X-FC-CI-Failed-Tests") == "1") != (len(body.Targets) == 1) || r.Header.Get("X-FC-Merge-Gate-Hold") != "1" {
+			t.Error("wrong optional CI diagnostics")
+		}
 		rawWait, hasWait := strings.CutPrefix(r.Header.Get("Prefer"), "wait=")
 		wait, parseErr := strconv.Atoi(rawWait)
 		cappedPositiveWait := hasWait && parseErr == nil && wait > 0 && wait <= 90

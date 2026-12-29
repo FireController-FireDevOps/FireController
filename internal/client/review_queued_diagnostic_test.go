@@ -255,3 +255,68 @@ func TestQueuedHintNamesThePRAhead(t *testing.T) {
 		}
 	}
 }
+func TestQueuedSchedulingHintPreservesPauseAndDrainPriority(t *testing.T) {
+	for _, draining := range []bool{false, true} {
+		t.Run(map[bool]string{false: "explicit_pause", true: "deployment_drain"}[draining], func(t *testing.T) {
+			full := sampleReviewOperation()
+			full.State = "queued"
+			full.Reason = ""
+			full.AttemptID = ""
+			full.Revision = 1
+			compact := client.ReviewOperationStatus{ID: full.ID, PullNumber: full.PullNumber, Channel: full.Channel, State: "queued", Stage: "queued", NextAction: "wait", Revision: 1, UpdatedAt: full.UpdatedAt, Wait: &client.ReviewOperationWait{Paused: true}}
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/v1/instance" {
+					handshake(w)
+					return
+				}
+				w.Header().Set("X-FC-Review-Queued", "reservation_busy")
+				if draining {
+					w.Header().Set("X-FC-Deployment-Draining", "true")
+				}
+				write(w, 200, compact)
+			}))
+			defer s.Close()
+			got, err := newClient(t, s).ReviewOperationStatus(t.Context(), full.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out := client.AgentReviewOperationStatus(got)
+			want := "paused before provider dispatch"
+			wantAction := "wait"
+			if draining {
+				want = "draining new dispatch"
+				wantAction = "wait_for_deployment"
+			}
+			if out.NextAction != wantAction || out.Diagnostic == nil || !strings.Contains(out.Diagnostic.Explanation, want) {
+				t.Fatal("pause/drain priority changed", out)
+			}
+			// The selected-child envelope must retain the same drain precedence.
+			state := selectionSample()
+			full.ConfigurationRevision = state.Selection.ConfigurationRevision
+			full.WorkerID = state.Selection.WorkerID
+			full.Wait = compact.Wait
+			state.Operation = &full
+			selectedServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/v1/instance" {
+					handshake(w)
+					return
+				}
+				w.Header().Set("X-FC-Review-Queued", "reservation_busy")
+				if draining {
+					w.Header().Set("X-FC-Deployment-Draining", "true")
+				}
+				write(w, 200, state)
+			}))
+			defer selectedServer.Close()
+			selected, err := newClient(t, selectedServer).WaitReviewSelection(t.Context(), state.Selection.ID, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			selectedOut := client.AgentReviewSelection(selected)
+			if selectedOut.Operation == nil || selectedOut.Operation.Diagnostic == nil || !strings.Contains(selectedOut.Operation.Diagnostic.Explanation, want) {
+				t.Fatal("selected child lost pause/drain priority")
+			}
+
+		})
+	}
+}

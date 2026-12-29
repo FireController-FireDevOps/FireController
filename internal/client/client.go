@@ -419,7 +419,11 @@ func (c *Client) requestBounded(ctx context.Context, method string, segments []s
 // sourceWaitOptions is shared by explicit bounded provider waits. Each domain
 // validates its own limit before transport; ordinary request budgets and shared
 // transport state remain unchanged.
+type readFacts struct{ ciAssessment, mergeGateHold bool }
 type sourceWaitOptions struct {
+	deploymentDraining                                 *bool
+	hostedQuery                                        bool
+	ciFailedJobs, ciFailedTests, mergeGateHold         bool
 	reviewWatch, incomingRoutes, ownPendingFixes       bool
 	workerLaunch                                       bool
 	operationWait                                      bool
@@ -446,7 +450,7 @@ func (c *Client) requestBoundedOptions(ctx context.Context, method string, segme
 }
 
 func (c *Client) requestWithTimeout(ctx context.Context, method string, segments []string, query url.Values, scoped bool, key string, body []byte, expectedStatus int, mutation bool, dst any, maxBytes int, decode func([]byte, any) error, wait *sourceWaitOptions, timeout time.Duration, bodyBudgets ...time.Duration) error {
-	return c.requestWithCapabilities(ctx, method, segments, query, scoped, key, body, expectedStatus, mutation, dst, maxBytes, decode, wait, timeout, false, bodyBudgets...)
+	return c.requestWithCapabilities(ctx, method, segments, query, scoped, key, body, expectedStatus, mutation, dst, maxBytes, decode, wait, timeout, readFacts{}, bodyBudgets...)
 }
 
 func appendRequestSegments(u url.URL, segments []string) url.URL {
@@ -459,13 +463,13 @@ func appendRequestSegments(u url.URL, segments []string) url.URL {
 	return u
 }
 
-func (c *Client) requestWithCapabilities(ctx context.Context, method string, segments []string, query url.Values, scoped bool, key string, body []byte, expectedStatus int, mutation bool, dst any, maxBytes int, decode func([]byte, any) error, wait *sourceWaitOptions, timeout time.Duration, ciAssessmentFacts bool, bodyBudgets ...time.Duration) error {
-	return c.requestWithResponseBudgets(ctx, method, segments, query, scoped, key, body, expectedStatus, mutation, dst, maxBytes, min(maxBytes, 64<<10), decode, wait, timeout, ciAssessmentFacts, bodyBudgets...)
+func (c *Client) requestWithCapabilities(ctx context.Context, method string, segments []string, query url.Values, scoped bool, key string, body []byte, expectedStatus int, mutation bool, dst any, maxBytes int, decode func([]byte, any) error, wait *sourceWaitOptions, timeout time.Duration, facts readFacts, bodyBudgets ...time.Duration) error {
+	return c.requestWithResponseBudgets(ctx, method, segments, query, scoped, key, body, expectedStatus, mutation, dst, maxBytes, min(maxBytes, 64<<10), decode, wait, timeout, facts, bodyBudgets...)
 }
 
 // Distinguish an endpoint's success receipt budget from its structured refusal
 // budget. Callers opt in explicitly; ordinary response limits are unchanged.
-func (c *Client) requestWithResponseBudgets(ctx context.Context, method string, segments []string, query url.Values, scoped bool, key string, body []byte, expectedStatus int, mutation bool, dst any, maxBytes, maxErrorBytes int, decode func([]byte, any) error, wait *sourceWaitOptions, timeout time.Duration, ciAssessmentFacts bool, bodyBudgets ...time.Duration) error {
+func (c *Client) requestWithResponseBudgets(ctx context.Context, method string, segments []string, query url.Values, scoped bool, key string, body []byte, expectedStatus int, mutation bool, dst any, maxBytes, maxErrorBytes int, decode func([]byte, any) error, wait *sourceWaitOptions, timeout time.Duration, facts readFacts, bodyBudgets ...time.Duration) error {
 	operation := requestOperation(method, segments)
 	preserveWakeReadStatus := !mutation && method == http.MethodGet && isHostWakeBoundedRead(segments)
 	if err := ctx.Err(); err != nil {
@@ -524,13 +528,29 @@ func (c *Client) requestWithResponseBudgets(ctx context.Context, method string, 
 		r.Header.Set("X-FC-Inbox-Origin", "controller-v1")
 	}
 	// Assessment facts are optional retained data, not a wait or watch handshake.
-	if ciAssessmentFacts {
+	if facts.mergeGateHold {
+		r.Header.Set("X-FC-Merge-Gate-Hold", "1")
+	}
+	if facts.ciAssessment {
 		r.Header.Set("X-FC-CI-Watch", "change-v3")
 	}
 	if wait != nil {
 		if wait.ciWatchChange {
 			r.Header.Set("X-FC-CI-Watch", "change-v3")
 		}
+		if wait.ciFailedTests {
+			r.Header.Set("X-FC-CI-Failed-Tests", "1")
+		}
+		if wait.ciWatchChange {
+			r.Header.Set("X-FC-CI-Code-Change", "1")
+		}
+		if wait.ciFailedJobs {
+			r.Header.Set("X-FC-CI-Failed-Jobs", "1")
+		}
+		if wait.mergeGateHold {
+			r.Header.Set("X-FC-Merge-Gate-Hold", "1")
+		}
+
 		if wait.ciMainJobDetails {
 			r.Header.Set("X-FC-CI-Workflow-Details", "4")
 		} else if wait.ciWorkflowDetails {
@@ -543,7 +563,12 @@ func (c *Client) requestWithResponseBudgets(ctx context.Context, method string, 
 			r.Header.Set("X-FC-Operation-Wait", "3")
 			r.Header.Set("X-FC-Operation-Source-Retry", "1")
 		}
+		if wait.hostedQuery && method == http.MethodGet {
+			r.Header.Set("X-FC-Hosted-Query", "2")
+			r.Header.Set("X-FC-Operation-Evidence", "true")
+		}
 		if wait.hostedObserver && method == http.MethodGet {
+			r.Header.Set("X-FC-Review-Blockers", "true")
 			r.Header.Set("X-FC-Hosted-Observer", "1")
 		}
 		if wait.incomingRoutes {
@@ -622,6 +647,9 @@ func (c *Client) requestWithResponseBudgets(ctx context.Context, method string, 
 	if stopPhase != nil {
 		bodyTimer = time.AfterFunc(bodyBudget, func() { stopPhase(context.DeadlineExceeded) })
 		defer bodyTimer.Stop()
+	}
+	if wait != nil && wait.deploymentDraining != nil {
+		*wait.deploymentDraining = response.Header.Get("X-FC-Deployment-Draining") == "true"
 	}
 	if wait != nil && wait.queuedCause != nil {
 		*wait.queuedCause = ""
@@ -750,6 +778,9 @@ func (c *Client) requestWithResponseBudgets(ctx context.Context, method string, 
 	}
 	if wait != nil && wait.ciWatchChange && (len(response.Header.Values("X-FC-CI-Watch")) != 1 || response.Header.Get("X-FC-CI-Watch") != "change-v3") {
 		return fail("unsupported_operation", "The service did not acknowledge CI watch change-v3.", "Use matching deployed server and client releases; deploy the backend before installing this client. Passed-result rearming is unconfirmed. No automatic retry or fallback was attempted.", response.StatusCode)
+	}
+	if wait != nil && wait.ciMainJobDetails && (len(response.Header.Values("X-FC-CI-Workflow-Details")) != 1 || response.Header.Get("X-FC-CI-Workflow-Details") != "4") {
+		return fail("unsupported_operation", "The service did not acknowledge CI workflow details v4.", "Use matching server and client releases to watch an exact job. No automatic retry or fallback was attempted.", response.StatusCode)
 	}
 	if decode(data, dst) != nil || c.hasSensitive(dst) {
 		if mutation {

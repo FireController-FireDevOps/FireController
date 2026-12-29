@@ -53,8 +53,23 @@ type CIWorkflowFailure struct {
 	Conclusion string `json:"conclusion"`
 }
 
+type CIWatchFailedJob struct {
+	WorkflowID     int64    `json:"workflow_id"`
+	RunID          int64    `json:"run_id"`
+	RunAttempt     int64    `json:"run_attempt"`
+	JobID          int64    `json:"job_id"`
+	CheckRunID     int64    `json:"check_run_id"`
+	GateCheckRunID int64    `json:"gate_check_run_id"`
+	Tests          []string `json:"tests,omitempty"`
+	// Name and URL are present only on WatchCIWithFailedJobs reads.
+	Name string `json:"name,omitempty"`
+	URL  string `json:"url,omitempty"`
+}
+
 type CIWatchTargetResult struct {
 	MainJob                *CIMainJobObservation   `json:"main_job,omitempty"`
+	FailedJobTests         []CIWatchFailedJob      `json:"failed_job_tests,omitempty"`
+	FailureDetailState     string                  `json:"failure_detail_state,omitempty"`
 	WorkflowAttentionBasis string                  `json:"workflow_attention_basis,omitempty"`
 	MergeBaseMismatch      *CIMergeBaseMismatch    `json:"merge_base_mismatch,omitempty"`
 	PullNumber             int64                   `json:"pull_number"`
@@ -79,6 +94,17 @@ type CIWatchTargetResult struct {
 	WaitingForChange       bool                    `json:"waiting_for_change,omitempty"`
 	WorkflowFailures       []CIWorkflowFailure     `json:"workflow_failures,omitempty"`
 	WorkflowObservations   []CIWorkflowObservation `json:"workflow_observations,omitempty"`
+	IncomingRoutesPending  int64                   `json:"incoming_routes_pending,omitempty"`
+	HostedReviewRunning    bool                    `json:"hosted_review_running,omitempty"`
+	OwnPendingFixes        int64                   `json:"own_pending_fixes,omitempty"`
+	OwnPendingFixItems     []OwnFindingRef         `json:"own_pending_fix_items,omitempty"`
+	OwnUndecidedFindings   int64                   `json:"own_undecided_findings,omitempty"`
+	OwnUndecidedItems      []OwnFindingRef         `json:"own_undecided_finding_items,omitempty"`
+	// Why the required merge gate check has not passed, when it is unsettled.
+	MergeGateHold string `json:"merge_gate_hold,omitempty"`
+	// Every failed check came from a new run on a head and base whose CI had
+	// already passed, for example after a description edit.
+	FailedWithoutCodeChange bool `json:"failed_without_code_change,omitempty"`
 }
 
 type CIWatchResult struct {
@@ -118,14 +144,25 @@ func ValidateCIWatchTargets(targets []CIWatchTarget) error {
 // WatchCI collects fresh CI facts for exact commit pins. This POST is a read:
 // it has no idempotency key, enrollment, mutation retry or unknown-write result.
 func (c *Client) WatchCI(ctx context.Context, targets []CIWatchTarget, seconds int) (CIWatchResult, error) {
+	return c.watchCI(ctx, targets, seconds, false, false)
+}
+
+// WatchCIWithFailedJobs is the agent read: a failed target names up to three
+// failed Actions jobs with GitHub links, and a single-target wait also asks
+// for bounded failed test names. Optional details never change the verdict.
+func (c *Client) WatchCIWithFailedJobs(ctx context.Context, targets []CIWatchTarget, seconds int) (CIWatchResult, error) {
+	return c.watchCI(ctx, targets, seconds, len(targets) == 1, true)
+}
+
+func (c *Client) watchCI(ctx context.Context, targets []CIWatchTarget, seconds int, failedTests, failedJobs bool) (CIWatchResult, error) {
 	if ValidateCIWatchTargets(targets) != nil || ValidateReviewOperationWait(seconds) != nil {
 		return CIWatchResult{}, validation()
 	}
 	targets = append([]CIWatchTarget(nil), targets...)
 	for i := range targets {
 		targets[i].FailureWorkflowIDs = append([]int64(nil), targets[i].FailureWorkflowIDs...)
-		if request := targets[i].MainJob; request != nil {
-			copy := *request
+		if targets[i].MainJob != nil {
+			copy := *targets[i].MainJob
 			targets[i].MainJob = &copy
 		}
 	}
@@ -152,7 +189,7 @@ func (c *Client) WatchCI(ctx context.Context, targets []CIWatchTarget, seconds i
 	var status int
 	read := func(ctx context.Context, remaining int) error {
 		value = CIWatchResult{}
-		return c.requestBoundedOptions(ctx, http.MethodPost, c.projectPath("reviews", "ci", "watch"), nil, true, "", body, http.StatusOK, false, &value, 512<<10, decodeReviewResponse, &sourceWaitOptions{seconds: remaining, status: &status, ciWatchChange: true, ciWorkflowDetails: workflowDetails, ciMainJobDetails: mainJobDetails})
+		return c.requestBoundedOptions(ctx, http.MethodPost, c.projectPath("reviews", "ci", "watch"), nil, true, "", body, http.StatusOK, false, &value, 512<<10, decodeReviewResponse, &sourceWaitOptions{seconds: remaining, status: &status, ciWatchChange: true, ciFailedTests: failedTests, ciFailedJobs: failedJobs, ciWorkflowDetails: workflowDetails, ciMainJobDetails: mainJobDetails, incomingRoutes: true, ownPendingFixes: true, mergeGateHold: true})
 	}
 	if explicitBases {
 		err = resumeTracedResultWait(ctx, requested, seconds, read)
@@ -169,7 +206,7 @@ func (c *Client) WatchCI(ctx context.Context, targets []CIWatchTarget, seconds i
 			var failure *Error
 			if errors.As(err, &failure) && (resultWaitReconnectFailure(err) || failure.Status == 0 && oneReviewOf(failure.Code, "canceled", "deadline_exceeded")) {
 				copy := *failure
-				copy.Action = "This watch did not reconnect because at least one base was implicit. This interruption does not mean CI failed or the comparison changed. Verify the original comparison and supply explicit base pins before starting another bounded CI wait."
+				copy.Action = "This watch did not reconnect because at least one base was implicit. Interrupted waiting does not mean CI failed. Verify the original comparison and supply explicit base pins before starting another bounded CI wait."
 				err = &copy
 			}
 		}
@@ -178,7 +215,54 @@ func (c *Client) WatchCI(ctx context.Context, targets []CIWatchTarget, seconds i
 	if value.ProjectID != c.identity.ProjectID || !validCIWatchResult(value, targets) {
 		return CIWatchResult{}, invalidResponse()
 	}
+	for i := range value.Targets {
+		item := &value.Targets[i]
+		// Optional details are never allowed to invalidate a CI verdict.
+		if !failedTests && !failedJobs || !validCIWatchFailedTests(*item, failedJobs, failedTests) {
+			item.FailedJobTests = nil
+			item.FailureDetailState = ""
+		}
+		if (failedTests || failedJobs) && item.State == "failed" && !item.WaitingForChange && item.FailureDetailState == "" {
+			item.FailureDetailState = "unavailable"
+		}
+	}
 	return value, nil
+}
+
+var ciFailureName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.$]{0,161}$`)
+
+func validCIWatchFailedTests(item CIWatchTargetResult, jobDetails, testDetails bool) bool {
+	if item.State != "failed" || item.WaitingForChange || len(item.FailedJobTests) > 3 || !oneReviewOf(item.FailureDetailState, "available", "unavailable") {
+		return false
+	}
+	available := false
+	seen := map[int64]bool{}
+	for _, row := range item.FailedJobTests {
+		if row.WorkflowID <= 0 || row.RunID <= 0 || row.RunAttempt <= 0 || row.JobID <= 0 || row.CheckRunID <= 0 || row.GateCheckRunID <= 0 || seen[row.CheckRunID] || len(row.Tests) > 8 || !testDetails && len(row.Tests) != 0 {
+			return false
+		}
+		if !jobDetails && (row.Name != "" || row.URL != "") || row.Name != "" && !cleanText(row.Name, 800) || row.URL != "" && !validCIFailedJobURL(row.URL, row.RunID, row.JobID) {
+			return false
+		}
+		seen[row.CheckRunID] = true
+		matched := false
+		for _, check := range item.Checks {
+			if check.State == "failed" && check.CheckRun != nil && check.CheckRun.ID == row.GateCheckRunID && check.CheckRun.Status == "completed" && check.CheckRun.Conclusion == "failure" {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return false
+		}
+		for _, name := range row.Tests {
+			if !ciFailureName.MatchString(name) {
+				return false
+			}
+			available = true
+		}
+	}
+	return available == (item.FailureDetailState == "available")
 }
 
 // Keep CI wait validation and interruption guidance local to this read.
@@ -239,7 +323,10 @@ func validCIWatchResult(value CIWatchResult, targets []CIWatchTarget) bool {
 		if item.MergeBaseMismatch != nil && (item.Reason != "ci_merge_base_mismatch" || item.ObservedHeadSHA != pin.HeadSHA || item.ObservedBaseSHA == "" || pin.BaseSHA != "" && item.ObservedBaseSHA != pin.BaseSHA || !validCIMergeBaseMismatch(item.MergeBaseMismatch, item.ObservedHeadSHA, item.ObservedBaseSHA)) {
 			return false
 		}
-		if !validCIWatchWorkflowFailures(item, pin) || !validCIWatchWorkflowObservations(item, pin) {
+		if item.FailedWithoutCodeChange && item.State != "failed" {
+			return false
+		}
+		if item.IncomingRoutesPending < 0 || item.IncomingRoutesPending > maxIncomingRoutePending || !validOwnFindingRefs(item.OwnPendingFixes, item.OwnPendingFixItems) || !validOwnFindingRefs(item.OwnUndecidedFindings, item.OwnUndecidedItems) || !validCIWatchWorkflowFailures(item, pin) || !validCIWatchWorkflowObservations(item, pin) {
 			return false
 		}
 		if !validCIMainJobObservation(item, pin) {
@@ -268,10 +355,10 @@ func validCIWatchResult(value CIWatchResult, targets []CIWatchTarget) bool {
 		if item.State == "passed" && (item.Reason != "" || item.Required == 0 || item.Satisfied != item.Required) || item.State == "unconfigured" && item.Required != 0 || item.State == "failed" && item.Failed == 0 {
 			return false
 		}
-		if oneReviewOf(item.State, "passed", "failed", "unconfigured") && (item.ObservedHeadSHA != pin.HeadSHA || item.ObservedBaseSHA == "" || pin.BaseSHA != "" && item.ObservedBaseSHA != pin.BaseSHA || item.BaseRef == "" || item.GateRef == "" || item.ObservedAt == "") {
+		if oneReviewOf(item.State, "passed", "failed", "unconfigured") && (pin.HeadSHA == "" || item.ObservedHeadSHA != pin.HeadSHA || item.ObservedBaseSHA == "" || pin.BaseSHA != "" && item.ObservedBaseSHA != pin.BaseSHA || item.BaseRef == "" || item.GateRef == "" || item.ObservedAt == "") {
 			return false
 		}
-		if oneReviewOf(item.State, "passed", "failed") && item.Selection == "" {
+		if oneReviewOf(item.State, "passed", "failed") && (item.Selection == "" || item.Selection == "head" && item.CICommitSHA != pin.HeadSHA) {
 			return false
 		}
 		if state == "pending" && !item.WaitingForChange {
@@ -302,6 +389,10 @@ func validCIMainJobObservation(item CIWatchTargetResult, pin CIWatchTarget) bool
 		job.RunID <= 0 || job.RunAttempt <= 0 {
 		return false
 	}
+	// Older servers omit attribution; newer servers report only these exact states.
+	if !oneReviewOf(job.PRAttribution, "", "unproven", "exact_pr_comparison") {
+		return false
+	}
 	url := ciMainJobRunURL.FindStringSubmatch(job.RunURL)
 	if url == nil || !reviewprovider.ValidGitHubRepositoryFullName(url[1]) || url[2] != strconv.FormatInt(job.RunID, 10) {
 		return false
@@ -324,7 +415,7 @@ func validCIWatchWorkflowFailures(item CIWatchTargetResult, pin CIWatchTarget) b
 	if len(item.WorkflowFailures) == 0 {
 		return true
 	}
-	if item.State != "pending" || len(item.WorkflowFailures) > 16 || item.ObservationKey == "" || item.ObservedHeadSHA != pin.HeadSHA || item.ObservedBaseSHA == "" || pin.BaseSHA != "" && item.ObservedBaseSHA != pin.BaseSHA || item.BaseRef == "" || item.GateRef == "" || item.ObservedAt == "" || !headOnly && item.Selection == "" || item.Selection == "head" && item.CICommitSHA != pin.HeadSHA || item.Reason == "ci_watch_refresh_pending" {
+	if item.State != "pending" || len(item.WorkflowFailures) > 16 || item.ObservationKey == "" || pin.HeadSHA == "" || item.ObservedHeadSHA != pin.HeadSHA || item.ObservedBaseSHA == "" || pin.BaseSHA != "" && item.ObservedBaseSHA != pin.BaseSHA || item.BaseRef == "" || item.GateRef == "" || item.ObservedAt == "" || !headOnly && item.Selection == "" || item.Selection == "head" && item.CICommitSHA != pin.HeadSHA || item.Reason == "ci_watch_refresh_pending" {
 		return false
 	}
 	selected, workflows, jobs, checks := map[int64]bool{}, map[int64]bool{}, map[int64]bool{}, map[int64]bool{}
@@ -341,4 +432,11 @@ func validCIWatchWorkflowFailures(item CIWatchTargetResult, pin CIWatchTarget) b
 		workflows[failure.WorkflowID], jobs[failure.JobID], checks[failure.CheckRunID] = true, true, true
 	}
 	return true
+}
+
+var ciFailedJobURL = regexp.MustCompile(`^https://github\.com/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}/actions/runs/([0-9]+)/job/([0-9]+)$`)
+
+func validCIFailedJobURL(value string, run, job int64) bool {
+	m := ciFailedJobURL.FindStringSubmatch(value)
+	return m != nil && m[1] == strconv.FormatInt(run, 10) && m[2] == strconv.FormatInt(job, 10)
 }

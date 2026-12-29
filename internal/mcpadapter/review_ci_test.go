@@ -40,7 +40,7 @@ func TestReviewCIMCPControlledDirectTerminalAndStoredAssessment(t *testing.T) {
 			}
 			_ = json.NewEncoder(w).Encode(operation)
 		case base + "source/2/ci":
-			if r.Method != "GET" || r.Header.Get("Prefer") != "" || r.Header.Get("Idempotency-Key") != "" {
+			if r.Header.Get("X-FC-CI-Watch") != "change-v3" || r.Method != "GET" || r.Header.Get("Prefer") != "" || r.Header.Get("Idempotency-Key") != "" {
 				t.Error("SDK CI assessment used mutation")
 			}
 			value := assessment

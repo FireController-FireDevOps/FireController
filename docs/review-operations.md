@@ -20,6 +20,8 @@ Compact status reports the retained operation, stage, next action and optional e
 
 ## Original Hosted observer diagnostics
 
+A compact status can include separate times for the review finishing and its evidence being recorded. A captured result still awaiting processing is distinct from a completed review. If the status says capture was blocked, retain the operation, attempt and evidence IDs for the controller owner. A current list of pending evidence describes work at the time of the read. Clearing it does not restart the held request.
+
 For a Hosted operation in `posting`, `active` or `uncertain` with a current attempt, compact and full reads include an `observer` object when the client sends `X-FC-Hosted-Observer: 1`. Matching clients request it automatically. This is bounded process-local metadata for the exact admitted project, operation, attempt and configured capability, not execution authority. After restart, it reports `state: unknown` until that attempt is checked again. Historical captures do not establish current observer activity.
 
 `checking` means a live or scheduled pass is running, including overlapping checks. `waiting` means the latest completed pass returned without a collection or local error. `retrying` carries a static safe error class; `stopped` means the recovery worker ended. `last_check_at` dates a completed pass, including a failed one. `last_source_at` dates the latest validated complete provider collection before identical source is deduplicated into an earlier immutable capture. Unchanged successful polls advance freshness without adding captures or journal records. Offline settlement can update the check time without inventing a new source collection.

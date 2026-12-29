@@ -55,3 +55,71 @@ func TestCIWatchFailedResultRequiresPinnedSelection(t *testing.T) {
 		}
 	}
 }
+
+func TestCIWatchOptionalFailureDetailsKeepPinnedVerdict(t *testing.T) {
+	for _, mode := range []string{"plain", "single", "multiple", "unsolicited tests", "wrong gate", "wrong job URL", "invalid test"} {
+		t.Run(mode, func(t *testing.T) {
+			pin, response := ciWatchChangeSample()
+			pin.AfterObservationKey = ""
+			response.State, response.TimedOut = "failed", false
+			pins := []client.CIWatchTarget{pin}
+			row := client.CIWatchFailedJob{WorkflowID: 1, RunID: 2, RunAttempt: 1, JobID: 3, CheckRunID: 4, GateCheckRunID: 81, Name: "Build", URL: "https://github.com/owner/repo/actions/runs/2/job/3", Tests: []string{"TestExample"}}
+			item := &response.Targets[0]
+			item.WaitingForChange = false
+			item.FailureDetailState = "available"
+			switch mode {
+			case "wrong gate":
+				row.GateCheckRunID = 82
+			case "wrong job URL":
+				row.JobID = 5
+			case "invalid test":
+				row.Tests = []string{"invalid test"}
+			case "multiple":
+				row.Tests = nil
+				item.FailureDetailState = "unavailable"
+			}
+			item.FailedJobTests = []client.CIWatchFailedJob{row}
+			if mode == "multiple" || mode == "unsolicited tests" {
+				second, other := pin, *item
+				second.PullNumber, other.PullNumber = 3, 3
+				pins = append(pins, second)
+				response.Targets = append(response.Targets, other)
+			}
+			service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/v1/instance" {
+					handshake(w)
+					return
+				}
+				jobs, tests := mode != "plain", mode != "plain" && len(pins) == 1
+				if (r.Header.Get("X-FC-CI-Failed-Jobs") == "1") != jobs || (r.Header.Get("X-FC-CI-Failed-Tests") == "1") != tests {
+					t.Error("wrong failure detail request")
+				}
+				w.Header().Set("X-FC-CI-Watch", "change-v3")
+				write(w, 200, response)
+			}))
+			defer service.Close()
+			c := newClient(t, service)
+			watch := c.WatchCIWithFailedJobs
+			if mode == "plain" {
+				watch = c.WatchCI
+			}
+			got, err := watch(t.Context(), pins, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i := range response.Targets {
+				expected := &response.Targets[i]
+				if mode != "single" && mode != "multiple" {
+					expected.FailedJobTests = nil
+					expected.FailureDetailState = "unavailable"
+				}
+				if mode == "plain" {
+					expected.FailureDetailState = ""
+				}
+			}
+			if !reflect.DeepEqual(got, response) {
+				t.Fatal("failure details changed verdict or lost binding", got)
+			}
+		})
+	}
+}

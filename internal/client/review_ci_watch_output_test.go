@@ -301,3 +301,21 @@ func TestCIWatchCollectionRacesKeepCanonicalGuidance(t *testing.T) {
 		})
 	}
 }
+
+func TestAgentCIWatchShowsObservedPendingStackChecks(t *testing.T) {
+	item := client.CIWatchTargetResult{
+		PullNumber: 2, HeadSHA: strings.Repeat("a", 40), BaseSHA: strings.Repeat("b", 40),
+		ObservedHeadSHA: strings.Repeat("a", 40), ObservedBaseSHA: strings.Repeat("b", 40),
+		BaseRef: "develop", GateRef: "develop", Selection: "test_merge", CICommitSHA: strings.Repeat("c", 40),
+		ObservedAt: "2026-11-01T00:00:00Z", State: "pending", Reason: "ci_watch_check_pending",
+		Required: 1, Pending: 1, Checks: []client.ReviewCIContext{
+			{Context: "Required build", State: "pending", Reason: "ci_required_check_pending"},
+		},
+	}
+	raw := client.CIWatchResult{State: "pending", TimedOut: true, Targets: []client.CIWatchTargetResult{item}}
+	out := client.AgentCIWatch(raw)
+	if !reflect.DeepEqual(out.CIWatchResult, raw) || out.AllTargetsPassed || out.Targets[0].Phase != "checks_pending" ||
+		out.Targets[0].Diagnostic == nil || !strings.Contains(out.Targets[0].Diagnostic.Explanation, "GitHub checks still pending as of observed_at") {
+		t.Fatalf("lost the observed pending checks or changed the verdict: %+v", out.Targets[0])
+	}
+}

@@ -64,6 +64,8 @@ Collection is finite: at most 128 required contexts and sixteen relevant workflo
 
 ## Queue timing
 
+When the service supplies timing, a queued check has a queue time. A started check has a start time and may have a typical duration in seconds. That duration is an estimate. A required review check marked `holding` is the only remaining required check in that observation. The retained PR result stays independent of these details.
+
 Queue CI timing is not available in this checkout. The queue response does not expose timing fields or support `X-FC-CI-Timing`, and the browser does not display CI elapsed time or estimates. The pending CI pill retains its ordinary label. The following describes later donor functionality only, not a current control or qualification.
 
 In the later donor, the queue's pending CI pill shows relative elapsed time when the observer has a clock for the current source comparison. Before a selected required job starts, the clock comes from receipt of a signed branch push matching the exact head repository, branch and commit. While a required job runs, the clock starts at the first observed start among the jobs selected by the existing required-check assessment. A required aggregate check starts when that check's job starts. Its upstream workflow jobs do not participate unless independently required. Optional checks and superseded attempts are excluded. If there is no applicable clock, the pill shows its ordinary pending label.
