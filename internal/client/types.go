@@ -1,6 +1,8 @@
 // Package client provides explicitly bound service calls.
 package client
 
+import "github.com/FireController-FireDevOps/FireController/internal/workerview"
+
 import "github.com/FireController-FireDevOps/FireController/internal/jobblocker"
 
 type Error struct {
@@ -76,10 +78,11 @@ type Page[T any] struct {
 	HasMore bool   `json:"has_more"`
 }
 type Worker struct {
-	Retired   bool   `json:"retired,omitempty"`
-	ID        string `json:"id"`
-	ProjectID string `json:"project_id"`
-	Name      string `json:"name"`
+	Management *workerview.Management `json:"management,omitempty"`
+	Retired    bool                   `json:"retired,omitempty"`
+	ID         string                 `json:"id"`
+	ProjectID  string                 `json:"project_id"`
+	Name       string                 `json:"name"`
 }
 type JobSummary struct {
 	ID                string `json:"id"`

@@ -8,6 +8,7 @@ import type { BrowserActionMemory } from './browser-actions';
 import type { Page, PresentationSnapshot, Project, Worker } from './types';
 
 export type Session = {
+  visitor?: { workers?: boolean };
   api: Api;
   project: Project;
   instanceId: string;
@@ -30,6 +31,7 @@ export type WorkspaceValue = {
   ready: boolean;
 };
 export const WorkspaceContext = createContext<WorkspaceValue | null>(null);
+export const useVisitor = () => useContext(WorkspaceContext)?.session.visitor;
 export function useWorkspace(): WorkspaceValue {
   const value = useContext(WorkspaceContext);
   if (!value) throw new Error('Workspace unavailable');
@@ -152,11 +154,13 @@ export function ReadState({
   error,
   loading,
   empty,
+  emptyText = 'Nothing here yet.',
   children,
 }: {
   error: unknown;
   loading: boolean;
   empty: boolean;
+  emptyText?: string;
   children: ReactNode;
 }) {
   const { fail } = useWorkspace();
@@ -175,6 +179,6 @@ export function ReadState({
         Loading…
       </p>
     );
-  if (empty) return <p className="empty">Nothing here yet.</p>;
+  if (empty) return <p className="empty">{emptyText}</p>;
   return children;
 }

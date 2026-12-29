@@ -121,3 +121,83 @@ func (c *Client) Computers(ctx context.Context) (computers.List, error) {
 	}
 	return out, nil
 }
+
+// StuckWork is one of this project's own waits that needs someone: a blocked
+// PR nobody has moved, a PR with no review owner, a quiet job, a missing worker
+// startup or a stalled review.
+type StuckWork struct {
+	ProjectID       string   `json:"project_id"`
+	ProjectName     string   `json:"project_name"`
+	PullNumber      int64    `json:"pull_number,omitempty"`
+	JobID           string   `json:"job_id,omitempty"`
+	Kind            string   `json:"kind,omitempty"`
+	Detail          string   `json:"detail"`
+	Since           string   `json:"since"`
+	Reminders       int      `json:"reminders"`
+	Unowned         bool     `json:"unowned,omitempty"`
+	Channel         string   `json:"channel,omitempty"`
+	OperationID     string   `json:"operation_id,omitempty"`
+	IssueID         string   `json:"issue_id,omitempty"`
+	RelatedIssueIDs []string `json:"related_issue_ids,omitempty"`
+}
+
+type StuckWorkList struct {
+	ProjectID string      `json:"project_id"`
+	Items     []StuckWork `json:"items"`
+}
+
+// StuckWork lists the project's stuck work, which the website shows as a banner.
+// The current service requires instance visibility. Only return this project.
+func (c *Client) StuckWork(ctx context.Context) (StuckWorkList, error) {
+	var result HealthIssueList
+	if err := c.get(ctx, c.projectPath("health", "issues"), url.Values{"stuck_work": {"true"}}, true, &result); err != nil {
+		return StuckWorkList{}, err
+	}
+	if !result.Visible {
+		return StuckWorkList{}, fail("forbidden", "The issue list is not visible.", "Check the project and your health access.", 403)
+	}
+	out := StuckWorkList{ProjectID: c.identity.ProjectID, Items: []StuckWork{}}
+	for _, item := range result.StuckWork {
+		if item.ProjectID != "" && item.ProjectID != c.identity.ProjectID {
+			continue
+		}
+		if item.ProjectID != c.identity.ProjectID || item.Reminders < 0 || item.Detail == "" || !validTimestamp(item.Since) || item.PullNumber != 0 && !validPullNumber(item.PullNumber) {
+			return StuckWorkList{}, invalidResponse()
+		}
+		out.Items = append(out.Items, item)
+	}
+	return out, nil
+}
+
+// RenameWorkerRequest names the current name too, so a stale rename is refused.
+type RenameWorkerRequest struct {
+	ExpectedName string `json:"expected_name"`
+	Name         string `json:"name"`
+}
+
+type WorkerRenameReceipt struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+func ValidateRenameWorker(r RenameWorkerRequest) error {
+	if ValidateCreateWorker(CreateWorkerRequest{Name: r.Name}) != nil || ValidateCreateWorker(CreateWorkerRequest{Name: r.ExpectedName}) != nil {
+		return mutationValidation()
+	}
+	return nil
+}
+
+// RenameWorker changes only the display name; the worker keeps its ID.
+func (c *Client) RenameWorker(ctx context.Context, key, worker string, r RenameWorkerRequest) (WorkerRenameReceipt, error) {
+	if !validID(worker) || !validMutationKey(key) || ValidateRenameWorker(r) != nil {
+		return WorkerRenameReceipt{}, mutationValidation()
+	}
+	var out WorkerRenameReceipt
+	if err := c.mutate(ctx, http.MethodPost, c.projectPath("workers", worker, "rename"), key, r, http.StatusOK, &out); err != nil {
+		return WorkerRenameReceipt{}, err
+	}
+	if out.ID != worker || out.Name != r.Name {
+		return WorkerRenameReceipt{}, unknownMutation("invalid_response", "The worker rename receipt was invalid; its outcome is unknown.", http.StatusOK)
+	}
+	return out, nil
+}

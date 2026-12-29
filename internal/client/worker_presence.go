@@ -83,3 +83,28 @@ func decodeWorkerPresence(data []byte, dst any) error {
 		Items: []WorkerContact{{WorkerID: *item.WorkerID, Attached: *item.Attached, LastSeenAt: lastSeenAt}}}
 	return nil
 }
+
+// WorkerReach answers whether a worker can be woken and whether its agent is
+// connected now.
+type WorkerReach struct {
+	WakeLocation
+	Contact *WorkerContact `json:"contact,omitempty"`
+	// ContactError replaces Contact when only the connection couldn't be checked.
+	ContactError string `json:"contact_error,omitempty"`
+}
+
+// WorkerReach reads the wake location and the contact facts the website shows.
+func (c *Client) WorkerReach(ctx context.Context, selectedWorker ...string) (WorkerReach, error) {
+	location, err := c.WakeLocation(ctx, selectedWorker...)
+	if err != nil {
+		return WorkerReach{}, err
+	}
+	presence, err := c.WorkerPresence(ctx, location.WorkerID)
+	if err != nil && ctx.Err() != nil {
+		return WorkerReach{}, err
+	}
+	if err != nil {
+		return WorkerReach{WakeLocation: location, ContactError: "Couldn't check whether an agent is connected now. Read it again to retry."}, nil
+	}
+	return WorkerReach{WakeLocation: location, Contact: &presence.Items[0]}, nil
+}

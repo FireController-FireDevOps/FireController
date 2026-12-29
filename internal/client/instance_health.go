@@ -40,12 +40,19 @@ type HealthIssue struct {
 }
 
 type HealthIssueList struct {
-	Visible                 bool          `json:"visible"`
-	OperationsHomeProjectID string        `json:"operations_home_project_id,omitempty"`
-	OpenCount               int64         `json:"open_count"`
-	OpenCriticalCount       int64         `json:"open_critical_count"`
-	OperatorsConfigured     bool          `json:"operators_configured"`
-	Issues                  []HealthIssue `json:"issues"`
+	StuckWork               []StuckWork      `json:"stuck_work,omitempty"`
+	Page                    *HealthIssuePage `json:"page,omitempty"`
+	Visible                 bool             `json:"visible"`
+	OperationsHomeProjectID string           `json:"operations_home_project_id,omitempty"`
+	OpenCount               int64            `json:"open_count"`
+	OpenCriticalCount       int64            `json:"open_critical_count"`
+	OperatorsConfigured     bool             `json:"operators_configured"`
+	Issues                  []HealthIssue    `json:"issues"`
+}
+
+type HealthIssuePage struct {
+	HasMore    bool   `json:"has_more"`
+	NextCursor string `json:"next_cursor,omitempty"`
 }
 
 type HealthOperator struct {
@@ -125,6 +132,16 @@ func validHealthIssue(i HealthIssue) bool {
 
 // HealthIssues lists open issues, or recent issues of every state with all.
 func (c *Client) HealthIssues(ctx context.Context, all bool, limit int) (HealthIssueList, error) {
+	return c.healthIssues(ctx, all, limit, false, "")
+}
+
+// HealthIssuesPage reads one page of operator-visible issues. Pass an empty
+// cursor for the first page and reuse NextCursor with the same state filter.
+func (c *Client) HealthIssuesPage(ctx context.Context, all bool, limit int, cursor string) (HealthIssueList, error) {
+	return c.healthIssues(ctx, all, limit, true, cursor)
+}
+
+func (c *Client) healthIssues(ctx context.Context, all bool, limit int, paged bool, cursor string) (HealthIssueList, error) {
 	if limit < 0 || limit > 100 {
 		return HealthIssueList{}, validation()
 	}
@@ -135,6 +152,15 @@ func (c *Client) HealthIssues(ctx context.Context, all bool, limit int) (HealthI
 	if limit > 0 {
 		q.Set("limit", strconv.Itoa(limit))
 	}
+	if paged {
+		if len(cursor) > 4096 {
+			return HealthIssueList{}, validation()
+		}
+		q.Set("pagination", "cursor-v1")
+		if cursor != "" {
+			q.Set("cursor", cursor)
+		}
+	}
 	var result HealthIssueList
 	if err := c.get(ctx, c.projectPath("health", "issues"), q, true, &result); err != nil {
 		return HealthIssueList{}, err
@@ -144,6 +170,9 @@ func (c *Client) HealthIssues(ctx context.Context, all bool, limit int) (HealthI
 	}
 	if !result.Visible {
 		return HealthIssueList{}, fail("forbidden", "Instance health is visible to instance administrators and, in the operations home project, to its operator workers and project managers.", "Use an operator worker or a manager credential of the operations home project.", 403)
+	}
+	if paged && (result.Page == nil || result.Page.NextCursor != "" && result.Page.NextCursor == cursor || len(result.Page.NextCursor) > 4096 || limit > 0 && len(result.Issues) > limit || result.Page.HasMore != (result.Page.NextCursor != "") || result.Page.HasMore && len(result.Issues) == 0) {
+		return HealthIssueList{}, invalidResponse()
 	}
 	for _, issue := range result.Issues {
 		if !validHealthIssue(issue) {
@@ -351,6 +380,44 @@ func (c *Client) reportHealthIssue(ctx context.Context, key, worker, kind, state
 		issue.Kind == kind && result.Identity == identity && issue.State == state
 	if !unchangedResolution && !confirmed {
 		return HealthReport{}, unknownMutation("invalid_response", "The service returned an invalid health report receipt; its outcome is unknown.", http.StatusOK)
+	}
+	return result, nil
+}
+
+// HealthPhoneAlert is one alert FireController sent to the operators' phone.
+type HealthPhoneAlert struct {
+	ID       int64  `json:"id"`
+	SentAt   string `json:"sent_at"`
+	Title    string `json:"title"`
+	Priority string `json:"priority"`
+	Body     string `json:"body"`
+	IssueID  string `json:"issue_id,omitempty"`
+}
+
+type HealthPhoneAlertList struct {
+	Items []HealthPhoneAlert `json:"items"`
+}
+
+// HealthPhoneAlerts lists the alerts sent to the operators' phone, newest first.
+func (c *Client) HealthPhoneAlerts(ctx context.Context, limit int) (HealthPhoneAlertList, error) {
+	if limit < 0 || limit > 200 {
+		return HealthPhoneAlertList{}, validation()
+	}
+	q := url.Values{}
+	if limit > 0 {
+		q.Set("limit", strconv.Itoa(limit))
+	}
+	var result HealthPhoneAlertList
+	if err := c.get(ctx, c.projectPath("health", "phone-alerts"), q, true, &result); err != nil {
+		return HealthPhoneAlertList{}, err
+	}
+	if result.Items == nil || len(result.Items) > 200 || limit > 0 && len(result.Items) > limit {
+		return HealthPhoneAlertList{}, invalidResponse()
+	}
+	for _, alert := range result.Items {
+		if alert.ID < 1 || !validTimestamp(alert.SentAt) || alert.Title == "" {
+			return HealthPhoneAlertList{}, invalidResponse()
+		}
 	}
 	return result, nil
 }

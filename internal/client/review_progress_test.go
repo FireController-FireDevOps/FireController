@@ -97,3 +97,18 @@ func TestReviewProgressValidatesAllowanceDisplayCounters(t *testing.T) {
 		})
 	}
 }
+
+func TestNextReviewsRejectsDuplicateChannels(t *testing.T) {
+
+	lane := client.NextReviewChannel{Channel: "cli", State: "held", Reason: "paused"}
+	reply := client.NextReviews{ProjectID: "project-one", Configured: true, ConfigurationRevision: 1, Queue: []int64{2}, Channels: []client.NextReviewChannel{lane}}
+	c := statusClient(t, "reviews/next", &reply)
+	if got, err := c.NextReviews(t.Context()); err != nil || len(got.Channels) != 1 {
+		t.Fatal(got, err)
+	}
+	reply.Channels = append(reply.Channels, lane)
+	if _, err := c.NextReviews(t.Context()); err == nil {
+		t.Fatal("duplicate lane")
+	}
+
+}

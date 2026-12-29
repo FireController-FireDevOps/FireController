@@ -35,7 +35,28 @@ const (
 	questionState = "'open'|'replied'|'answered'|'withdrawn'"
 )
 
+const computerState = "'ok'|'tight'|'worse'|'quiet'"
+
 var roots = []root{
+	{TS: "WorkerManagement", Pkg: "internal/workerview", Go: "Management"},
+	{TS: "WorkerWakeLocation", Pkg: "internal/jobs", Go: "wakeLocation", Fields: map[string]string{"kind": "?'codex'|'claude'|'routine'"}},
+	{TS: "WorkerInbox", Pkg: "internal/client", Go: "WorkerInbox"},
+	{TS: "WorkerInboxes", Pkg: "internal/client", Go: "WorkerInboxes"},
+	{TS: "BackupHealthRow", Pkg: "internal/client", Go: "BackupHealthRow", Fields: map[string]string{"state": "import('../backup-health-model').BackupState"}},
+	{TS: "BackupHealth", Pkg: "internal/client", Go: "BackupHealth"},
+	{TS: "UsageWindow", Pkg: "internal/computers", Go: "UsageWindow"},
+	{TS: "ClaudeWindow", Pkg: "internal/computers", Go: "ClaudeWindow"},
+	{TS: "ExpectedResets", Pkg: "internal/computers", Go: "ExpectedResets"},
+	{TS: "ClaudeUsage", Pkg: "internal/computers", Go: "ClaudeUsage"},
+	{TS: "CodexUsage", Pkg: "internal/computers", Go: "CodexUsage"},
+	{TS: "ComputerUser", Pkg: "internal/computers", Go: "User"},
+	{TS: "ComputerGroup", Pkg: "internal/computers", Go: "Group"},
+	{TS: "ComputerReading", Pkg: "internal/computers", Go: "Reading"},
+	{TS: "ComputerEvent", Pkg: "internal/computers", Go: "Event", Fields: map[string]string{"state": computerState}},
+	{TS: "Computer", Pkg: "internal/computers", Go: "Computer", Fields: map[string]string{"state": computerState + "|'off'"}},
+	{TS: "Computers", Pkg: "internal/computers", Go: "List"},
+	{TS: "PhoneAlert", Pkg: "internal/client", Go: "HealthPhoneAlert"},
+	{TS: "PhoneAlertList", Pkg: "internal/client", Go: "HealthPhoneAlertList"},
 	{TS: "JobChange", Pkg: "internal/jobs", Go: "Change"},
 	{TS: "JobChanges", Pkg: "internal/jobs", Go: "Changes"},
 	{TS: "SearchCounts", Pkg: "internal/search", Go: "Counts"},

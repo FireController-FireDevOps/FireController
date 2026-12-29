@@ -1,0 +1,45 @@
+.worker-view {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.worker-view select {
+  min-width: 0;
+  min-height: 44px;
+  font-size: 1rem;
+}
+.worker-group h3 {
+  font-size: 1rem;
+  margin: 6px 0 8px;
+}
+.worker-work,
+.worker-records {
+  display: flex;
+  align-items: center;
+}
+.worker-records {
+  flex-wrap: wrap;
+}
+.worker-group summary {
+  padding: 10px;
+  min-height: 44px;
+  box-sizing: border-box;
+}
+.worker-group details > div {
+  padding: 0 10px 10px;
+  overflow-wrap: anywhere;
+}
+.worker-chooser .worker-group a {
+  padding-inline: 10px;
+  overflow-wrap: anywhere;
+}
+.worker-work a:first-child {
+  flex: 1;
+  min-width: 0;
+}
+.worker-work a + a {
+  font-size: 0.9rem;
+  max-width: 42%;
+  text-decoration: underline;
+}

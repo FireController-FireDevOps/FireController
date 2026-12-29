@@ -3,6 +3,175 @@
 
 import type { JobStatus, NoteKind, NoteStatus, ProjectMapKind, ReviewAttemptState, ReviewChannel, ReviewOutcome } from '../api-enums';
 
+export interface WorkerManagement {
+  group: string;
+  active: number;
+  blocked: number;
+  parked: number;
+  quiet: number;
+  last_job_change?: string;
+  last_contact?: string;
+  connection: string;
+  paused: boolean;
+  roles?: string[];
+  waiting_on?: string[];
+  job_ids?: string[];
+  pending_notes: number;
+  note_ids?: string[];
+  messages_to_forward: number;
+  can_retire: boolean;
+  retirement_blockers?: string[];
+  chat_archive: string;
+}
+
+export interface WorkerWakeLocation {
+  worker_id: string;
+  revision: number;
+  kind?: 'codex'|'claude'|'routine';
+  host?: string;
+  target?: string;
+  claimed_at?: string;
+  host_wake?: boolean;
+  claim_generation?: number;
+}
+
+export interface WorkerInbox {
+  worker_id: string;
+  name: string;
+  roles: string[];
+  retired?: boolean;
+  questions: number;
+  messages: number;
+  notices: number;
+  waiting_since?: string;
+  active_jobs: number;
+  jobs_moved_at?: string;
+}
+
+export interface WorkerInboxes {
+  project_id: string;
+  people_id: string;
+  items: WorkerInbox[];
+}
+
+export interface BackupHealthRow {
+  label?: string;
+  state: import('../backup-health-model').BackupState;
+  last_success_at?: string;
+  last_attempt_at?: string;
+  last_transfer_at?: string;
+  reason?: string;
+}
+
+export interface BackupHealth {
+  version: number;
+  checked_at: string;
+  local: BackupHealthRow;
+  offsite: BackupHealthRow[];
+  restore?: BackupHealthRow;
+}
+
+export interface UsageWindow {
+  minutes: number;
+  left: number;
+  reset?: number;
+}
+
+export interface ClaudeWindow {
+  minutes: number;
+  left: number;
+  reset: number;
+}
+
+export interface ExpectedResets {
+  weekly?: number;
+  extra?: number[];
+}
+
+export interface ClaudeUsage {
+  sampled: number;
+  windows: ClaudeWindow[];
+}
+
+export interface CodexUsage {
+  sampled: number;
+  windows: UsageWindow[];
+  balance?: string;
+  has_credits: boolean;
+  unlimited: boolean;
+  reached: boolean;
+  held: boolean;
+  expected?: number;
+}
+
+export interface ComputerUser {
+  program: string;
+  memory_mb: number;
+  chat_kind?: string;
+  chat_id?: string;
+}
+
+export interface ComputerGroup {
+  name: string;
+  memory_mb: number;
+  limit_mb: number;
+  stall_percent: number;
+  limit_hits: number;
+}
+
+export interface ComputerReading {
+  name: string;
+  memory_total_mb: number;
+  memory_free_mb: number;
+  stall_percent?: number;
+  disk_total_mb: number;
+  disk_free_mb: number;
+  users: ComputerUser[];
+  groups: ComputerGroup[];
+}
+
+export interface ComputerEvent {
+  at: string;
+  state: 'ok'|'tight'|'worse'|'quiet';
+  saw: string;
+  did: string;
+}
+
+export interface Computer {
+  claude_expected?: ExpectedResets;
+  codex_expected?: ExpectedResets;
+  claude?: ClaudeUsage;
+  codex?: CodexUsage;
+  hold_until?: number;
+  waiting_workers?: string[];
+  host: string;
+  name: string;
+  state: 'ok'|'tight'|'worse'|'quiet'|'off';
+  since: string;
+  seen_at: string;
+  steps_on: boolean;
+  reading: ComputerReading;
+  events: ComputerEvent[];
+}
+
+export interface Computers {
+  project_id: string;
+  items: Computer[];
+}
+
+export interface PhoneAlert {
+  id: number;
+  sent_at: string;
+  title: string;
+  priority: string;
+  body: string;
+  issue_id?: string;
+}
+
+export interface PhoneAlertList {
+  items: PhoneAlert[];
+}
+
 export interface JobChange {
   job_id: string;
   title: string;
@@ -78,6 +247,7 @@ export interface Project {
 }
 
 export interface Worker {
+  management?: WorkerManagement;
   retired?: boolean;
   id: string;
   project_id: string;
@@ -1196,11 +1366,22 @@ export interface ReviewAllowanceObservation {
 // are accepted. Field codes: ? optional, ~ nullable, s string, i safe integer,
 // n number, b boolean, u any value, @Name nested shape, []X array, {}X object map.
 export const apiShapes = {
+  BackupHealth: { version: 'i', checked_at: 's', local: '@BackupHealthRow', offsite: '[]@BackupHealthRow', restore: '?@BackupHealthRow' },
+  BackupHealthRow: { label: '?s', state: 's', last_success_at: '?s', last_attempt_at: '?s', last_transfer_at: '?s', reason: '?s' },
   BrowserSession: { session_id: 's', instance_id: 's', project_id: 's', expires_at: 's', allow_writes: 'b', can_edit_presentation: 'b', projects: '?[]@BrowserSessionProject' },
   BrowserSessionProject: { id: 's', handle: 's', name: 's' },
   ChecklistHistoryEntry: { revision: 'i', job_revision: 'i', actor_id: 's', worker_id: 's', items: '[]@ChecklistItem', created_at: 's' },
   ChecklistItem: { id: 's', text: 's', done: 'b' },
   Checkpoint: { id: 's', project_id: 's', job_id: 's', job_revision: 'i', sequence: 'i', actor_id: 's', worker_id: 's', done: 's', next: 's', blocker: 's', evidence: '[]s', created_at: 's' },
+  ClaudeUsage: { sampled: 'i', windows: '[]@ClaudeWindow' },
+  ClaudeWindow: { minutes: 'i', left: 'n', reset: 'i' },
+  CodexUsage: { sampled: 'i', windows: '[]@UsageWindow', balance: '?s', has_credits: 'b', unlimited: 'b', reached: 'b', held: 'b', expected: '?i' },
+  Computer: { claude_expected: '?@ExpectedResets', codex_expected: '?@ExpectedResets', claude: '?@ClaudeUsage', codex: '?@CodexUsage', hold_until: '?i', waiting_workers: '?[]s', host: 's', name: 's', state: 's', since: 's', seen_at: 's', steps_on: 'b', reading: '@ComputerReading', events: '[]@ComputerEvent' },
+  ComputerEvent: { at: 's', state: 's', saw: 's', did: 's' },
+  ComputerGroup: { name: 's', memory_mb: 'i', limit_mb: 'i', stall_percent: 'n', limit_hits: 'i' },
+  ComputerReading: { name: 's', memory_total_mb: 'i', memory_free_mb: 'i', stall_percent: '?n', disk_total_mb: 'i', disk_free_mb: 'i', users: '[]@ComputerUser', groups: '[]@ComputerGroup' },
+  ComputerUser: { program: 's', memory_mb: 'i', chat_kind: '?s', chat_id: '?s' },
+  Computers: { project_id: 's', items: '[]@Computer' },
   ConversationPage: { conversation_id: 's', root_message_id: 's', items: '[]@Message', cursor: '?s', has_more: 'b' },
   DeliveryChecklist: { revision: 'i', job_revision: 'i', total: 'i', done: 'i', created_at: 's' },
   DeliveryJob: { id: 's', title: 's', worker_id: 's', worker_name: 's', status: 's', revision: 'i', updated_at: 's', progress: '@DeliveryProgress', summary: '?@JobPublicSummary', brief_preview: '?s', brief_preview_truncated: '?b', checklist: '?~@DeliveryChecklist' },
@@ -1209,6 +1390,7 @@ export const apiShapes = {
   DeliveryProgress: { summary: 's', next: 's', blocker: 's', summary_truncated: 'b', next_truncated: 'b', blocker_truncated: 'b' },
   DeliverySnapshot: { workers: '@DeliveryPage<DeliveryWorker>', jobs: '@DeliveryPage<DeliveryJob>' },
   DeliveryWorker: { id: 's', project_id: 's', name: 's', primary_job_id: 's', paused: 'b', pause_reason: 's', pause_reason_truncated: 'b' },
+  ExpectedResets: { weekly: '?i', extra: '?[]i' },
   InboxItem: { origin_kind: '?s', historical_import: '?b', id: 's', conversation_id: 's', sender_worker_id: 's', recipient_worker_id: 's', preview: 's', preview_truncated: 'b', seen: 'b', acknowledged: 'b', created_at: 's', attention: '?@InboxItemAttention' },
   InboxItemAttention: { kind: 's', pull_number: '?i', lane: '?s', operation_id: '?s', evidence_id: '?s', inactive: '?b' },
   InboxPage: { items: '[]@InboxItem', cursor: '?s', has_more: 'b' },
@@ -1235,6 +1417,8 @@ export const apiShapes = {
   NotePage: { items: '[]@NoteSummary', cursor: '?s', has_more: 'b' },
   NoteRevision: { id: 's', project_id: 's', worker_id: 's', job_id: 's', phase: 's', kind: 's', body: 's', status: 's', status_reason: 's', revision: 'i', created_at: 's', updated_at: 's', actor_id: 's', actor_worker_id: 's', recorded_at: 's' },
   NoteSummary: { id: 's', project_id: 's', revision: 'i', worker_id: 's', job_id: 's', phase: 's', kind: 's', status: 's', created_at: 's', updated_at: 's', body_preview: 's', body_truncated: 'b' },
+  PhoneAlert: { id: 'i', sent_at: 's', title: 's', priority: 's', body: 's', issue_id: '?s' },
+  PhoneAlertList: { items: '[]@PhoneAlert' },
   Presentation: { project_id: 's', revision: 'i', name: 's', brand_name: 's', tagline: 's', headings: '{}s', theme: '{}s', review_groups: '?[]@ReviewGroup', suggested_max_pr_files: '?i', worker_order: '?[]s', updated_at: 's' },
   PresentationModelConfig: { name: 's', brand_name: 's', tagline: 's', headings: '{}s', theme: '{}s', review_groups: '?[]@ReviewGroup', suggested_max_pr_files: '?i', worker_order: '?[]s' },
   PresentationRevision: { revision: 'i', actor_id: 's', created_at: 's', state: '@Presentation' },
@@ -1306,8 +1490,12 @@ export const apiShapes = {
   SearchCounts: { job: 'i', note: 'i', finding: 'i' },
   SearchItem: { kind: 's', id: 's', finding: '?i', source_finding_id: '?s', title: 's', snippet: 's', field: 's', status: 's', severity: '?s', pull_number: '?i', channel: '?s', job_id: '?s', worker_id: '?s', at: 's' },
   SearchResults: { project_id: 's', query: 's', kind: '?s', counts: '@SearchCounts', items: '[]@SearchItem', cursor: '?s', has_more: 'b', indexing: '?b' },
-  Worker: { retired: '?b', id: 's', project_id: 's', name: 's' },
+  UsageWindow: { minutes: 'i', left: 'i', reset: '?i' },
+  Worker: { management: '?@WorkerManagement', retired: '?b', id: 's', project_id: 's', name: 's' },
   WorkerContact: { worker_id: 's', attached: 'b', last_seen_at: '~s' },
+  WorkerInbox: { worker_id: 's', name: 's', roles: '[]s', retired: '?b', questions: 'i', messages: 'i', notices: 'i', waiting_since: '?s', active_jobs: 'i', jobs_moved_at: '?s' },
+  WorkerInboxes: { project_id: 's', people_id: 's', items: '[]@WorkerInbox' },
+  WorkerManagement: { group: 's', active: 'i', blocked: 'i', parked: 'i', quiet: 'i', last_job_change: '?s', last_contact: '?s', connection: 's', paused: 'b', roles: '?[]s', waiting_on: '?[]s', job_ids: '?[]s', pending_notes: 'i', note_ids: '?[]s', messages_to_forward: 'i', can_retire: 'b', retirement_blockers: '?[]s', chat_archive: 's' },
   WorkerPause: { worker_id: 's', revision: 'i', paused: 'b', reason: 's' },
   WorkerPauseHistoryEntry: { worker_id: 's', revision: 'i', paused: 'b', reason: 's', actor_id: 's', actor_worker_id: 's', created_at: 's' },
   WorkerPresence: { project_id: 's', evaluated_at: 's', observed_since: 's', complete: 'b', items: '[]@WorkerContact' },
@@ -1317,14 +1505,26 @@ export const apiShapes = {
   WorkerRetirementBlockerGroups: { jobs: '@WorkerRetirementBlockers', notes: '@WorkerRetirementBlockers', messages: '@WorkerRetirementBlockers' },
   WorkerRetirementBlockers: { count: 'i', ids: '[]s' },
   WorkerRoleBrief: { worker_id: 's', revision: 'i', body: 's', updated_at: '?s' },
+  WorkerWakeLocation: { worker_id: 's', revision: 'i', kind: '?s', host: '?s', target: '?s', claimed_at: '?s', host_wake: '?b', claim_generation: '?i' },
 } as const;
 
 export interface ApiShapeTypes {
+  BackupHealth: BackupHealth;
+  BackupHealthRow: BackupHealthRow;
   BrowserSession: BrowserSession;
   BrowserSessionProject: BrowserSessionProject;
   ChecklistHistoryEntry: ChecklistHistoryEntry;
   ChecklistItem: ChecklistItem;
   Checkpoint: Checkpoint;
+  ClaudeUsage: ClaudeUsage;
+  ClaudeWindow: ClaudeWindow;
+  CodexUsage: CodexUsage;
+  Computer: Computer;
+  ComputerEvent: ComputerEvent;
+  ComputerGroup: ComputerGroup;
+  ComputerReading: ComputerReading;
+  ComputerUser: ComputerUser;
+  Computers: Computers;
   ConversationPage: ConversationPage;
   DeliveryChecklist: DeliveryChecklist;
   DeliveryJob: DeliveryJob;
@@ -1333,6 +1533,7 @@ export interface ApiShapeTypes {
   DeliveryProgress: DeliveryProgress;
   DeliverySnapshot: DeliverySnapshot;
   DeliveryWorker: DeliveryWorker;
+  ExpectedResets: ExpectedResets;
   InboxItem: InboxItem;
   InboxItemAttention: InboxItemAttention;
   InboxPage: InboxPage;
@@ -1359,6 +1560,8 @@ export interface ApiShapeTypes {
   NotePage: NotePage;
   NoteRevision: NoteRevision;
   NoteSummary: NoteSummary;
+  PhoneAlert: PhoneAlert;
+  PhoneAlertList: PhoneAlertList;
   Presentation: Presentation;
   PresentationModelConfig: PresentationModelConfig;
   PresentationRevision: PresentationRevision;
@@ -1430,8 +1633,12 @@ export interface ApiShapeTypes {
   SearchCounts: SearchCounts;
   SearchItem: SearchItem;
   SearchResults: SearchResults;
+  UsageWindow: UsageWindow;
   Worker: Worker;
   WorkerContact: WorkerContact;
+  WorkerInbox: WorkerInbox;
+  WorkerInboxes: WorkerInboxes;
+  WorkerManagement: WorkerManagement;
   WorkerPause: WorkerPause;
   WorkerPauseHistoryEntry: WorkerPauseHistoryEntry;
   WorkerPresence: WorkerPresence;
@@ -1441,4 +1648,5 @@ export interface ApiShapeTypes {
   WorkerRetirementBlockerGroups: WorkerRetirementBlockerGroups;
   WorkerRetirementBlockers: WorkerRetirementBlockers;
   WorkerRoleBrief: WorkerRoleBrief;
+  WorkerWakeLocation: WorkerWakeLocation;
 }
