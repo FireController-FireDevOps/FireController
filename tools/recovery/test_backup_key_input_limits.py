@@ -27,10 +27,10 @@ class BackupKeyInputLimits(unittest.TestCase):
 
     def test_local_limit_counts_bytes_and_allows_exact_boundary(self):
         path = self.f.root / "settings"
-        path.write_text("éé")
+        path.write_text("éé", encoding="utf-8")
         with patch.object(backup_key, "MAX_LOCAL_BYTES", 4):
             self.assertEqual(backup_key.read_local(path), "éé")
-            path.write_text("éé ")
+            path.write_text("éé ", encoding="utf-8")
             with self.assertRaises(backup_key.Failed):
                 backup_key.read_local(path)
 

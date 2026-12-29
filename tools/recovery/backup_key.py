@@ -265,6 +265,9 @@ def rclone_secret_values(text):
     found = set()
     for section in sections(text).values():
         for name, value in section.items():
+            if (name.lower() == "pass_bad_blocks" and section.get("type", "").lower() == "crypt"
+                    and value.strip().lower() in ("true", "false")):
+                continue
             if not re.search("pass|secret|token|key|client_id", name, re.IGNORECASE) or not value.strip():
                 continue
             # OAuth tokens are stored as a JSON object in rclone's INI,
@@ -461,6 +464,13 @@ def embedded_json_problem(text, known, name="", level=0):
                 todo.extend((child, depth + 1) for child in value.values())
             elif isinstance(value, list):
                 todo.extend((child, depth + 1) for child in value)
+    except json.JSONDecodeError:
+        # Only fall back to plaintext for a complete TOML array-of-tables
+        # header. Valid nested JSON and explicit JSON files stay on this path.
+        if not name.lower().endswith(".json") and re.match(
+                r"\s*\[\[[ \t]*[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*[ \t]*\]\][ \t]*(?:#|\r?\n|$)", text):
+            return None
+        return "unreadable structured data"
     except (ValueError, RecursionError):
         return "unreadable structured data"
     problem = looks_secret(text, known)
