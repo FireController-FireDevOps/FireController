@@ -51,6 +51,28 @@ class BackupKeyScreeningBounds(unittest.TestCase):
         self.assertLessEqual(long, max(0.02, 9 * short),
                              f"scheme scanning CPU grew from {short:.5f}s to {long:.5f}s")
 
+    def test_url_screening_scales_with_span_length(self):
+        def elapsed(n):
+            text = "https://a/" * n
+            start = time.process_time()
+            self.assertIsNone(backup_key.looks_secret(text, set()))
+            return time.process_time() - start
+
+        short = min(elapsed(200) for _ in range(2))
+        long = min(elapsed(1000) for _ in range(2))
+        self.assertLessEqual(long, max(0.08, 12 * short))
+
+    def test_url_screening_preserves_nested_and_adjacent_addresses(self):
+        for suffix in ("http://n.ntfy.sh/topic", "https://hc-ping.com/test",
+                       "https://a/path?x=1&ApiKEY=value", "https://a/?sig=x",
+                       "https://a/b/" + "abc1" * 6):
+            for separator in ("", " ", '"'):
+                with self.subTest(suffix=suffix, separator=separator):
+                    text = "https://example.test/" + separator + suffix
+                    self.assertTrue(backup_key.address_token(text))
+                    self.assertIsNotNone(backup_key.looks_secret(text, set()))
+        self.assertIsNone(backup_key.looks_secret("https://example.test/help?key=&x=y", set()))
+
     def test_guarded_names_and_address_still_detect_literal_secrets(self):
         for text in (
             "--fixture-token\n: synthetic0123456789",

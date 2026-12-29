@@ -59,3 +59,22 @@ class BackupKeyInputLimits(unittest.TestCase):
         self.assertEqual(run(64), (0, b"a" * 64))
         with self.assertRaisesRegex(backup_key.Failed, "^fixture exceeds the supported size$"):
             run(65)
+
+    def test_rclone_uses_transfer_environment_and_kubernetes_keeps_its_context(self):
+        import os
+        f = self.f
+        folder = backup_key.Folder("rclone", f.conf, "cloud:place", f.root)
+        with patch.dict(os.environ, {"RCLONE_CONFIG_CLOUD_ROOT_FOLDER_ID": "fixture",
+                                    "RCLONE_CONFIG": "other", "RCLONE_DRIVE_ROOT_FOLDER_ID": "other",
+                                    "HTTPS_PROXY": "fixture-proxy", "KUBECONFIG": "fixture-config"}), \
+                patch.object(backup_key, "bounded_output", return_value=(0, b'{"items":[]}')) as run:
+            backup_key.cluster(["kubectl"], ["get", "deployment"], allow_empty=True)
+            self.assertIsNone(run.call_args.kwargs.get("env"))
+            for args in (("lsjson", "remote:"), ("cat", folder.base + backup_key.KEY),
+                         ("copyto", "source", "target")):
+                folder.run(*args)
+                env = run.call_args.kwargs["env"]
+                self.assertFalse(any(k.startswith("RCLONE_") for k in env))
+                self.assertNotIn("KUBECONFIG", env)
+                self.assertEqual(env["HTTPS_PROXY"], "fixture-proxy")
+                self.assertEqual(env["HOME"], str(f.root))

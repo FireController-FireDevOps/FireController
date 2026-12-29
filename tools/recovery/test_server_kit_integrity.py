@@ -47,3 +47,38 @@ class ServerKitIntegrity(unittest.TestCase):
                             server_kit.save({**f.settings, "host": "fake"}, output)
                         self.assertFalse(output.exists())
                 self.assertFalse(output.with_name(output.name + ".partial").exists())
+
+    def test_publication_uses_one_open_file_and_private_directory(self):
+        import os
+        f = self.fixture
+        archive = f.collect().read_bytes()
+        output = f.top / "saved.tar.gz"
+        saved = {}
+        link = os.link
+
+        def receive(*args, stdout, **kwargs):
+            saved["info"] = os.fstat(stdout.fileno())
+            stdout.write(archive)
+
+        def publish(source, dest, **kwargs):
+            self.assertEqual(dest, output.name)
+            self.assertTrue(os.path.samestat(os.fstat(kwargs["dst_dir_fd"]), f.top.stat()))
+            self.assertTrue(os.path.samestat(os.stat(source, dir_fd=kwargs.get("src_dir_fd")), saved["info"]))
+            link(source, dest, **kwargs)
+
+        with patch("subprocess.run", receive), patch.object(os, "link", publish):
+            server_kit.save({**f.settings, "host": "fake"}, output)
+            self.assertTrue(os.path.samestat(output.stat(), saved["info"]))
+            with self.assertRaises(FileExistsError):
+                server_kit.save({**f.settings, "host": "fake"}, output)
+        self.assertEqual(output.read_bytes(), archive)
+        self.assertFalse(list(f.top.glob("*.partial")))
+
+    def test_save_refuses_a_nonprivate_directory_before_transfer(self):
+        f = self.fixture
+        shared = f.top / "shared"
+        shared.mkdir()
+        shared.chmod(0o755)
+        with patch("subprocess.run", side_effect=AssertionError("started transfer")):
+            with self.assertRaises(OSError):
+                server_kit.save({**f.settings, "host": "fake"}, shared / "kit.tar.gz")

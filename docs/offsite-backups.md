@@ -75,6 +75,8 @@ For a rotation that changes the crypt section or its alias chain, use a new bind
 
 The restore note records the OneDrive drive ID when configured. If the stored key file is damaged and remains within the 1 MiB recovery key limit, the helper saves and verifies its original bytes under a unique history name before replacing it. An oversized existing key produces a reported failure before any recovery files are changed; retain the original and resolve it privately. An oversized generated key is also refused. A destination with invalid settings is reported separately so the others can still run.
 
+The recovery helper gives rclone the same environment as the backup transfer. Configure provider settings in the selected rclone file. The helper passes through proxy and certificate settings, but ignores environment overrides for remotes. Kubernetes queries still use the service's Kubernetes configuration. The setup check scans each URL span once, including nested addresses.
+
 The helper reads at most 4 MiB per local settings, comparison or report file. Kubernetes and rclone responses and the generated setup ZIP are limited to 16 MiB each. Remote notes and keys each have a 1 MiB limit. An unreadable destination leaves the previous setup archive in place. Other destinations can still refresh their keys and notes. Check the batch health report for failures, including unreadable batch settings.
 
 The helper reads the required Kubernetes objects separately from optional cert-manager and Traefik objects. An empty optional list is fine. If an optional request fails, discovery must confirm that the type is absent before the helper skips it. A failed batch configuration read replaces the previous result with a failure.

@@ -74,6 +74,36 @@ class ServerKitMountExclusions(unittest.TestCase):
             self.assertFalse(any("synthetic-unselected-content" in n or "firecontroller.sqlite" in n
                                  for n in archive.getnames()))
         self.assertFalse(any("synthetic-unselected-content" in s for s in manifest["skipped"]))
+    def test_mounted_offsite_folders_only_save_selected_private_dependencies(self):
+        import json
+        f = self.fixture
+        config = f.top / "host-settings"
+        config.mkdir()
+        f.offsite_root.mkdir(mode=0o700)
+        folder = f.offsite_root / "rclone-configs"
+        folder.mkdir(mode=0o700)
+        selected = folder / "selected.conf"
+        extra = folder / "extra.conf"
+        for path in (selected, extra):
+            path.write_text("fixture")
+            path.chmod(0o600)
+        (config / "offsite.json").write_text(json.dumps({"version": 1, "rclone_config": str(selected)}))
+        alias = f.top / "mounted-alias"
+        alias.symlink_to(folder, target_is_directory=True)
+        self.set_mounts((f.offsite_root, folder, alias, f.login))
+        for mode in (0o600, 0o644):
+            selected.chmod(mode)
+            with self.subTest(mode=mode):
+                path = f.collect()
+                manifest = server_kit.read_kit(path)
+                with tarfile.open(path) as archive:
+                    names = archive.getnames()
+                self.assertNotIn("files" + str(extra), names)
+                self.assertIn("files" + str(f.login / "auth.json"), names)
+                self.assertEqual(names.count("files" + str(selected)), int(mode == 0o600))
+                if mode == 0o644:
+                    self.assertTrue(any(line.startswith(str(selected) + ": credential dependency")
+                                        for line in manifest["skipped"]))
 
 
 if __name__ == "__main__":
