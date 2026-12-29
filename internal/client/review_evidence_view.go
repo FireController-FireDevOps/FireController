@@ -44,7 +44,10 @@ type ReviewEvidenceView struct {
 var (
 	agentPromptBlock = regexp.MustCompile(`(?s)<!-- ai-agent-prompt:start -->.*?<!-- ai-agent-prompt:end -->`)
 	htmlComment      = regexp.MustCompile(`(?s)<!--.*?-->`)
-	pictureTag       = regexp.MustCompile(`(?s)<picture>.*?</picture>\s?`)
+	// Keep a separator after inline pictures adjacent to a prose word.
+	// Other icon padding (including the leading bold severity icon)
+	// retains the established presentation-only removal.
+	pictureTag       = regexp.MustCompile(`(?s)([\p{L}\p{N}])(?:<picture>.*?</picture>)+(\s?)|<picture>.*?</picture>\s?`)
 	extraBlankLines  = regexp.MustCompile(`\n{3,}`)
 	htmlPreCodeStart = regexp.MustCompile(`^<pre><code(?: class="language-[\w-]+")?>`)
 )
@@ -61,7 +64,7 @@ var htmlItemParts = regexp.MustCompile("(?s)```.*?```" +
 
 // unwrapHTMLItem writes only that exact shape as the Markdown CodeRabbit's
 // other findings use. Escaped tags in the prose stay as the text they stand for.
-func unwrapHTMLItem(detail string) (string, bool) {
+func unwrapHTMLItem(detail, protectedPrefix string) (string, bool) {
 	const maxDepth = 64
 	const maxOutput = 4 << 20
 	if !strings.HasPrefix(detail, "<li><div>") {
@@ -107,7 +110,14 @@ func unwrapHTMLItem(detail string) (string, bool) {
 	blockEnded := false
 	strongOpen, emOpen := false, false
 	unsafeEmphasisText := func(text string) bool {
-		return strongOpen && strings.ContainsRune(text, '*') || emOpen && strings.ContainsRune(text, '_')
+		// Raw delimiter punctuation in HTML prose is literal even outside
+		// an HTML emphasis element. Unwrapping it can create Markdown
+		// emphasis or block markers. Keep the original on ambiguity.
+		// The collision-safe marker prefix itself can contain an underscore.
+		if strings.ContainsRune(protectedPrefix, '_') {
+			text = strings.ReplaceAll(text, protectedPrefix, "")
+		}
+		return strings.ContainsAny(text, "*_")
 	}
 	marker := func(list htmlList) string {
 		if list.ordered {
@@ -656,8 +666,9 @@ func (d *htmlDelimiters) decorationEnd(s string, start int, escaped bool) int {
 				return start
 			}
 			end := close + len(closer)
-			// Match the previous regexp's optional single ASCII whitespace.
-			if end < len(s) && strings.ContainsRune(" \t\n\f\r", rune(s[end])) {
+			previous, _ := utf8.DecodeLastRuneInString(s[:start])
+			if !unicode.IsLetter(previous) && !unicode.IsNumber(previous) &&
+				end < len(s) && strings.ContainsRune(" \t\n\f\r", rune(s[end])) {
 				end++
 			}
 			return end
@@ -876,14 +887,14 @@ func (r quotedCodeRestore) joinedMarkers(s string) bool {
 	return false
 }
 
-// A candidate inline HTML tag with a backtick in its attribute area is
-// ambiguous for the Markdown run index. Refuse that conversion rather than
-// interpret its attributes as code. This is a forward-only scan, not an HTML
-// parser: quote boundaries matter even when the candidate is unsupported.
+// An inline HTML tag with a backtick in its attribute area or comment-like
+// text in a quoted attribute is ambiguous for the presentation scanners.
+// Retain the original rather than interpret attributes as code or decoration.
+// This is a forward-only scan, not an HTML parser.
 var inlineHTMLAttributeStart = regexp.MustCompile(`<[A-Za-z][A-Za-z0-9-]*[\s]`)
 
-func ambiguousHTMLAttributeBacktick(s string) bool {
-	if !strings.ContainsRune(s, '`') {
+func ambiguousHTMLAttribute(s string) bool {
+	if !strings.ContainsRune(s, '`') && !strings.Contains(s, "<!--") {
 		return false
 	}
 	for from := 0; from < len(s); {
@@ -896,7 +907,7 @@ func ambiguousHTMLAttributeBacktick(s string) bool {
 	attributes:
 		for from < len(s) {
 			c := s[from]
-			if c == '`' {
+			if c == '`' || quote != 0 && strings.HasPrefix(s[from:], "<!--") {
 				return true
 			}
 			if quote != 0 {
@@ -922,7 +933,7 @@ func ambiguousHTMLAttributeBacktick(s string) bool {
 }
 
 func protectQuotedCode(s string) (string, quotedCodeRestore, bool) {
-	if ambiguousHTMLAttributeBacktick(s) {
+	if ambiguousHTMLAttribute(s) {
 		return s, quotedCodeRestore{}, false
 	}
 	// The protection scanners operate on LF/CRLF lines. A bare CR may
@@ -1142,7 +1153,7 @@ func CompactFindingDetail(detail string) string {
 	}
 	out = agentPromptBlock.ReplaceAllString(out, "")
 	out = htmlComment.ReplaceAllString(out, "")
-	out = pictureTag.ReplaceAllString(out, "")
+	out = pictureTag.ReplaceAllString(out, "$1$2")
 	// A decoration can legitimately remove a protected escaped closer
 	// along with its wrapper. What survives HTML restoration is the
 	// Markdown marker count the converter must preserve exactly.
@@ -1154,7 +1165,7 @@ func CompactFindingDetail(detail string) string {
 	if remaining > original.markdownCount {
 		return detail
 	}
-	out, ok = unwrapHTMLItem(strings.TrimSpace(out))
+	out, ok = unwrapHTMLItem(strings.TrimSpace(out), original.prefix)
 	// A refused conversion or synthesized marker must never corrupt the
 	// original finding. In particular, preserve the unmodified detail even
 	// if provider decoration was already removed before conversion failed.
