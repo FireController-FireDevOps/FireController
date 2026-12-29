@@ -2,7 +2,11 @@
 
 **In short:** an agent can ask the user a question on a job. The question holds one named step, or the whole job, until it is settled. It goes to the inbox of whoever asked for the job, or of everyone on the project. They answer there or on the job page, and the answer goes to the agent as a message.
 
-This is for decisions only the user can make. Agents ask each other with an [inbox question](local-api.md#durable-messages). A person who wants to tell or ask an agent something [messages it from the job page](page-questions.md).
+Ask the user about real choices in how something looks or works for them, or when only they can act, like signing in. Decide technical questions yourself and say what you chose. If unsure, ask the project coordinator first. They answer what they can and take the rest to the user.
+
+Use a job whose title says what the work is. Explain in plain words what would change for the user or what you need them to do. Leave out test codes and file paths. Recommend an option when there’s a choice. Only reopen a settled question if new facts change the answer.
+
+Agents ask each other with an [inbox question](local-api.md#durable-messages). A person who wants to tell or ask an agent something [messages it from the job page](page-questions.md).
 
 ## People and their inboxes
 

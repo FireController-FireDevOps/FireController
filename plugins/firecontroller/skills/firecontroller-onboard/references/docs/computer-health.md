@@ -17,7 +17,7 @@ A reading goes out every minute, and every 15 seconds while the computer is shor
 
 ## Levels
 
-The levels are constants in [`internal/computers/record.go`](https://github.com/FireController-FireDevOps/FireController/blob/7609800d03209280b29c6bbcee47b104a8132e12/internal/computers/record.go). They come from one PC in December 2026. When it froze, stall went from 1% to 13% in 20 seconds and to 98% within 9 minutes, with over 5 GB of memory still free: the group holding the chats was at its limit. But stall also reached 14% or more, for up to four minutes, while the chats' own group hardly stalled: one job was held back at its own small limit, or something was read back from swap. So stall counts at once only where memory is short too, and anywhere else when it lasts.
+The levels are constants in [`internal/computers/record.go`](https://github.com/FireController-FireDevOps/FireController/blob/de19be1ab5f7731bc7f27772d31a9e895e2fe054/internal/computers/record.go). They come from one PC in December 2026. When it froze, stall went from 1% to 13% in 20 seconds and to 98% within 9 minutes, with over 5 GB of memory still free: the group holding the chats was at its limit. But stall also reached 14% or more, for up to four minutes, while the chats' own group hardly stalled: one job was held back at its own small limit, or something was read back from swap. So stall counts at once only where memory is short too, and anywhere else when it lasts.
 
 Stall counts:
 
@@ -83,7 +83,7 @@ Both readers use the default local Claude Code login. They never read the sign-i
 
 ### Scheduled readings on Linux or WSL
 
-With the computer owner’s agreement, set `"claude_usage": true` in the [wake helper configuration](https://github.com/FireController-FireDevOps/FireController/blob/7609800d03209280b29c6bbcee47b104a8132e12/tools/wake/README.md#configuration). It defaults to off. Restart the updated helper. At startup and then every 15 minutes it runs only `claude -p "/usage" --output-format stream-json --verbose` with closed input and a 30-second timeout. It never sends a chat prompt. The helper reads the [structured usage report](https://code.claude.com/docs/en/agent-sdk/typescript#sdkusagereport) for the session and all-model weekly meters, subtracts the percentages used from 100 and ignores model-specific rows. It discards the command output.
+With the computer owner’s agreement, set `"claude_usage": true` in the [wake helper configuration](https://github.com/FireController-FireDevOps/FireController/blob/de19be1ab5f7731bc7f27772d31a9e895e2fe054/tools/wake/README.md#configuration). It defaults to off. Restart the updated helper. At startup and then every 15 minutes it runs only `claude -p "/usage" --output-format stream-json --verbose` with closed input and a 30-second timeout. It never sends a chat prompt. The helper reads the [structured usage report](https://code.claude.com/docs/en/agent-sdk/typescript#sdkusagereport) for the session and all-model weekly meters, subtracts the percentages used from 100 and ignores model-specific rows. It discards the command output.
 
 The command can be rate limited. Missing reports, unsuccessful results and timeouts do not trigger immediate retries. If a run reports tokens or a charge, the helper logs a warning and stops the timer across restarts. Check the installed Claude Code version and confirm the command is free before removing `~/.local/state/fc-wake/claude-usage-stopped` and restarting. Set `claude_usage` to false to disable the timer.
 

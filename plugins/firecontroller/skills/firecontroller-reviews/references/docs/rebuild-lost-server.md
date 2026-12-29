@@ -20,7 +20,7 @@ Make a new kit after changing anything in that list:
 python3 tools/recovery/server_kit.py
 ```
 
-It uses the [deploy settings](hosting.md#one-command-deploy-and-its-settings), reads the server over SSH, changes nothing there, and writes `~/.config/firecontroller/recovery/server-kit-DATE.tar.gz`. It lists everything it left out. The 64 MiB private-file collection limit includes file and directory tar metadata, padded file payloads and the manifest, even for empty files, links and skipped paths. Kubernetes object exports are separate. If the limit is exceeded, no kit is saved. For offsite credentials, the collector follows the saved standard `/etc/firecontroller/offsite.json`, `batch.json` and `offsite-batch.json` settings and explicit destination JSON files in that same directory to the default `/var/lib/firecontroller-offsite/rclone.conf` or named `.conf` files directly in its private `rclone-configs` directory. It reports unavailable, linked or unsupported dependencies instead of walking other credential directories. Save any custom configuration or credential paths separately in private custody. The archive holds secrets.
+It uses the [deploy settings](hosting.md#one-command-deploy-and-its-settings), reads the server over SSH, changes nothing there, and writes `~/.config/firecontroller/recovery/server-kit-DATE.tar.gz`. Check the skipped list before relying on the kit. If the collector could not list the data root or systemd directory, restore access and collect the kit again. The 64 MiB private-file collection limit includes file and directory tar metadata, padded file payloads and the manifest, even for empty files, links and skipped paths. Kubernetes object exports are separate. If the limit is exceeded, no kit is saved. For offsite credentials, the collector follows the saved standard `/etc/firecontroller/offsite.json`, `batch.json` and `offsite-batch.json` settings and explicit destination JSON files in that same directory to the default `/var/lib/firecontroller-offsite/rclone.conf` or named `.conf` files directly in its private `rclone-configs` directory. It reports unavailable, linked or unsupported dependencies instead of walking other credential directories. Save any custom configuration or credential paths separately in private custody. The archive holds secrets.
 
 Use a private output directory that you own, with no symbolic links in its path. The helper reads the entire compressed archive back from the open file before publishing it in that directory. It never replaces an existing kit. On Linux, publication uses the open file through `/proc/self/fd`.
 
@@ -57,7 +57,7 @@ Without the browser build, `fcd` works but its website answers 503.
 
 ## 3. Fetch and restore
 
-Follow `how-to-restore/HOW-TO-RESTORE.txt` in the cloud folder. It gives the connection settings and a ready `offsite.json` for that destination. If the note is missing, write `/private/offsite.json` from the [example](https://github.com/FireController-FireDevOps/FireController/blob/7609800d03209280b29c6bbcee47b104a8132e12/examples/offsite/offsite.json):
+Follow `how-to-restore/HOW-TO-RESTORE.txt` in the cloud folder. It gives the connection settings and a ready `offsite.json` for that destination. If the note is missing, write `/private/offsite.json` from the [example](https://github.com/FireController-FireDevOps/FireController/blob/de19be1ab5f7731bc7f27772d31a9e895e2fe054/examples/offsite/offsite.json):
 
 - Set `rclone_binary` to `/private/rclone` and `rclone_config` to `/private/rclone.conf`. Recreate the provider login and matching crypt configuration in that private file using the saved backup key and the provider account. Keep both the file and its directory private.
 - Set `instance_id` to the old instance. List it with `/private/rclone --config /private/rclone.conf lsf REMOTE:`, using the encrypted remote and folder.
@@ -118,7 +118,7 @@ Check on GitHub what the old server did after the backup was taken, then stop th
 ## 8. Reconnect everyone
 
 - Each person and agent needs a new login and a profile with the new instance ID. Connected apps have to sign in again, and connector tokens have to be [made again](remote-mcp.md#operator-setup).
-- The [wake helper](https://github.com/FireController-FireDevOps/FireController/blob/7609800d03209280b29c6bbcee47b104a8132e12/tools/wake/README.md) uses those profiles; check it with `fc-wake -check`.
+- The [wake helper](https://github.com/FireController-FireDevOps/FireController/blob/de19be1ab5f7731bc7f27772d31a9e895e2fe054/tools/wake/README.md) uses those profiles; check it with `fc-wake -check`.
 - [Set up offsite backups](offsite-backups.md#installation-and-authentication) for the new instance ID, with new state folders, and run one round trip. The old copies stay where they are and are no longer thinned out.
 - Make a new server kit.
 

@@ -48,6 +48,10 @@ Allow more than the default five minutes for a large copy. The restored copy is 
 
 ## 4. Move it forward
 
+**Stop after step 3** for Health v6 or any sealed historical backup that current tooling rejects for an older execution schema or an unsupported physical definition with the same version stamp. Keep the original unchanged and the inactive copy fenced and disconnected. Neither matching-build verification nor acceptance by an intermediate release qualifies that copy for conversion or live recovery.
+
+Continue only with a recovery point qualified for activation and migration.
+
 A copy must be [activated](backups.md) with its own release before any release will upgrade it. For recovery, [stop and fence the old server](rebuild-lost-server.md#1-stop-the-old-server) before activation. The command records that you have done this. A private directory alone provides no isolation. For a rehearsal, run activation and migration only inside the [verified networkless sandbox](rebuild-lost-server.md#rehearsing) and discard the copy afterwards.
 
 ```sh
@@ -55,7 +59,7 @@ A copy must be [activated](backups.md) with its own release before any release w
 /private/fcd-CURRENT migrate --data-dir /private/restored --timeout 30m --validate-source
 ```
 
-Each release carries only recent upgrade steps. For the builds listed above, try `7e8ff340c` as an intermediate release. Confirm that it accepts the full source layout before continuing.
+Each release carries only recent upgrade steps. For eligible backups from the builds listed above, try `7e8ff340c` as an intermediate release. Confirm that it accepts the full source layout before continuing.
 
 ```sh
 /private/fcd-7e8ff340c migrate --data-dir /private/restored --timeout 30m --validate-source

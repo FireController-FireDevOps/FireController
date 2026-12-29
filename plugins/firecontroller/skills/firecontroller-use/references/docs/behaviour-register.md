@@ -1,6 +1,8 @@
 # Behaviour register
 
-These are the user’s decisions. Get their OK before changing a decision or breaking or removing a test that protects it. Name the entry when asking. See [design decisions](decisions.md) for architecture.
+These are the user’s decisions. [Ask the user](job-questions.md) before changing one or weakening or removing anything a protected test checks.
+
+You can edit a protected test if it still checks everything it checked before. For example, you can follow a moved file, update a label in a test or make an assertion stricter. Record what changed and why on the job. Add tests for new decisions. See [design decisions](decisions.md) for architecture.
 
 ## How to add an entry
 
