@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -168,8 +169,10 @@ func myQuestions(store *core.Store) http.HandlerFunc {
 		}
 		only := query.Get("question_id")
 		countOnly := query.Get("view") == "count"
-		if query.Has("view") && (!countOnly || query.Has("question_id")) {
-			core.WriteError(w, core.Fail("invalid_query", "Use view=count on its own.", http.StatusBadRequest))
+		deliveryView := query.Get("view") == "delivery"
+		preview := deliveryQuestions{Items: []deliveryQuestion{}}
+		if query.Has("view") && ((!countOnly && !deliveryView) || query.Has("question_id")) {
+			core.WriteError(w, core.Fail("invalid_query", "Use view=count or view=delivery on its own.", http.StatusBadRequest))
 			return
 		}
 		out := myQuestionList{NeedsAnswer: []myQuestion{}, WaitingForAgent: []myQuestion{}, Closed: []myQuestion{}, AgentProblems: []agentProblem{}, Replies: []inbox.PersonReply{}}
@@ -191,6 +194,13 @@ func myQuestions(store *core.Store) http.HandlerFunc {
 				user, string(listed)).Scan(&out.NeedsAnswerCount)
 			if err != nil || countOnly {
 				return err
+			}
+			if deliveryView {
+				preview.Total = out.NeedsAnswerCount
+				if preview.Total == 0 || !slices.Contains(projects, scope.ProjectID) {
+					return nil
+				}
+				return readDeliveryQuestions(ctx, tx, scope.ProjectID, user, &preview)
 			}
 			if out.User != nil {
 				if out.NeedsName, err = core.UserNeedsName(ctx, tx, scope.PrincipalID, out.User.Name); err != nil {
@@ -228,6 +238,10 @@ func myQuestions(store *core.Store) http.HandlerFunc {
 		})
 		if err != nil {
 			core.WriteError(w, err)
+			return
+		}
+		if deliveryView {
+			core.WriteJSON(w, http.StatusOK, preview)
 			return
 		}
 		if countOnly {

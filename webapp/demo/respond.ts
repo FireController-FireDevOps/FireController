@@ -271,6 +271,19 @@ const deliveryJob = (at: DemoProject, job: DemoJob, cards: boolean) => {
       next_truncated: false,
       blocker_truncated: false,
     },
+    ...(cards && job.status === 'blocked' && job.blockers?.length
+      ? {
+          waits: job.blockers.map((b) => ({
+            kind: b.kind,
+            target: b.job_id ?? b.worker_id ?? String(b.pull_number ?? ''),
+            label: b.job_id
+              ? (at.jobs.find((j) => jobID(at, j.key) === b.job_id)?.title ?? '')
+              : b.worker_id
+                ? (at.workers.find((w) => workerRef(at, w.key) === b.worker_id)?.name ?? '')
+                : '',
+          })),
+        }
+      : {}),
     ...(job.published ? { summary: publishedOf(at, job) } : {}),
     ...(cards
       ? {}
@@ -1511,6 +1524,14 @@ function read(at: DemoProject, path: string, query: URLSearchParams): DemoAnswer
     case 'conversations':
       return threadPage(at, rest[0], query);
     case 'my-questions':
+      if (query.get('view') === 'delivery') {
+        const mine = myQuestions.needs_answer.filter((q) => q.project_id === at.project.id);
+        return ok({
+          needs_answer_count: myQuestions.needs_answer_count,
+          project_count: mine.length,
+          items: mine.slice(0, 3).map(({ id, question, job_title }) => ({ id, question, title: job_title })),
+        });
+      }
       return ok(query.get('view') === 'count' ? { needs_answer_count: myQuestions.needs_answer_count } : myQuestions);
     case 'question-devices':
       return ok({ key: '', devices: [] });

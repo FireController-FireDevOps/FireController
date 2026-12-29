@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router';
 import { ChangeAge, useChanges } from './changes-page';
-import { deliveryReviewQuery } from './delivery';
+import { deliveryReviewQuery } from './delivery-hero';
 import { DetailJoin } from './detail-separator';
 import { jobFilterSearch } from './job-navigation';
 import { JobWorkLine, workRefresh } from './job-work';

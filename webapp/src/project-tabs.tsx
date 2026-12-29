@@ -154,7 +154,7 @@ export function ProjectTabs({
     >
       {icon}
       <span className="tab-label">{labels[key]}</span>
-      {key === 'inbox' && <QuestionCount countOnly={!needsInbox} />}
+      {key === 'inbox' && <QuestionCount countOnly={!needsInbox} delivery={at === 'delivery'} />}
       {key === 'health' && mark}
     </Link>
   );

@@ -396,3 +396,34 @@ describe('bounded stored Delivery API', () => {
     api.close();
   });
 });
+
+it('rejects wrong question counts, broken links and invalid wait targets on Delivery', async () => {
+  const api = await client();
+  const preview = {
+    project_count: 1,
+    needs_answer_count: 3,
+    items: [{ id: 'question_one', title: 'Release', question: 'Ready?' }],
+  };
+  const fetch = vi.fn().mockResolvedValueOnce(json(preview));
+  vi.stubGlobal('fetch', fetch);
+  await expect(api.deliveryQuestions()).resolves.toEqual(preview);
+  expect(String(fetch.mock.calls[0][0])).toContain('/my-questions?view=delivery');
+  for (const invalid of [
+    { project_count: 4 },
+    { project_count: 0 },
+    { needs_answer_count: 0 },
+    { items: [{ ...preview.items[0], id: '' }] },
+  ]) {
+    fetch.mockResolvedValueOnce(json({ ...preview, ...invalid }));
+    await expect(api.deliveryQuestions()).rejects.toMatchObject({ code: 'invalid_response' });
+  }
+  const board = snapshot();
+  const job = board.jobs.items[0];
+  job.status = 'blocked';
+  job.waits = [{ kind: 'job', target: 'job_two', label: 'Release' }];
+  fetch.mockResolvedValueOnce(json(board));
+  await expect(api.delivery({ view: 'cards' })).resolves.toEqual(board);
+  job.waits[0].target = '';
+  fetch.mockResolvedValueOnce(json(board));
+  await expect(api.delivery({ view: 'cards' })).rejects.toMatchObject({ code: 'invalid_response' });
+});

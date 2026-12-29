@@ -55,6 +55,13 @@
 - **Origin.** The user, 14 Dec 2026.
 - **Pinned by.** `TestPackagedBrowserSmoke` checks navigation and absence of worker lanes on queue reload. The review archive browser fixture checks legacy fragments.
 
+## B119 Delivery puts questions and blocked jobs first
+
+- **Rule.** [Delivery](browser-experience.md#default-delivery-homepage) opens with a dark For you panel for this person's questions, lines connecting blocked jobs to their recorded waits, then active jobs. On a phone the waits follow the questions. On a computer they sit alongside them. Hide the panel when there are no questions to answer. Keep worker lanes and parked jobs reachable.
+- **Why.** One answer can unblock several jobs. Nobody should have to maintain a second list of them.
+- **Origin.** The user chose option 1 and its Project-style design on 28 Dec 2026.
+- **Pinned by.** `TestDeliveryQuestions`, `TestDeliveryQuestionsStayInThisProject`, `TestDeliveryWaitingJobs` and `webapp/src/delivery-focus.test.tsx`. Check the two layouts in Chromium.
+
 ## B59 Queue rows keep their height on phones
 
 - **Rule.** After a new commit, each lane keeps the previous head's progress box, dimmed, until the new head's progress arrives. On phones the CI pill drops "Required" and the branch (the hover detail keeps both), and each lane shows only its latest 3 review tiles; the run count and Review history cover the rest. Scroll anchoring stays on.

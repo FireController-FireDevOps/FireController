@@ -438,6 +438,24 @@ export interface ChecklistHistoryEntry {
   created_at: string;
 }
 
+export interface DeliveryWait {
+  kind: string;
+  target: string;
+  label: string;
+}
+
+export interface DeliveryQuestion {
+  id: string;
+  question: string;
+  title: string;
+}
+
+export interface DeliveryQuestions {
+  needs_answer_count: number;
+  project_count: number;
+  items: DeliveryQuestion[];
+}
+
 export interface DeliveryWorker {
   id: string;
   project_id: string;
@@ -466,6 +484,7 @@ export interface DeliveryChecklist {
 }
 
 export interface DeliveryJob {
+  waits?: DeliveryWait[];
   id: string;
   title: string;
   worker_id: string;
@@ -1821,11 +1840,14 @@ export const apiShapes = {
   Computers: { project_id: 's', items: '[]@Computer' },
   ConversationPage: { conversation_id: 's', root_message_id: 's', items: '[]@Message', cursor: '?s', has_more: 'b' },
   DeliveryChecklist: { revision: 'i', job_revision: 'i', total: 'i', done: 'i', created_at: 's' },
-  DeliveryJob: { id: 's', title: 's', worker_id: 's', worker_name: 's', status: 's', revision: 'i', updated_at: 's', progress: '@DeliveryProgress', summary: '?@JobPublicSummary', brief_preview: '?s', brief_preview_truncated: '?b', checklist: '?~@DeliveryChecklist' },
+  DeliveryJob: { waits: '?[]@DeliveryWait', id: 's', title: 's', worker_id: 's', worker_name: 's', status: 's', revision: 'i', updated_at: 's', progress: '@DeliveryProgress', summary: '?@JobPublicSummary', brief_preview: '?s', brief_preview_truncated: '?b', checklist: '?~@DeliveryChecklist' },
   'DeliveryPage<DeliveryJob>': { items: '[]@DeliveryJob', cursor: '?s', has_more: 'b' },
   'DeliveryPage<DeliveryWorker>': { items: '[]@DeliveryWorker', cursor: '?s', has_more: 'b' },
   DeliveryProgress: { summary: 's', next: 's', blocker: 's', summary_truncated: 'b', next_truncated: 'b', blocker_truncated: 'b' },
+  DeliveryQuestion: { id: 's', question: 's', title: 's' },
+  DeliveryQuestions: { needs_answer_count: 'i', project_count: 'i', items: '[]@DeliveryQuestion' },
   DeliverySnapshot: { workers: '@DeliveryPage<DeliveryWorker>', jobs: '@DeliveryPage<DeliveryJob>' },
+  DeliveryWait: { kind: 's', target: 's', label: 's' },
   DeliveryWorker: { id: 's', project_id: 's', name: 's', primary_job_id: 's', paused: 'b', pause_reason: 's', pause_reason_truncated: 'b' },
   ExpectedResets: { weekly: '?i', extra: '?[]i' },
   HostedLaneHold: { pull_number: 'i', attempt: '@ReviewAttemptSummary', confirmed: '?b' },
@@ -2010,7 +2032,10 @@ export interface ApiShapeTypes {
   'DeliveryPage<DeliveryJob>': DeliveryPage<DeliveryJob>;
   'DeliveryPage<DeliveryWorker>': DeliveryPage<DeliveryWorker>;
   DeliveryProgress: DeliveryProgress;
+  DeliveryQuestion: DeliveryQuestion;
+  DeliveryQuestions: DeliveryQuestions;
   DeliverySnapshot: DeliverySnapshot;
+  DeliveryWait: DeliveryWait;
   DeliveryWorker: DeliveryWorker;
   ExpectedResets: ExpectedResets;
   HostedLaneHold: HostedLaneHold;

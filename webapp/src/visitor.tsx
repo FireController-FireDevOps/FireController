@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, Navigate, Route, Routes, useLocation, useMatch, useNavigate } from 'react-router';
 import { BrowserActionMemory } from './browser-actions';
 import { ChangesPage } from './changes-page';
-import { DeliveryHero } from './delivery';
+import { DeliveryHero } from './delivery-hero';
 import { EditorialMarkdown } from './editorial-markdown';
 import { JobGroup, JobList, JobRow } from './job-list';
 import { workRefresh } from './job-work';

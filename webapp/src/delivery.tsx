@@ -1,27 +1,24 @@
+import { isRecoverableRead } from './read-retry';
+import { DeliveryFocus } from './delivery-focus';
+import { deliveryQuestionsQuery } from './job-questions';
 import { useReloadWindow, validWindowDepth } from './reload-window';
-import { usePresentation, useProjectHeading } from './presentation-context';
+import { usePresentation } from './presentation-context';
 import { useWorkerPresence, WorkerPresenceView } from './worker-presence-view';
 import type { WorkerPresence } from './worker-presence';
-import { useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import { Link, useLocation, useNavigationType } from 'react-router';
 import { useQuery } from '@tanstack/react-query';
 import { ReadState, signalFor, useWorkspace, type Session } from './workspace';
-import type { DeliverySnapshot, ReviewQueue } from './types';
-import { ReviewQueueRow, reviewQueueQuery } from './review-workspace';
+import type { DeliverySnapshot } from './types';
 import { DeliveryBoardArchive } from './delivery-board';
 import { workerPath } from './record-names';
 import { RelativeTime } from './relative-time';
 import { EditorialMarkdown } from './editorial-markdown';
 import { DeliveryJobCard, titleWords, WorkerLaneDisplay } from './delivery-display';
-import { MergeHeadSkeleton } from './loading';
-import { useReviewProgress } from './review-progress-view';
-import type { ReviewProgressItem } from './review-progress';
-import { currentNextReviews, type NextReviews } from './next-reviews';
-import { useNextReviews } from './next-reviews-view';
-import { useReviewQueueFrame } from './review-frame-view';
 import { scrollBelowHeader } from './reading-position';
-import { deliveryHash, reviewQueueHeadHash, selectMergeHead } from './review-queue-navigation';
+import { deliveryHash } from './review-queue-navigation';
 
+export { DeliveryHero, deliveryReviewQuery, MergeHeadContent } from './delivery-hero';
 export { selectMergeHead } from './review-queue-navigation';
 
 type DeliveryWorker = DeliverySnapshot['workers']['items'][number];
@@ -77,19 +74,6 @@ export function deliveryQuery(session: Session, key: readonly string[], workerCu
       session.api.delivery({ ...options, view: 'cards' }, signalFor(session, signal)),
     staleTime: Infinity,
   };
-}
-export function deliveryReviewQuery(session: Session, key: readonly string[], preview?: 'head' | 'project') {
-  const full = reviewQueueQuery(session, key, 'recent');
-  if (!preview || session.visitor) return full;
-  return {
-    ...full,
-    queryKey: [...full.queryKey, preview],
-    queryFn: ({ signal }: { signal: AbortSignal }) =>
-      session.api.reviewQueue({ view: 'recent', limit: 20, preview }, signalFor(session, signal)),
-  };
-}
-function preview(value: string, truncated: boolean): string {
-  return value + (truncated ? '…' : '');
 }
 function DeliveryProsePreview({
   value,
@@ -247,141 +231,14 @@ export function DeliveryLanes({
   );
 }
 
-export function MergeHeadContent({
-  queue,
-  home,
-  progress,
-  progressFailed,
-  progressPending,
-  nextReviews,
-  channels,
-}: {
-  queue: ReviewQueue;
-  home: string;
-  progress?: ReviewProgressItem;
-  progressFailed?: boolean;
-  progressPending?: boolean;
-  nextReviews?: NextReviews;
-  channels?: ('hosted' | 'cli')[];
-}) {
-  const label = useProjectHeading('reviews');
-  const head = selectMergeHead(queue);
-  if (head.state === 'none' || (head.state === 'unknown' && head.reason === 'unconfigured')) return null;
-  const currentNext = currentNextReviews(queue.snapshot_id, queue.items, nextReviews);
-  const jump = (
-    <Link
-      className="review-details-link"
-      to={`${home}/reviews${reviewQueueHeadHash}`}
-      aria-label="Jump to review queue"
-    >
-      Review queue ↗
-    </Link>
-  );
-  return (
-    <>
-      <p className="eyebrow">{label}</p>
-      {head.state === 'head' ? (
-        <ul className="review-queue">
-          <ReviewQueueRow
-            pull={head.pull}
-            snapshot={queue.snapshot_id}
-            progress={progress}
-            progressFailed={progressFailed}
-            progressPending={progressPending}
-            awaitProgress
-            nextReviews={currentNext}
-            channels={
-              channels ?? (nextReviews?.configured ? nextReviews.channels.map((channel) => channel.channel) : undefined)
-            }
-            footer={jump}
-            anchor={false}
-            // The standalone queue holds the scheduling controls.
-            scheduling={false}
-          />
-        </ul>
-      ) : (
-        <>
-          <h2>Queue head not determined</h2>
-          <p>
-            {head.reason === 'preceding'
-              ? 'An earlier queue entry has unknown state.'
-              : 'No open PR is loaded yet; more queue entries remain.'}
-          </p>
-          {jump}
-        </>
-      )}
-    </>
-  );
-}
-export function DeliveryHero({ children }: { children: ReactNode }) {
-  const { session, key, home } = useWorkspace();
-  const { pathname } = useLocation();
-  // On first load the URL can still contain the project ID while home uses its handle.
-  const route = pathname.match(/^\/projects\/[^/]+(.*)$/u)?.[1];
-  const preview = route === undefined || route === '/reviews' ? undefined : route === '/project' ? 'project' : 'head';
-  const query = useQuery({
-    ...deliveryReviewQuery(session, key, preview),
-    // Keep the populated banner while switching between projections. Never
-    // carry it across a project, session or worker switch, or seed the list.
-    placeholderData: (previous, source) =>
-      source && key.every((part, i) => source.queryKey[i] === part) ? previous : undefined,
-  });
-  const nextReviews = useNextReviews(!session.visitor && !!query.data?.configured);
-  const frame = useReviewQueueFrame(
-    JSON.stringify([...key, 'delivery-head']),
-    query,
-    nextReviews,
-    true,
-    !session.visitor,
-  );
-  const queue = frame?.queue;
-  const progress = useReviewProgress(queue?.items ?? []);
-  const head = queue && selectMergeHead(queue);
-  const showHead = Boolean(
-    query.isPending ||
-    query.error ||
-    head?.state === 'head' ||
-    (head?.state === 'unknown' && head.reason !== 'unconfigured'),
-  );
-  return (
-    <div className={`delivery-hero${showHead ? '' : ' delivery-hero-identity-only'}`}>
-      {children}
-      {showHead && (
-        <section className="hero delivery-merge-head" aria-label="Review queue head">
-          {query.isPending && !queue && !query.error ? (
-            <MergeHeadSkeleton />
-          ) : (
-            <ReadState read={query} error={query.error} loading={false} empty={false} retained={!!queue}>
-              {queue && (
-                <MergeHeadContent
-                  queue={queue}
-                  home={home}
-                  nextReviews={frame?.nextReviews}
-                  channels={
-                    frame?.nextReviews?.configured
-                      ? frame.nextReviews.channels.map((channel) => channel.channel)
-                      : undefined
-                  }
-                  progress={
-                    head?.state !== 'head'
-                      ? undefined
-                      : progress.data?.items.find((item) => item.pull_number === head.pull.number)
-                  }
-                  progressFailed={!!progress.error}
-                  progressPending={progress.isLoading}
-                />
-              )}
-            </ReadState>
-          )}
-        </section>
-      )}
-    </div>
-  );
-}
 export function Delivery() {
   const { session, key, home } = useWorkspace();
   const location = useLocation();
   const query = useQuery(deliveryQuery(session, key));
+  const canAnswer = !!session.api.browserCapabilities?.allow_writes && !session.visitor;
+  const questions = useQuery({ ...deliveryQuestionsQuery({ session, key }), enabled: canAnswer });
+  const opening = canAnswer && questions.isPending;
+  const showQuestions = canAnswer && (!questions.error || isRecoverableRead(questions.error));
   const scope = JSON.stringify([
     session.instanceId,
     session.project.id,
@@ -439,7 +296,7 @@ export function Delivery() {
     <section
       aria-labelledby="delivery-title"
       data-reading-region="delivery"
-      data-reading-ready={!!value && !board.restoring}
+      data-reading-ready={!!value && !board.restoring && !opening}
       data-browser-busy={board.busy}
       data-browser-window-unsafe={board.depth > 0 && (!windowSaved || !validWindowDepth(board.depth))}
     >
@@ -449,16 +306,27 @@ export function Delivery() {
           Manage jobs ↗
         </Link>
       </div>
-      <ReadState read={query} error={query.error} loading={query.isPending} empty={false} retained={!!value}>
+      <ReadState read={query} error={query.error} loading={query.isPending || opening} empty={false} retained={!!value}>
         {value && (
           <>
-            <DeliveryLanes value={value} home={home} presence={contact.error ? undefined : contact.data} />
-            {board.error && (
-              <ReadState error={board.error} loading={false} empty={false}>
+            {canAnswer && (
+              <ReadState read={questions} error={questions.error} loading={false} empty={false}>
                 {null}
               </ReadState>
             )}
-            {more && (
+            <DeliveryFocus value={value} questions={showQuestions ? questions.data : undefined} home={home} />
+            <DeliveryLanes value={value} home={home} presence={contact.error ? undefined : contact.data} />
+            {board.error && (
+              <ReadState
+                read={{ refetch: () => archive.more(), isFetching: query.isFetching }}
+                error={board.error}
+                loading={false}
+                empty={false}
+              >
+                {null}
+              </ReadState>
+            )}
+            {more && !board.error && (
               <div className="delivery-more">
                 <p className="delivery-page-note">More open work is available. Lanes show the work loaded so far.</p>
                 <button

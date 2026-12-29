@@ -28,6 +28,7 @@ import type {
   Checkpoint,
   ConversationPage,
   DeliverySnapshot,
+  DeliveryQuestions,
   DeliveryOptions,
   InboxItem,
   InboxOptions,
@@ -871,6 +872,25 @@ function validDelivery(value: unknown, project: string, options: DeliveryOptions
       !retainedRouteAnchorTime(job.updated_at) ||
       !preview(job.progress.summary, job.progress.summary_truncated) ||
       !preview(job.progress.next, job.progress.next_truncated) ||
+      (job.waits &&
+        (job.status !== 'blocked' ||
+          job.waits.length > 41 ||
+          !job.waits.every((w) => {
+            switch (w.kind) {
+              case 'job':
+                return retainedJobID(w.target) && displayName(w.label);
+              case 'person':
+                return retainedPrimaryID(w.target) && displayName(w.label);
+              case 'ci':
+              case 'pr_merged':
+                return /^[1-9]\d{0,9}$/u.test(w.target);
+              case 'text':
+              case 'command':
+                return !w.target && !w.label;
+              default:
+                return false;
+            }
+          }))) ||
       !preview(job.progress.blocker, job.progress.blocker_truncated)
     )
       return false;
@@ -2022,6 +2042,18 @@ export class Api {
       )
     )
       throw new ApiError('invalid_response', 'The service returned invalid page questions.');
+    return value;
+  }
+  async deliveryQuestions(signal?: AbortSignal): Promise<DeliveryQuestions> {
+    const value = await this.finiteGet(this.projectRoute('my-questions') + '?view=delivery', signal);
+    if (
+      !conforms(value, 'DeliveryQuestions') ||
+      !nonnegative(value.project_count) ||
+      value.project_count > value.needs_answer_count ||
+      value.items.length !== Math.min(3, value.project_count) ||
+      !value.items.every((q) => id(q.id) && contentText(q.question, 0) && displayName(q.title))
+    )
+      throw new ApiError('invalid_response', 'The service returned invalid questions.');
     return value;
   }
   async questionCount(signal?: AbortSignal): Promise<Pick<MyQuestions, 'needs_answer_count'>> {

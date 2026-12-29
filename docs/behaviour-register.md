@@ -104,6 +104,7 @@ Don't build or suggest these again unless the user raises them or important new 
 - [B52 Back from PR review history resumes the queue's reading position](behaviour-website.md#b52-back-from-pr-review-history-resumes-the-queues-reading-position)
 - [B56 The CI pill uses one required-check window](behaviour-website.md#b56-the-ci-pill-uses-one-required-check-window)
 - [B57 Delivery and Review queue have separate tabs](behaviour-website.md#b57-delivery-and-review-queue-have-separate-tabs)
+- [B119 Delivery puts questions and blocked jobs first](behaviour-website.md#b119-delivery-puts-questions-and-blocked-jobs-first)
 - [B59 Queue rows keep their height on phones](behaviour-website.md#b59-queue-rows-keep-their-height-on-phones)
 - [B60 A queue row and its side panel are one colour](behaviour-website.md#b60-a-queue-row-and-its-side-panel-are-one-colour)
 - [B61 Sign in opens over the page](behaviour-website.md#b61-sign-in-opens-over-the-page)

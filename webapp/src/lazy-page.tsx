@@ -1,4 +1,4 @@
-import { lazy, Suspense, type FunctionComponent } from 'react';
+import { lazy, Suspense, type FunctionComponent, type ReactNode } from 'react';
 import { PageSkeleton } from './loading';
 
 export function PageUnavailable() {
@@ -11,11 +11,14 @@ export function PageUnavailable() {
 
 // Suspend only this page. A missing chunk after a deployment must leave
 // the workspace and any unsent work intact until the person can reload.
-export function lazyPage<Props extends object>(load: () => Promise<FunctionComponent<Props>>) {
+export function lazyPage<Props extends object>(
+  load: () => Promise<FunctionComponent<Props>>,
+  fallback: ReactNode = <PageSkeleton />,
+) {
   const Page = lazy<FunctionComponent<Props>>(async () => ({ default: await load().catch(() => PageUnavailable) }));
   return function DeferredPage(props: Props) {
     return (
-      <Suspense fallback={<PageSkeleton />}>
+      <Suspense fallback={fallback}>
         <Page {...props} />
       </Suspense>
     );

@@ -68,12 +68,12 @@ import { workerPath } from './record-names';
 import { AskAboutThis } from './page-questions';
 import { EditorialMarkdown } from './editorial-markdown';
 import { githubRepositoryURL } from './github-links';
-import { Delivery, DeliveryHero } from './delivery';
+import { DeliveryHero } from './delivery-hero';
 import { jobFilterSearch, readJobFilters, type JobFilters } from './job-navigation';
 import { Popup } from './popup';
 import { PullRefresh } from './pull-refresh';
 import { ReviewQueueView, ReviewPullView, ReviewRunView } from './review-workspace';
-import { WorkspaceSkeleton } from './loading';
+import { PageSkeleton, WorkspaceSkeleton } from './loading';
 import { lazyPage, PageUnavailable } from './lazy-page';
 import {
   clearAllBrowserSessions,
@@ -211,6 +211,13 @@ function holdBrowserSessionCleanup(): () => void {
 // downloads its code. Its styles stay above, in the shared order.
 const OAuthPage = lazy(() => import('./oauth').catch(() => ({ default: OAuthPageUnavailable })));
 
+// Keep the reading position pending until Delivery has its saved job window.
+const Delivery = lazyPage(
+  () => import('./delivery').then((page) => page.Delivery),
+  <div data-reading-region="delivery" data-reading-ready="false">
+    <PageSkeleton />
+  </div>,
+);
 const WorkersList = lazyPage(() => import('./worker-management').then((page) => page.WorkersList));
 const SearchPage = lazyPage(() => import('./search-page').then((page) => page.SearchPage));
 const HealthPage = lazyPage(() => import('./health-page').then((page) => page.HealthPage));

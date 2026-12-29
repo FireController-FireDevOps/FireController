@@ -60,30 +60,44 @@ export function myQuestionsQuery({ session, key }: Pick<WorkspaceValue, 'session
   });
 }
 
+export function deliveryQuestionsQuery({ session, key }: Pick<WorkspaceValue, 'session' | 'key'>) {
+  return {
+    queryKey: [...key, 'my-questions', 'delivery'],
+    queryFn: ({ signal }: { signal: AbortSignal }) => session.api.deliveryQuestions(signalFor(session, signal)),
+    ...questionRefresh,
+  };
+}
+
 /** How many questions need the user's answer, shown on the inbox tab. */
-export function QuestionCount({ countOnly = false }: { countOnly?: boolean }) {
+export function QuestionCount({ countOnly = false, delivery = false }: { countOnly?: boolean; delivery?: boolean }) {
   const workspace = useWorkspace();
   const { session } = workspace;
   const client = useQueryClient();
   const compact = countOnly && !needsNotificationDetails();
   const fullKey = myQuestionsQuery(workspace).queryKey;
+  const preview = delivery && session.api.browserCapabilities?.allow_writes ? deliveryQuestionsQuery(workspace) : null;
   const countKey = [...fullKey, 'count'];
+  const deliveryKey = [...fullKey, 'delivery'];
   type Badge = Pick<MyQuestions, 'needs_answer_count'>;
-  // Both reads follow the same invalidations. While switching pages keep
-  // the newer number in this workspace, never a count in the full inbox.
-  const other = client.getQueryState<Badge>(compact ? fullKey : countKey);
+  // All three views share an invalidation prefix. Keep the newest badge in
+  // this workspace while switching, without putting a preview into Inbox.
+  const latest = [fullKey, countKey, deliveryKey]
+    .map((key) => client.getQueryState<Badge>(key))
+    .sort((a, b) => (b?.dataUpdatedAt ?? 0) - (a?.dataUpdatedAt ?? 0))[0];
   const query = useQuery<Badge | MyQuestions>({
     ...questionRefresh,
-    queryKey: compact ? countKey : fullKey,
+    queryKey: compact ? (preview?.queryKey ?? countKey) : fullKey,
     // A count from another project may have changed since the last full read.
     staleTime: (current) =>
-      !compact && other && other.dataUpdatedAt > current.state.dataUpdatedAt ? 0 : questionRefresh.staleTime,
+      latest && latest.dataUpdatedAt > current.state.dataUpdatedAt ? 0 : questionRefresh.staleTime,
     queryFn: ({ signal }) =>
       compact
-        ? session.api.questionCount(signalFor(session, signal))
+        ? preview
+          ? preview.queryFn({ signal })
+          : session.api.questionCount(signalFor(session, signal))
         : session.api.myQuestions(signalFor(session, signal)),
   });
-  const count = (other && other.dataUpdatedAt > query.dataUpdatedAt ? other.data : query.data)?.needs_answer_count;
+  const count = (latest && latest.dataUpdatedAt > query.dataUpdatedAt ? latest.data : query.data)?.needs_answer_count;
   useEffect(() => {
     if (count !== undefined) showIconNumber(count);
     if (query.data && 'replies' in query.data) void clearSettledNotifications(query.data, query.dataUpdatedAt);

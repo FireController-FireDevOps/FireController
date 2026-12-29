@@ -48,6 +48,7 @@ type deliveryChecklist struct {
 }
 
 type deliveryJobCard struct {
+	Waits      []deliveryWait   `json:"waits,omitempty"`
 	ID         string           `json:"id"`
 	Title      string           `json:"title"`
 	WorkerID   string           `json:"worker_id"`
@@ -153,7 +154,12 @@ func delivery(store *core.Store) http.HandlerFunc {
 				}
 			}
 			if collection != "workers" {
-				return readDeliveryJobs(ctx, tx, scope.ProjectID, afterStatus, afterID, jobLimit, scope, store, &result.Jobs)
+				if err := readDeliveryJobs(ctx, tx, scope.ProjectID, afterStatus, afterID, jobLimit, scope, store, &result.Jobs); err != nil {
+					return err
+				}
+				if cards {
+					return readDeliveryWaits(ctx, tx, scope.ProjectID, result.Jobs.Items)
+				}
 			}
 			return nil
 		})
