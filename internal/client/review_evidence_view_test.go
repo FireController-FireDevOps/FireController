@@ -622,3 +622,17 @@ func TestCompactFindingDetailPreservesLiteralHTMLBackslash(t *testing.T) {
 		}
 	}
 }
+
+func TestCompactFindingDetailHTMLBlockParagraphBoundary(t *testing.T) {
+	for _, tc := range []struct{ name, input, want string }{
+		{"block", "<pre><code>alpha</code></pre>\n    first line\n\n\n    second line", "<pre><code>alpha</code></pre>\n    first line\n\n\n    second line"},
+		{"language block", "<pre><code class=\"language-text\">alpha\nbeta</code></pre>\n    first line\n\n\n    second line", "<pre><code class=\"language-text\">alpha\nbeta</code></pre>\n    first line\n\n\n    second line"},
+		{"inline", "Use <code>alpha</code> here.\n    first line\n\n\n    second line", "Use <code>alpha</code> here.\n    first line\n\n    second line"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := CompactFindingDetail(tc.input); got != tc.want {
+				t.Fatalf("compact = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
