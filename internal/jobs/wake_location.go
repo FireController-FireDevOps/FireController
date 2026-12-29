@@ -86,16 +86,7 @@ func readWakeLocation(ctx context.Context, tx *sql.Tx, project, worker string) (
 }
 
 func wakeLocationWorker(w http.ResponseWriter, r *http.Request) (string, bool) {
-	if _, err := core.QueryKeys(r, "invalid_query"); err != nil {
-		core.WriteError(w, err)
-		return "", false
-	}
-	worker := r.PathValue("worker_id")
-	if !validPrimaryID(worker) {
-		core.WriteError(w, core.Fail("validation_failed", "Select a valid worker identity.", 400))
-		return "", false
-	}
-	return worker, true
+	return workerTarget(w, r, "invalid_query")
 }
 
 func requireWakeSelf(worker string, scope core.Scope) error {

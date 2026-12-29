@@ -58,6 +58,29 @@ function fixture() {
 }
 
 describe('live private project views', () => {
+  it('refreshes each active view once per page even when several events touch the same record', async () => {
+    const f = fixture();
+    try {
+      const notes = f.add(['notes', { worker_id: 'worker_one', include_assigned_jobs: false }, '']);
+      const detail = f.add(['note', 'note_one']);
+      const history = f.add(['note-history', 'note_one', 'next']);
+      const other = f.add(['note', 'note_two']);
+      await refreshProjectMetadata(
+        f.client,
+        key,
+        page([
+          { event_type: 'note.created', resource_id: 'note_one' },
+          { event_type: 'note.updated', resource_id: 'note_one' },
+          { event_type: 'note.updated', resource_id: 'note_one' },
+        ]),
+        new AbortController().signal,
+      );
+      expect([notes.reads(), detail.reads(), history.reads(), other.reads()]).toEqual([1, 1, 1, 0]);
+    } finally {
+      f.close();
+    }
+  });
+
   it.each(['policy event', 'full replay'] as const)(
     'refreshes only this project’s enrollment defaults on %s',
     async (trigger) => {

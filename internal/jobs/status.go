@@ -43,27 +43,10 @@ func statusPrefix(value string, limit int) (string, bool) {
 	return value[:limit], true
 }
 
-func getJobStatus(store *core.Store) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		scope, err := store.Scope(r, "read")
-		if err != nil {
-			core.WriteError(w, err)
-			return
-		}
-		if _, err = core.QueryKeys(r, "invalid_query"); err != nil {
-			core.WriteError(w, err)
-			return
-		}
-		var out jobStatus
-		err = store.Read(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
-			return readJobStatusSnapshot(ctx, tx, scope.ProjectID, r.PathValue("job_id"), &out)
-		})
-		if err != nil {
-			core.WriteError(w, err)
-			return
-		}
-		writeProgressJSON(w, out, maxJobStatusResponseBytes)
-	}
+func getJobStatus(ctx context.Context, tx *sql.Tx, project, id string) (jobStatus, error) {
+	var out jobStatus
+	err := readJobStatusSnapshot(ctx, tx, project, id, &out)
+	return out, err
 }
 
 func readJobStatusSnapshot(ctx context.Context, db queryer, project, id string, out *jobStatus) error {

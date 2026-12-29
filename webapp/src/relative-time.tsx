@@ -22,25 +22,66 @@ function relativeAgeFromStamp(stamp: number, now: number): string {
   return `${formatDurationMinutes(minutes)} ago`;
 }
 
-/** Re-renders the caller once a minute while active, for times written into labels. */
+/** An age for a past moment, or "in 16m" for one still to come. */
+export function relativeMoment(stamp: number, now = Date.now()): string {
+  if (!Number.isFinite(stamp) || stamp <= now) return relativeAgeFromStamp(stamp, now);
+  return `in ${formatDurationMinutes(Math.ceil((stamp - now) / 60000))}`;
+}
+
+/** The exact time, for hover text. */
+export function exactTime(stamp: number): string | undefined {
+  return Number.isFinite(stamp) ? new Date(stamp).toLocaleString() : undefined;
+}
+
+// All the ages in a long list tick together. The last unmount stops
+// the clock, so server rendering and pages without ages need no timer.
+const minuteListeners = new Set<() => void>();
+let minuteTimer: ReturnType<typeof setInterval> | undefined;
+
+export function subscribeMinute(listener: () => void) {
+  minuteListeners.add(listener);
+  minuteTimer ??= setInterval(() => {
+    for (const refresh of minuteListeners) refresh();
+  }, 60000);
+  return () => {
+    minuteListeners.delete(listener);
+    if (!minuteListeners.size) {
+      clearInterval(minuteTimer);
+      minuteTimer = undefined;
+    }
+  };
+}
+
 export function useMinuteRefresh(active: boolean) {
   const [, refresh] = useState(0);
   useEffect(() => {
-    if (!active) return;
-    const timer = setInterval(() => refresh((tick) => tick + 1), 60000);
-    return () => clearInterval(timer);
+    if (active) return subscribeMinute(() => refresh((tick) => tick + 1));
   }, [active]);
 }
 
+/** A time that may still be ahead, such as the next retry. */
+export function UpcomingTime({ value }: { value: string }) {
+  useMinuteRefresh(true);
+  const stamp = retainedTimestampMillis(value);
+  const dateTime = Number.isFinite(stamp) ? htmlDateTime(value, stamp) : undefined;
+  const title = exactTime(stamp);
+  const moment = relativeMoment(stamp);
+  return dateTime ? (
+    <time dateTime={dateTime} title={title}>
+      {moment}
+    </time>
+  ) : (
+    <span title={title}>{moment}</span>
+  );
+}
+
 export function RelativeTime({ value, label }: { value: string; label?: string }) {
-  const [, refresh] = useState(0);
-  useEffect(() => {
-    const timer = setInterval(() => refresh((tick) => tick + 1), 60000);
-    return () => clearInterval(timer);
-  }, []);
+  useMinuteRefresh(true);
   const stamp = retainedTimestampMillis(value);
   const age = relativeAgeFromStamp(stamp, Date.now());
-  const title = label ? `${label}: ${age}` : undefined;
+  // The exact time belongs in the hover text (docs/design-rules/gui.md).
+  const exact = Number.isFinite(stamp) ? new Date(stamp).toLocaleString() : age;
+  const title = label ? `${label}: ${exact}` : Number.isFinite(stamp) ? exact : undefined;
   const dateTime = Number.isFinite(stamp) ? htmlDateTime(value, stamp) : undefined;
   return dateTime ? (
     <time dateTime={dateTime} title={title}>

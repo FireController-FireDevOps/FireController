@@ -46,34 +46,8 @@ func readRoleBrief(ctx context.Context, tx *sql.Tx, project, worker string) (rol
 }
 
 func getRoleBrief(store *core.Store) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		scope, err := store.Scope(r, "read")
-		if err != nil {
-			core.WriteError(w, err)
-			return
-		}
-		if _, err := core.QueryKeys(r, "validation_failed"); err != nil {
-			core.WriteError(w, err)
-			return
-		}
-		worker, ok := wakeLocationWorker(w, r)
-		if !ok {
-			return
-		}
-		var result roleBrief
-		err = store.Read(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
-			if err := primaryWorker(ctx, tx, scope.ProjectID, worker); err != nil {
-				return err
-			}
-			result, err = readRoleBrief(ctx, tx, scope.ProjectID, worker)
-			return err
-		})
-		if err != nil {
-			core.WriteError(w, err)
-			return
-		}
-		core.WriteJSON(w, 200, result)
-	}
+	// This route has always used validation_failed for extra query fields.
+	return currentWorkerRead(store, "validation_failed", readRoleBrief)
 }
 
 func replaceRoleBrief(store *core.Store) http.HandlerFunc {

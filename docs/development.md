@@ -80,7 +80,7 @@ Supply `FC_PROFILE` through the agent host's process environment or select `--pr
 
 | Command | Returned scope |
 | --- | --- |
-| `fc doctor` | Verified instance/project/worker binding, without credentials or a PR scan. |
+| `fc doctor` | Verified binding, private pause state and role brief when available. Keep this output private. |
 | `fc workers list` | One compact active-worker page in the bound project; `--include-retired` also includes retired workers. |
 | `fc notes read NOTE_ID` | One full current note. |
 | `fc notes list` | One compact pending page for the bound worker and its currently assigned jobs; explicit scope/filter flags narrow or broaden selection. |

@@ -1372,6 +1372,54 @@ describe('project metadata recovery owner', () => {
     expect(status).toHaveBeenLastCalledWith('live');
     expect(failure).not.toHaveBeenCalled();
   });
+
+  it('reads one presentation for a burst in a page and applies the complete page before advancing', async () => {
+    const page: ProjectMetadataPage = {
+      items: [1, 2].map((revision) => ({
+        event_type: 'project.presentation_changed' as const,
+        resource_id: project.id,
+        revision,
+        event_cursor: 'frame_' + revision,
+      })),
+      event_cursor: 'frame_2',
+      has_more: false,
+    };
+    const latest = {
+      ...fresh,
+      presentation: { ...fresh.presentation, revision: 2 },
+    };
+    const presentation = vi.fn(async () => latest);
+    const applied: string[] = [];
+    const failure = vi.fn();
+    const attempt = startMetadataAttempt(
+      {
+        presentation,
+        watchProjectMetadata: async (snapshot, callbacks) => {
+          await callbacks.snapshot(snapshot);
+          await callbacks.events(page);
+          applied.push('cursor');
+        },
+      },
+      initial,
+      {
+        lifetime: new AbortController().signal,
+        current: () => true,
+        retry: false,
+        appearance: (value) => applied.push('appearance_' + value.revision),
+        refresh: async (events, _signal, value) => {
+          expect(events).toEqual(page);
+          await Promise.resolve();
+          applied.push('refresh_' + value.revision);
+        },
+        status: vi.fn(),
+        failure,
+      },
+    );
+    await attempt.done;
+    expect(failure).not.toHaveBeenCalled();
+    expect(presentation).toHaveBeenCalledTimes(1);
+    expect(applied).toEqual(['appearance_0', 'refresh_2', 'appearance_2', 'cursor']);
+  });
 });
 
 it('refreshes scoped repository metadata on initial and replacement snapshots and follow events', async () => {

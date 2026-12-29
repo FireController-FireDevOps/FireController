@@ -86,10 +86,15 @@ func handlerFS(files fs.FS, acceptsOAuthHost func(string) bool) http.Handler {
 			}
 			return
 		}
-		if variant := compressed[name]; variant != nil {
+		variant := compressed[name]
+		if variant.gzip != nil || variant.brotli != nil {
 			w.Header().Add("Vary", "Accept-Encoding")
-			if core.AcceptsGzip(r.Header.Values("Accept-Encoding")) {
-				data = variant
+			switch core.PreferredPrecompressedEncoding(r.Header.Values("Accept-Encoding"), variant.brotli != nil, variant.gzip != nil) {
+			case "br":
+				data = variant.brotli
+				w.Header().Set("Content-Encoding", "br")
+			case "gzip":
+				data = variant.gzip
 				w.Header().Set("Content-Encoding", "gzip")
 			}
 		}
@@ -106,11 +111,13 @@ func handlerFS(files fs.FS, acceptsOAuthHost func(string) bool) http.Handler {
 	})
 }
 
-// Only immutable existing hashed JS/CSS assets are eligible. Generate once
+type assetVariants struct{ gzip, brotli []byte }
+
+// Only immutable existing hashed JS/CSS assets are eligible. Generate gzip once
 // from the embedded source; HTML, API responses and request-derived bytes
 // never participate. Keep identity when compression does not save bytes.
-func compressImmutableBundles(files fs.FS) map[string][]byte {
-	variants := make(map[string][]byte)
+func compressImmutableBundles(files fs.FS) map[string]assetVariants {
+	variants := make(map[string]assetVariants)
 	entries, err := fs.ReadDir(files, "assets")
 	if err != nil {
 		return variants
@@ -124,12 +131,19 @@ func compressImmutableBundles(files fs.FS) map[string][]byte {
 		if err != nil {
 			continue
 		}
+		var variant assetVariants
+		if br, err := fs.ReadFile(files, name+".br"); err == nil && len(br) > 0 && len(br) < len(data) {
+			variant.brotli = br
+		}
 		var out bytes.Buffer
 		writer := gzip.NewWriter(&out)
 		_, writeErr := writer.Write(data)
 		closeErr := writer.Close()
 		if writeErr == nil && closeErr == nil && out.Len() < len(data) {
-			variants[name] = out.Bytes()
+			variant.gzip = out.Bytes()
+		}
+		if variant.gzip != nil || variant.brotli != nil {
+			variants[name] = variant
 		}
 	}
 	return variants
