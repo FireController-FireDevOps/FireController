@@ -187,3 +187,15 @@ func TestWorkerPauseClientCancellationDoesNotRetry(t *testing.T) {
 		t.Fatal("cancelled read retried", reads.Load())
 	}
 }
+
+func TestWorkerPauseClientRequiresTheSelectedTarget(t *testing.T) {
+	c, calls := progressResponseClient(t, progressJSON(t, client.WorkerPause{WorkerID: "worker-one"}))
+	if _, err := c.WorkerPause(t.Context(), "worker-two"); err == nil || calls.Load() != 1 {
+		t.Fatal("bound state accepted in place of selected worker", err, calls.Load())
+	}
+	for _, args := range [][]string{{"bad/path"}, {"worker-one", "worker-two"}} {
+		if _, err := c.WorkerPause(t.Context(), args...); err == nil || calls.Load() != 1 {
+			t.Fatal("invalid selection sent to service", err, calls.Load())
+		}
+	}
+}

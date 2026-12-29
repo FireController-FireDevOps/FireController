@@ -250,3 +250,15 @@ func TestChecklistZeroRevisionConflictPreservesKnownCurrentState(t *testing.T) {
 		t.Fatal("stalechecklist changed currentstate", current, err)
 	}
 }
+
+func TestPrimaryJobClientRequiresTheSelectedTarget(t *testing.T) {
+	c, calls := progressResponseClient(t, progressJSON(t, client.PrimaryJob{WorkerID: "worker-one"}))
+	if _, err := c.PrimaryJob(t.Context(), "worker-two"); err == nil || calls.Load() != 1 {
+		t.Fatal("bound state accepted in place of selected worker", err, calls.Load())
+	}
+	for _, args := range [][]string{{"bad/path"}, {"worker-one", "worker-two"}} {
+		if _, err := c.PrimaryJob(t.Context(), args...); err == nil || calls.Load() != 1 {
+			t.Fatal("invalid selection sent to service", err, calls.Load())
+		}
+	}
+}
