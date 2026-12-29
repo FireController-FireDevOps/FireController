@@ -1,5 +1,6 @@
 """Synthetic unsupported-file and systemd-list-reset recovery proofs."""
 import io
+import json
 import unittest
 import zipfile
 from unittest.mock import patch
@@ -13,6 +14,39 @@ class BackupKeySetupDiagnostics(unittest.TestCase):
         self.fixture = test_backup_key.BackupKey()
         self.fixture.setUp()
         self.addCleanup(self.fixture.doCleanups)
+
+    def test_comment_flood_does_not_spend_omission_budget(self):
+        f = self.fixture
+        unit = "etc/systemd/system/firecontroller-a.service"
+        f.put(unit, "[Service]\n" + "#\n" * 400000 + "Unknown=yes\nUser=nobody\n")
+        with patch.object(backup_key, "cluster_inventory", return_value=[]):
+            body, _ = backup_key.setup_files(f.host, [], "fixture")
+        with zipfile.ZipFile(io.BytesIO(body)) as archive:
+            self.assertEqual(archive.read("files/" + unit), b"[Service]\nUser=nobody\n")
+            lines = archive.read("OMITTED.txt").decode().splitlines()
+            self.assertEqual([line for line in lines if unit + " line " in line],
+                             ["files/" + unit + " line 400002"])
+
+    def test_shared_omission_limit_keeps_previous_setup_and_updates_key(self):
+        f = self.fixture
+        f.run_tool()
+        previous = f.setup_files()
+        f.key("second-key")
+        for suffix in ("", ".d/10-b.conf"):
+            f.put("etc/systemd/system/firecontroller-a.service" + suffix, "[Service]\n" + "x\n" * 8300)
+        self.assertIn("setup omissions", f.run_tool(code=1))
+        self.assertIn("second-key", f.stored()[backup_key.KEY])
+        self.assertEqual(previous, f.setup_files())
+        self.assertEqual(json.loads(f.result.read_text())["problem"], "set-up files")
+
+    def test_omission_bytes_include_line_breaks_and_cross_sources(self):
+        with patch.object(backup_key, "MAX_OMISSION_BYTES", 12):
+            omissions = backup_key.SetupOmissions()
+            backup_key.project_fields(None, {}, "a", omissions)
+            backup_key.project_unit("x", "b", omissions)
+            omissions.append("")
+            with self.assertRaisesRegex(backup_key.Failed, "setup omissions"):
+                omissions.append("c")
 
     def test_optional_drop_ins_still_require_main_units(self):
         root = self.fixture.host
