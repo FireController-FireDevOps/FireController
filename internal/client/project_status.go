@@ -77,10 +77,31 @@ func (c *Client) BackupHealth(ctx context.Context) (BackupHealth, error) {
 	if err := c.get(ctx, c.projectPath("health", "backups"), nil, true, &out); err != nil {
 		return BackupHealth{}, err
 	}
-	if out.Version != 1 || !validTimestamp(out.CheckedAt) || out.Local.State == "" || out.Offsite == nil {
+	if out.Version != 1 || !validTimestamp(out.CheckedAt) || !validBackupHealthRow(out.Local) || out.Offsite == nil {
+		return BackupHealth{}, invalidResponse()
+	}
+	for _, row := range out.Offsite {
+		if !validBackupHealthRow(row) {
+			return BackupHealth{}, invalidResponse()
+		}
+	}
+	if out.Restore != nil && !validBackupHealthRow(*out.Restore) {
 		return BackupHealth{}, invalidResponse()
 	}
 	return out, nil
+}
+
+// Missing timestamps denote unavailable retained evidence, not malformed rows.
+func validBackupHealthRow(row BackupHealthRow) bool {
+	if row.State == "" {
+		return false
+	}
+	for _, at := range []string{row.LastSuccessAt, row.LastAttemptAt, row.LastTransferAt} {
+		if at != "" && !validTimestamp(at) {
+			return false
+		}
+	}
+	return true
 }
 
 // Computers lists the computers this project's agents run on, with each one's

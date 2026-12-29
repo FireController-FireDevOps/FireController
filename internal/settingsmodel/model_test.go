@@ -133,3 +133,28 @@ func TestJSONSettingWhitespacePreservesTextSafety(t *testing.T) {
 		}
 	}
 }
+
+func TestDecodedAutoEnrollLoginTextSafety(t *testing.T) {
+	desc, _ := Lookup(AutoEnroll)
+	for _, tc := range []struct {
+		name, encoded string
+		valid         bool
+	}{
+		{"omitted", "", true},
+		{"empty", `,"login":""`, true},
+		{"ordinary", `,"login":"sample name"`, true},
+		{"unicode", `,"login":"café"`, true},
+		{"spaces", `,"login":" sample "`, true},
+		{"nul", `,"login":"\u0000"`, false},
+		{"tab", `,"login":"\t"`, false},
+		{"c1", `,"login":"\u0085"`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			list := `[{"author_id":1` + tc.encoded + `,"rounds":{"cli":{"closed":true}}}]`
+			_, err := ParseAutoEnrollRules(list)
+			if (err == nil) != tc.valid || desc.ValidValue(list) != tc.valid {
+				t.Errorf("decoded login validation disagrees with expected text safety")
+			}
+		})
+	}
+}
