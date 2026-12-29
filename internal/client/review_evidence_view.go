@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // ReviewEvidenceViewOptions selects an agent-sized view of retained evidence.
@@ -55,7 +57,7 @@ var htmlItemParts = regexp.MustCompile("(?s)```.*?```" +
 	`|<pre><code(?: class="language-([\w-]+)")?>()` +
 	`|<code>` +
 	`|<a href="([^"<>\s]+)">([^<>]*)</a>` +
-	`|\s*</?(?:ol|ul|li)>\s*|(?i:(</?(?:ol|ul|li)[\s/>]))|<hr>|</?(?:div|details|summary|strong|em|code)>|&(?:#[0-9]+|#[xX][0-9A-Fa-f]+|[A-Za-z][A-Za-z0-9]*);`)
+	`|\s*</?(?:ol|ul|li)>\s*|<hr>|</?(?:div|details|summary|strong|em|code)>|(?i:(</?(?:ol|ul|li|div|details|summary|strong|em)[\s/>]))|&(?:#[0-9]+|#[xX][0-9A-Fa-f]+|[A-Za-z][A-Za-z0-9]*);`)
 
 // unwrapHTMLItem writes only that exact shape as the Markdown CodeRabbit's
 // other findings use. Escaped tags in the prose stay as the text they stand for.
@@ -66,8 +68,27 @@ func unwrapHTMLItem(detail string) (string, bool) {
 		return detail, true
 	}
 	var out strings.Builder
-	exceeded := false
+	exceeded, unsafeBoundary := false, false
+	const (
+		noEmphasisBoundary = iota
+		afterEmphasisOpen
+		afterEmphasisClose
+	)
+	pendingBoundary := noEmphasisBoundary
+	outerBoundary := func(r rune) bool {
+		return unicode.IsSpace(r) || unicode.IsPunct(r) || unicode.IsSymbol(r)
+	}
 	write := func(text string) {
+		// Check the next actual output rune, not the next raw HTML tag,
+		// which might be removed or converted into a different boundary.
+		if text != "" && pendingBoundary != noEmphasisBoundary {
+			next, _ := utf8.DecodeRuneInString(text)
+			if pendingBoundary == afterEmphasisOpen && unicode.IsSpace(next) ||
+				pendingBoundary == afterEmphasisClose && !outerBoundary(next) {
+				unsafeBoundary = true
+			}
+			pendingBoundary = noEmphasisBoundary
+		}
 		if exceeded || len(text) > maxOutput-out.Len() {
 			exceeded = true
 			return
@@ -102,7 +123,7 @@ func unwrapHTMLItem(detail string) (string, bool) {
 		return strings.Repeat(" ", columns)
 	}
 	for from < len(detail) {
-		if exceeded {
+		if exceeded || unsafeBoundary {
 			return detail, false
 		}
 		// Visit one match at a time, without retaining every match in a
@@ -152,9 +173,9 @@ func unwrapHTMLItem(detail string) (string, bool) {
 		}
 		switch part := detail[m[0]:m[1]]; {
 		case m[10] >= 0:
-			// Plain lower-case list tags matched the supported branch above.
+			// Plain lower-case wrapper tags matched the supported branch above.
 			// An attributed or otherwise unsupported tag must not be
-			// separated from the matching container and item tags.
+			// separated from its matching wrapper or item tags.
 			return detail, false
 		case part == "<pre>":
 			write(part)
@@ -194,7 +215,8 @@ func unwrapHTMLItem(detail string) (string, bool) {
 			// Adjacent inline delimiters would become one Markdown run.
 			// Retain the original HTML rather than inserting visible
 			// whitespace or changing the code text.
-			if (out.Len() > 0 && out.String()[out.Len()-1] == '`') || markdownEscaped(out.String(), out.Len()) {
+			if (out.Len() > 0 && out.String()[out.Len()-1] == '`') ||
+				(from < len(detail) && detail[from] == '`') || markdownEscaped(out.String(), out.Len()) {
 				return detail, false
 			}
 			fence := codeDelimiter(body, 1)
@@ -283,8 +305,22 @@ func unwrapHTMLItem(detail string) (string, bool) {
 					markdownEscaped(out.String(), out.Len()) {
 					return detail, false
 				}
-				*open = part[1] != '/'
+				// Keep only conservative emphasis boundaries: no whitespace
+				// immediately inside and no word characters immediately
+				// outside the delimiters. Check the emitted text on both sides.
+				opening := part[1] != '/'
+				previous, _ := utf8.DecodeLastRuneInString(out.String())
+				if opening && out.Len() > 0 && !outerBoundary(previous) ||
+					!opening && (out.Len() == 0 || unicode.IsSpace(previous)) {
+					return detail, false
+				}
+				*open = opening
 				write(delimiter)
+				if opening {
+					pendingBoundary = afterEmphasisOpen
+				} else {
+					pendingBoundary = afterEmphasisClose
+				}
 			case "code":
 				// Complete supported pairs were consumed above. A
 				// standalone closer may belong to an unsupported
@@ -304,7 +340,7 @@ func unwrapHTMLItem(detail string) (string, bool) {
 		return detail, false
 	}
 	write(detail[from:])
-	if exceeded {
+	if exceeded || unsafeBoundary || pendingBoundary == afterEmphasisOpen || strongOpen || emOpen {
 		return detail, false
 	}
 	return out.String(), true
@@ -840,7 +876,55 @@ func (r quotedCodeRestore) joinedMarkers(s string) bool {
 	return false
 }
 
+// A candidate inline HTML tag with a backtick in its attribute area is
+// ambiguous for the Markdown run index. Refuse that conversion rather than
+// interpret its attributes as code. This is a forward-only scan, not an HTML
+// parser: quote boundaries matter even when the candidate is unsupported.
+var inlineHTMLAttributeStart = regexp.MustCompile(`<[A-Za-z][A-Za-z0-9-]*[\s]`)
+
+func ambiguousHTMLAttributeBacktick(s string) bool {
+	if !strings.ContainsRune(s, '`') {
+		return false
+	}
+	for from := 0; from < len(s); {
+		match := inlineHTMLAttributeStart.FindStringIndex(s[from:])
+		if match == nil {
+			break
+		}
+		from += match[1]
+		var quote byte
+	attributes:
+		for from < len(s) {
+			c := s[from]
+			if c == '`' {
+				return true
+			}
+			if quote != 0 {
+				if c == quote {
+					quote = 0
+				}
+			} else {
+				switch c {
+				case '"', '\'':
+					quote = c
+				case '>':
+					from++
+					break attributes
+				case '<':
+					// A new candidate begins at this position.
+					break attributes
+				}
+			}
+			from++
+		}
+	}
+	return false
+}
+
 func protectQuotedCode(s string) (string, quotedCodeRestore, bool) {
+	if ambiguousHTMLAttributeBacktick(s) {
+		return s, quotedCodeRestore{}, false
+	}
 	// The protection scanners operate on LF/CRLF lines. A bare CR may
 	// separate Markdown blocks too; preserve the original rather than
 	// remove an example whose boundaries we cannot recognize.

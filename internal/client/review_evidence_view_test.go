@@ -467,3 +467,57 @@ func TestCompactFindingDetailRetainsQuoteTabLayouts(t *testing.T) {
 		t.Errorf("ordinary quote: got %q", got)
 	}
 }
+
+func TestCompactFindingDetailRetainsUnsupportedConvertedWrappers(t *testing.T) {
+	for _, input := range []string{
+		"<li><div>Title</div><div class=\"note\">Explanation</div></li>",
+		"<!-- decoration -->\n<li><div>Title</div><details open><summary>More</summary>Explanation</details></li>",
+		"<li><div>Title</div><details><summary class=\"note\">More</summary>Explanation</details></li>",
+		"<li><div><strong class=\"note\">Explanation</strong></div></li>",
+	} {
+		if got := CompactFindingDetail(input); got != input {
+			t.Errorf("unsupported wrapper: got %q, want original %q", got, input)
+		}
+	}
+}
+
+func TestCompactFindingDetailRetainsUnsafeEmphasisBoundaries(t *testing.T) {
+	for _, input := range []string{
+		"<li><div><em> text </em></div></li>",
+		"<li><div><strong> text</strong></div></li>",
+		"<li><div><em>text </em></div></li>",
+		"<li><div>a<em>word</em>z</div></li>",
+		"<li><div><em>word</em>z</div></li>",
+		"<li><div><strong><div>word</div></strong></div></li>",
+	} {
+		if got := CompactFindingDetail(input); got != input {
+			t.Errorf("unsafe emphasis boundary: got %q, want original %q", got, input)
+		}
+	}
+	if got := CompactFindingDetail("<li><div>(<em>word</em>) and <strong>more</strong>.</div></li>"); got != "(_word_) and **more**." {
+		t.Errorf("ordinary emphasis = %q", got)
+	}
+}
+
+func TestCompactFindingDetailRetainsFollowingInlineCodeDelimiter(t *testing.T) {
+	input := "<li><div>Use <code>a</code>` in text.</div></li>"
+	if got := CompactFindingDetail(input); got != input {
+		t.Errorf("joined trailing delimiter: got %q, want original %q", got, input)
+	}
+}
+
+func TestCompactFindingDetailRetainsBackticksInHTMLAttributes(t *testing.T) {
+	for _, input := range []string{
+		"See <span title=\"`\">name</span> and `prefix <!-- literal --> suffix`.\n<!-- decoration -->",
+		"See <span title='x > `'>name</span> and `prefix <!-- literal --> suffix`.\n<!-- decoration -->",
+		"See <span title=\"` name and `prefix <!-- literal --> suffix`.\n<!-- decoration -->",
+	} {
+		if got := CompactFindingDetail(input); got != input {
+			t.Errorf("ambiguous inline attribute: got %q, want original %q", got, input)
+		}
+	}
+	want := "See <span title=\"ordinary\">name</span> and `prefix <!-- literal --> suffix`."
+	if got := CompactFindingDetail(want + "\n<!-- decoration -->"); got != want {
+		t.Errorf("ordinary inline attributes = %q, want %q", got, want)
+	}
+}
