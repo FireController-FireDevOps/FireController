@@ -164,6 +164,10 @@ func describeSchemaField(p map[string]any) string {
 	maxLength, hasMaxLength := p["maxLength"]
 	if hasMinLength && hasMaxLength && fmt.Sprint(minLength) == fmt.Sprint(maxLength) {
 		parts = append(parts, fmt.Sprintf("exactly %v characters long", minLength))
+	} else if hasMinLength && hasMaxLength {
+		parts = append(parts, fmt.Sprintf("from %v through %v characters long", minLength, maxLength))
+	} else if hasMinLength {
+		parts = append(parts, fmt.Sprintf("at least %v characters long", minLength))
 	} else if hasMaxLength {
 		parts = append(parts, fmt.Sprintf("at most %v characters long", maxLength))
 	}
