@@ -35,6 +35,7 @@ func TestCIMismatchFactsStrictReadsAndSharedAgentDiagnostic(t *testing.T) {
 			t.Error("missing opt-in or mutating diagnostic read")
 		}
 		if body := bad.Load(); body != nil {
+			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(body.(string)))
 		} else if r.Method == http.MethodPost {
 			write(w, 200, watch)
