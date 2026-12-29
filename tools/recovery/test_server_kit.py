@@ -362,10 +362,30 @@ class ServerKit(unittest.TestCase):
         self.assertNotIn(str(self.login / "auth.json"), kit["saved"])
         self.assertIn(str(self.root / "operator-hosted-v1/merge-gate.pem"), kit["saved"])
 
-    def run_main(self, ssh_body):
+    def run_main(self, *, truncate=False):
         ssh = self.top / "bin/ssh"
         ssh.parent.mkdir()
-        ssh.write_text(ssh_body)
+        # Keep the transmitted program and its serialized settings, but
+        # never give a local collector the real host's default paths.
+        host_config = self.top / "host-settings"
+        host_config.mkdir()
+        self.offsite_root.mkdir(mode=0o700)
+        credential = self.offsite_root / "rclone.conf"
+        credential.write_text("fixture")
+        credential.chmod(0o600)
+        (host_config / "offsite.json").write_text(json.dumps({"version": 1, "rclone_config": str(credential)}))
+        roots = (self.units, host_config, self.offsite_root)
+        arguments = ", ".join(f"Path({str(path)!r})" for path in roots)
+        ssh.write_text(f"""#!{sys.executable} -I
+import subprocess, sys
+program = sys.stdin.buffer.read()
+suffix = b", sys.stdout.buffer)\\n"
+if not program.endswith(suffix):
+    sys.exit("unexpected remote collector invocation")
+program = program[:-len(suffix)] + b", sys.stdout.buffer, " + {arguments.encode()!r} + b")\\n"
+result = subprocess.run([sys.executable, "-I", "-"], input=program, stdout=subprocess.PIPE, check=True)
+sys.stdout.buffer.write(result.stdout[:200] if {truncate} else result.stdout)
+""")
         ssh.chmod(0o700)
         config = self.top / "deploy.json"
         config.write_text(json.dumps({**self.settings, "host": "root@server", "url": "https://example.com"}))
@@ -378,14 +398,22 @@ class ServerKit(unittest.TestCase):
         return code, out.getvalue(), list((self.top / "kits").iterdir())
 
     def test_the_program_sent_over_ssh_runs_and_the_kit_is_private(self):
-        code, out, kits = self.run_main('#!/bin/sh\nexec %s -I -\n' % sys.executable)
+        code, out, kits = self.run_main()
         self.assertEqual(code, 0, out)
         self.assertEqual(len(kits), 1)
         self.assertEqual(stat.S_IMODE(kits[0].stat().st_mode), 0o600)
         self.assertIn("merge-gate.pem", " ".join(server_kit.read_kit(kits[0])["saved"]))
+        with tarfile.open(kits[0]) as archive:
+            names = archive.getnames()
+            for path in (self.units / "firecontroller-restore-proof.service",
+                         self.top / "host-settings/offsite.json", self.offsite_root / "rclone.conf"):
+                self.assertIn("files" + str(path), names)
+            for name in names:
+                if name.startswith("files/"):
+                    self.assertTrue(Path(name[len("files"):]).is_relative_to(self.top), name)
 
     def test_a_kit_cut_short_is_not_kept(self):
-        code, out, kits = self.run_main('#!/bin/sh\n%s -I - | head -c 200\n' % sys.executable)
+        code, out, kits = self.run_main(truncate=True)
         self.assertEqual((code, kits), (1, []), out)
         self.assertIn("No kit was saved", out)
 

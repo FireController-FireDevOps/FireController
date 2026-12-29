@@ -85,10 +85,17 @@ For either restore path, keep the restore result's new `instance_id`. Allow free
 
 ## 4. Activate
 
+Create a new admin token once, in an owner-only directory. If you already created it for this recovery, skip this command and reuse the same file. Stop if generation fails.
+
 ```sh
-(umask 077 && openssl rand -hex 32 > /private/admin-token)
-fcd restore-activate --data-dir /private/data --expect-instance NEW_INSTANCE --fenced-predecessor OLD_INSTANCE --admin-token-file /private/admin-token --timeout 45m
-fcd migrate --data-dir /private/data --timeout 30m --validate-source
+(umask 077 && set -C && openssl rand -hex 32 > /private/admin-token)
+```
+
+If activation loses its response, retry with the same instance IDs and the same token file. Never regenerate the token on a retry. Migrate only after activation succeeds.
+
+```sh
+fcd restore-activate --data-dir /private/data --expect-instance NEW_INSTANCE --fenced-predecessor OLD_INSTANCE --admin-token-file /private/admin-token --timeout 45m &&
+  fcd migrate --data-dir /private/data --timeout 30m --validate-source
 ```
 
 Every old login is now revoked, and the token in that file is the only way in. The instance ID is new.
@@ -108,6 +115,10 @@ Stop the step 5 daemon cleanly. Keep the old server fenced, the replacement Depl
 1. Inspect the saved Deployment's `/data` volume mount and trace it to the host path or persistent volume. Install the **entire** stopped `/private/data` directory in a fresh, empty volume there, or point the mount at the restored directory. Include the database, any SQLite sidecar files and the review captures. Never overlay a previous installation. Keep an untouched copy until the checks pass.
 2. Set the restored directory and contents to the controller's UID and GID (`65532:65532` in the supplied image). Preserve private permissions. Check that the controller can read and write the mounted directory.
 3. Restore the kit's `files/` with their owners and modes, including the saved directory entries; unpack into private staging first and install only the reviewed paths. Check `kit.json` for skipped paths and its `directories` list. For an older kit or directories without saved metadata, recreate the intended ownership and permissions explicitly. Verify that numeric owners map to the intended accounts on the new machine and that each service can update its own private credential files and directories before enabling it. Restore or recreate the offsite batch and destination settings under `/etc/firecontroller` before enabling timers. Check for custom paths in each unit and rebuild any settings stored elsewhere. Remove server-generated fields such as `status`, `uid` and `resourceVersion` from the objects in `kubernetes/` before applying them. Keep replicas at zero and leave ingress disabled. Certificates will be issued again. Without a kit, use `set-up-files.zip` from the cloud folder as a reference. Read [the omissions list](offsite-backups.md#recovery-files) if present. Recreate missing settings, including service commands, ConfigMaps and network rules, before applying any objects or starting services. Restore file ownership and recreate the logins as the cloud note describes.
+   **Keep the backup timers disabled.** On hosts managed by `deploy.py`, the kit saves the helper selector and service drop-ins but skips the `releases` directory. The controller image cannot supply those host executables. Under `/var/lib/firecontroller/operator-offsite-v1` (or the configured path), inspect `helper-generation.json` and stop if a rollout is pending. For each current and previous entry, install the verified host binary for its exact source as `releases/<source>/fcd` with mode `0555`. Use real directories and regular files. Compare each SHA-256 with the selector as [the launcher](../tools/deploy/helper_generation.py) does. If a binary is unavailable or mismatched, keep the timers off until the generation is reconciled.
+
+   Restore the launcher and lease files with their original permissions. Run `systemctl daemon-reload` and inspect `systemctl cat firecontroller-backup-health.service firecontroller-offsite-batch.service`. Check that both effective commands use the restored launcher, selector and releases directory, and that the service accounts can use them. Resume timers only after step 7 and verify a fresh health report and batch result.
+
 4. Provision the controller image on the replacement host **before scaling up**. The kit does not contain the image and `make build` only produces standalone programs. Use a retained, verified image archive for the exact release that passed step 5, or build it from that full commit using the same Linux amd64 archive context, image label and digest checks as [the release builder](../tools/deploy/deploy.py). Leave the deployment stopped. If the reviewed setup needs the private managed CodeRabbit image, add `--target runtime-managed-cli` to the build; otherwise use the default target. Use Docker's containerd image store, not the classic store.
 
    On the build machine, in the repository:
