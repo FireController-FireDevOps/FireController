@@ -1,5 +1,6 @@
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { compactCss } from './css-source.test-support';
 import { Popup } from './popup';
 
 describe('Popup dialog accessible name', () => {
@@ -37,4 +38,10 @@ describe('Popup dialog accessible name', () => {
     );
     expect(html).toContain('role="dialog" aria-label="Review settings"');
   });
+});
+
+it('locks document scrolling only while the popup lock class is present', async () => {
+  const { readFileSync } = await vi.importActual<{ readFileSync(path: URL, encoding: 'utf8'): string }>('node:fs');
+  const styles = compactCss(readFileSync(new URL('./styles.css', import.meta.url), 'utf8'));
+  expect(styles).toContain(':root.review-dialog-open{overflow:hidden}');
 });
