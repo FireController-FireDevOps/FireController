@@ -63,8 +63,9 @@ export function useMinuteRefresh(active: boolean) {
 export function UpcomingTime({ value }: { value: string }) {
   useMinuteRefresh(true);
   const stamp = retainedTimestampMillis(value);
+  const dateTime = Number.isFinite(stamp) ? (htmlDateTime(value, stamp) ?? value) : value;
   return (
-    <time dateTime={value} title={exactTime(stamp)}>
+    <time dateTime={dateTime} title={exactTime(stamp)}>
       {relativeMoment(stamp)}
     </time>
   );

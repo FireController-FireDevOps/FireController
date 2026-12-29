@@ -30,6 +30,21 @@ describe('relative review ages', () => {
     );
     expect(exactTime(Date.parse(value))).toBe(new Date(value).toLocaleString());
   });
+  it('normalizes a supported upcoming timestamp without changing its label or invalid fallback', () => {
+    const value = '2026-12-20T00:00:00.123456789Z';
+    const normalized = '2026-12-20T00:00:00.123Z';
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    try {
+      const html = renderToStaticMarkup(<UpcomingTime value={value} />);
+      expect(html).toContain(`dateTime="${normalized}"`);
+      expect(html).toBe(renderToStaticMarkup(<UpcomingTime value={normalized} />));
+    } finally {
+      clock.mockRestore();
+    }
+    expect(renderToStaticMarkup(<UpcomingTime value="not a timestamp" />)).toBe(
+      '<time dateTime="not a timestamp">Date unknown</time>',
+    );
+  });
   it('distinguishes unknown, future, recent and older dates', () => {
     expect(relativeAge('', now)).toBe('Date unknown');
     expect(relativeAge('2026-10-19T08:01:00Z', now)).toBe('Future date');

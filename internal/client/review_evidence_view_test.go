@@ -565,3 +565,18 @@ func TestCompactFindingDetailRetainsLiteralHTMLEmphasisPunctuation(t *testing.T)
 		})
 	}
 }
+
+func TestCompactFindingDetailRetainsAmbiguousDisplaySyntax(t *testing.T) {
+	for _, tc := range []struct{ name, input string }{
+		{"literal reference definition", "<li><div>[note]: /sample</div></li>"},
+		{"literal reference after tag", "<!-- decoration --><li><div><strong>Note</strong></div><div>[sample]: /example</div></li>"},
+		{"angle-delimited backtick", "See <https://example.test/`> and `prefix <!-- literal --> suffix`."},
+		{"adjacent incomplete opener", "<li><div><code>x</code><code>trailing</div></li>"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := CompactFindingDetail(tc.input); got != tc.input {
+				t.Fatalf("compact = %q, want original %q", got, tc.input)
+			}
+		})
+	}
+}
