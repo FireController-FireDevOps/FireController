@@ -49,7 +49,7 @@ class BackupKey(unittest.TestCase):
         self.conf = self.root / "rclone.conf"
         self.key("first-key")
         config = self.root / "offsite.json"
-        config.write_text(json.dumps({"instance_id": "instance_1", "rclone_binary": str(rclone), "rclone_config": str(self.conf), "remote": "locked:bundles"}))
+        config.write_text(json.dumps({"instance_id": "instance_0123456789abcdef0123456789abcdef", "rclone_binary": str(rclone), "rclone_config": str(self.conf), "remote": "locked:bundles"}))
         self.host = self.root / "host"
         self.batch = self.put("etc/firecontroller/offsite-batch.json", json.dumps({"configs": [str(config)]}))
         self.put("etc/systemd/system/firecontroller-a.service", "[Service]\nExecStart=/bin/true\n")
@@ -96,7 +96,7 @@ class BackupKey(unittest.TestCase):
         self.assertEqual(set(stored), {"encrypted-archive", "backup-key.conf", "HOW-TO-RESTORE.txt"})
         self.assertIn("password = first-key", stored["backup-key.conf"])
         self.assertIn("root_folder_id = folder1", stored["HOW-TO-RESTORE.txt"])
-        self.assertIn('"instance_id": "instance_1"', stored["HOW-TO-RESTORE.txt"])
+        self.assertIn('"instance_id": "instance_0123456789abcdef0123456789abcdef"', stored["HOW-TO-RESTORE.txt"])
         self.assertNotIn("secret-", stored["backup-key.conf"] + stored["HOW-TO-RESTORE.txt"])
         self.assertNotIn("first-key", stored["HOW-TO-RESTORE.txt"])
         self.assertEqual(self.conf.read_bytes(), before)

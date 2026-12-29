@@ -22,7 +22,7 @@ Discard this historical prose.
        {
          "version": 1,
          "source_root": "/PRIVATE/none",
-         "instance_id": "instance_1",
+         "instance_id": "instance_0123456789abcdef0123456789abcdef",
          "state_dir": "/PRIVATE/state",
          "rclone_binary": "/PRIVATE/rclone",
          "rclone_config": "/PRIVATE/rclone.conf",
@@ -102,7 +102,7 @@ class RecoveryInputs(unittest.TestCase):
         self.assertNotIn("Discard this historical prose", combined)
         old_end = "   Then fetch the newest backup and restore it:\n"
         for invalid in (
-            PRIOR_NOTE.replace("instance_1", "instance_2"),
+            PRIOR_NOTE.replace("instance_0123456789abcdef0123456789abcdef", "instance_1123456789abcdef0123456789abcdef"),
             PRIOR_NOTE.replace("locked:bundles", "locked:bad//path"),
             PRIOR_NOTE.replace("/PRIVATE/state", "/another/path"),
             PRIOR_NOTE.replace(old_end, "   Then fetch the newest backup:\n"),

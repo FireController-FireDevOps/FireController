@@ -45,7 +45,7 @@ class RecoverySources(unittest.TestCase):
                 settings = backup_key.sections(self.fixture.conf.read_text())
                 settings["locked"]["remote"] = target
                 with self.assertRaises(backup_key.Failed):
-                    backup_key.documents({"remote": "locked:bundles", "instance_id": "instance_1"}, settings)
+                    backup_key.documents({"remote": "locked:bundles", "instance_id": "instance_0123456789abcdef0123456789abcdef"}, settings)
 
     def test_binary_configmap_is_screened_before_archiving(self):
         def encoded(payload):

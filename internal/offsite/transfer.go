@@ -633,23 +633,25 @@ func pushPrepared(ctx context.Context, c Config, t transport, shared *batchPrepa
 		// The durable running report has its own bounded I/O budget.
 		// Stop the destination timer only for that wait, retaining the
 		// admission time already spent and the original parent's deadline.
-		if ctx.Err() == nil && time.Now().Before(transferDeadline) {
+		var remaining time.Duration
+		if ctx.Err() == nil {
 			cancel()
-			// Stopping the timer can itself take time. A nonpositive
-			// remainder makes the resumed context expire immediately.
-			remaining := time.Until(transferDeadline)
-			// If the old timer or a parent stop won the cancellation race,
-			// preserve it rather than renewing an already-stopped attempt.
-			resume := context.Cause(ctx) == context.Canceled
-			shared.started()
-			if resume {
-				resumed, stop := context.WithTimeout(parent, remaining)
-				// Transfer cancellation ownership to the existing defer,
-				// which runs after settlement and session cleanup.
-				ctx, cancel = resumed, stop
+			// Preserve any stop that won the race with cancel. If detaching
+			// used the last of our time, establish the timeout now, before
+			// a deploy during the report can become the first cause.
+			if context.Cause(ctx) == context.Canceled {
+				remaining = time.Until(transferDeadline)
+				if remaining <= 0 {
+					expired, stop := context.WithDeadline(parent, transferDeadline)
+					ctx, cancel = expired, stop
+				}
 			}
-		} else {
-			shared.started()
+		}
+		shared.started()
+		if remaining > 0 {
+			// The existing defer owns the replacement timer.
+			resumed, stop := context.WithTimeout(parent, remaining)
+			ctx, cancel = resumed, stop
 		}
 	}
 	discardOnCancel := false

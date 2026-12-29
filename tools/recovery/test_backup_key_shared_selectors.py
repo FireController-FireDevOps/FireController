@@ -110,7 +110,7 @@ class BackupKeySharedSelectors(unittest.TestCase):
         original = self.note.read_text()
         for changed in (
             original.replace('"remote": "locked:bundles"', '"remote": "unknown:bundles"'),
-            original.replace('"instance_id": "instance_1"', '"instance_id": "instance_other"'),
+            original.replace('"instance_id": "instance_0123456789abcdef0123456789abcdef"', '"instance_id": "instance_1123456789abcdef0123456789abcdef"'),
             original.replace('"version": 1', '"version": true'),
             original.replace('"state_dir": "/PRIVATE/state"', '"state_dir": "/arbitrary/fixture"'),
         ):
@@ -141,6 +141,54 @@ class BackupKeySharedSelectors(unittest.TestCase):
                  + "\n" + end + tail).encode()
         with self.assertRaises(backup_key.Failed):
             backup_key.shared_note(prior, note, config, settings, base, key)
+
+    def test_fetch_requires_production_identity_before_publication(self):
+        config = json.loads(self.first.read_text())
+        f = self.fixture
+        for bad in ("instance_1", "instance_" + "A" * 32, "instance_" + "0" * 33):
+            with self.subTest(identity=bad):
+                self.first.write_text(json.dumps(dict(config, instance_id=bad)))
+                f.run_tool(code=1)
+                self.assertFalse(self.note.parent.exists())
+
+    def test_fetch_bytes_round_trip_single_and_shared_at_loader_boundary(self):
+        f = self.fixture
+        settings = backup_key.sections(f.conf.read_text())
+        config = json.loads(self.first.read_text())
+        # Leave room for the newline when saving the compact object.
+        record = backup_key.recovery_fetch(config)
+        space = (16 << 10) - 1 - len(json.dumps(record, separators=(",", ":")).encode())
+        config["remote"] += "x" * space
+        self.first.write_text(json.dumps(config))
+        f.run_tool()
+        single = self.note.read_text()
+        body = single.split(backup_key.NOTE_SINGLE_FETCH)[1].split(backup_key.NOTE_FETCH_END)[0]
+        self.assertEqual(len(body.rstrip("\n").encode()) + 1, 16 << 10)
+        self.assertEqual(json.loads(body)["remote"], config["remote"])
+        # Upgrade older notes that indented this same record past the loader limit.
+        old_body = backup_key.indent(json.dumps(json.loads(body), indent=2)) + "\n"
+        self.note.write_text(single.replace(body, old_body))
+        f.run_tool()
+        self.assertEqual(self.note.read_text(), single)
+        self.batch(self.first, self.second)
+        f.run_tool()
+        shared = self.note.read_text()
+        choices = self.fetches(shared)
+        self.assertEqual({choice["remote"] for choice in choices}, {config["remote"], "locked:other"})
+        for choice in choices:
+            line = json.dumps(choice, separators=(",", ":"))
+            self.assertIn(line, shared)
+            self.assertLessEqual(len(line.encode()) + 1, 16 << 10)
+        f.run_tool()
+        self.assertEqual(self.note.read_text(), shared)
+        config["remote"] += "x"
+        self.first.write_text(json.dumps(config))
+        f.key("second-key")
+        before = f.stored()
+        f.run_tool("--only", str(self.first), code=1)
+        self.assertEqual(f.stored(), before)
+        with self.assertRaises(backup_key.Failed):
+            backup_key.documents(config, settings)
 
     def test_invalid_new_selector_does_not_poison_shared_note(self):
         f = self.fixture
