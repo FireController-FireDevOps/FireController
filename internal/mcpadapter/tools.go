@@ -26,6 +26,9 @@ func actionsReadTool(name string) bool {
 const maxToolWaitSeconds = 900
 
 type arguments struct {
+	externalHostedSettlement   client.ExternalHostedSettlementRequest
+	subagentRecord             client.SubagentRecordRequest
+	subagentUpdate             client.SubagentUpdateRequest
 	decisionBefore             int64
 	following                  client.ConfigureReviewFollowingRequest
 	queuePriority              client.ReviewQueuePriorityChange

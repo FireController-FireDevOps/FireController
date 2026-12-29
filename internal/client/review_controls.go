@@ -79,16 +79,22 @@ type ReviewEvidenceCapture struct {
 	ReviewedFiles    []string                 `json:"reviewed_files"`
 	Findings         []ReviewEvidenceFinding  `json:"findings"`
 }
+type ReviewEvidenceRecovery struct {
+	PriorFingerprint string `json:"prior_fingerprint"`
+	RecoveredAt      string `json:"recovered_at"`
+	Reason           string `json:"reason"`
+}
 type ReviewEvidence struct {
-	Channel               string                `json:"channel"`
-	ID                    string                `json:"id"`
-	ProjectID             string                `json:"project_id"`
-	AttemptID             string                `json:"attempt_id"`
-	OperationID           string                `json:"operation_id"`
-	CapabilityFingerprint string                `json:"capability_fingerprint"`
-	Anchor                ReviewAnchor          `json:"anchor"`
-	Capture               ReviewEvidenceCapture `json:"capture"`
-	RecordedAt            string                `json:"recorded_at"`
+	Recovery              *ReviewEvidenceRecovery `json:"recovery,omitempty"`
+	Channel               string                  `json:"channel"`
+	ID                    string                  `json:"id"`
+	ProjectID             string                  `json:"project_id"`
+	AttemptID             string                  `json:"attempt_id"`
+	OperationID           string                  `json:"operation_id"`
+	CapabilityFingerprint string                  `json:"capability_fingerprint"`
+	Anchor                ReviewAnchor            `json:"anchor"`
+	Capture               ReviewEvidenceCapture   `json:"capture"`
+	RecordedAt            string                  `json:"recorded_at"`
 }
 type ReviewCounts struct {
 	Found    int64 `json:"found"`
@@ -96,15 +102,19 @@ type ReviewCounts struct {
 	Routed   int64 `json:"routed"`
 }
 type ReviewFindingDecision struct {
-	RouteID     string `json:"route_id,omitempty"`
-	Finding     int64  `json:"finding"`
-	Disposition string `json:"disposition"`
-	Reason      string `json:"reason"`
-	ActorID     string `json:"actor_id"`
-	DecidedAt   string `json:"decided_at"`
-	FixSHA      string `json:"fix_sha"`
-	ProofNote   string `json:"proof_note"`
-	FixedAt     string `json:"fixed_at"`
+	OriginalSeverity string                  `json:"original_severity,omitempty"`
+	Severity         string                  `json:"severity,omitempty"`
+	SeverityReason   string                  `json:"severity_reason,omitempty"`
+	OperationalProof *ReviewOperationalProof `json:"operational_proof,omitempty"`
+	RouteID          string                  `json:"route_id,omitempty"`
+	Finding          int64                   `json:"finding"`
+	Disposition      string                  `json:"disposition"`
+	Reason           string                  `json:"reason"`
+	ActorID          string                  `json:"actor_id"`
+	DecidedAt        string                  `json:"decided_at"`
+	FixSHA           string                  `json:"fix_sha"`
+	ProofNote        string                  `json:"proof_note"`
+	FixedAt          string                  `json:"fixed_at"`
 }
 type ReviewAdjudication struct {
 	EvidenceID   string                  `json:"evidence_id"`
@@ -119,6 +129,8 @@ type ReviewControlReceipt struct {
 	Revision int64  `json:"revision"`
 }
 type ReviewDecisionRequest struct {
+	Severity              string `json:"severity,omitempty"`
+	SeverityReason        string `json:"severity_reason,omitempty"`
 	ExpectedRouteRevision int64  `json:"expected_route_revision,omitempty"`
 	ExpectedRevision      int64  `json:"expected_revision"`
 	Finding               int64  `json:"finding"`
@@ -132,6 +144,26 @@ type ReviewFixRequest struct {
 	FixSHA           string `json:"fix_sha"`
 	ProofNote        string `json:"proof_note"`
 }
+type ReviewFixCorrectionRequest struct {
+	ExpectedRevision int64  `json:"expected_revision"`
+	Finding          int64  `json:"finding"`
+	ExpectedSHA      string `json:"expected_sha"`
+	Reason           string `json:"reason"`
+}
+type ReviewOperationalFixRequest struct {
+	ExpectedRevision int64  `json:"expected_revision"`
+	Finding          int64  `json:"finding"`
+	ExpectedDigest   string `json:"expected_digest"`
+	ProofNote        string `json:"proof_note"`
+}
+
+func ValidateReviewOperationalFixRequest(r ReviewOperationalFixRequest) error {
+	if !validControlRevision(r.ExpectedRevision) || r.Finding < 0 || r.Finding >= 100 || r.ExpectedDigest != "" && !controlHex(r.ExpectedDigest, 64) || !controlText(r.ProofNote, 2048, true) {
+		return mutationValidation()
+	}
+	return nil
+}
+
 type ReviewFinalizeRequest struct {
 	ExpectedRevision int64 `json:"expected_revision"`
 }
@@ -153,14 +185,32 @@ func controlHex(value string, length int) bool {
 	_, err := hex.DecodeString(value)
 	return err == nil
 }
+func validSeverityInput(severity, reason string) bool {
+	return severity == "" && reason == "" || oneReviewOf(severity, "info", "low", "medium", "high") && controlText(reason, 2048, false)
+}
+
 func ValidateReviewDecisionRequest(r ReviewDecisionRequest) error {
-	if !validControlRevision(r.ExpectedRevision) || !validControlRevision(r.ExpectedRouteRevision) || r.Finding < 0 || r.Finding >= 100 || !oneReviewOf(r.Disposition, "accepted", "rejected") || !controlText(r.Reason, 2048, true) {
+	if !validControlRevision(r.ExpectedRevision) || !validControlRevision(r.ExpectedRouteRevision) || r.Finding < 0 || r.Finding >= 100 || !validSeverityInput(r.Severity, r.SeverityReason) || !oneReviewOf(r.Disposition, "accepted", "rejected", "deferred") || !controlText(r.Reason, 2048, true) {
 		return mutationValidation()
 	}
 	return nil
 }
 func ValidateReviewFixRequest(r ReviewFixRequest) error {
-	if !validControlRevision(r.ExpectedRevision) || r.Finding < 0 || r.Finding >= 100 || r.ExpectedSHA != "" && !controlHex(r.ExpectedSHA, 40) || !controlHex(r.FixSHA, 40) || !controlText(r.ProofNote, 2048, true) {
+	if err := reviewFixSHAValidation("", r.ExpectedSHA, r.FixSHA); err != nil {
+		return err
+	}
+	if !validControlRevision(r.ExpectedRevision) || r.Finding < 0 || r.Finding >= 100 || !controlText(r.ProofNote, 2048, true) {
+		return mutationValidation()
+	}
+	return nil
+}
+func ValidateReviewFixCorrectionRequest(r ReviewFixCorrectionRequest) error {
+	if !controlHex(r.ExpectedSHA, 40) {
+		err := fail("validation_failed", "expected_sha must be exactly 40 lowercase hexadecimal characters.", "Use the finding's full currently recorded fix SHA, not the PR head. No request was sent.", 400)
+		err.Details = map[string]string{"field": "expected_sha", "format": "exactly 40 lowercase hexadecimal characters"}
+		return err
+	}
+	if !validControlRevision(r.ExpectedRevision) || r.Finding < 0 || r.Finding >= 100 || !controlText(r.Reason, 2048, true) {
 		return mutationValidation()
 	}
 	return nil
@@ -214,6 +264,11 @@ func (c *Client) ReviewEvidence(ctx context.Context, id string) (ReviewEvidence,
 	var value ReviewEvidence
 	if err := c.requestBounded(ctx, http.MethodGet, c.projectPath("reviews", "evidence", id), nil, true, "", nil, http.StatusOK, false, &value, 4<<20, decodeReviewResponse); err != nil {
 		return ReviewEvidence{}, err
+	}
+	if recovery := value.Recovery; recovery != nil {
+		if value.Channel != "cli" || !controlHex(recovery.PriorFingerprint, 64) || !controlTime(recovery.RecoveredAt) || recovery.Reason != "cli_capture_reparsed" {
+			return ReviewEvidence{}, invalidResponse()
+		}
 	}
 	r := value.Capture
 	captureLimit := int64(24 << 20)
@@ -331,17 +386,20 @@ func (c *Client) ReviewAdjudication(ctx context.Context, id string) (ReviewAdjud
 		return ReviewAdjudication{}, invalidResponse()
 	}
 	for i, f := range value.Findings {
-		if f.Finding != int64(i) || !oneReviewOf(f.Disposition, "unadjudicated", "accepted", "routed", "rejected") || !controlText(f.Reason, 2048, false) || !controlText(f.ProofNote, 2048, false) {
+		if !validSeverityInput(f.Severity, f.SeverityReason) || (f.Severity != "") != (f.OriginalSeverity != "") || !oneReviewOf(f.OriginalSeverity, "", "info", "low", "medium", "high", "unknown") || f.Finding != int64(i) || !oneReviewOf(f.Disposition, "unadjudicated", "accepted", "routed", "rejected", "deferred") || !controlText(f.Reason, 2048, false) || !controlText(f.ProofNote, 2048, false) {
 			return ReviewAdjudication{}, invalidResponse()
 		}
 		if (f.Disposition == "routed") != (f.RouteID != "") || f.RouteID != "" && ValidateReviewRouteID(f.RouteID) != nil {
 			return ReviewAdjudication{}, invalidResponse()
 		}
 		if f.Disposition == "unadjudicated" {
-			if value.Finalized || f.Reason != "" || f.ActorID != "" || f.DecidedAt != "" || f.FixSHA != "" || f.ProofNote != "" || f.FixedAt != "" {
+			if value.Finalized || f.Severity != "" || f.Reason != "" || f.ActorID != "" || f.DecidedAt != "" || f.FixSHA != "" || f.ProofNote != "" || f.FixedAt != "" {
 				return ReviewAdjudication{}, invalidResponse()
 			}
 		} else if value.Revision == 0 || !controlText(f.Reason, 2048, true) || !validID(f.ActorID) || !controlTime(f.DecidedAt) {
+			return ReviewAdjudication{}, invalidResponse()
+		}
+		if f.OperationalProof != nil && (f.Disposition != "accepted" || f.FixSHA != "" || f.ProofNote != "" || f.FixedAt != "" || !validReviewOperationalProof(*f.OperationalProof)) {
 			return ReviewAdjudication{}, invalidResponse()
 		}
 		if f.FixSHA == "" {
@@ -398,6 +456,19 @@ func (c *Client) RecordReviewFix(ctx context.Context, key, id string, request Re
 	}
 	return c.reviewControl(ctx, key, id, "fixes", "fix_recorded", request.ExpectedRevision, request)
 }
+func (c *Client) CorrectReviewFindingFix(ctx context.Context, key, id string, request ReviewFixCorrectionRequest) (ReviewControlReceipt, error) {
+	if err := ValidateReviewFixCorrectionRequest(request); err != nil {
+		return ReviewControlReceipt{}, err
+	}
+	return c.reviewControl(ctx, key, id, "corrections", "adjudication_corrected", request.ExpectedRevision, request)
+}
+func (c *Client) RecordReviewOperationalFix(ctx context.Context, key, id string, request ReviewOperationalFixRequest) (ReviewControlReceipt, error) {
+	if err := ValidateReviewOperationalFixRequest(request); err != nil {
+		return ReviewControlReceipt{}, err
+	}
+	return c.reviewControl(ctx, key, id, "operational-fixes", "operational_fix_recorded", request.ExpectedRevision, request)
+}
+
 func (c *Client) FinalizeReviewSource(ctx context.Context, key, id string, request ReviewFinalizeRequest) (ReviewControlReceipt, error) {
 	if err := ValidateReviewFinalizeRequest(request); err != nil {
 		return ReviewControlReceipt{}, err

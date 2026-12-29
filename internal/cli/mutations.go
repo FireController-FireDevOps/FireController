@@ -9,6 +9,8 @@ import (
 )
 
 type mutationInvocation struct {
+	pullNumber               int64
+	externalHostedSettlement client.ExternalHostedSettlementRequest
 	reviewDecisionBatch      client.ReviewDecisionBatchRequest
 	reviewFixBatch           client.ReviewFixBatchRequest
 	ask                      client.AskJobQuestionRequest

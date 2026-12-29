@@ -1,5 +1,7 @@
 # Subagent Reviews
 
+The staged client parsers accept elapsed seconds for a report. The current HTTP handler still requires explicit start and finish times. The new parser is not connected to command or tool dispatch. Existing callers should keep sending the times required by the handler.
+
 ## Implementation status
 
 The daemon registers the project-scoped HTTP routes below. Use the authorized HTTP API; administrator history import is not a substitute for a worker-attested review.

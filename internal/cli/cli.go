@@ -48,6 +48,7 @@ type options struct {
 }
 
 type invocation struct {
+	subagentReview         *subagentReviewInvocation
 	reviewFollowing        *reviewFollowingInvocation
 	reviewQueuePriority    *reviewQueuePriorityInvocation
 	clients                *clientsInvocation

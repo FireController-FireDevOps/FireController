@@ -1,5 +1,7 @@
 # Per-PR review rounds
 
+The CLI and MCP round read returns `state` and `state_detail` alongside the original counters. A taper stop takes precedence over used-up rounds, then manual closure. A retained taper stop with fewer dry rounds than today’s target is reported as `retained_taper`. An open lane can still have every remaining round reserved. The Go client’s progress read splits pending rounds into execution and adjudication for up to 100 distinct PRs, in request order.
+
 ## Project defaults
 
 Newly enrolled PRs receive product bounds of minimum two / maximum three Hosted reviews and minimum two / maximum six CLI reviews unless the project policy explicitly supplies fixed `round_defaults` or matching size tiers. That optional policy object contains both `hosted` and `cli` bounds, each with explicit `minimum` and `maximum`; minimum can be zero, maximum is finite from one through one thousand, and minimum cannot exceed maximum. New Hosted and CLI controls both require two consecutive eligible zero-accepted rounds for early taper, after satisfying their minimum.

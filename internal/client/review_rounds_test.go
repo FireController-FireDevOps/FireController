@@ -361,3 +361,32 @@ func TestReviewRoundsCumulativeFiniteBoundsAndAcceptedReset(t *testing.T) {
 		})
 	}
 }
+
+func TestReviewRoundsReadDerivesOneLaneState(t *testing.T) {
+	for _, tc := range []struct {
+		edit func(*client.ReviewRoundControl)
+		want string
+	}{
+		{func(v *client.ReviewRoundControl) { v.Closed = false }, client.RoundStateOpen},
+		{func(v *client.ReviewRoundControl) { v.Closed, v.Used, v.Maximum, v.Minimum = false, 23, 23, 0 }, client.RoundStateRoundsUsedUp},
+		{func(v *client.ReviewRoundControl) { v.Used, v.Maximum = 8, 8 }, client.RoundStateRoundsUsedUp},
+		{func(v *client.ReviewRoundControl) { v.Dry, v.Tapered = 3, true }, client.RoundStateCleanStreakMet},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasSuffix(r.URL.Path, "/instance") {
+				handshake(w)
+				return
+			}
+			value := roundControlSample()
+			tc.edit(&value)
+			raw, _ := json.Marshal(value)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(raw)
+		}))
+		got, err := newClient(t, srv).ReviewRoundControl(context.Background(), 2, "cli")
+		srv.Close()
+		if err != nil || got.State != tc.want {
+			t.Fatal(tc.want, got.State, got.StateDetail, err)
+		}
+	}
+}

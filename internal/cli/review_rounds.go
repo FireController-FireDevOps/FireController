@@ -175,7 +175,7 @@ func emitReviewRoundsHelp(in *reviewRoundsInvocation, stdout, stderr io.Writer) 
 		}
 		switch in.helpCommand {
 		case "read":
-			semantics = append(semantics, "Returns configured bounds, completed count, dry streak, taper, closure and revision.")
+			semantics = append(semantics, "Returns state and state_detail alongside configured bounds, completed count, dry streak, taper, closure and revision. Open rounds do not guarantee admission.")
 		case "grant":
 			usage += " (--max N [--min N] | --exact N)"
 			required = append(required, "--max N or --exact N")
