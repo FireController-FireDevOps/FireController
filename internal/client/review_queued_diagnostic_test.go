@@ -148,7 +148,9 @@ func TestQueuedSchedulingHintPreservesPauseAndDrainPriority(t *testing.T) {
 				t.Fatal(err)
 			}
 			selectedOut := client.AgentReviewSelection(selected)
-			if selectedOut.Operation == nil || selectedOut.Operation.Diagnostic == nil || !strings.Contains(selectedOut.Operation.Diagnostic.Explanation, want) {
+			if selectedOut.Operation == nil || selectedOut.Operation.Diagnostic == nil ||
+				!strings.Contains(selectedOut.Operation.Diagnostic.Explanation, want) ||
+				selectedOut.Operation.Diagnostic.NextAction != out.Diagnostic.NextAction {
 				t.Fatal("selected child lost pause/drain priority")
 			}
 

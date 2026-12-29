@@ -1,6 +1,9 @@
 package client
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 func TestReviewActivityClientAcceptsSignedHistoricalOffsetSeconds(t *testing.T) {
 	const since = "1900-01-01T00:00:00Z"
@@ -9,7 +12,7 @@ func TestReviewActivityClientAcceptsSignedHistoricalOffsetSeconds(t *testing.T) 
 		zone, label, wrong string
 	}{
 		{"Europe/Paris", "1900-01-01T00:09:21+00:09:21", "1900-01-01T00:09:21+00:09"},
-		{"Africa/Accra", "1899-12-31T23:59:08-00:00:52", "1899-12-31T23:59:08+00:00:52"},
+		{"America/St_Johns", "1899-12-31T20:29:08-03:30:52", "1899-12-31T20:29:08+03:30:52"}, // Standard IANA tzdata; no optional backzone.
 		{"UTC", "1900-01-01T00:00:00Z", "1900-01-01T00:00:00+00:00:00"},
 	} {
 		t.Run(tc.zone, func(t *testing.T) {
@@ -32,6 +35,13 @@ func TestReviewActivityClientAcceptsSignedHistoricalOffsetSeconds(t *testing.T) 
 				t.Fatal("noncanonical UTC bucket bound was accepted")
 			}
 		})
+	}
+}
+
+func TestReviewActivityBucketLabelPreservesNegativeSubminuteSign(t *testing.T) {
+	at := time.Date(1900, 1, 1, 0, 0, 0, 0, time.UTC).In(time.FixedZone("fixture-negative-subminute", -52))
+	if got, want := reviewActivityBucketLabel(at), "1899-12-31T23:59:08-00:00:52"; got != want {
+		t.Fatalf("got %q want %q", got, want)
 	}
 }
 

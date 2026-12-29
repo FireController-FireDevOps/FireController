@@ -57,6 +57,9 @@ func validPullObservationHealth(h *ReviewPullObservationHealth) bool {
 	if !oneReviewOf(h.State, "not_enrolled", "unavailable", "waiting", "current", "comparison_changed", "overdue", "retrying") {
 		return false
 	}
+	if h.CIRequiredChecks < 0 || h.CIFailedChecks < 0 {
+		return false
+	}
 	// Final-target CI observations are one optional pair, not a merge verdict.
 	if (h.CIGateRef == nil) != (h.CIGateState == nil) {
 		return false
