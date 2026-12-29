@@ -23,6 +23,26 @@ class BackupKeyScreeningBounds(unittest.TestCase):
         self.fixture.setUp()
         self.addCleanup(self.fixture.doCleanups)
 
+    def test_crypt_boolean_does_not_screen_ordinary_settings(self):
+        for value in ("true", "false"):
+            settings = f"[locked]\ntype = crypt\npass_bad_blocks = {value}\npassword = synthetic\n"
+            known = backup_key.rclone_secret_values(settings)
+            self.assertIn("synthetic", known)
+            self.assertNotIn(value, known)
+            self.assertIsNone(backup_key.looks_secret("/bin/" + value, known))
+            self.assertIn(value, backup_key.rclone_secret_values(settings + "password2 = " + value))
+
+    def test_array_of_tables_is_plain_text_but_explicit_json_must_parse(self):
+        known = {test_backup_key.TOKEN}
+        for header in ("[[servers]]", "[[server.names]] # config"):
+            text = header + '\nname = "a"'
+            self.assertIsNone(backup_key.embedded_json_problem(text, known))
+            self.assertTrue(backup_key.embedded_json_problem(text, known, "settings.json"))
+            self.assertTrue(backup_key.looks_secret(text + "\n" + test_backup_key.TOKEN, known))
+        self.assertTrue(backup_key.embedded_json_problem('[["broken"', known))
+        self.assertTrue(backup_key.embedded_json_problem(json.dumps([[{"key": test_backup_key.TOKEN}]]), known))
+        self.assertIsNone(backup_key.embedded_json_problem("[[true]]", known))
+
     def test_repeated_login_and_assignment_fragments_scale_linearly(self):
         for fragment in ("-eyJ", "token:{"):
             def elapsed(n):
