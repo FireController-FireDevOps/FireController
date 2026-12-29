@@ -754,3 +754,31 @@ func TestCompactFindingDetailPreservesUnprovedLiteralContexts(t *testing.T) {
 		t.Errorf("spaced boundary = %q, want %q", got, want)
 	}
 }
+
+func TestCompactFindingDetailRetainsAmbiguousStructuralChanges(t *testing.T) {
+	for _, input := range []string{
+		"<li><div>Steps</div><ol><li>A</li></ol><ol><li>B</li></ol></li>",
+		"<li><div>Steps</div><ul><li>A</li></ul><ul><li>B</li></ul></li>",
+		"Use <code class=\"language-html\"><!-- literal --></code>.",
+		"Use <CODE>alpha\n\n\nbeta</CODE>.",
+		"#<!-- note --> Heading",
+		"-<!-- note --> item",
+		"1.<!-- note --> item",
+		"<!-- note --># Heading",
+		"~~<!-- note -->~\nNext",
+	} {
+		if got := CompactFindingDetail(input); got != input {
+			t.Errorf("compact = %q, want original %q", got, input)
+		}
+	}
+	for _, tc := range []struct{ input, want string }{
+		{"# Heading\n<!-- decoration -->", "# Heading"},
+		{"Text #<!-- decoration --> Heading", "Text # Heading"},
+		{"#<!-- decoration -->tag", "#tag"},
+		{"Use <code><!-- literal --></code>.\n<!-- decoration -->", "Use <code><!-- literal --></code>."},
+	} {
+		if got := CompactFindingDetail(tc.input); got != tc.want {
+			t.Errorf("compact = %q, want %q", got, tc.want)
+		}
+	}
+}
