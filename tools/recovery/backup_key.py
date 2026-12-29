@@ -730,7 +730,9 @@ def project_unit(text, path, omitted):
             if separator and section and key in section and (not value.strip() or section[key](value)):
                 result.append(line)
                 continue
-        continued = tail
+        # systemd skips comment lines within a continued directive.
+        if not line.lstrip().startswith(("#", ";")):
+            continued = tail
         if line.strip():
             omitted.append(f"{path} line {index}")
     return "".join(line + "\n" for line in result)
@@ -1171,7 +1173,7 @@ def keep(config_path, now, setup=None, *, lock_fd=None):
 
 
 def report(root, failed, now):
-    """Say how this run went, and since when it has been failing. Names only: what went wrong stays in the journal."""
+    """Say how this run went, and since when it has been failing. Only public labels go here. Details stay in the journal."""
     path, stamp = root / RESULT, now.strftime("%Y-%m-%dT%H:%M:%SZ")
     result = {"version": 1, "observed_at": stamp}
     if failed:
@@ -1199,7 +1201,10 @@ def attempt(paths, setup_from, tries=1, pause=300, *, lock_fd=None):
     """Bring each destination up to date; retry only potentially transient failures."""
     failed, terminal, setup = {}, set(), None
     setup_pending = bool(setup_from)
-    pending = list(paths)
+    # Index the original selection once. Filenames can be private, and retries
+    # of a subset must keep the same numbers in the journal and health report.
+    positions = range(len(paths))
+    pending = positions
     setup_blocked = None
     for left in reversed(range(max(1, tries))):
         if setup_pending:
@@ -1214,31 +1219,28 @@ def attempt(paths, setup_from, tries=1, pause=300, *, lock_fd=None):
                     print("LEFT OUT: " + line, file=sys.stderr, flush=True)
                 # A recovered setup archive must also reach destinations whose keys/notes
                 # succeeded on an earlier attempt. Never retry a deterministic local failure.
-                pending = [path for path in paths if path not in terminal]
+                pending = [i for i in positions if i not in terminal]
             except SelectedDestinationUnavailable as error:
                 # The per-destination check below already reports this exact
                 # unreadable configuration. Never publish an unscreened archive.
-                setup_blocked = error.path
+                setup_blocked = paths.index(error.path)
                 setup = None
             except (Failed, OSError, KeyError, ValueError, configparser.Error, subprocess.SubprocessError) as error:
                 failed[None] = "set-up files"  # keys/notes still go; last good setup stays
                 setup_pending = isinstance(error, (RetryableFailed, subprocess.SubprocessError))
                 print("set-up files: FAILED: %s" % (error if isinstance(error, Failed) else type(error).__name__), file=sys.stderr, flush=True)
         retry = []
-        for path in pending:
-            destination = Path(path)
-            label = destination.parent.name if destination.name == "offsite.json" else destination.stem
-            # The result is names-only, and the same label goes to the journal.
-            name = re.sub(r"[^a-zA-Z0-9_-]", "-", label) or "destination"
+        for i in pending:
+            name = f"destination-{i + 1}"
             try:
-                print("%s: %s" % (name, keep(path, datetime.datetime.now(datetime.timezone.utc), setup, lock_fd=lock_fd)), flush=True)
-                failed.pop(path, None)
+                print("%s: %s" % (name, keep(paths[i], datetime.datetime.now(datetime.timezone.utc), setup, lock_fd=lock_fd)), flush=True)
+                failed.pop(i, None)
             except (Failed, OSError, KeyError, ValueError, configparser.Error, subprocess.SubprocessError) as error:
-                failed[path] = name
+                failed[i] = name
                 if isinstance(error, (RetryableFailed, subprocess.SubprocessError)):
-                    retry.append(path)
+                    retry.append(i)
                 else:
-                    terminal.add(path)
+                    terminal.add(i)
                 print("%s: FAILED: %s" % (name, error if isinstance(error, Failed) else type(error).__name__), file=sys.stderr, flush=True)
         pending = retry
         if not setup_pending and not pending:
@@ -1251,7 +1253,7 @@ def attempt(paths, setup_from, tries=1, pause=300, *, lock_fd=None):
         failed[None] = "set-up files"
         print("set-up files: FAILED: selected destination settings could not be read",
               file=sys.stderr, flush=True)
-    return [failed[path] for path in (None, *paths) if path in failed]
+    return [failed[i] for i in (None, *positions) if i in failed]
 
 
 def main(argv=None):

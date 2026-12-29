@@ -7,7 +7,7 @@ import (
 )
 
 var (
-	markupTags  = regexp.MustCompile(`^</?[a-zA-Z][^<>\n]*>`)
+	markupTags  = regexp.MustCompile(`^</?[a-zA-Z][a-zA-Z0-9-]*(?:[ \t][^<>\n]*|/?)>`)
 	markupLinks = regexp.MustCompile(`^\[([^\[\]\n]*)\]\([^()\s]*\)`)
 )
 
@@ -17,12 +17,17 @@ var (
 func codeSpanEnds(text string) map[int]int {
 	next := make(map[int]int)
 	previous := make(map[int]int)
+	// A run after an escaped first tick can open at its suffix, but only
+	// a later full run can close it. Keep all such candidates until their
+	// next full run so they do not shadow an earlier ordinary opener.
+	partial := make(map[int][]int)
 	lineOnlySpace := false
 	for i := 0; i < len(text); {
 		switch text[i] {
 		case '\n':
 			if lineOnlySpace {
 				clear(previous)
+				clear(partial)
 			}
 			lineOnlySpace = true
 		case ' ', '\t', '\r':
@@ -34,7 +39,14 @@ func codeSpanEnds(text string) map[int]int {
 			if opening, ok := previous[end-i]; ok {
 				next[opening] = i
 			}
+			for _, opening := range partial[end-i] {
+				next[opening] = i
+			}
+			delete(partial, end-i)
 			previous[end-i] = i
+			if end-i > 1 && escapedDelimiter(text, i) {
+				partial[end-i-1] = append(partial[end-i-1], i+1)
+			}
 			lineOnlySpace = false
 			i = end
 			continue
@@ -80,7 +92,13 @@ func stripRange(text string, start, limit int, ends map[int]int, lastCommentEnd 
 			for end < len(text) && text[end] == '`' {
 				end++
 			}
-			if closeAt, ok := ends[i]; ok && !escapedDelimiter(text, i) {
+			if escapedDelimiter(text, i) {
+				// The escape consumes only the first tick; the suffix can open.
+				out.WriteByte(text[i])
+				i++
+				continue
+			}
+			if closeAt, ok := ends[i]; ok {
 				if closeAt+end-i > limit {
 					return "", false
 				}
@@ -119,7 +137,8 @@ func stripRange(text string, start, limit int, ends map[int]int, lastCommentEnd 
 			}
 		case '[':
 			if links && !escapedDelimiter(text, i) {
-				if link := markupLinks.FindStringSubmatchIndex(text[i:]); link != nil {
+				if link := markupLinks.FindStringSubmatchIndex(text[i:]); link != nil &&
+					!escapedDelimiter(text, i+link[3]) && !escapedDelimiter(text, i+link[1]-1) {
 					label, complete := stripRange(text, i+link[2], i+link[3], ends, lastCommentEnd, false)
 					if complete {
 						out.WriteString(label)
