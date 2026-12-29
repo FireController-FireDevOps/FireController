@@ -78,10 +78,21 @@ func TestBatchHealthUnusableParentDoesNotReserveDestination(t *testing.T) {
 		t.Fatal(err)
 	}
 	valid := batchHealthReport{Config: b.Configs[0], Label: "Fallback", File: filepath.Join(dir, "good.json")}
-	for _, name := range []string{"missing", "shared", "link"} {
+	for _, name := range []string{"missing", "shared", "link", "read-only", "no-search"} {
 		t.Run(name, func(t *testing.T) {
 			parent := filepath.Join(dir, name)
 			switch name {
+			case "read-only", "no-search":
+				if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+					t.Skip("requires an unprivileged Unix user")
+				}
+				mode := os.FileMode(0500)
+				if name == "no-search" {
+					mode = 0600
+				}
+				if err := os.Mkdir(parent, mode); err != nil {
+					t.Fatal(err)
+				}
 			case "shared":
 				if runtime.GOOS == "windows" {
 					t.Skip("directory permission bits do not apply on Windows")
