@@ -863,3 +863,28 @@ func TestCompactFindingDetailDeclinesUnprovedDecorationAndHTMLJoins(t *testing.T
 		}
 	}
 }
+
+func TestCompactFindingDetailDeclinesUnprovedLiteralAndListBoundaries(t *testing.T) {
+	for _, input := range []string{
+		"See <https:<!-- note -->//example.test>.",
+		"See <https:<picture>icon</picture>//example.test>.",
+		"<li><div>!<a href=\"/image.png\">diagram</a></div></li>",
+		`<li><div>\<a href="/docs">guide</a></div></li>`,
+		"<li><div>Steps</div><ol><li>A</li></ol><hr><ol><li>B</li></ol></li>",
+		"<li><div>Steps</div><ul><li>A</li></ul><div></div><ul><li>B</li></ul></li>",
+	} {
+		if got := CompactFindingDetail(input); got != input {
+			t.Errorf("compact = %q, want original %q", got, input)
+		}
+	}
+	for _, tc := range []struct{ input, want string }{
+		{"See <https://example.test>. <!-- note -->", "See <https://example.test>."},
+		{"<li><div>! <a href=\"/docs\">guide</a></div></li>", "! [guide](/docs)"},
+		{"<li><div>Steps</div><ol><li>A</li></ol><div>More steps</div><ol><li>B</li></ol></li>", "Steps\n\n1. A\n\nMore steps\n\n1. B"},
+		{"<li><div>Steps</div><ol><li>A</li></ol><hr><ul><li>B</li></ul></li>", "Steps\n\n1. A\n\n- B"},
+	} {
+		if got := CompactFindingDetail(tc.input); got != tc.want {
+			t.Errorf("compact = %q, want %q", got, tc.want)
+		}
+	}
+}
