@@ -3,6 +3,7 @@ package mcpadapter
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -71,4 +72,28 @@ func TestMCPFullWaitLeavesTimeForFinalRead(t *testing.T) {
 			t.Fatal("lost capped timeout", wait, host.Err(), request.Err())
 		}
 	})
+}
+
+func TestReviewWatchWaitCap(t *testing.T) {
+	const name = "wait_for_reviews"
+	ceiling := toolWaitCeiling(name)
+	raw, requested := capToolWait(ceiling, json.RawMessage(`{"wait_seconds":900}`))
+	got, err := reviewWatchArguments(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dispatch, _ := toolWaitBudgets(name, got)
+	if requested != 900 || got.reviewSourceWait != 90 || dispatch < 90*time.Second {
+		t.Fatal(requested, got.reviewSourceWait, dispatch)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
+	defer cancel()
+	if fitted := fitReviewWait(ctx, name, got); fitted.reviewSourceWait > 7 {
+		t.Fatal("caller deadline ignored", fitted.reviewSourceWait)
+	}
+	res := noteWaitCap(result(map[string]any{"timed_out": true}, false), requested, ceiling)
+	data, err := json.Marshal(res.StructuredContent)
+	if err != nil || !strings.Contains(string(data), `"wait_capped"`) || !strings.Contains(string(data), `"applied_seconds":90`) || !strings.Contains(string(data), `"requested_seconds":900`) {
+		t.Fatal(string(data), err)
+	}
 }

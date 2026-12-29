@@ -70,9 +70,11 @@ func settingArguments(name string, data json.RawMessage) (arguments, error) {
 		}
 		var value string
 		if name == "setting_set" {
-			if json.Unmarshal(in.Value, &value) != nil || !desc.ValidValue(value) {
+			var explicit *string
+			if json.Unmarshal(in.Value, &explicit) != nil || explicit == nil || !desc.ValidValue(*explicit) {
 				return arguments{}, invalidArguments()
 			}
+			value = *explicit
 		} else if len(in.Value) != 0 {
 			return arguments{}, invalidArguments()
 		}
@@ -96,7 +98,7 @@ func settingDefinitions() []definition {
 	writeSchema := func(set bool) map[string]any {
 		properties := map[string]any{
 			"key": key, "scope": scope,
-			"expected_revision": map[string]any{"type": "integer", "minimum": 0, "description": "Use 0 if this scope has no recorded revision."},
+			"expected_revision": map[string]any{"type": "integer", "minimum": 0, "maximum": int64(math.MaxInt64 - 1), "description": "Use 0 if this scope has no recorded revision."},
 			"idempotency_key":   map[string]any{"type": "string", "minLength": 1, "maxLength": 128, "description": "Reuse this exact key and request after an unknown outcome."},
 			"target_project":    target,
 		}
@@ -110,7 +112,7 @@ func settingDefinitions() []definition {
 	return []definition{
 		{"setting_list", "Discover typed operator settings, including their defaults, scopes, effects and authorities. For current project review defaults for new PRs, call review_policy_read with include_effective_round_defaults=true (read-only).", schema(map[string]any{})},
 		{"setting_read", "Read a typed operator setting's effective value, allowed values and current revisions for both scopes. No provider work.", schema(map[string]any{"key": key, "target_project": target}, "key")},
-		{"setting_set", "Set a live operator setting. Requires the write authority the descriptor names for the selected scope, its current revision and an explicit idempotency key. Settings with a store share that record's revision. Review automatic_hosted/automatic_cli on records you and your worker as the authorizer.", writeSchema(true)},
+		{"setting_set", "Set a live operator setting. Requires the write authority the descriptor names for the selected scope, its current revision and an explicit idempotency key. Settings with a store share that record's revision. Turning on settings.review.automatic_hosted or settings.review.automatic_cli authorizes automatic reviews with your credential in the acting worker's name.", writeSchema(true)},
 		{"setting_reset", "Clear one setting override and inherit the remaining value. Requires the write authority the descriptor names for the selected scope, its current revision and an explicit idempotency key.", writeSchema(false)},
 		{"setting_history", "Read a newest-first audit page for one setting and scope.", schema(map[string]any{
 			"key": key, "scope": scope,

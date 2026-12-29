@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	"github.com/google/jsonschema-go/jsonschema"
 )
 
 func TestWorkStyleArguments(t *testing.T) {
@@ -28,5 +30,53 @@ func TestWorkStyleArguments(t *testing.T) {
 	}
 	if _, err := parseArguments(workStyleRead, json.RawMessage(`{"branch":"../x"}`)); err == nil {
 		t.Error("accepted a branch name git refuses")
+	}
+}
+
+func TestWorkStyleBranchBoundsMatchSharedValidator(t *testing.T) {
+	for _, definition := range workStyleDefinitions() {
+		t.Run(definition.name, func(t *testing.T) {
+			encoded, err := json.Marshal(definition.schema)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var schema jsonschema.Schema
+			if err := json.Unmarshal(encoded, &schema); err != nil {
+				t.Fatal(err)
+			}
+			resolved, err := schema.Resolve(nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, tc := range []struct {
+				name, branch       string
+				schemaOK, parserOK bool
+			}{
+				{"ascii boundary", strings.Repeat("a", 200), true, true},
+				{"ascii over", strings.Repeat("a", 201), false, false},
+				{"utf8 boundary", strings.Repeat("é", 100), true, true},
+				{"utf8 over bytes only", strings.Repeat("é", 101), true, false},
+				{"utf8 over characters", strings.Repeat("é", 201), false, false},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					input := map[string]any{"branch": tc.branch}
+					if definition.name == workStyleSet {
+						input["style"], input["amount"], input["basis"], input["idempotency_key"] = "develop", "standard", strings.Repeat("a", 64), "k"
+					}
+					raw, err := json.Marshal(input)
+					if err != nil {
+						t.Fatal(err)
+					}
+					_, parserErr := parseWorkStyle(definition.name, raw)
+					if schemaErr := resolved.Validate(input); (schemaErr == nil) != tc.schemaOK || (parserErr == nil) != tc.parserOK {
+						t.Fatalf("schema=%v (want %v), parser=%v (want %v)", schemaErr, tc.schemaOK, parserErr, tc.parserOK)
+					}
+				})
+			}
+			branch := definition.schema["properties"].(map[string]any)["branch"].(map[string]any)
+			if !strings.Contains(branch["description"].(string), "200 UTF-8 bytes") {
+				t.Error("schema description must explain the additional byte limit")
+			}
+		})
 	}
 }

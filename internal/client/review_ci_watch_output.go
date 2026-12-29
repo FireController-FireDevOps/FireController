@@ -64,7 +64,7 @@ func HostedReviewAction(number int64, running bool) string {
 	if number < 1 || !running {
 		return ""
 	}
-	return fmt.Sprintf("Hosted review running on PR #%d. Hold pushes, retargets and restacks until it ends, unless it can't wait. If you do push or retarget, that review is wasted, and FireController asks for it again by itself within the usual limits; don't ask as well. Wait with reviews watch --pr %d (MCP wait_for_reviews).", number, number)
+	return fmt.Sprintf("Hosted review running on PR #%d. Hold pushes, retargets and restacks until it ends, unless it can't wait. If you do push or retarget, that review is wasted, and FireController asks for it again by itself within the usual limits; don't ask as well. If you do not yet have an event_cursor, read a snapshot with reviews watch --pr %d (MCP wait_for_reviews with pull_number: %d). Then wait with reviews watch --pr %d --after EVENT_CURSOR (MCP wait_for_reviews with after set to event_cursor); retain the same filters and use each returned event_cursor for subsequent waits.", number, number, number, number)
 }
 
 // IncomingRoutesAction tells the PR's worker that findings routed to this PR
