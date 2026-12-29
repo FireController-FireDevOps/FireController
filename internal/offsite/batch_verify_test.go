@@ -1,15 +1,20 @@
 package offsite
 
 import (
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/FireController-FireDevOps/FireController/internal/backup"
 )
 
 func TestBatchVerificationExactReceiptAndRestart(t *testing.T) {
 	f := newFixture(t)
-	summary := f.bundle(t)
+	summary := f.inspectedBundle(t)
 	p := &batchPreparation{work: t.TempDir()}
 	archive := filepath.Join(t.TempDir(), "archive")
 	r, err := p.linkArchive(t.Context(), summary, archive, f.c)
@@ -55,7 +60,7 @@ func TestBatchVerificationExactReceiptAndRestart(t *testing.T) {
 
 func TestBatchMeasuredExpansionBelowConfiguredMaximum(t *testing.T) {
 	f := newFixture(t)
-	summary := f.bundle(t)
+	summary := f.inspectedBundle(t)
 	f.c.MaxBundleBytes = 2 << 30
 	p := &batchPreparation{work: t.TempDir()}
 	archive := filepath.Join(t.TempDir(), "archive")
@@ -118,7 +123,7 @@ func TestBatchVerificationSameOpenedReceiptThroughAllocationAndExtraction(t *tes
 
 func TestBatchVerificationRejectsAnotherOrdinaryArchiveWithoutAdmittingExpansion(t *testing.T) {
 	f := newFixture(t)
-	first := f.bundle(t)
+	first := f.inspectedBundle(t)
 	firstArchive := filepath.Join(t.TempDir(), "first.tar.gz")
 	receipt, err := pack(t.Context(), first.Path, firstArchive, f.c)
 	if err != nil {
@@ -172,7 +177,7 @@ func TestBatchRefusesASourceThatChangedAfterInspection(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
-			summary := f.bundle(t)
+			summary := f.inspectedBundle(t)
 			if err := change(summary.Path); err != nil {
 				t.Fatal(err)
 			}
@@ -184,5 +189,59 @@ func TestBatchRefusesASourceThatChangedAfterInspection(t *testing.T) {
 				t.Fatalf("drifted source was kept: %v", err)
 			}
 		})
+	}
+}
+
+func (f *fixture) inspectedBundle(t *testing.T) backup.InspectedSource {
+	t.Helper()
+	f.bundle(t)
+	var p batchPreparation
+	if _, mismatch, err := p.selectSource(t.Context(), f.c); err != nil || mismatch {
+		t.Fatal(mismatch, err)
+	}
+	return *p.selected
+}
+
+func TestBatchRefusesReplacementWithSameSummary(t *testing.T) {
+	f := newFixture(t)
+	selected := f.inspectedBundle(t)
+	dir := selected.Path
+	read := func(name string) []byte {
+		data, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	write := func(name string, data []byte) {
+		if err := os.WriteFile(filepath.Join(dir, name), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var manifest backup.Manifest
+	if err := json.Unmarshal(read("manifest.json"), &manifest); err != nil {
+		t.Fatal(err)
+	}
+	db := read(manifest.Database.Path)
+	db[71] ^= 1 // SQLite application ID, without changing the size or rows.
+	write(manifest.Database.Path, db)
+	manifest.Database.SHA256 = fmt.Sprintf("%x", sha256.Sum256(db))
+	body, err := json.Marshal(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body = append(body, '\n')
+	write("manifest.json", body)
+	write("manifest.sha256", fmt.Appendf(nil, "%x\n", sha256.Sum256(body)))
+	other, mismatch, err := backup.InspectTransferSource(t.Context(), dir, f.c.InstanceID)
+	if err != nil || mismatch || other.Summary != selected.Summary || other.ManifestSHA256 == selected.ManifestSHA256 {
+		t.Fatalf("expected a distinct valid replacement with the same summary: %v", err)
+	}
+	p := &batchPreparation{work: t.TempDir()}
+	target := filepath.Join(t.TempDir(), "archive")
+	_, err = p.linkArchive(t.Context(), selected, target, f.c)
+	wantCode(t, err, "offsite_archive_invalid")
+	if _, err := os.Stat(target); !os.IsNotExist(err) || p.receipt != nil || len(p.verified) != 0 {
+		t.Fatal("replacement kept as selected archive", err)
 	}
 }

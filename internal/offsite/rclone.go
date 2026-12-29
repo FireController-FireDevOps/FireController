@@ -12,7 +12,10 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
+
+	"github.com/FireController-FireDevOps/FireController/internal/backupphase"
 )
 
 // A narrow transport makes failure/uncertain-result behavior independently
@@ -119,10 +122,7 @@ func (r *rclone) runCommand(ctx context.Context, mode rcloneTransferMode, args .
 	cmd := r.command(child, mode, args...)
 	out := &boundedOutput{limit: 32 << 10, stop: cancel}
 	cmd.Stdout = out
-	// The kernel ties the parent-death signal to the thread that started rclone.
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
-	err := cmd.Run()
+	err := runOffsiteChild(ctx, cmd)
 	if out.exceeded {
 		return nil, failure("offsite_output_limit")
 	}
@@ -131,8 +131,8 @@ func (r *rclone) runCommand(ctx context.Context, mode rcloneTransferMode, args .
 		if errors.As(err, &e) && (e.ExitCode() == 3 || e.ExitCode() == 4) {
 			return nil, notFound
 		}
-		if ctx.Err() != nil {
-			return nil, failure("offsite_cancelled")
+		if transferStop(ctx, err) != backupphase.NoStop {
+			return nil, err
 		}
 		// Only downloads read rclone's hard transfer-limit exit as a size
 		// error; uploads keep their transport failure.
@@ -258,17 +258,15 @@ func (r *rclone) getReceiptBounded(ctx context.Context, name, destination string
 	cmd := r.command(child, rcloneReceiptStream, "cat", name)
 	out := &receiptDownloadWriter{file: file, remaining: limit, cancel: cancel}
 	cmd.Stdout = out
-	runtime.LockOSThread()
-	err = cmd.Run()
-	runtime.UnlockOSThread()
+	err = runOffsiteChild(ctx, cmd)
 	if out.exceeded {
 		return failure("offsite_size_limit")
 	}
 	if out.failed {
 		return failure("offsite_storage_unavailable")
 	}
-	if ctx.Err() != nil {
-		return failure("offsite_cancelled")
+	if transferStop(ctx, err) != backupphase.NoStop {
+		return err
 	}
 	if err != nil {
 		var exit *exec.ExitError
@@ -362,6 +360,31 @@ func (r *rclone) remove(ctx context.Context, name string) error {
 	_, err := r.run(ctx, "deletefile", name)
 	if errors.Is(err, notFound) {
 		return nil
+	}
+	return err
+}
+
+// Linux delivers the parent-death signal when the starting thread exits.
+func runOffsiteChild(ctx context.Context, cmd *exec.Cmd) error {
+	// A provider can exit independently as cancellation races Wait. Attribute
+	// only an actual cancellation (including before Start) or a killed child
+	// for which our cancellation callback successfully requested termination.
+	var killed atomic.Bool
+	cancel := cmd.Cancel
+	cmd.Cancel = func() error {
+		err := cancel()
+		if err == nil {
+			killed.Store(true)
+		}
+		return err
+	}
+
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	err := cmd.Run()
+	var exit *exec.ExitError
+	if err != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || killed.Load() && errors.As(err, &exit) && (exit.ExitCode() < 0 || runtime.GOOS == "windows")) {
+		return stoppedTransfer(ctx)
 	}
 	return err
 }

@@ -45,7 +45,7 @@ func (p *batchPreparation) packBudget(dir string, maxBytes int64) (int64, error)
 // the bundle's own manifest, and the manifest describes that same bundle. The
 // source can change while it is packed, so the packed bytes are what count.
 // Equal bytes need no second extraction or database inspection.
-func (p *batchPreparation) checkPackedArchive(ctx context.Context, archive string, s backup.Summary, r Receipt, c Config) error {
+func (p *batchPreparation) checkPackedArchive(ctx context.Context, archive string, s backup.InspectedSource, r Receipt, c Config) error {
 	f, err := openReceiptArchive(ctx, archive, r, c)
 	if err != nil {
 		return err
@@ -62,19 +62,10 @@ func (p *batchPreparation) checkPackedArchive(ctx context.Context, archive strin
 		return err
 	}
 	packed, err := v.Finish(r.ID)
-	packed.Path, packed.State = s.Path, s.State
-	if err != nil {
-		return failure("offsite_archive_invalid")
-	}
-	// The stream has no database reader for the local warning list. Only
-	// carry that list over after proving the exact inspected manifest.
-	if p.selected != nil {
-		if packed.ManifestSHA256 != p.selected.ManifestSHA256 || p.selected.Summary != s {
-			return failure("offsite_archive_invalid")
-		}
-		packed.UnreadableReviews = p.selected.UnreadableReviews
-	}
-	if packed.Summary != s {
+	// The review warning comes from a database read, not the manifest.
+	// The digest binds the database bytes that produced that warning.
+	packed.Path, packed.State, packed.UnreadableReviews = s.Path, s.State, s.UnreadableReviews
+	if err != nil || packed != s {
 		return failure("offsite_archive_invalid")
 	}
 	p.markVerified(r)
@@ -125,7 +116,7 @@ func archiveExpansionBudget(ctx context.Context, f *os.File, r Receipt, c Config
 			}
 		}
 		if _, err := io.Copy(io.Discard, tr); err != nil {
-			return failure("offsite_archive_invalid")
+			return transferFailure(ctx, err, "offsite_archive_invalid")
 		}
 		return nil
 	})

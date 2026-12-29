@@ -24,7 +24,10 @@ else: sys.exit(2)
 """
 KUBECTL = """#!%s
 import json, pathlib, sys
-if pathlib.Path(%r).exists(): sys.exit("cluster-detail")
+down = pathlib.Path(%r)
+if down.exists(): sys.exit("cluster-detail")
+once = down.with_name("cluster-down-once")
+if once.exists(): once.unlink(); sys.exit("cluster-detail")
 kind = "ClusterIssuer" if "-n" not in sys.argv else "Deployment"
 print(json.dumps({"items": [{"kind": kind, "metadata": {"name": "one", "uid": "u", "resourceVersion": "7"}, "spec": {"args": ["--token-file", "/operator/github.token"]}, "status": {}},
                             {"kind": "Secret", "metadata": {"name": "hidden"}, "data": {}}]}))
@@ -127,10 +130,14 @@ class BackupKey(unittest.TestCase):
         self.assertEqual(set(files), {"files/" + name for name in (
             "etc/firecontroller/offsite-batch.json", "etc/systemd/system/firecontroller-a.service", "etc/systemd/system/firecontroller-a.service.d/10-b.conf",
             "var/lib/firecontroller/operator-hosted-v1/catalog.json", "var/lib/firecontroller/operator-hosted-v1/merge-gate.json",
-            "var/lib/firecontroller/operator-offsite-v1/s3/offsite.json")} | {"kubernetes/deployment-one.json", "kubernetes/clusterissuer-one.json"})
+            "var/lib/firecontroller/operator-offsite-v1/s3/offsite.json")} | {"kubernetes/deployment-one.json", "kubernetes/clusterissuer-one.json", "OMITTED.txt"})
+        self.assertIn("kubernetes/deployment-one.json.spec.args", files["OMITTED.txt"])
+        self.assertNotIn("/operator/github.token", str(files))
+        self.assertNotIn("args", json.loads(files["kubernetes/deployment-one.json"])["spec"])
         self.assertEqual(json.loads(files["kubernetes/deployment-one.json"])["metadata"], {"name": "one"})
-        self.catalog.write_text('{"changed": true}')
+        self.catalog.write_text('{"version": 1}')
         self.assertIn("set-up files written", self.run_tool())
+        self.assertEqual(json.loads(self.setup_files()["files/var/lib/firecontroller/operator-hosted-v1/catalog.json"]), {"version": 1})
 
     def test_a_file_that_looks_secret_is_left_out_and_reported(self):
         for text in (TOKEN, "-----BEGIN RSA PRIVATE KEY-----", "ghp_" + "a1" * 18, "https://someone:pass@example.test/", "https://ntfy.sh/my-topic",
@@ -151,6 +158,49 @@ class BackupKey(unittest.TestCase):
         self.assertIn("set-up files: FAILED", said)
         self.assertIn("key written", said)
         self.assertEqual(self.setup_files(), before)
+
+    def test_deterministic_setup_failures_do_not_retry_and_keys_still_go(self):
+        self.catalog.write_text(json.dumps({"value": TOKEN}))
+        said = self.run_tool("--tries", "3", "--pause", "0", code=1)
+        self.assertEqual(said.count("LEFT OUT:"), 1)
+        self.assertEqual((self.root / "calls").read_text().split().count("lsjson"), 1)
+        self.assertIn("password = first-key", self.stored()["backup-key.conf"])
+        self.assertEqual(json.loads(self.result.read_text())["problem"], "set-up files")
+        before = self.setup_files()
+        self.catalog.unlink()
+        self.key("second-key")
+        (self.root / "calls").unlink()
+        said = self.run_tool("--tries", "3", "--pause", "0", code=1)
+        self.assertEqual(said.count("set-up files: FAILED:"), 1)
+        self.assertEqual((self.root / "calls").read_text().split().count("lsjson"), 1)
+        self.assertIn("password = second-key", self.stored()["backup-key.conf"])
+        self.assertEqual(self.setup_files(), before)
+
+    def test_unreadable_local_configuration_is_not_retried(self):
+        self.conf.unlink()
+        said = self.run_tool("--tries", "3", "--pause", "0", code=1)
+        self.assertEqual(said.count("FAILED: FileNotFoundError"), 1)
+        self.assertFalse((self.root / "calls").exists())
+        self.assertEqual(json.loads(self.result.read_text())["problem"], self.root.name.lower())
+
+    def test_mixed_failures_retry_only_remote_destination_and_preserve_local_failure(self):
+        missing_path = self.root / "local-config" / "offsite.json"
+        missing_path.parent.mkdir()
+        self.batch.write_text(json.dumps({"configs": [str(missing_path), str(self.root / "offsite.json")]}))
+        (self.root / "down").touch()
+        said = self.run_tool("--tries", "3", "--pause", "0", code=1)
+        self.assertEqual(said.count("local-config: FAILED:"), 1)
+        self.assertEqual((self.root / "calls").read_text().split(), ["lsjson"] * 3)
+        self.assertEqual(json.loads(self.result.read_text())["problem"], "local-config, " + self.root.name.lower())
+
+    def test_transient_setup_failure_retries_and_delivers_setup_to_already_updated_destination(self):
+        (self.root / "cluster-down-once").touch()
+        said = self.run_tool("--tries", "3", "--pause", "0")
+        self.assertEqual(said.count("set-up files: FAILED:"), 1)
+        self.assertEqual((self.root / "calls").read_text().split().count("lsjson"), 2)
+        self.assertIn("set-up files written", said)
+        self.assertIn("files/var/lib/firecontroller/operator-hosted-v1/catalog.json", self.setup_files())
+        self.assertEqual(set(json.loads(self.result.read_text())), {"version", "observed_at"})
 
     def test_each_run_tells_firecontroller_what_failed_and_since_when(self):
         told = lambda: json.loads(self.result.read_text())

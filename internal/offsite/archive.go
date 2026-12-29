@@ -41,7 +41,7 @@ func (w *archiveSizeWriter) Write(p []byte) (int, error) {
 func pack(ctx context.Context, source, destination string, c Config) (Receipt, error) {
 	s, err := backup.Inspect(ctx, source)
 	if err != nil {
-		return Receipt{}, cancelOrFailure(ctx, "offsite_source_invalid")
+		return Receipt{}, transferFailure(ctx, err, "offsite_source_invalid")
 	}
 	return packVerified(ctx, s, destination, c)
 }
@@ -55,7 +55,7 @@ func packVerified(ctx context.Context, s backup.Summary, destination string, c C
 
 func packVerifiedWithin(ctx context.Context, s backup.Summary, destination string, c Config, limit int64) (Receipt, error) {
 	if ctx.Err() != nil {
-		return Receipt{}, failure("offsite_cancelled")
+		return Receipt{}, stoppedTransfer(ctx)
 	}
 	if s.SourceInstanceID != c.InstanceID {
 		return Receipt{}, failure("offsite_source_invalid")
@@ -80,8 +80,11 @@ func packVerifiedWithin(ctx context.Context, s backup.Summary, destination strin
 	tw := tar.NewWriter(&archiveSizeWriter{w: gz, remaining: c.MaxBundleBytes, exceeded: errArchiveSizeLimit})
 	count := 0
 	err = filepath.WalkDir(source, func(file string, d fs.DirEntry, walkErr error) error {
-		if walkErr != nil || ctx.Err() != nil {
-			return cancelOrFailure(ctx, "offsite_source_invalid")
+		if walkErr != nil {
+			return failure("offsite_source_invalid")
+		}
+		if ctx.Err() != nil {
+			return stoppedTransfer(ctx)
 		}
 		if d.IsDir() {
 			return nil
@@ -140,11 +143,11 @@ func packVerifiedWithin(ctx context.Context, s backup.Summary, destination strin
 func packWriteFailure(ctx context.Context, err error, fallback string) error {
 	switch {
 	case errors.Is(err, errArchiveSizeLimit):
-		return cancelOrFailure(ctx, "offsite_size_limit")
+		return failure("offsite_size_limit")
 	case errors.Is(err, errArchiveHeadroom):
-		return cancelOrFailure(ctx, "offsite_storage_headroom")
+		return failure("offsite_storage_headroom")
 	default:
-		return cancelOrFailure(ctx, fallback)
+		return transferFailure(ctx, err, fallback)
 	}
 }
 
@@ -158,7 +161,7 @@ func finishPackedArchive(ctx context.Context, f *os.File, limit int64) (string, 
 		return "", 0, failure("offsite_storage_unavailable")
 	}
 	if ctx.Err() != nil {
-		return "", 0, failure("offsite_cancelled")
+		return "", 0, stoppedTransfer(ctx)
 	}
 	if compressed.Size() > limit {
 		return "", 0, failure("offsite_size_limit")
@@ -171,7 +174,7 @@ func finishPackedArchive(ctx context.Context, f *os.File, limit int64) (string, 
 // misreporting that valid history as a corrupt archive or pending publication.
 func receiptTransferSize(ctx context.Context, r Receipt, c Config) error {
 	if ctx.Err() != nil {
-		return failure("offsite_cancelled")
+		return stoppedTransfer(ctx)
 	}
 	if r.ArchiveBytes > c.MaxBundleBytes {
 		return failure("offsite_size_limit")
@@ -202,7 +205,7 @@ func unpack(ctx context.Context, archive, destination string, r Receipt, c Confi
 	}
 	f, err := openReceiptArchive(ctx, archive, r, c)
 	if err != nil {
-		return backup.Summary{}, cancelOrFailure(ctx, "offsite_archive_invalid")
+		return backup.Summary{}, transferFailure(ctx, err, "offsite_archive_invalid")
 	}
 	defer f.Close()
 	return unpackVerifiedArchive(ctx, f, destination, r, c)
@@ -230,7 +233,7 @@ func walkArchive(ctx context.Context, f *os.File, r Receipt, c Config, visit fun
 			break
 		}
 		if err != nil {
-			return cancelOrFailure(ctx, "offsite_archive_invalid")
+			return transferFailure(ctx, err, "offsite_archive_invalid")
 		}
 		count++
 		if count > 100003 || hdr.Typeflag != tar.TypeReg || hdr.Size < 0 || hdr.Size > c.MaxBundleBytes || path.Clean(hdr.Name) != hdr.Name || strings.Contains(hdr.Name, "\\") || !strings.HasPrefix(hdr.Name, r.ID+"/") || seen[hdr.Name] {
@@ -238,15 +241,12 @@ func walkArchive(ctx context.Context, f *os.File, r Receipt, c Config, visit fun
 		}
 		seen[hdr.Name] = true
 		if err := visit(hdr, tr); err != nil {
-			if ctx.Err() != nil {
-				return failure("offsite_cancelled")
-			}
 			return err
 		}
 	}
 	// Consume the gzip trailer so corruption after the tar end is not ignored.
 	if _, err = io.Copy(io.Discard, limited); err != nil || limited.N <= 0 {
-		return cancelOrFailure(ctx, "offsite_archive_invalid")
+		return transferFailure(ctx, err, "offsite_archive_invalid")
 	}
 	return nil
 }
@@ -266,7 +266,7 @@ func unpackVerifiedArchive(ctx context.Context, f *os.File, destination string, 
 		syncErr := out.Sync()
 		closeErr := out.Close()
 		if copyErr != nil || syncErr != nil || closeErr != nil || n != hdr.Size {
-			return failure("offsite_archive_invalid")
+			return transferFailure(ctx, errors.Join(copyErr, syncErr, closeErr), "offsite_archive_invalid")
 		}
 		return nil
 	})
@@ -280,7 +280,7 @@ func unpackVerifiedArchive(ctx context.Context, f *os.File, destination string, 
 			// Keep the message: it says which release can read this copy.
 			return backup.Summary{}, errors.Join(core.Fail("backup_release_mismatch", refused.Message, 409), err)
 		}
-		return backup.Summary{}, cancelOrFailure(ctx, "offsite_archive_invalid")
+		return backup.Summary{}, transferFailure(ctx, err, "offsite_archive_invalid")
 	}
 	if s.SourceInstanceID != r.InstanceID || s.SnapshotFinishedAt != r.SnapshotFinishedAt || s.EventSequence != r.EventSequence {
 		return backup.Summary{}, failure("offsite_archive_invalid")

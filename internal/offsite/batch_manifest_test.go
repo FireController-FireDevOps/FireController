@@ -10,7 +10,7 @@ func TestBatchBindsInspectionToPackedManifest(t *testing.T) {
 	f.bundle(t)
 	p := &batchPreparation{work: t.TempDir()}
 	s, mismatch, err := p.selectSource(t.Context(), f.c)
-	if err != nil || mismatch || p.selected == nil || p.selected.ManifestSHA256 == "" {
+	if err != nil || mismatch || p.selected == nil || p.selected.ManifestSHA256 == "" || p.selected.Summary != s {
 		t.Fatal("no inspected source", mismatch, err)
 	}
 	archive := filepath.Join(t.TempDir(), "packed")
@@ -20,13 +20,13 @@ func TestBatchBindsInspectionToPackedManifest(t *testing.T) {
 	}
 	digest := p.selected.ManifestSHA256
 	p.selected.ManifestSHA256 = "different"
-	wantCode(t, p.checkPackedArchive(t.Context(), archive, s, receipt, f.c), "offsite_archive_invalid")
+	wantCode(t, p.checkPackedArchive(t.Context(), archive, *p.selected, receipt, f.c), "offsite_archive_invalid")
 	if p.verified[receipt] {
 		t.Fatal("different manifest marked verified")
 	}
 	p.selected.ManifestSHA256 = digest
 	p.selected.UnreadableReviews = "synthetic warning"
-	if err := p.checkPackedArchive(t.Context(), archive, p.selected.Summary, receipt, f.c); err != nil {
+	if err := p.checkPackedArchive(t.Context(), archive, *p.selected, receipt, f.c); err != nil {
 		t.Fatal("matching manifest rejected", err)
 	}
 }

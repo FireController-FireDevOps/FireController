@@ -105,3 +105,32 @@ func TestBatchPhaseLeasePreservesBusyRefusal(t *testing.T) {
 		t.Fatal("duplicate waited for shared phase", ctx.Err())
 	}
 }
+
+func TestBatchPhaseLeaseRejectsAliasBeforeWatchingDeploy(t *testing.T) {
+	for _, name := range []string{"batch.lock", "transfer.lock"} {
+		t.Run(name, func(t *testing.T) {
+			_, b, cs, ts := batchFixture(t)
+			b.PhaseLease = batchTestLeasePath(t)
+			if err := os.WriteFile(b.PhaseLease, nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+			dir := b.StateDir
+			if name == "transfer.lock" {
+				dir = cs[1].StateDir
+			}
+			if err := privateDir(dir, true); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Link(b.PhaseLease, filepath.Join(dir, name)); err != nil {
+				t.Skip(err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			defer cancel()
+			result, err := pushBatch(ctx, b, cs, ts)
+			if ctx.Err() != nil || len(result.Destinations) != 0 {
+				t.Fatal("shared phase lock was not rejected before waiting or copying", result, ctx.Err())
+			}
+			wantCode(t, err, "offsite_configuration_invalid")
+		})
+	}
+}

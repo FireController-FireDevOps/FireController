@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/backuphealth"
 )
@@ -75,5 +76,70 @@ func TestBatchReportsARunningAttempt(t *testing.T) {
 	}
 	if during != "running" {
 		t.Fatal("the attempt was not reported while it ran", during)
+	}
+}
+
+func TestBatchHealthValidatesSecondsBeforeDurationConversion(t *testing.T) {
+	dir := t.TempDir()
+	b := BatchConfig{configPath: filepath.Join(dir, "batch.json"), Configs: []string{filepath.Join(dir, "provider.json")}}
+	settings := filepath.Join(dir, batchHealthFile)
+	for _, tc := range []struct {
+		name    string
+		seconds int64
+		valid   bool
+	}{
+		{"minimum", 60, true},
+		{"maximum", 30 * 24 * 60 * 60, true},
+		{"too_short", 59, false},
+		{"too_long", 30*24*60*60 + 1, false},
+		{"positive_wrap", (1 << 55) + 10800, false},
+		{"negative_wrap", -(1 << 55) + 10800, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := batchHealth{Version: 1, MaxAgeSeconds: tc.seconds, Reports: []batchHealthReport{{Config: b.Configs[0], Label: "Archive", File: filepath.Join(dir, "report.json")}}}
+			if err := writeJSON(settings, h); err != nil {
+				t.Fatal(err)
+			}
+			got := loadBatchHealth(b)
+			if (got != nil) != tc.valid {
+				t.Fatalf("max age %d seconds: accepted=%v, want %v", tc.seconds, got != nil, tc.valid)
+			}
+		})
+	}
+}
+
+func TestBatchHealthOverflowDoesNotAffectTransfers(t *testing.T) {
+	_, b, cs, ts := batchFixture(t)
+	b.configPath = filepath.Join(filepath.Dir(b.Configs[0]), "batch.json")
+	for i, path := range b.Configs {
+		if err := writeJSON(path, cs[i]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	report := filepath.Join(dir, "previous.json")
+	if err := backuphealth.WriteMirror(report, backuphealth.Mirror{Version: 1, InstanceID: cs[0].InstanceID, ObservedAt: time.Now().UTC().Add(-time.Minute).Format(time.RFC3339Nano), Label: "Archive", MaxAgeSeconds: 3600}); err != nil {
+		t.Fatal(err)
+	}
+	previous, err := os.ReadFile(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings := filepath.Join(filepath.Dir(b.configPath), batchHealthFile)
+	h := batchHealth{Version: 1, MaxAgeSeconds: (1 << 55) + 10800, Reports: []batchHealthReport{{Config: b.Configs[0], Label: "Archive", File: report}}}
+	if err := writeJSON(settings, h); err != nil {
+		t.Fatal(err)
+	}
+	b.health = loadBatchHealth(b)
+	result, err := pushBatch(t.Context(), b, cs, ts)
+	if err != nil || len(result.Destinations) != len(cs) {
+		t.Fatal("invalid health reporting affected transfers", result, err)
+	}
+	got, err := os.ReadFile(report)
+	if err != nil || string(got) != string(previous) {
+		t.Fatal("overflowing age changed previous health report", err)
 	}
 }
