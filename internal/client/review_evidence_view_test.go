@@ -355,7 +355,7 @@ func TestCompactFindingDetailUnsafeJoinedInlineCode(t *testing.T) {
 		}
 	}
 	for _, tc := range []struct{ input, want string }{
-		{"<li><div>Path C:\\\\<code>dir</code></div></li>", "Path C:\\\\`dir`"},
+		{"<li><div>Path C:\\\\<code>dir</code></div></li>", "Path C:\\\\\\\\`dir`"},
 		{"<li><div>`a` <code>b</code></div></li>", "`a` `b`"},
 		{"<li><div><code>a</code> and `b`</div></li>", "`a` and `b`"},
 		{"`a`<!-- metadata --> `b`", "`a` `b`"},
@@ -680,6 +680,29 @@ func TestCompactFindingDetailRetainsUnprovedMembershipAndFlanking(t *testing.T) 
 	} {
 		if got := CompactFindingDetail(tc.input); got != tc.want {
 			t.Fatalf("compact = %q, want %q", got, tc.want)
+		}
+	}
+}
+
+func TestCompactFindingDetailPreservesLiteralPresentationBoundaries(t *testing.T) {
+	for _, input := range []string{
+		"Read [label]<!-- note -->(caption).",
+		"Read [label]<picture>icon</picture><!-- note -->(caption).",
+		"Read [label]<!-- note -->[caption].",
+	} {
+		if got := CompactFindingDetail(input); got != input {
+			t.Errorf("compact = %q, want original %q", got, input)
+		}
+	}
+	for _, tc := range []struct{ input, want string }{
+		{"Read [label] <!-- note -->(caption).", "Read [label] (caption)."},
+		{`<li><div>Use \\sample\path.</div></li>`, `Use \\\\sample\path.`},
+		{`<li><div>Use \\\sample.</div></li>`, `Use \\\\\sample.`},
+		{`<li><div>Use \sample.</div></li>`, `Use \sample.`},
+		{`<li><div>Use <code>\\sample</code>.</div></li>`, "Use `\\\\sample`."},
+	} {
+		if got := CompactFindingDetail(tc.input); got != tc.want {
+			t.Errorf("compact = %q, want %q", got, tc.want)
 		}
 	}
 }
