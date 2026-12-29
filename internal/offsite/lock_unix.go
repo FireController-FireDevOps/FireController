@@ -32,3 +32,8 @@ func processGroup(cmd *exec.Cmd) {
 func inheritCustody(cmd *exec.Cmd, lease *os.File) {
 	cmd.ExtraFiles = append(cmd.ExtraFiles, lease)
 }
+
+func killedByCancellation(exit *exec.ExitError) bool {
+	status, ok := exit.Sys().(syscall.WaitStatus)
+	return ok && status.Signaled() && status.Signal() == syscall.SIGKILL
+}

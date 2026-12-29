@@ -3,6 +3,7 @@ package offsite
 import (
 	"errors"
 	"os"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -106,5 +107,26 @@ func TestDeployRechecksStarvationAfterInterveningBatch(t *testing.T) {
 		t.Fatal("cancelled batch retained phase lease")
 	} else {
 		unlock()
+	}
+}
+
+func TestFirstCopySkippedVersusCancelledByDeploy(t *testing.T) {
+	_, _, configs, _ := batchFixture(t)
+	c := configs[0]
+	if err := os.MkdirAll(c.StateDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	if starvedByDeploys(configs, now) || !starvedByDeploys(configs, now.Add(-offsiteStarvationBound-time.Second)) {
+		t.Fatal("a skipped first copy should use the first batch interruption time")
+	}
+	s := state(t, c)
+	stamp := now.Format(time.RFC3339Nano)
+	s.LastAttempt = &Attempt{State: backupphase.CancelledByDeploy, StartedAt: stamp, FinishedAt: stamp}
+	if err := writeJSON(filepath.Join(c.StateDir, "offsite.json"), s); err != nil {
+		t.Fatal(err)
+	}
+	if !starvedByDeploys(configs, time.Time{}) {
+		t.Fatal("a cancelled first copy should receive an uninterrupted retry immediately")
 	}
 }
