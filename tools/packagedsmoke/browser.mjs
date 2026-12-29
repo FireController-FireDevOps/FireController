@@ -1710,13 +1710,21 @@ try {
   need(!privateStorage.includes(token) && !privateStorage.includes(admin) && !privateStorage.includes('allow_writes') && !privateStorage.includes('can_edit_presentation'));
 
   beginPhase('disconnect');
+  checkpoint = 'signout-click';
   await page.locator('.header-menu > summary').click();await page.getByRole('button',{name:'Sign out',exact:true}).click();
+  checkpoint = 'signout-form';
   await page.getByRole('button', {name:'Connect to project', exact:true}).waitFor();
+  checkpoint = 'signout-cookie-cleared';
   await expect.poll(async () => (await context.cookies()).some(value => value.name === cookieName), {timeout:5000}).toBe(false);
+  checkpoint = 'signout-default-appearance';
   await defaults();
+  checkpoint = 'signout-title';
   need((await appearance()).title === 'FireController');
+  checkpoint = 'signout-binding-cleared';
   need(await page.evaluate(key => sessionStorage.getItem(key), bindingKey) === null);
+  checkpoint = 'signout-path';
   need(new URL(page.url()).pathname === home);
+  checkpoint = 'signout-session-counts';
   need(sessionPosts === 1 && sessionDeletes === 1 && forbiddenWrites === 0 && errors === 0 && external === 0);
 
   beginPhase('explicit-actions-connect');
