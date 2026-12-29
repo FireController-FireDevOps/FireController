@@ -31,6 +31,31 @@ class BackupKeySetupDiagnostics(unittest.TestCase):
             self.assertNotIn("line\nbreak", omitted)
             self.assertEqual(omitted.count("unsupported local setup file (name withheld)"), 2)
 
+    def test_screened_items_are_listed_even_without_field_omissions(self):
+        f = self.fixture
+        token = test_backup_key.TOKEN
+        f.catalog.write_text('{"value":"' + token + '"}')
+        catalog = str(f.catalog.relative_to(f.host))
+        items = [{"kind": "ConfigMap", "metadata": {"name": token}},
+                 {"kind": "ConfigMap", "metadata": {"name": "settings"}, "data": {"option": token}}]
+        for mixed in (False, True):
+            inventory = items + ([{"kind": "Unknown"}] if mixed else [])
+            with self.subTest(mixed=mixed), \
+                    patch.object(backup_key, "cluster_inventory", return_value=inventory), \
+                    patch.object(backup_key, "hosted_settings", return_value=[catalog]), \
+                    patch.object(backup_key, "SETUP_FILES", ()), \
+                    patch.object(backup_key, "LEGACY_DESTINATIONS", "none/*.json"):
+                body, failures = backup_key.setup_files(f.host, [], "fixture")
+                self.assertEqual(len(failures), 3)
+                with zipfile.ZipFile(io.BytesIO(body)) as archive:
+                    self.assertEqual(archive.namelist(), ["OMITTED.txt"])
+                    omitted = archive.read("OMITTED.txt").decode()
+                    self.assertNotIn(token, omitted)
+                    self.assertIn("Kubernetes resource #1 (ConfigMap) (screened out)", omitted)
+                    self.assertIn("Kubernetes resource #2 (ConfigMap) (screened out)", omitted)
+                    self.assertIn("files/" + catalog + " (screened out)", omitted)
+                    self.assertEqual("Kubernetes resource #3" in omitted, mixed)
+
     def test_recognized_empty_assignments_preserve_reset_before_replacement(self):
         omitted = []
         text = ("[Service]\nExecStart=\nExecStart=/bin/new\n"
