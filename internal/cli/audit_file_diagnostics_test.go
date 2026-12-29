@@ -59,6 +59,13 @@ func TestAuditNotesFileDiagnosticsStayLocal(t *testing.T) {
 					if err := os.WriteFile(path, []byte(body), mode); err != nil {
 						t.Fatal(err)
 					}
+					// Establish the intended POSIX fixture mode independently of the
+					// process umask; Windows retains its own regular-file mode.
+					if runtime.GOOS != "windows" {
+						if err := os.Chmod(path, mode); err != nil {
+							t.Fatal(err)
+						}
+					}
 					info, err := os.Stat(path)
 					if err != nil || !info.Mode().IsRegular() {
 						t.Fatalf("initial fixture is not a regular file: %v", err)
