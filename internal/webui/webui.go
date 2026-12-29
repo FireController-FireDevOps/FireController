@@ -89,11 +89,11 @@ func handlerFS(files fs.FS, acceptsOAuthHost func(string) bool) http.Handler {
 		variant := compressed[name]
 		if variant.gzip != nil || variant.brotli != nil {
 			w.Header().Add("Vary", "Accept-Encoding")
-			accepted := r.Header.Values("Accept-Encoding")
-			if variant.brotli != nil && core.AcceptsBrotli(accepted) {
+			switch core.PreferredPrecompressedEncoding(r.Header.Values("Accept-Encoding"), variant.brotli != nil, variant.gzip != nil) {
+			case "br":
 				data = variant.brotli
 				w.Header().Set("Content-Encoding", "br")
-			} else if variant.gzip != nil && core.AcceptsGzip(accepted) {
+			case "gzip":
 				data = variant.gzip
 				w.Header().Set("Content-Encoding", "gzip")
 			}
