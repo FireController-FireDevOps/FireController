@@ -112,6 +112,25 @@ class RecoveryInputs(unittest.TestCase):
             with self.subTest(first=previous is None), self.assertRaises(backup_key.Failed):
                 backup_key.shared_note(previous, note, config, settings, base, key)
 
+    def test_sectionless_key_is_preserved_before_repair(self):
+        f = self.fixture
+        backup_key.keep(self.config, self.now)
+        folder = f.cloud / "place" / backup_key.FOLDER
+        active = folder / backup_key.KEY
+        original = active.read_bytes()
+        for damaged in (b"", b"  \n", b"# only a comment\n; another comment\n"):
+            with self.subTest(damaged=damaged):
+                active.write_bytes(damaged)
+                before = set(folder.iterdir())
+                backup_key.keep(self.config, self.now)
+                history = set(folder.iterdir()) - before
+                self.assertEqual(len(history), 1)
+                saved = history.pop()
+                self.assertTrue(saved.match("backup-key-until-*.conf"))
+                self.assertEqual(saved.read_bytes(), damaged)
+                self.assertEqual(active.read_bytes(), original)
+                self.assertEqual(backup_key.keep(self.config, self.now), "up to date")
+
     def test_same_selector_with_different_alias_target_leaves_folder_untouched(self):
         f = self.fixture
         before = f.conf.read_text().replace("[locked]", "[locked]\ntype = alias\nremote = inner:path\n[inner]")
