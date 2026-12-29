@@ -81,6 +81,26 @@ func invalidJobUpdatePatch(fields map[string]json.RawMessage) *Diagnostic {
 			return jobUpdateDiagnostic("status", "Use active, parked, blocked or completed.")
 		}
 	}
+	if raw, present := fields["blocked_by"]; present {
+		var ids []string
+		if json.Unmarshal(raw, &ids) != nil || ids == nil || len(ids) > 20 {
+			return jobUpdateDiagnostic("blocked_by", "Use an array of at most 20 complete job IDs; [] clears the list.")
+		}
+		for _, id := range ids {
+			if !validID(id) {
+				return jobUpdateDiagnostic("blocked_by", "Use complete job IDs returned by the service.")
+			}
+		}
+		if fields["add_blocker"] != nil || fields["clear_blocker"] != nil {
+			return jobUpdateDiagnostic("blocked_by", "Supply the dependency list or one typed blocker edit, not both.")
+		}
+	}
+	if fields["add_blocker"] != nil || fields["clear_blocker"] != nil {
+		var status string
+		if json.Unmarshal(fields["status"], &status) == nil && status == "completed" {
+			return jobUpdateDiagnostic("status", "Completed status cannot be combined with an add_blocker or clear_blocker edit.")
+		}
+	}
 	if raw, present := fields["add_blocker"]; present {
 		if fields["clear_blocker"] != nil {
 			return jobUpdateDiagnostic("add_blocker", "Add or clear one blocker per edit, not both.")
@@ -147,12 +167,20 @@ func invalidJobUpdatePatch(fields map[string]json.RawMessage) *Diagnostic {
 				if strings.TrimSpace(ref) == "" || len(ref) > 1024 {
 					return jobUpdateDiagnostic("progress.evidence", "Each reference must be nonblank and at most 1024 UTF-8 bytes.")
 				}
+				for _, r := range ref {
+					if r == 127 || r < 32 && r != '\t' && r != '\n' && r != '\r' {
+						return jobUpdateDiagnostic("progress.evidence", "Use references without control characters other than tab, carriage return and newline.")
+					}
+				}
 				total += len(ref)
 			}
 		}
 		if total > 16<<10 {
 			return jobUpdateDiagnostic("progress", "The supplied progress text and evidence together must fit within 16384 UTF-8 bytes.")
 		}
+	}
+	if len(fields) > 1 {
+		return jobUpdateDiagnostic("job_update", "Review the supplied edit fields; one or more values or combinations are invalid. Text limits count UTF-8 bytes.")
 	}
 	return jobUpdateDiagnostic("job_update", "Supply at least one valid edit, such as title, brief, status, progress or add_blocker. Text limits count UTF-8 bytes.")
 }
