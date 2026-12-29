@@ -307,6 +307,12 @@ func (o *browserOutput) safePhase() string {
 			}
 			return record.Phase
 		case "fixture-update", "live-update", "metadata-failure", "metadata-reconnect", "metadata-live-update", "live-jobs", "live-workers", "live-notes", "live-reviews", "reload", "disconnect", "explicit-actions-connect", "explicit-actions-send", "explicit-actions-settings", "explicit-actions-uncertain":
+			if record.Phase == "disconnect" {
+				switch record.FailureKind {
+				case "assertion", "timeout", "driver":
+					return fmt.Sprintf("%s kind=%s", record.Phase, record.FailureKind)
+				}
+			}
 			if record.Phase == "reload" {
 				switch record.Checkpoint {
 				case "renew-absolute-expiry", "recover-tab-metadata":
@@ -600,5 +606,31 @@ console.log(JSON.stringify({state:passed?'PASS':'FAIL',matcher_assertion:passed}
 	}
 	if err != nil || stderr.len() != 0 || external.Load() != 0 || output.browserPID() < 2 || len(lines) != 2 || json.Unmarshal(lines[1], &result) != nil || result.State != "PASS" || !result.MatcherAssertion {
 		t.Fatal("browser diagnostic failure-path proof failed; raw output withheld")
+	}
+}
+
+func TestBrowserOutputSafeDisconnectKind(t *testing.T) {
+	const private = "PRIVATE_FIXTURE_DATA"
+	for _, tc := range []struct{ kind, want string }{
+		{"assertion", "disconnect kind=assertion"},
+		{"timeout", "disconnect kind=timeout"},
+		{"driver", "disconnect kind=driver"},
+		{"", "disconnect"},
+		{private, "disconnect"},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			raw, err := json.Marshal(map[string]any{
+				"state": "FAIL", "phase": "disconnect", "failure_kind": tc.kind,
+				"checkpoint": private, "body": private, "url": private, "message": private,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			out := &browserOutput{}
+			_, _ = out.Write(append(raw, '\n'))
+			if got := out.safePhase(); got != tc.want || strings.Contains(got, private) {
+				t.Fatal("unexpected sanitized disconnect diagnostic", got)
+			}
+		})
 	}
 }
