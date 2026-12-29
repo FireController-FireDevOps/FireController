@@ -287,6 +287,12 @@ func (o *browserOutput) safePhase() string {
 			}
 			return "cleanup"
 		case "configuration", "launch", "connect", "normal-title-mobile-layout", "fixture-update", "live-update", "metadata-failure", "metadata-reconnect", "metadata-live-update", "live-jobs", "live-workers", "live-notes", "contextual-notes", "live-reviews", "reload", "renewal-activity", "renewal-missing-cookie", "progress-access-ended", "disconnect", "explicit-actions-connect", "explicit-actions-send", "explicit-actions-settings", "explicit-actions-uncertain", "delivery-overview":
+			if record.Phase == "disconnect" {
+				switch record.FailureClass {
+				case "assertion", "timeout", "driver":
+					return fmt.Sprintf("%s class=%s", record.Phase, record.FailureClass)
+				}
+			}
 			if record.Phase == "connect" {
 				allowed := false
 				switch record.Checkpoint {
@@ -1120,6 +1126,32 @@ func TestBrowserPresenceLifecycleDiagnosticsAllowlist(t *testing.T) {
 			checkProgress(tc.valid)
 			counters["failure_text"] = "PRIVATE_SENTINEL"
 			checkProgress(false)
+		})
+	}
+}
+
+func TestBrowserOutputSafeDisconnectKind(t *testing.T) {
+	const private = "PRIVATE_FIXTURE_DATA"
+	for _, tc := range []struct{ kind, want string }{
+		{"assertion", "disconnect class=assertion"},
+		{"timeout", "disconnect class=timeout"},
+		{"driver", "disconnect class=driver"},
+		{"", "disconnect"},
+		{private, "disconnect"},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			raw, err := json.Marshal(map[string]any{
+				"state": "FAIL", "phase": "disconnect", "failure_class": tc.kind,
+				"checkpoint": private, "body": private, "url": private, "message": private,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			out := &browserOutput{}
+			_, _ = out.Write(append(raw, '\n'))
+			if got := out.safePhase(); got != tc.want || strings.Contains(got, private) {
+				t.Fatal("unexpected sanitized disconnect diagnostic", got)
+			}
 		})
 	}
 }
