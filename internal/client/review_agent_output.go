@@ -94,9 +94,8 @@ func AgentReviewOperationStatus(value ReviewOperationStatus) ReviewOperationStat
 			value.NextAction = "new_request_if_authorized"
 		}
 	}
-	keepTimedWait := waitHint != nil && (value.queuedCause == "cooldown" && (value.Channel == "cli" || value.Reason == "source_rate_limit_wait") || value.Channel == "cli" && value.queuedCause == "cli_quota_wait")
-	if value.State == "queued" && value.queuedCause != "" && (value.Wait == nil || !value.Wait.Paused) && !keepTimedWait {
-		hint = queuedOperationDiagnostic(value.queuedCause, boundQueuedReservation(value.queuedReservation, value.ID, value.Channel))
+	if value.State == "queued" && value.queuedCause != "" {
+		hint = currentQueueHint(hint, waitHint, value.Wait, value.Channel, value.Reason, value.queuedCause, boundQueuedReservation(value.queuedReservation, value.ID, value.Channel))
 	}
 	if value.State == "queued" && value.deploymentDraining {
 		hint = deploymentDrainDiagnostic()
@@ -155,9 +154,8 @@ func AgentReviewOperation(value ReviewOperation) ReviewOperationOutput {
 	if value.PendingEvidence != nil {
 		hint = pendingEvidenceDiagnostic(value.PendingEvidence)
 	}
-	keepTimedWait := waitHint != nil && (value.queuedCause == "cooldown" && (value.Channel == "cli" || value.Reason == "source_rate_limit_wait") || value.Channel == "cli" && value.queuedCause == "cli_quota_wait")
-	if value.State == "queued" && value.queuedCause != "" && (value.Wait == nil || !value.Wait.Paused) && !keepTimedWait {
-		hint = queuedOperationDiagnostic(value.queuedCause, boundQueuedReservation(value.queuedReservation, value.ID, value.Channel))
+	if value.State == "queued" && value.queuedCause != "" {
+		hint = currentQueueHint(hint, waitHint, value.Wait, value.Channel, value.Reason, value.queuedCause, boundQueuedReservation(value.queuedReservation, value.ID, value.Channel))
 	}
 	if value.State == "queued" && value.deploymentDraining {
 		hint = deploymentDrainDiagnostic()
@@ -172,11 +170,30 @@ func hostedAttributionWindowDiagnostic(channel, state, attempt, evidence string,
 	return &ReviewOperationDiagnostic{"A prior observation could not attribute the original Hosted result because an edited or later comment closed its attribution window. This does not prove the provider is still running.", "Preserve the original operation/request key. Inspect its existing trigger and retained capture diagnostics (diagnostics:true; CLI --diagnostics), then continue other work. Do not submit a new request, repost or reset review controls; this observation establishes neither completion nor permission to retry."}
 }
 
-// Keep receipts flat and invalid unions rejected by their original marshaler.
+// Keep the current queue blocker visible alongside a historical retry.
+func currentQueueHint(hint, waitHint *ReviewOperationDiagnostic, wait *ReviewOperationWait, channel, reason, cause string, reservation *queuedReservation) *ReviewOperationDiagnostic {
+	if wait != nil && wait.Paused {
+		return hint
+	}
+	queued := queuedOperationDiagnostic(cause, reservation)
+	if wait != nil && wait.SourceRetry != nil {
+		if queued == nil || cause == "cooldown" || cause == "awaiting_scheduler" || channel != "cli" && (cause == "cli_quota_wait" || cause == "cli_draft_wait") {
+			return hint
+		}
+		queued.Explanation += " The recorded source-retry deadline is retained; it is not a promised start time."
+		return queued
+	}
+	if waitHint != nil && (cause == "cooldown" && (channel == "cli" || reason == "source_rate_limit_wait") || channel == "cli" && cause == "cli_quota_wait") {
+		return hint
+	}
+	return queued
+}
+
 func deploymentDrainDiagnostic() *ReviewOperationDiagnostic {
 	return &ReviewOperationDiagnostic{"The controller is draining new dispatch for deployment. Stored request and review state are unchanged.", "Continue other work and collect this same operation later. The replacement resumes queued work under the normal checks; do not submit a duplicate request or change review controls."}
 }
 
+// Keep receipts flat and invalid unions rejected by their original marshaler.
 func AgentReviewRequestResult(value ReviewRequestResult) any {
 	if value.Receipt != nil && value.Operation == nil && value.Receipt.deploymentDraining {
 		return struct {

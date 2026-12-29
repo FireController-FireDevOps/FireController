@@ -11,8 +11,8 @@ import (
 )
 
 type noteInvocation struct {
-	operation, id, key     string
 	argumentDiagnostic     *diagnostic
+	operation, id, key     string
 	revision               int64
 	create                 client.CreateNoteRequest
 	update                 client.UpdateNoteRequest
@@ -178,8 +178,8 @@ func parseNotes(operation string, args []string) (*noteInvocation, bool) {
 		if file {
 			n.create.Body = "file validation"
 		}
-		if client.ValidateCreateNoteRequest(n.create) != nil {
-			return nil, false
+		if err := client.ValidateCreateNoteRequest(n.create); err != nil {
+			return noteArgumentError(n, err)
 		}
 	} else {
 		revision, e := strconv.ParseInt(values["--expect-revision"], 10, 64)
@@ -203,14 +203,14 @@ func parseNotes(operation string, args []string) (*noteInvocation, bool) {
 			placeholder := "file validation"
 			n.update.Body = &placeholder
 		}
-		if client.ValidateUpdateNoteRequest(n.update) != nil {
-			return nil, false
+		if err := client.ValidateUpdateNoteRequest(n.update); err != nil {
+			return noteArgumentError(n, err)
 		}
 	}
 	if file {
-		value, ok, diagnostic := readPrivateTextFileArgument(values["--body-file"], 16<<10, "--body-file")
+		value, ok, failure := readPrivateTextFileArgument(values["--body-file"], 16<<10, "--body-file")
 		if !ok {
-			n.argumentDiagnostic = diagnostic
+			n.argumentDiagnostic = failure
 			return n, false
 		}
 		if operation == "add" {
@@ -219,7 +219,38 @@ func parseNotes(operation string, args []string) (*noteInvocation, bool) {
 			n.update.Body = &value
 		}
 	}
-	return n, operation == "add" && client.ValidateCreateNoteRequest(n.create) == nil || operation == "update" && client.ValidateUpdateNoteRequest(n.update) == nil
+	if file {
+		if operation == "add" {
+			return noteArgumentError(n, client.ValidateCreateNoteRequest(n.create))
+		}
+		return noteArgumentError(n, client.ValidateUpdateNoteRequest(n.update))
+	}
+	return n, true
+}
+
+func noteArgumentError(n *noteInvocation, err error) (*noteInvocation, bool) {
+	if err == nil {
+		return n, true
+	}
+	if failure, ok := err.(*client.Error); ok && failure.Code == "validation_failed" && failure.Details != nil {
+		replace := strings.NewReplacer("status_reason", "--reason", "note_update", "notes update")
+		message, action := replace.Replace(failure.Message), replace.Replace(failure.Action)
+		if fields, ok := failure.Details.(map[string]any); ok && fields["field"] == "body" {
+			if strings.HasPrefix(message, "body ") {
+				message = "--body or --body-file " + strings.TrimPrefix(message, "body ")
+			}
+			if action == "Provide a valid body within the byte limit; for notes update, omit body when unchanged. No request was sent." {
+				action = "Provide valid text with --body or --body-file within the byte limit."
+				if n.operation == "update" {
+					action += " For notes update, omit both flags when unchanged."
+				}
+				action += " No request was sent."
+			}
+		}
+		n.argumentDiagnostic = &diagnostic{Code: "invalid_arguments", Message: message, Action: action, Details: failure.Details}
+		return n, false
+	}
+	return nil, false
 }
 func readNoteBodyFile(path string) (string, bool) {
 	return readPrivateTextFile(path, 16<<10)

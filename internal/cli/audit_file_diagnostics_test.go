@@ -57,9 +57,25 @@ func TestAuditNotesAndFindingBatchFileDiagnosticsStayLocal(t *testing.T) {
 					}
 					mode = 0000
 				}
+				var initialMode os.FileMode
 				if cause != "missing" {
 					if err := os.WriteFile(path, []byte(body), mode); err != nil {
 						t.Fatal(err)
+					}
+					// Establish the intended POSIX fixture mode independently of the
+					// process umask; Windows retains its own regular-file mode.
+					if runtime.GOOS != "windows" {
+						if err := os.Chmod(path, mode); err != nil {
+							t.Fatal(err)
+						}
+					}
+					info, err := os.Stat(path)
+					if err != nil || !info.Mode().IsRegular() {
+						t.Fatalf("initial fixture is not a regular file: %v", err)
+					}
+					initialMode = info.Mode()
+					if runtime.GOOS != "windows" && initialMode.Perm() != mode {
+						t.Fatal("initial fixture permissions differ from requested mode")
 					}
 				}
 				if cause == "unreadable" {
@@ -103,7 +119,7 @@ func TestAuditNotesAndFindingBatchFileDiagnosticsStayLocal(t *testing.T) {
 				if cause != "missing" && cause != "unreadable" {
 					data, err := os.ReadFile(path)
 					info, statErr := os.Stat(path)
-					if err != nil || statErr != nil || string(data) != body || info.Mode().Perm() != mode {
+					if err != nil || statErr != nil || string(data) != body || info.Mode() != initialMode {
 						t.Fatal("rejection changed input")
 					}
 				}
@@ -144,7 +160,11 @@ func TestAuditNoteFileCorrectionKeepsExactContentsAndOriginalKey(t *testing.T) {
 	if fmt.Sprint(created) != fmt.Sprint(replay) || fmt.Sprint(created) != fmt.Sprint(inline) {
 		t.Fatal("correction changed action identity")
 	}
-	note := f.call(t, "GET", "/api/v1/projects/"+project+"/notes/"+created["id"].(string), f.admin, "", nil)
+	createdNoteID, createdNoteIDOK := created["id"].(string)
+	if !createdNoteIDOK || createdNoteID == "" {
+		t.Fatal("created note receipt missing a valid string ID")
+	}
+	note := f.call(t, "GET", "/api/v1/projects/"+project+"/notes/"+createdNoteID, f.admin, "", nil)
 	if note["body"] != body || note["revision"] != float64(1) {
 		t.Fatal("correction lost bytes or replay duplicated mutation")
 	}

@@ -86,7 +86,7 @@ func TestPredecessorSourceRefusalV3StrictWire(t *testing.T) {
 					fields["source_refusal"] = json.RawMessage(tc.raw)
 				}
 				raw, _ = json.Marshal(fields)
-				reads := 0
+				var reads atomic.Int64
 				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					if r.URL.Path == "/api/v1/instance" {
 						if r.Header.Get("X-FC-Source-Refusal") != "" {
@@ -95,7 +95,7 @@ func TestPredecessorSourceRefusalV3StrictWire(t *testing.T) {
 						handshake(w)
 						return
 					}
-					reads++
+					reads.Add(1)
 					want := "/api/v1/projects/project-one/reviews/operations/" + operation.ID
 					if compact {
 						want += "/status"
@@ -129,7 +129,7 @@ func TestPredecessorSourceRefusalV3StrictWire(t *testing.T) {
 						t.Fatal("invalid/private predecessor accepted", err)
 					}
 				}
-				if reads != 1 {
+				if reads.Load() != 1 {
 					t.Fatal("read retried")
 				}
 			})
