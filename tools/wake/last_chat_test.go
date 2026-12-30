@@ -28,7 +28,10 @@ func (f *fakeReporter) ReportHealthIssue(_ context.Context, _, worker, kind, sta
 	return client.HealthReport{Outcome: state}, nil
 }
 
-func (f *fakeReporter) ReportMissingWakeChat(_ context.Context, _, worker string, claim client.WakeLocationClaim, last string) error {
+func (f *fakeReporter) ReportMissingWakeChat(ctx context.Context, _, worker string, claim client.WakeLocationClaim, last string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	f.missing = append(f.missing, fmt.Sprintf("%s %s last=%s", worker, claim.Target, last))
 	return nil
 }
@@ -159,11 +162,32 @@ func TestMissingChatReclaimedAfterClear(t *testing.T) {
 	reporter, target := &fakeReporter{}, "missing"
 	n := hostNotifier(t, nil, reporter, &target, nil)
 	claim := client.WakeLocation{Revision: 1, ClaimedAt: "2026-12-24T08:00:00Z", WakeLocationClaim: client.WakeLocationClaim{Kind: "codex", Host: "host", Target: target}}
-	n.reportMissingChat(claim, "")
-	n.reportMissingChat(claim, "")
+	n.reportMissingChat(t.Context(), claim, "")
+	n.reportMissingChat(t.Context(), claim, "")
 	claim.ClaimedAt = "2026-12-24T09:00:00Z"
-	n.reportMissingChat(claim, "")
+	n.reportMissingChat(t.Context(), claim, "")
 	if len(reporter.missing) != 2 {
 		t.Fatalf("expected one notice for each claim, got %v", reporter.missing)
+	}
+}
+
+func TestMissingChatHonorsSenderCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	reporter, target := &fakeReporter{}, "missing"
+	n := hostNotifier(t, openCursorStore(filepath.Join(t.TempDir(), "state")), reporter, &target, func(chat, text string) error {
+		if chat != target {
+			t.Fatal("sent fallback after cancellation")
+		}
+		cancel()
+		return errNoChat
+	})
+	location, _ := n.hostLookup(ctx)
+	last := location
+	last.Target = "previous"
+	n.saveLastChat(last)
+	_, err := n.sendWake(ctx, location, "wake")
+	if !errors.Is(err, context.Canceled) || len(reporter.missing) != 0 {
+		t.Fatal(err, reporter.missing)
 	}
 }

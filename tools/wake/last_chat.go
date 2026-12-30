@@ -47,7 +47,10 @@ func (n *notifier) sendWake(ctx context.Context, location client.WakeLocation, m
 	if last == location.Target {
 		last = "" // it worked once, but has since been deleted
 	}
-	n.reportMissingChat(location, last)
+	n.reportMissingChat(ctx, location, last)
+	if ctx.Err() != nil {
+		return location, ctx.Err()
+	}
 	if last == "" {
 		return location, err
 	}
@@ -60,7 +63,7 @@ func (n *notifier) sendWake(ctx context.Context, location client.WakeLocation, m
 
 // reportMissingChat tells the coordinator once per claim. The service
 // also keeps one notice per claim, so a helper restart does not repeat it.
-func (n *notifier) reportMissingChat(location client.WakeLocation, last string) {
+func (n *notifier) reportMissingChat(parent context.Context, location client.WakeLocation, last string) {
 	if n.missingReported == location {
 		return
 	}
@@ -68,7 +71,7 @@ func (n *notifier) reportMissingChat(location client.WakeLocation, last string) 
 	if c == nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(parent, 15*time.Second)
 	defer cancel()
 	key := fmt.Sprintf("fc-wake-missing-chat-%d", time.Now().UnixNano())
 	claim := client.WakeLocationClaim{Kind: location.Kind, Host: location.Host, Target: location.Target}

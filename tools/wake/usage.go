@@ -533,15 +533,25 @@ func usageLowText(left int, resets time.Time) string {
 
 func usageRetryKey(worker string) string { return "usage-retry/" + worker }
 
+func jobCount(count int) string {
+	if count == 0 {
+		return ""
+	}
+	return strconv.Itoa(count)
+}
+
 // A queued turn has already advanced the stream checkpoint. Inbox reminders
 // can recover messages, but job-only wakes need their hints saved again.
 func (n *notifier) retryTurn(batch wakeBatch) {
+	retries := 0
 	if batch.jobs > 0 {
 		var err error
 		if n.hostRetryJobs != nil {
 			err = n.hostRetryJobs(batch)
 		} else if n.state != nil {
-			err = n.state.replace(usageRetryKey(n.worker.key), strconv.Itoa(batch.jobs))
+			retries = batch.jobs
+			n.savedRetries += retries
+			err = n.state.replace(usageRetryKey(n.worker.key), jobCount(n.savedRetries))
 		}
 		if err != nil {
 			log.Printf("worker %s: job wake retry not saved: %v", n.worker.name(), err)
@@ -549,7 +559,7 @@ func (n *notifier) retryTurn(batch wakeBatch) {
 	}
 	// The first delivery already advanced the cursor and acknowledged
 	// these messages. Only the restored job IDs need acknowledging again.
-	n.observe(wakeBatch{retryInbox: true, jobs: batch.jobs, hostJobs: batch.hostJobs, hostSequence: batch.hostSequence})
+	n.observe(wakeBatch{retryInbox: true, jobs: batch.jobs, retryJobs: retries, hostJobs: batch.hostJobs, hostSequence: batch.hostSequence})
 }
 
 // watchTurn checks how the turn that takes a Codex wake ends. A turn that
@@ -563,11 +573,16 @@ func (n *notifier) watchTurn(parent context.Context, thread string, batch wakeBa
 	}
 	n.turnMu.Lock()
 	if batch.jobs > 0 && n.hostDone == nil && n.state != nil {
-		count := n.watched.jobs + batch.jobs
+		// An older turn may have failed while this send was in flight.
+		// Transfer only retries actually carried by this batch.
+		remaining := n.savedRetries - batch.retryJobs
+		count := remaining + n.watched.jobs + batch.jobs
 		if err := n.state.replace(usageRetryKey(n.worker.key), strconv.Itoa(count)); err != nil {
 			n.turnMu.Unlock()
 			return err
 		}
+		n.savedRetries = remaining
+		batch.retryJobs = 0
 	}
 	if n.stopTurn != nil {
 		n.stopTurn()
@@ -613,9 +628,10 @@ func (n *notifier) watchTurn(parent context.Context, thread string, batch wakeBa
 				continue
 			}
 			// The queue can empty before the new turn is visible. An older
-			// completion cannot settle the jobs. Still recover a known usage
+			// completion cannot settle the jobs. Whole seconds cannot distinguish
+			// two starts in the same second. Still recover a known usage
 			// failure anywhere in the window, including an overlapping wake.
-			if !queuedAt.IsZero() && !turn.outOfUsage() && (turn.StartedAt == nil || *turn.StartedAt < queuedAt.Unix()) {
+			if !queuedAt.IsZero() && !turn.outOfUsage() && (turn.StartedAt == nil || *turn.StartedAt <= queuedAt.Unix()) {
 				continue
 			}
 			n.turnMu.Lock()
@@ -653,7 +669,7 @@ func (n *notifier) settleTurnJobs() {
 	if n.hostDone != nil {
 		n.hostDone(wakeBatch{hostSequence: b.hostSequence, hostJobs: b.hostJobs})
 	} else if n.state != nil {
-		if err := n.state.replace(usageRetryKey(n.worker.key), ""); err != nil {
+		if err := n.state.replace(usageRetryKey(n.worker.key), jobCount(n.savedRetries)); err != nil {
 			log.Printf("worker %s: completed job wake may repeat after restart: %v", n.worker.name(), err)
 		}
 	}

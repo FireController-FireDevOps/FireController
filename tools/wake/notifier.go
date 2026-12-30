@@ -19,6 +19,7 @@ const routineWakeRecheck = 30 * time.Second
 
 type wakeBatch struct {
 	messages, jobs int
+	retryJobs      int // direct job hints already saved for a pending retry
 	reminder       bool
 	retryInbox     bool // recheck pending messages without acknowledging a new arrival
 	cursor         string
@@ -31,6 +32,7 @@ func (b wakeBatch) empty() bool { return b.messages+b.jobs == 0 && !b.reminder &
 func (b *wakeBatch) add(other wakeBatch) {
 	b.messages += other.messages
 	b.jobs += other.jobs
+	b.retryJobs += other.retryJobs
 	b.reminder = b.reminder || other.reminder
 	b.retryInbox = b.retryInbox || other.retryInbox
 	b.hostSequence = max(b.hostSequence, other.hostSequence)
@@ -80,6 +82,7 @@ type notifier struct {
 	stopStuck      context.CancelFunc
 	watchThread    string
 	watched        wakeBatch
+	savedRetries   int // under turnMu, includes retries in the middle of a send
 	watchSince     int64
 
 	// Only the notifier goroutine reads and writes routine timing.
@@ -98,7 +101,8 @@ func newNotifier(config *Config, w *Worker, state *cursorStore) *notifier {
 		n.lastRoutineAttempt, _ = time.Parse(time.RFC3339Nano, state.get(routineWakeKey(w.key)))
 		n.lastReminder, _ = time.Parse(time.RFC3339Nano, state.get(inboxReminderKey(w.key)))
 		if jobs, _ := strconv.Atoi(state.get(usageRetryKey(w.key))); jobs > 0 {
-			n.signal(0, jobs)
+			n.savedRetries = jobs
+			n.observe(wakeBatch{jobs: jobs, retryJobs: jobs})
 		}
 	}
 	return n
@@ -196,6 +200,14 @@ func (n *notifier) finish(batch wakeBatch, retry bool) {
 	if !retry && n.hostDone != nil && batch.hostSequence > 0 {
 		n.hostDone(batch)
 	}
+	if !retry && batch.jobs > 0 && batch.retryJobs > 0 && n.hostDone == nil && n.state != nil {
+		// A retry delivered outside the Codex watch (for example, after a
+		// change of claim) retires only its own saved count.
+		n.turnMu.Lock()
+		n.savedRetries -= batch.retryJobs
+		n.state.set(usageRetryKey(n.worker.key), jobCount(n.savedRetries+n.watched.jobs))
+		n.turnMu.Unlock()
+	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	n.inFlight = false
@@ -207,9 +219,6 @@ func (n *notifier) finish(batch wakeBatch, retry bool) {
 		}
 		n.pending.add(batch)
 		return
-	}
-	if batch.jobs > 0 && n.pending.jobs == 0 && n.state != nil {
-		n.state.set(usageRetryKey(n.worker.key), "")
 	}
 	if n.pending.empty() {
 		n.saveCursor(n.cursor)
@@ -253,6 +262,11 @@ func (n *notifier) run(ctx context.Context) {
 		if wait == 0 {
 			if err := activity.RLock(ctx); err != nil {
 				return
+			}
+			// A replacement can hold the slot past the start of quiet hours.
+			if wait, ok = n.due(n.hostLookup != nil); !ok || wait > 0 {
+				activity.RUnlock()
+				continue
 			}
 			wait = n.fire(ctx)
 			activity.RUnlock()
@@ -507,6 +521,8 @@ func (n *notifier) fireRoutine(ctx context.Context, location client.WakeLocation
 	if reminder && err == nil {
 		n.recordReminder()
 	}
+	// Even a configuration failure retains the routine's events until
+	// acceptance. Report it immediately so the owner can correct it.
 	retry := err != nil && !errors.Is(err, errElsewhere)
 	n.finish(batch, retry)
 	if ctx.Err() == nil {
@@ -610,7 +626,10 @@ func (n *notifier) watchCodex(thread string) {
 			n.stuckTimer = time.AfterFunc(stuckAfter, check)
 			return
 		}
-		openProblems.resolve(n.worker, "wake_stuck")
+		if !openProblems.resolve(n.worker, "wake_stuck") {
+			n.stuckTimer = time.AfterFunc(stuckAfter, check)
+			return
+		}
 		n.stuckTimer = nil
 	}
 	n.stuckTimer = time.AfterFunc(stuckAfter, check)

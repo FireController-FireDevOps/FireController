@@ -114,22 +114,6 @@ func TestLocalResumeOnlyUsesSelectedExistingChat(t *testing.T) {
 	}
 }
 
-func shortWakeSocketTempDir(t *testing.T) string {
-	t.Helper()
-	// Use the short system path, not t.TempDir's test-name component or
-	// a potentially deep TMPDIR. MkdirTemp creates a private directory.
-	dir, err := os.MkdirTemp("/tmp", "fcw-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if err := os.RemoveAll(dir); err != nil {
-			t.Error(err)
-		}
-	})
-	return dir
-}
-
 func TestVerifiedManagedCodexSocketUsesExactPrivateEndpoint(t *testing.T) {
 	base, err := filepath.EvalSymlinks(shortWakeSocketTempDir(t))
 	if err != nil {
