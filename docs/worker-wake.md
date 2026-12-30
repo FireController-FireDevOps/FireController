@@ -108,3 +108,13 @@ bodies or pause reasons.
 ## Staged usage checks
 
 The optional Claude usage timer stops if a report exceeds 1 MiB. A truncated report could hide a charge. The helper discards the reading and uses the same stop marker as for reported model use. Check the installed command before clearing the marker.
+
+Before telling a coordinator that Codex usage is back, the helper checks that
+the original chat is still an active coordinator. If that check fails, the
+notice waits. A moved or paused chat gets no notice and the helper does not
+redirect it to a replacement.
+
+If the helper cannot confirm a turn within 30 minutes, it keeps job reminders
+for another check. A direct worker retains the count and a host helper
+rechecks the original job IDs. The timeout alone does not start a usage hold.
+A matching turn still running at the last check counts as delivery.
