@@ -26,6 +26,9 @@ func TestReviewOperationStatusCLIWaitsForScheduledObservation(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]string{"instance_id": f.store.InstanceID()})
 			return
 		}
+		if r.Header.Get("X-FC-Review-Blockers") != "true" || r.Header.Get("X-FC-Hosted-Observer") != "1" {
+			t.Error("missing original operation diagnostics")
+		}
 		if r.Method != "GET" || r.URL.Path != "/api/v1/projects/"+project+"/reviews/operations/"+id+"/status" || r.Header.Get("Prefer") != "wait=0" || r.Header.Get("Idempotency-Key") != "" || r.Header.Get("X-FC-Worker") != worker {
 			t.Error("status guidance changed read semantics")
 		}

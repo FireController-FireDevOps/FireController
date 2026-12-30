@@ -70,9 +70,12 @@ func TestReviewSourceCLIDirectTerminalDefaultWaitAndStoredAssessment(t *testing.
 		t.Fatal("direct terminal result was wrapped/polled", code, out, stderr)
 	}
 	code, out, stderr = mutationInvoke(t, path, "builder", "reviews", "source-assess", "--pr", "2")
-	var assessment client.ReviewSourcePolicyAssessment
+	var assessment client.ReviewSourcePolicyAssessmentOutput
 	if code != 0 || stderr != "" || json.Unmarshal([]byte(out), &assessment) != nil || assessment.Source != "observed_comparison" || assessment.ProjectID != project || requests.Load() != 4 {
 		t.Fatal("assessment did not use one local explicit read", code, out, stderr)
+	}
+	if len(assessment.Channels) != 1 || assessment.Channels[0].Reason != "review_coverage_missing" || assessment.Channels[0].NextAction != "complete_authorized_review_work" {
+		t.Fatal("missing channel guidance", assessment)
 	}
 }
 

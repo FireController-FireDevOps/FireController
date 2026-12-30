@@ -65,6 +65,9 @@ func TestReviewReadinessCLIControlledResultsAndWaitPreferences(t *testing.T) {
 				t.Error("readiness read mutated or refreshed")
 			}
 			value := assessment
+			if r.Header.Get("X-FC-Merge-Gate-Hold") != "1" {
+				t.Error("missing optional merge gate details")
+			}
 			switch mode.Load() {
 			case 1:
 				value.State = "held"
@@ -78,6 +81,10 @@ func TestReviewReadinessCLIControlledResultsAndWaitPreferences(t *testing.T) {
 				value.State = "held"
 				value.Reasons = []string{"routed_findings_pending"}
 				value.IncomingRoutesPending = 103
+			case 4:
+				value.State = "held"
+				value.Reasons = []string{"ci_unproven"}
+				value.CI = client.ReviewSourceCISummary{State: "unproven", Reason: "ci_provider_observation_changed_assessment", ObservedAt: value.Target.ObservedAt}
 			}
 			_ = json.NewEncoder(w).Encode(value)
 		default:
@@ -113,12 +120,15 @@ func TestReviewReadinessCLIControlledResultsAndWaitPreferences(t *testing.T) {
 			}
 		}
 	}
-	for i := int64(0); i < 4; i++ {
+	for i := int64(0); i < 5; i++ {
 		mode.Store(i)
 		code, out, stderr := mutationInvoke(t, path, "builder", "reviews", "readiness", "--pr", "2")
-		var got client.ReviewSourceReadinessAssessment
+		var got client.ReviewReadinessOutput
 		if code != 0 || stderr != "" || json.Unmarshal([]byte(out), &got) != nil || got.Target != assessment.Target || got.Source != "observed_comparison" || len(out) > 16<<10 || strings.Contains(out, `"threads":`) || strings.Contains(out, `"checks":`) || (got.State == "ready_as_observed") != (i == 0) {
 			t.Fatal("readiness lost held/observed facts", code, out, stderr)
+		}
+		if (got.CIDiagnostic != nil) != (i == 4) {
+			t.Fatal("readiness diagnostic missing or spurious", got)
 		}
 		if i == 3 && (got.IncomingRoutesPending != 103 || got.IncomingRoutesCapacity || !got.Channels[0].Covered) {
 			t.Fatal("exact incoming hold lost independent completed channel", got)
@@ -127,7 +137,7 @@ func TestReviewReadinessCLIControlledResultsAndWaitPreferences(t *testing.T) {
 			t.Fatal(got)
 		}
 	}
-	if requests.Load() != 14 || f.resolverHit.Load() != providers {
+	if requests.Load() != 16 || f.resolverHit.Load() != providers {
 		t.Fatal("readiness adapter polled or used provider", requests.Load())
 	}
 }

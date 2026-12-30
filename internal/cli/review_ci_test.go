@@ -47,7 +47,7 @@ func TestReviewCICLIControlledTerminalAndAssessmentAreCompact(t *testing.T) {
 			}
 			_ = json.NewEncoder(w).Encode(operation)
 		case base + "source/2/ci":
-			if r.Method != "GET" || r.Header.Get("Prefer") != "" || r.Header.Get("Idempotency-Key") != "" {
+			if r.Header.Get("X-FC-CI-Watch") != "change-v3" || r.Method != "GET" || r.Header.Get("Prefer") != "" || r.Header.Get("Idempotency-Key") != "" {
 				t.Error("CI assessment performed mutation")
 			}
 			value := assessment

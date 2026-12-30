@@ -248,3 +248,35 @@ func TestReviewActivityClientAcceptsZeroInstant(t *testing.T) {
 		t.Fatalf("valid zero bucket boundary not retained: %#v, %v", got, err)
 	}
 }
+
+func TestReviewActivityLocalMismatchHintsDoNotRetry(t *testing.T) {
+	for _, cause := range []string{"clock", "time-zone", "both"} {
+		t.Run(cause, func(t *testing.T) {
+			value, opts := activityClientSample()
+			if cause != "time-zone" {
+				value.AsOf = time.Now().Add(2 * time.Hour).UTC().Format(time.RFC3339Nano)
+			}
+			if cause != "clock" {
+				value.Buckets[0].Label = "2025-10-26T01:00:00+01:00"
+			}
+			var reads atomic.Int64
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/v1/instance" {
+					handshake(w)
+					return
+				}
+				reads.Add(1)
+				write(w, 200, value)
+			}))
+			defer s.Close()
+			_, err := newClient(t, s).ReviewActivity(t.Context(), opts)
+			var failure *client.Error
+			if !errors.As(err, &failure) || failure.Code != "invalid_response" || reads.Load() != 1 {
+				t.Fatal(err)
+			}
+			if strings.Contains(failure.Message, "clock") != (cause != "time-zone") || strings.Contains(failure.Message, "time-zone") != (cause != "clock") {
+				t.Fatal(failure.Message)
+			}
+		})
+	}
+}

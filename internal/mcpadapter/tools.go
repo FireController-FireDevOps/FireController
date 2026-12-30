@@ -405,7 +405,7 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 				value, err = service.ActionsJobLog(ctx, args.actionsJobLog)
 			case "wait_for_ci":
 				var watch client.CIWatchResult
-				watch, err = service.WatchCI(ctx, args.ciWatchTargets, args.reviewSourceWait)
+				watch, err = service.WatchCIWithFailedJobs(ctx, args.ciWatchTargets, args.reviewSourceWait)
 				value = client.AgentCIWatch(watch)
 			case "review_operation_control":
 				value, err = service.ControlReviewOperation(ctx, args.key, args.id, args.operationControl)
@@ -421,18 +421,24 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 			case "review_checkpoint_recover":
 				value, err = service.RecoverReviewCheckpoint(ctx, args.key, args.id, args.reviewCheckpointRecovery, args.reviewSourceWait)
 			case "review_source_refresh":
-				value, err = service.RefreshReviewSource(ctx, args.key, args.reviewSource, args.reviewSourceWait)
+				assessment, readErr := service.RefreshReviewSource(ctx, args.key, args.reviewSource, args.reviewSourceWait)
+				value, err = client.AgentReviewSourceResult(assessment), readErr
 			case "review_source_refresh_read":
-				value, err = service.ReviewSourceOperation(ctx, args.id)
+				assessment, readErr := service.ReviewSourceOperation(ctx, args.id)
+				value, err = client.AgentReviewSourceOperation(assessment), readErr
 			case "review_source_policy_assess":
-				value, err = service.ReviewSourcePolicyAssessment(ctx, args.pullNumber)
+				assessment, readErr := service.ReviewSourcePolicyAssessment(ctx, args.pullNumber)
+				value, err = client.AgentReviewSourcePolicy(assessment), readErr
 			case "review_source_readiness":
-				value, err = service.ReviewSourceReadiness(ctx, args.pullNumber)
+				assessment, readErr := service.ReviewSourceReadiness(ctx, args.pullNumber)
+				value, err = client.AgentReviewReadiness(assessment), readErr
 			case "review_source_ci_assess":
 				if args.reviewCIDiagnostics {
-					value, err = service.ReviewSourceCIDiagnostics(ctx, args.pullNumber)
+					assessment, readErr := service.ReviewSourceCIDiagnostics(ctx, args.pullNumber)
+					value, err = client.AgentReviewCI(assessment), readErr
 				} else {
-					value, err = service.ReviewSourceCIAssessment(ctx, args.pullNumber)
+					assessment, readErr := service.ReviewSourceCIAssessment(ctx, args.pullNumber)
+					value, err = client.AgentReviewCI(assessment), readErr
 				}
 			case "review_queue":
 				value, err = service.ReviewQueue(ctx, options)
@@ -445,7 +451,8 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 			case "review_run":
 				value, err = service.ReviewRun(ctx, args.id, args.snapshot)
 			case "review_policy_assess":
-				value, err = service.ReviewPolicyAssessment(ctx, args.id)
+				assessment, readErr := service.ReviewPolicyAssessment(ctx, args.id)
+				value, err = client.AgentReviewPolicy(assessment), readErr
 			case "review_evidence_read":
 				value, err = service.ReviewEvidence(ctx, args.id)
 			case "review_adjudication_read":

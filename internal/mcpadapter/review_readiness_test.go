@@ -56,6 +56,9 @@ func TestReviewReadinessMCPControlledResultsAndWaitPreferences(t *testing.T) {
 				t.Error("SDK read requested provider work")
 			}
 			value := assessment
+			if r.Header.Get("X-FC-Merge-Gate-Hold") != "1" {
+				t.Error("missing optional merge gate details")
+			}
 			switch mode.Load() {
 			case 1:
 				value.State = "held"
@@ -69,6 +72,10 @@ func TestReviewReadinessMCPControlledResultsAndWaitPreferences(t *testing.T) {
 				value.State = "held"
 				value.Reasons = []string{"routed_findings_pending"}
 				value.IncomingRoutesPending = 103
+			case 4:
+				value.State = "held"
+				value.Reasons = []string{"ci_unproven"}
+				value.CI = client.ReviewSourceCISummary{State: "unproven", Reason: "ci_provider_observation_changed_assessment", ObservedAt: value.Target.ObservedAt}
 			}
 			_ = json.NewEncoder(w).Encode(value)
 		default:
@@ -108,14 +115,17 @@ func TestReviewReadinessMCPControlledResultsAndWaitPreferences(t *testing.T) {
 			}
 		}
 	}
-	for i := int64(0); i < 4; i++ {
+	for i := int64(0); i < 5; i++ {
 		mode.Store(i)
 		result := call(t, session, "review_source_readiness", map[string]any{"pull_number": 2})
-		var got client.ReviewSourceReadinessAssessment
+		var got client.ReviewReadinessOutput
 		decodeResult(t, result, &got)
 		data, _ := json.Marshal(result.StructuredContent)
 		if got.Target != assessment.Target || got.Source != "observed_comparison" || len(data) > 16<<10 || strings.Contains(string(data), `"threads":`) || strings.Contains(string(data), `"checks":`) || (got.State == "ready_as_observed") != (i == 0) {
 			t.Fatal("SDK lost held/observed compact facts", got)
+		}
+		if (got.CIDiagnostic != nil) != (i == 4) {
+			t.Fatal("readiness diagnostic missing or spurious", got)
 		}
 		if i == 3 && (got.IncomingRoutesPending != 103 || got.IncomingRoutesCapacity || !got.Channels[0].Covered) {
 			t.Fatal("exact incoming hold lost independent completed channel", got)
@@ -124,7 +134,7 @@ func TestReviewReadinessMCPControlledResultsAndWaitPreferences(t *testing.T) {
 			t.Fatal(got)
 		}
 	}
-	if requests.Load() != 14 {
+	if requests.Load() != 16 {
 		t.Fatal("SDK readiness tools polled", requests.Load())
 	}
 }

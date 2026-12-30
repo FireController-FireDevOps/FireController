@@ -54,9 +54,13 @@ func (r ReviewRequestResult) MarshalJSON() ([]byte, error) {
 }
 
 type ReviewOperation struct {
-	SourceRefusal         *ReviewSourceRefusal `json:"source_refusal,omitempty"`
-	AllowOutOfOrder       bool                 `json:"allow_out_of_order,omitempty"`
-	OverrideFileLimit     bool                 `json:"override_file_limit,omitempty"`
+	deploymentDraining    bool
+	EvidenceID            string                       `json:"evidence_id,omitempty"`
+	HostedQuery           *ReviewHostedQueryDiagnostic `json:"hosted_query,omitempty"`
+	PendingEvidence       *ReviewPendingEvidence       `json:"pending_evidence,omitempty"`
+	SourceRefusal         *ReviewSourceRefusal         `json:"source_refusal,omitempty"`
+	AllowOutOfOrder       bool                         `json:"allow_out_of_order,omitempty"`
+	OverrideFileLimit     bool                         `json:"override_file_limit,omitempty"`
 	queuedCause           string
 	queuedReservation     *queuedReservation
 	Wait                  *ReviewOperationWait        `json:"wait,omitempty"`
@@ -218,9 +222,9 @@ func (c *Client) WaitReviewOperation(ctx context.Context, id string, waitSeconds
 	}
 	var value ReviewOperation
 	var status int
-	err := resumeResultWait(ctx, waitSeconds, func(ctx context.Context, remaining int) error {
+	err := resumeTracedResultWait(ctx, waitSeconds, waitSeconds, func(ctx context.Context, remaining int) error {
 		value = ReviewOperation{}
-		return c.requestBoundedOptions(ctx, http.MethodGet, c.projectPath("reviews", "operations", id), nil, true, "", nil, http.StatusOK, false, &value, 4<<20, decodeReviewResponse, &sourceWaitOptions{seconds: remaining, status: &status, hostedObserver: true, operationWait: true, queuedCause: &value.queuedCause, queuedReservation: &value.queuedReservation})
+		return c.requestBoundedOptions(ctx, http.MethodGet, c.projectPath("reviews", "operations", id), nil, true, "", nil, http.StatusOK, false, &value, 4<<20, decodeReviewResponse, &sourceWaitOptions{seconds: remaining, status: &status, hostedQuery: true, hostedObserver: true, operationWait: true, deploymentDraining: &value.deploymentDraining, queuedCause: &value.queuedCause, queuedReservation: &value.queuedReservation})
 	})
 	if err != nil {
 		return ReviewOperation{}, reviewWaitTargetError(err, id)
@@ -233,6 +237,12 @@ func (c *Client) WaitReviewOperation(ctx context.Context, id string, waitSeconds
 
 func (c *Client) validReviewOperation(value ReviewOperation) bool {
 	if !validReviewSourceRefusal(value.SourceRefusal, value.State, value.Reason, value.PullNumber) {
+		return false
+	}
+	if value.EvidenceID != "" && (value.AttemptID == "" || !validReviewOpaqueID(value.EvidenceID, "review_evidence_")) {
+		return false
+	}
+	if !validReviewHostedQuery(value.HostedQuery, value) || !validReviewPendingEvidence(value.PendingEvidence, value.State, value.Reason) {
 		return false
 	}
 	if !validReviewHostedObserver(value.Observer, value.Channel, value.State, value.AttemptID) {

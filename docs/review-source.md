@@ -40,6 +40,8 @@ The response identifies the refresh, exact target, current configuration and pol
 
 ## Bound agent tools
 
+The CLI and MCP add an `action` for a held refresh. An immediate terminal result and a later read of that operation use the same explanation. A queued receipt keeps its original shape. When a policy channel is held, the client explains pending work first, then missing coverage, then incomplete rounds. A channel can be complete while a separate route still holds the PR.
+
 The CLI uses its selected private profile:
 
 ```sh

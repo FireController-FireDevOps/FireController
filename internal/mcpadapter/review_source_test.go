@@ -203,10 +203,13 @@ func TestReviewSourceMCPDirectTerminalAndAssessmentAreFlat(t *testing.T) {
 	if got.ID != operation.ID || got.State != "completed" {
 		t.Fatal("direct terminal was wrapped", got)
 	}
-	var current client.ReviewSourcePolicyAssessment
+	var current client.ReviewSourcePolicyAssessmentOutput
 	decodeResult(t, call(t, session, "review_source_policy_assess", map[string]any{"pull_number": 2}), &current)
 	if current.Source != "observed_comparison" || current.ProjectID != binding.ProjectID || requests.Load() != 4 {
 		t.Fatal("assessment changed binding or polled", current)
+	}
+	if len(current.Channels) != 1 || current.Channels[0].Reason != "review_coverage_missing" || current.Channels[0].NextAction != "complete_authorized_review_work" {
+		t.Fatal("missing channel guidance", current)
 	}
 }
 

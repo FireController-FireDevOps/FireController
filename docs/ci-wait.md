@@ -62,6 +62,8 @@ Overlapping watches share the existing observation workers and provider-account 
 
 ## Optional exact job progress
 
+On a failed target, the CLI and MCP ask for up to three failed Actions jobs. For a single target they also ask for up to eight test names per job. These details depend on service support. Failed job links can name repositories such as `.github`. The GitHub Actions URL must match both the run ID and the job ID. Missing or inconsistent details leave the required check verdict intact. Use the failed check and its run link when no test names are available.
+
 Use `--main-job PR:WORKFLOW_ID:EXACT_NAME` on a CI-wait target. Quote job names containing spaces. Add `--return-on-start PR` to end the wait when it observes that exact job in `running` state. If the job starts and completes between observations, `completed` alone does not satisfy this option; the wait can remain pending while required CI is unsettled. For example:
 
 ```sh

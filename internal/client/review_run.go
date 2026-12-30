@@ -147,13 +147,14 @@ func (c *Client) WaitReviewSelection(ctx context.Context, id string, waitSeconds
 	if ValidateReviewRunSelectionID(id) != nil || ValidateReviewOperationWait(waitSeconds) != nil {
 		return ReviewRunState{}, validation()
 	}
+	var draining bool
 	var cause string
 	var reservation *queuedReservation
 	var result ReviewRunState
 	var status int
 	err := resumeResultWait(ctx, waitSeconds, func(ctx context.Context, remaining int) error {
 		result = ReviewRunState{}
-		return c.requestBoundedOptions(ctx, http.MethodGet, c.projectPath("reviews", "selections", id), nil, true, "", nil, http.StatusOK, false, &result, 64<<10, decodeReviewResponse, &sourceWaitOptions{sourceRefusalV4: true, seconds: remaining, status: &status, queuedCause: &cause, queuedReservation: &reservation})
+		return c.requestBoundedOptions(ctx, http.MethodGet, c.projectPath("reviews", "selections", id), nil, true, "", nil, http.StatusOK, false, &result, 64<<10, decodeReviewResponse, &sourceWaitOptions{sourceRefusalV4: true, operationWait: true, seconds: remaining, status: &status, deploymentDraining: &draining, queuedCause: &cause, queuedReservation: &reservation})
 	})
 	if err != nil {
 		return ReviewRunState{}, reviewSelectionWaitTargetError(err, id)
@@ -162,6 +163,7 @@ func (c *Client) WaitReviewSelection(ctx context.Context, id string, waitSeconds
 		return ReviewRunState{}, invalidResponse()
 	}
 	if op := result.Operation; op != nil {
+		op.deploymentDraining = draining
 		op.queuedCause = cause
 		op.queuedReservation = boundQueuedReservation(reservation, op.ID, op.Channel)
 	}

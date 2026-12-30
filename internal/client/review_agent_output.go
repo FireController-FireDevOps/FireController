@@ -143,8 +143,52 @@ func AgentReviewRequestResult(value ReviewRequestResult) any {
 	}
 	return value
 }
+
+const genericHostedAllowanceCompactAction = "Read this same operation with diagnostics:true (CLI --diagnostics) for its original hosted_query link and retained source handles when available. Preserve the original request/key; do not reset limits or blindly repost."
+
+func pendingEvidenceDiagnostic(v *ReviewPendingEvidence) *ReviewOperationDiagnostic {
+	if len(v.Items) == 0 {
+		return &ReviewOperationDiagnostic{"No current native-evidence blockers remain for this PR/channel. This is a current local assessment; the earlier held operation and its original reason remain unchanged.", "If the planned review remains authorized, use a new request with a fresh key and current configuration/head. All other admission and provider checks still apply; this read grants no review permission."}
+	}
+	return &ReviewOperationDiagnostic{"The pending_evidence items show the current local obligations for this PR and channel. evaluated_at is the time of this diagnostic read.", "Resolve the listed capture, finding, finalization, fix or receiving-route obligation through its existing controls. Read the referenced evidence/adjudication or route only when more context is needed. has_more means this is a bounded preview. The held operation remains terminal; do not reset controls, discard evidence or request another review to repair missing work."}
+}
+
+func deploymentDrainDiagnostic() *ReviewOperationDiagnostic {
+	return &ReviewOperationDiagnostic{"The controller is draining new dispatch for deployment. Stored request and review state are unchanged.", "Continue other work and collect this same operation later. The replacement resumes queued work under the normal checks; do not submit a duplicate request or change review controls."}
+}
+
+// A deployment drain does not release an explicit operation pause. Keep the
+// existing pause guidance, and describe the drain as an independent fact.
+func queuedDeploymentDiagnostic(wait *ReviewOperationWait, channel string) *ReviewOperationDiagnostic {
+	if wait == nil || !wait.Paused {
+		return deploymentDrainDiagnostic()
+	}
+	hint := operationWaitDiagnostic(wait, channel)
+	hint.Explanation += " The controller is also draining new dispatch for deployment."
+	hint.NextAction += " Deployment completion does not resume this paused operation."
+	return hint
+}
+
 func AgentReviewOperation(value ReviewOperation) ReviewOperationOutput {
-	return ReviewOperationOutput{value, retainedWaitDiagnostic(value.Wait, value.Channel, value.State, value.Reason, value.queuedCause, boundQueuedReservation(value.queuedReservation, value.ID, value.Channel), value.SourceRefusal, value.PullNumber)}
+	hint := retainedWaitDiagnostic(value.Wait, value.Channel, value.State, value.Reason, value.queuedCause, boundQueuedReservation(value.queuedReservation, value.ID, value.Channel), value.SourceRefusal, value.PullNumber)
+	if hint != nil && value.Channel == "hosted" && value.State == "held" && value.Reason == "hosted_allowance_unproven" {
+		const laterRequest = "No review trigger was authorized by this terminal hold. If the planned review remains authorized, one later fresh request/key rechecks current source, configuration, rounds and provider allowance. Do not directly repost the old query, reset limits or assume permission."
+		if value.HostedQuery == nil {
+			hint = &ReviewOperationDiagnostic{hint.Explanation, "No original query handle is available in this response. " + laterRequest}
+		} else if value.HostedQuery.QueryURL != "" {
+			hint = &ReviewOperationDiagnostic{hint.Explanation, "Open hosted_query.query_url to inspect this operation's original non-review query and adjacent provider reply. hosted_query records original retained handles, not current availability. Preserve the original request/key; do not reset limits or repost the query."}
+		} else {
+			hint = &ReviewOperationDiagnostic{hint.Explanation, "The original non-review query intent is retained but its posting was not confirmed. " + laterRequest}
+		}
+	}
+
+	if value.PendingEvidence != nil {
+		hint = pendingEvidenceDiagnostic(value.PendingEvidence)
+	}
+	if value.State == "queued" && value.deploymentDraining {
+		hint = queuedDeploymentDiagnostic(value.Wait, value.Channel)
+	}
+	return ReviewOperationOutput{value, hint}
 }
 func AgentReviewOperationStatus(value ReviewOperationStatus) ReviewOperationStatusOutput {
 	if value.Channel == "hosted" && value.State == "uncertain" && value.Stage == "uncertain" && value.Reason == "hosted_observation_pending" && value.AttemptID != "" && value.NextAction == "contact_controller_owner" {
@@ -157,8 +201,36 @@ func AgentReviewOperationStatus(value ReviewOperationStatus) ReviewOperationStat
 		value.NextAction = "new_request_after_cooldown"
 	}
 	out := ReviewOperationStatusOutput{value, retainedWaitDiagnostic(value.Wait, value.Channel, value.State, value.Reason, value.queuedCause, boundQueuedReservation(value.queuedReservation, value.ID, value.Channel), value.SourceRefusal, value.PullNumber)}
+	if value.State == "completed" && value.Stage == "capture_blocked" && value.EvidenceID != "" && value.NextAction == "contact_controller_owner" {
+		out.Diagnostic = &ReviewOperationDiagnostic{
+			"The operation ended with retained evidence, but the capture does not establish a complete review.",
+			"Give the controller owner the original operation, attempt and evidence IDs shown here. Do not count this status as a completed review or start a replacement based on it.",
+		}
+	}
 	if value.State == "held" && value.Channel == "cli" && value.Reason == "allowance_exhausted" {
 		out.NextAction = "retry_later_with_new_request"
+	}
+
+	if value.Channel == "hosted" && value.State == "held" && value.Reason == "hosted_allowance_unproven" && out.Diagnostic != nil {
+		out.Diagnostic.NextAction = genericHostedAllowanceCompactAction
+	}
+	if value.Channel == "hosted" && value.State == "rate_limited" && value.Reason == "hosted_review_rate_limited" {
+		out.NextAction = "retry_later_with_new_request"
+	}
+	if value.PendingEvidence != nil {
+		out.Diagnostic = pendingEvidenceDiagnostic(value.PendingEvidence)
+		out.NextAction = "resolve_pending_evidence"
+		if len(value.PendingEvidence.Items) == 0 {
+			out.NextAction = "new_request_if_authorized"
+		}
+	}
+	if value.State == "queued" && value.deploymentDraining {
+		out.Diagnostic = queuedDeploymentDiagnostic(value.Wait, value.Channel)
+		// Preserve the canonical action of an explicitly paused operation.
+		// Other incoming actions retain the existing drain projection.
+		if value.Wait == nil || !value.Wait.Paused || value.NextAction != "resume_or_cancel" {
+			out.NextAction = "wait_for_deployment"
+		}
 	}
 	return out
 }
@@ -194,11 +266,12 @@ func operationWaitDiagnostic(w *ReviewOperationWait, channel string) *ReviewOper
 }
 
 func agentReviewOperationDiagnostic(channel, state, reason string) *ReviewOperationDiagnostic {
-	if channel == "cli" && state == "queued" && reason == "cli_draft_wait" {
-		return queuedOperationDiagnostic(reason)
-	}
 	if channel == "hosted" && state == "rate_limited" && reason == "hosted_review_rate_limited" {
 		return &ReviewOperationDiagnostic{"CodeRabbit rejected the original review trigger because its review rate limit was reached. This operation is terminal; no completed review or clean-round credit was recorded.", "Waiting on this operation will not start a review. Continue other work. If another review remains authorized, use one later fresh request/key with current configuration/head through normal allowance preflight. The rejection alone supplies no exact retry deadline. Do not repost this trigger, reset round controls or treat it as a completed review."}
+	}
+
+	if channel == "cli" && state == "queued" && reason == "cli_draft_wait" {
+		return queuedOperationDiagnostic(reason)
 	}
 	if channel == "hosted" && state == "active" && (reason == "trigger_recovered" || reason == "trigger_recorded" || reason == "trigger_posted") {
 		return &ReviewOperationDiagnostic{"The original Hosted review trigger was confirmed on GitHub. This proves delivery, not that CodeRabbit started or is still running. updated_at records a local state transition, not provider start or the last observation; pending observations need not change it.", "Keep the existing observer for this operation and use a bounded status wait while continuing other work. The service's driver/recovery path observes the same trigger without reposting. Use observer.last_check_at and observer.last_source_at for actual check freshness when available; observer.next_check_at is the current schedule, not an exact deadline or provider-start/finish ETA. Follow stage and evidence_id as results arrive; do not request another review, reset controls or infer a stuck provider from this reason's age alone."}

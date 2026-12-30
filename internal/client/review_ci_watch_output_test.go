@@ -301,3 +301,112 @@ func TestCIWatchCollectionRacesKeepCanonicalGuidance(t *testing.T) {
 		})
 	}
 }
+
+func TestAgentCIWatchShowsObservedPendingStackChecks(t *testing.T) {
+	item := client.CIWatchTargetResult{
+		PullNumber: 2, HeadSHA: strings.Repeat("a", 40), BaseSHA: strings.Repeat("b", 40),
+		ObservedHeadSHA: strings.Repeat("a", 40), ObservedBaseSHA: strings.Repeat("b", 40),
+		BaseRef: "develop", GateRef: "develop", Selection: "test_merge", CICommitSHA: strings.Repeat("c", 40),
+		ObservedAt: "2026-11-01T00:00:00Z", State: "pending", Reason: "ci_watch_check_pending",
+		Required: 1, Pending: 1, Checks: []client.ReviewCIContext{
+			{Context: "Required build", State: "pending", Reason: "ci_required_check_pending"},
+		},
+	}
+	raw := client.CIWatchResult{State: "pending", TimedOut: true, Targets: []client.CIWatchTargetResult{item}}
+	out := client.AgentCIWatch(raw)
+	if !reflect.DeepEqual(out.CIWatchResult, raw) || out.AllTargetsPassed || out.Targets[0].Phase != "checks_pending" ||
+		out.Targets[0].Diagnostic == nil || !strings.Contains(out.Targets[0].Diagnostic.Explanation, "GitHub checks still pending as of observed_at") {
+		t.Fatalf("lost the observed pending checks or changed the verdict: %+v", out.Targets[0])
+	}
+	raw.Targets[0].BaseSHA = ""
+	if got := client.AgentCIWatch(raw); got.Targets[0].Phase != "checks_pending" || got.AllTargetsPassed {
+		t.Fatal("first observed base should establish the comparison")
+	}
+}
+
+func TestAgentCIWatchMainJobDisplayPhaseDoesNotAliasControllerPhase(t *testing.T) {
+	for _, status := range []string{"queued", "waiting_for_runner", "completed", "not_observed", "running"} {
+		t.Run(status, func(t *testing.T) {
+			item := client.CIWatchTargetResult{State: "pending", MainJob: &client.CIMainJobObservation{Status: status}}
+			raw := client.CIWatchResult{State: "pending", Targets: []client.CIWatchTargetResult{item}}
+			out := client.AgentCIWatch(raw)
+			target := out.Targets[0]
+			if target.Phase != "main_job_"+status || target.Diagnostic == nil || out.AllTargetsPassed ||
+				!reflect.DeepEqual(out.CIWatchResult, raw) || !reflect.DeepEqual(target.CIWatchTargetResult, item) {
+				t.Fatalf("wrong main-job display phase or altered original facts: %+v", target)
+			}
+		})
+	}
+}
+
+func TestAgentCIWatchIncompleteObservedPendingFactsRetainUnknownDisplay(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*client.CIWatchTargetResult)
+	}{
+		{"changed head", func(x *client.CIWatchTargetResult) { x.ObservedHeadSHA = strings.Repeat("d", 40) }},
+		{"changed base", func(x *client.CIWatchTargetResult) { x.ObservedBaseSHA = strings.Repeat("d", 40) }},
+		{"missing head", func(x *client.CIWatchTargetResult) { x.ObservedHeadSHA = "" }},
+		{"missing base", func(x *client.CIWatchTargetResult) { x.ObservedBaseSHA = "" }},
+		{"selection", func(x *client.CIWatchTargetResult) { x.Selection = "head" }},
+		{"commit", func(x *client.CIWatchTargetResult) { x.CICommitSHA = "" }},
+		{"observed_at", func(x *client.CIWatchTargetResult) { x.ObservedAt = "" }},
+		{"pending", func(x *client.CIWatchTargetResult) { x.Pending = 0 }},
+		{"failed", func(x *client.CIWatchTargetResult) { x.Failed = 1 }},
+		{"unproven", func(x *client.CIWatchTargetResult) { x.Unproven = 1 }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			item := client.CIWatchTargetResult{
+				HeadSHA: strings.Repeat("a", 40), BaseSHA: strings.Repeat("b", 40),
+				ObservedHeadSHA: strings.Repeat("a", 40), ObservedBaseSHA: strings.Repeat("b", 40),
+				Selection: "test_merge", CICommitSHA: strings.Repeat("c", 40),
+				ObservedAt: "2026-11-01T00:00:00Z", State: "pending", Reason: "ci_watch_check_pending",
+				Required: 1, Pending: 1,
+			}
+			tc.change(&item)
+			raw := client.CIWatchResult{State: "pending", Targets: []client.CIWatchTargetResult{item}}
+			out := client.AgentCIWatch(raw)
+			target := out.Targets[0]
+			if target.Phase != "not_observed" || target.Diagnostic == nil ||
+				!strings.Contains(target.Diagnostic.Explanation, "mean unknown") || out.AllTargetsPassed ||
+				!reflect.DeepEqual(out.CIWatchResult, raw) || !reflect.DeepEqual(target.CIWatchTargetResult, item) {
+				t.Fatalf("incomplete display facts were reclassified or changed: %+v", target)
+			}
+		})
+	}
+}
+
+func TestAgentCIWatchBaselineGuidanceRequiresFreshObservation(t *testing.T) {
+	for _, state := range []string{"passed", "failed"} {
+		t.Run(state, func(t *testing.T) {
+			item := client.CIWatchTargetResult{
+				PullNumber: 2, HeadSHA: strings.Repeat("a", 40), ObservedBaseSHA: strings.Repeat("b", 40),
+				State: state, ObservedAt: "2026-11-01T00:00:00Z",
+				ObservationKey: "synthetic_observation", WaitingForChange: true,
+			}
+			value := client.CIWatchResult{State: "pending", TimedOut: true, Targets: []client.CIWatchTargetResult{item}}
+			out := client.AgentCIWatch(value)
+			if !reflect.DeepEqual(out.CIWatchResult, value) || !reflect.DeepEqual(out.Targets[0].CIWatchTargetResult, item) {
+				t.Fatal("display changed the observed result")
+			}
+			d := out.Targets[0].Diagnostic
+			if d == nil {
+				t.Fatal("missing continuation guidance")
+			}
+			for _, want := range []string{
+				"observation_key as after_observation_key",
+				"Every new wait requires a fresh observation, even when the key is omitted",
+				"may return pending without observed evidence",
+				"retain the head pin and workflow selection",
+				"observed_base_sha as base_sha",
+			} {
+				if !strings.Contains(d.NextAction, want) {
+					t.Errorf("missing continuation guidance: %s", want)
+				}
+			}
+			if strings.Contains(d.NextAction, "same evidence at once") {
+				t.Error("display promised an immediate replay")
+			}
+		})
+	}
+}

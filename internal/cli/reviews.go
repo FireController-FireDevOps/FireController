@@ -209,7 +209,7 @@ func reviewID(value, prefix string) bool {
 
 func executeReview(ctx context.Context, service *client.Client, call invocation) (any, error) {
 	if call.ciWatch != nil {
-		value, err := service.WatchCI(ctx, call.ciWatch.targets, call.ciWatch.seconds)
+		value, err := service.WatchCIWithFailedJobs(ctx, call.ciWatch.targets, call.ciWatch.seconds)
 		return client.AgentCIWatch(value), err
 	}
 	switch call.subcommand {
@@ -250,16 +250,21 @@ func executeReview(ctx context.Context, service *client.Client, call invocation)
 	case "operation":
 		return executeReviewOperationStatus(ctx, service, call.reviewOperationStatus)
 	case "source-operation":
-		return service.ReviewSourceOperation(ctx, call.position[0])
+		value, err := service.ReviewSourceOperation(ctx, call.position[0])
+		return client.AgentReviewSourceOperation(value), err
 	case "source-assess":
-		return service.ReviewSourcePolicyAssessment(ctx, call.pullNumber)
+		value, err := service.ReviewSourcePolicyAssessment(ctx, call.pullNumber)
+		return client.AgentReviewSourcePolicy(value), err
 	case "readiness":
-		return service.ReviewSourceReadiness(ctx, call.pullNumber)
+		value, err := service.ReviewSourceReadiness(ctx, call.pullNumber)
+		return client.AgentReviewReadiness(value), err
 	case "ci-assess":
 		if call.reviewCIDiagnostics {
-			return service.ReviewSourceCIDiagnostics(ctx, call.pullNumber)
+			value, err := service.ReviewSourceCIDiagnostics(ctx, call.pullNumber)
+			return client.AgentReviewCI(value), err
 		}
-		return service.ReviewSourceCIAssessment(ctx, call.pullNumber)
+		value, err := service.ReviewSourceCIAssessment(ctx, call.pullNumber)
+		return client.AgentReviewCI(value), err
 	case "queue":
 		return service.ReviewQueue(ctx, client.PageOptions{Limit: call.limit, Cursor: call.cursor})
 	case "pull":
@@ -273,7 +278,8 @@ func executeReview(ctx context.Context, service *client.Client, call invocation)
 	case "adjudication":
 		return service.ReviewAdjudication(ctx, call.position[0])
 	case "assess":
-		return service.ReviewPolicyAssessment(ctx, call.position[0])
+		value, err := service.ReviewPolicyAssessment(ctx, call.position[0])
+		return client.AgentReviewPolicy(value), err
 	default: // parseReview admits only the explicit run-detail command here.
 		return service.ReviewRun(ctx, call.position[0], call.snapshot)
 	}
