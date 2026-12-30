@@ -264,17 +264,17 @@ func (c *Client) ReadEffectiveReviewPolicy(ctx context.Context) (EffectiveReview
 }
 
 func (c *Client) ConfigureReviewExecution(ctx context.Context, key string, r ConfigureReviewExecutionRequest) (ReviewRequestReceipt, error) {
-	var v ReviewRequestReceipt
+	var v reviewRequestReceiptWithoutSize
 	if !validMutationKey(key) || ValidateConfigureReviewExecution(r) != nil {
-		return v, mutationValidation()
+		return v.receipt(), mutationValidation()
 	}
 	if err := c.mutate(ctx, http.MethodPost, c.projectPath("reviews", "execution", "configuration"), key, r, http.StatusCreated, &v); err != nil {
-		return v, err
+		return v.receipt(), err
 	}
 	if v.ID != c.identity.ProjectID || v.State != "configured" || v.Revision != r.ExpectedRevision+1 {
 		return ReviewRequestReceipt{}, unknownMutation("invalid_response", "The execution receipt was invalid; retain the original key and request.", 201)
 	}
-	return v, nil
+	return v.receipt(), nil
 }
 func (c *Client) SettleReviewAttempt(ctx context.Context, key, id string, r SettleReviewAttemptRequest) (ReviewAttemptSettlementReceipt, error) {
 	var v ReviewAttemptSettlementReceipt

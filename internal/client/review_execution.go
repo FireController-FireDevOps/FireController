@@ -40,6 +40,27 @@ type ReviewRequestReceipt struct {
 	Revision           int64                  `json:"revision"`
 }
 
+// reviewRequestReceiptWithoutSize retains the strict wire shape for receipts
+// from endpoints that do not return a review size assessment.
+type reviewRequestReceiptWithoutSize struct {
+	ID       string `json:"id"`
+	State    string `json:"state"`
+	Revision int64  `json:"revision"`
+}
+
+func (r reviewRequestReceiptWithoutSize) receipt() ReviewRequestReceipt {
+	return ReviewRequestReceipt{ID: r.ID, State: r.State, Revision: r.Revision}
+}
+
+func decodeReviewReceiptWithoutSize(data []byte, dst *ReviewRequestReceipt) error {
+	var wire reviewRequestReceiptWithoutSize
+	if err := decodeReviewResponse(data, &wire); err != nil {
+		return err
+	}
+	*dst = wire.receipt()
+	return nil
+}
+
 // ReviewRequestResult contains exactly one flat wire result: the original
 // durable receipt, or the authorized terminal operation collected by a wait.
 type ReviewRequestResult struct {
