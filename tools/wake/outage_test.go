@@ -51,6 +51,9 @@ func newOutageRig(t *testing.T) (*outageRig, func()) {
 			if err := r.fail[location.Target]; err != nil {
 				return err
 			}
+			if !strings.Contains(text, "Instance "+o.instance+" ") {
+				t.Errorf("missing instance on outage notice: %q", text)
+			}
 			what := "down"
 			if strings.Contains(text, "FireController is back.") {
 				what = "back"

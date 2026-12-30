@@ -198,7 +198,7 @@ func (o *outageWatch) check(ctx context.Context) {
 			slices.ContainsFunc(o.state.Recoveries, func(p outageRecovery) bool { return p.Chat == chat }) {
 			continue
 		}
-		if o.tell(ctx, chat, outageText(o.state.DownSince)) {
+		if o.tell(ctx, chat, outageText(o.instance, o.state.DownSince)) {
 			o.state.Told = append(o.state.Told, chat)
 			o.save()
 		}
@@ -238,7 +238,7 @@ func (o *outageWatch) up(ctx context.Context) {
 	for _, notice := range slices.Clone(o.state.Recoveries) {
 		chat := notice.Chat
 		// A chat that was paused or has moved since does not need this one.
-		if slices.Contains(o.state.Chats, chat) && !o.tell(ctx, chat, outageOverText(notice.Since)) && !o.gaveUp[chat] {
+		if slices.Contains(o.state.Chats, chat) && !o.tell(ctx, chat, outageOverText(o.instance, notice.Since)) && !o.gaveUp[chat] {
 			continue
 		}
 		o.state.Recoveries = slices.DeleteFunc(o.state.Recoveries, func(p outageRecovery) bool { return p.Chat == chat })
@@ -270,17 +270,17 @@ func (o *outageWatch) tell(ctx context.Context, chat outageChat, text string) bo
 	return true
 }
 
-func outageText(since time.Time) string {
-	return fmt.Sprintf("[FireController wake] FireController is down. It has not answered since %s UTC. "+
+func outageText(instance string, since time.Time) string {
+	return fmt.Sprintf("[FireController wake] FireController is down. Instance %s has not answered since %s UTC. "+
 		"If your project runs FireController, find the cause and get it back. "+
 		"Otherwise carry on with work that doesn't need it and keep what you would have recorded there. "+
 		"Don't keep retrying: you get one message when it is back. Message the user only if you need something from them.",
-		since.UTC().Format("15:04 on 2 January"))
+		instance, since.UTC().Format("15:04 on 2 January"))
 }
 
-func outageOverText(since time.Time) string {
-	return fmt.Sprintf("[FireController wake] FireController is back. It was down from %s UTC. "+
-		"Record what you kept, then read your inbox and assigned jobs.", since.UTC().Format("15:04 on 2 January"))
+func outageOverText(instance string, since time.Time) string {
+	return fmt.Sprintf("[FireController wake] FireController is back. Instance %s was down from %s UTC. "+
+		"Record what you kept, then read your inbox and assigned jobs.", instance, since.UTC().Format("15:04 on 2 January"))
 }
 
 // directClient never follows a redirect: a login page or a proxy's error page

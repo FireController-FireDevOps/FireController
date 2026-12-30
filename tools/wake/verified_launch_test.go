@@ -19,7 +19,10 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/workerspawn"
 )
 
+const verifiedChat = "01a1fb81-dc7a-7f33-bdee-000000000004"
+
 type verifiedLaunchFixture struct {
+	finished   workerspawn.Finish
 	steps      []string
 	refusal    error
 	claimKey   string
@@ -36,18 +39,19 @@ func (f *verifiedLaunchFixture) ClaimExistingWorkerLaunch(_ context.Context, id,
 }
 func (f *verifiedLaunchFixture) RegisterWorkerLaunchWake(_ context.Context, id, key string, request workerspawn.WakeRegistration, assignment workerspawn.Assignment, kind string) (client.WakeLocation, error) {
 	f.steps = append(f.steps, "register")
-	if id != "launch-5" || request.Claim != f.claimKey || request.Host != "host-2" || request.ChatID != "chat-4" || request.ExpectedJobRevision != 7 || assignment.WorkerID != "worker-1" || kind != "codex" {
+	if !request.Valid() || id != "launch-5" || request.Claim != f.claimKey || request.Host != "host-2" || request.ChatID != verifiedChat || request.ExpectedJobRevision != 7 || assignment.WorkerID != "worker-1" || kind != "codex" {
 		return client.WakeLocation{}, errors.New("incorrect assignment or target")
 	}
 	return client.WakeLocation{}, f.refusal
 }
 func (f *verifiedLaunchFixture) FinishWorkerLaunch(_ context.Context, id, key string, result workerspawn.Finish) error {
 	f.steps = append(f.steps, "finish")
-	if id != "launch-5" || result.Claim != f.claimKey || result.Host != "host-2" {
+	f.finished = result
+	if !result.Valid() || id != "launch-5" || result.Claim != f.claimKey || result.Host != "host-2" {
 		return errors.New("wrong finish claim")
 	}
 	if f.refusal == nil && f.launchKind == "codex" {
-		if result.Reason != "" || result.ChatID != "chat-4" {
+		if result.Reason != "" || result.ChatID != verifiedChat {
 			return errors.New("wrong success outcome")
 		}
 	} else if result.Reason != "launch_unconfirmed" {
@@ -76,11 +80,11 @@ func TestVerifiedLaunchOrdersRegistrationBeforeTask(t *testing.T) {
 				if strings.Contains(req.Message, "worker_wake_location_claim") {
 					t.Fatal("the worker was asked to claim wakes")
 				}
-				if err := req.Register("chat-4"); err != nil {
-					return launchedChat{ID: "chat-4"}, err
+				if err := req.Register(verifiedChat); err != nil {
+					return launchedChat{ID: verifiedChat}, err
 				}
 				f.steps = append(f.steps, "handoff")
-				return launchedChat{ID: "chat-4"}, nil
+				return launchedChat{ID: verifiedChat}, nil
 			})
 			want := []string{"claim", "create", "register", "handoff", "finish"}
 			if mode == "refusal" {
@@ -124,7 +128,7 @@ func TestCodexLaunchRequiresAcknowledgedTurnID(t *testing.T) {
 				defer remote.Close()
 				_ = remote.SetDeadline(time.Now().Add(3 * time.Second))
 				rpc := &appServerRPC{conn: remote, reader: bufio.NewReader(remote)}
-				cases := []struct{ method, result string }{{"thread/start", `{"thread":{"id":"fresh-chat"},"model":"gpt-current-sol","reasoningEffort":"high"}`}, {"thread/name/set", "{}"}, {"turn/start", raw}}
+				cases := []struct{ method, result string }{{"thread/start", `{"thread":{"id":"01a1fb81-dc7a-7f33-bdee-000000000004"},"model":"gpt-current-sol","reasoningEffort":"high"}`}, {"thread/name/set", "{}"}, {"turn/start", raw}}
 				for _, item := range cases {
 					var req struct {
 						ID     int    `json:"id"`
@@ -149,6 +153,10 @@ func TestCodexLaunchRequiresAcknowledgedTurnID(t *testing.T) {
 					}
 					if item.result != "" {
 						p := []byte(fmt.Sprintf(`{"id":%d,"result":%s}`, req.ID, item.result))
+						if len(p) > 125 {
+							done <- errors.New("fixture exceeds short WebSocket frame")
+							return
+						}
 						if _, err = remote.Write(append([]byte{0x81, byte(len(p))}, p...)); err != nil {
 							done <- err
 							return
@@ -158,7 +166,7 @@ func TestCodexLaunchRequiresAcknowledgedTurnID(t *testing.T) {
 				done <- nil
 			}()
 			got, err := launchCodexRPC(&appServerRPC{conn: local, reader: bufio.NewReader(local)}, launchRequest{Name: "Test launch", Message: "No real task", Model: "gpt-current-sol", Effort: "high", Register: func(chat string) error {
-				if chat != "fresh-chat" {
+				if chat != verifiedChat {
 					return errors.New("wrong registration target")
 				}
 				close(registered)
@@ -170,7 +178,7 @@ func TestCodexLaunchRequiresAcknowledgedTurnID(t *testing.T) {
 			if err != nil && launchStarted(err) != nil {
 				t.Fatalf("unconfirmed launch reported as %v", launchStarted(err))
 			}
-			if got != (launchedChat{ID: "fresh-chat", Model: "gpt-current-sol", Effort: "high"}) || (err == nil) != (strings.Contains(raw, "real-turn")) {
+			if got != (launchedChat{ID: verifiedChat, Model: "gpt-current-sol", Effort: "high"}) || (err == nil) != (strings.Contains(raw, "real-turn")) {
 				t.Fatalf("%+v %v", got, err)
 			}
 		})
@@ -378,5 +386,34 @@ func TestClaudeBackgroundConfirmationWithFailedExit(t *testing.T) {
 	_, err := launchClaude(t.Context(), launchRequest{Directory: dir, Name: "test", Permission: "default", Message: "test"})
 	if !errors.Is(err, errLaunchUnknown) || launchStarted(err) != nil {
 		t.Fatalf("contradictory result: %v", err)
+	}
+}
+
+func TestUnconfirmedRegistrationReportsValidFinish(t *testing.T) {
+	for _, id := range []string{"chat-4", verifiedChat} {
+		t.Run(id, func(t *testing.T) {
+			f := &verifiedLaunchFixture{launchKind: "unconfirmed"}
+			assignment := workerspawn.Assignment{WorkerID: "worker-1", JobID: "job-9", Revision: 7}
+			_, err := launchRegisteredCodex(t.Context(), f, "project-one", "host-2", "launch-5", "/synthetic", "gpt-new-sol", "high", assignment, func(_ context.Context, req launchRequest) (launchedChat, error) {
+				chat := launchedChat{ID: id, Model: req.Model, Effort: req.Effort}
+				if err := req.Register(id); err != nil {
+					if id == verifiedChat {
+						t.Fatal(err)
+					}
+					return chat, err
+				}
+				if id != verifiedChat {
+					t.Fatal("invalid registration succeeded")
+				}
+				return chat, &rpcRejection{errors.New("turn refused")}
+			})
+			want := ""
+			if id == verifiedChat {
+				want = id
+			}
+			if err == nil || !reflect.DeepEqual(f.steps, []string{"claim", "register", "finish"}) || !f.finished.Valid() || f.finished.ChatID != want || f.finished.Reason != "launch_unconfirmed" || f.finished.StartedModel != "gpt-new-sol" || f.finished.StartedEffort != "high" {
+				t.Fatalf("steps %v, result %+v, err %v", f.steps, f.finished, err)
+			}
+		})
 	}
 }

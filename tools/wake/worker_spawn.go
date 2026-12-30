@@ -115,7 +115,7 @@ func finishLaunch(ctx context.Context, service launchFinisher, id string, result
 // recordStarted keeps what the runtime reported, dropping values the service
 // would refuse so the outcome itself is still recorded.
 func recordStarted(result *workerspawn.Finish, chat launchedChat) {
-	if workerspawn.Token(chat.ID, 128) {
+	if workerspawn.ValidChatID(chat.ID) {
 		result.ChatID = chat.ID
 	}
 	if workerspawn.StartedSettings(chat.Model, chat.Effort) {
