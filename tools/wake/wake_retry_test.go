@@ -88,7 +88,7 @@ func TestUsageFailureDuringDeliveryReportRetriesJob(t *testing.T) {
 		})
 		n.worker.manager = &delayedWakeReporter{}
 		n.usage = r.gate
-		r.gate.turn = func(context.Context, string) (codexTurn, error) {
+		r.gate.turn = func(context.Context, string, int64) (codexTurn, error) {
 			turn := codexTurn{Status: "failed", CompletedAt: &done}
 			_ = json.Unmarshal([]byte(`{"codexErrorInfo":"usageLimitExceeded"}`), &turn.Error)
 			return turn, nil

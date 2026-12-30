@@ -65,7 +65,7 @@ func (c *Client) NextReviews(ctx context.Context) (NextReviews, error) {
 	if err := c.requestBounded(ctx, http.MethodGet, c.projectPath("reviews", "next"), nil, true, "", nil, http.StatusOK, false, &out, maxReviewListResponse, decodeReviewResponse); err != nil {
 		return NextReviews{}, err
 	}
-	if out.ProjectID != c.identity.ProjectID || out.Configured != (out.ConfigurationRevision > 0) || len(out.Channels) > 2 {
+	if !validNextReviewDetails(out) || out.ConfigurationRevision < 0 || out.ProjectID != c.identity.ProjectID || out.Configured != (out.ConfigurationRevision > 0) || len(out.Channels) > 2 {
 		return NextReviews{}, invalidResponse()
 	}
 	if len(out.Channels) == 2 && out.Channels[0].Channel == out.Channels[1].Channel {
@@ -282,4 +282,46 @@ func (c *Client) ReviewProgress(ctx context.Context, numbers []int64) (ReviewPro
 		}
 	}
 	return out, nil
+}
+
+func validNextReviewDetails(out NextReviews) bool {
+	if out.RepositoryID < 0 || out.PolicyRevision < 0 {
+		return false
+	}
+	seen := map[int64]bool{}
+	for _, number := range out.Queue {
+		if !validPullNumber(number) || seen[number] {
+			return false
+		}
+		seen[number] = true
+	}
+	validPull := func(p NextReviewPull) bool {
+		return validPullNumber(p.PullNumber) && p.HeadSHA != "" && validReviewSHA(p.HeadSHA) && p.BaseSHA != "" && validReviewSHA(p.BaseSHA) && strings.TrimSpace(p.BaseRef) != ""
+	}
+	for _, v := range out.Channels {
+		if v.PullNumber != 0 && !validPullNumber(v.PullNumber) || v.BusyPullNumber != 0 && !validPullNumber(v.BusyPullNumber) ||
+			v.State == "ready" && !validPull(NextReviewPull{PullNumber: v.PullNumber, HeadSHA: v.HeadSHA, BaseSHA: v.BaseSHA, BaseRef: v.BaseRef}) ||
+			v.QueuedPriority != nil && !validPull(*v.QueuedPriority) {
+			return false
+		}
+		for _, p := range v.FileLimitHolds {
+			if !validPull(p) {
+				return false
+			}
+		}
+		for _, stamp := range []string{v.SourceObservedAt, v.CheckedAt, v.AccountRetryAt} {
+			if stamp != "" && !validTimestamp(stamp) {
+				return false
+			}
+		}
+		if v.Selection != "" && !oneReviewOf(v.Selection, "manual", "automatic", "retained") ||
+			v.AccountWait != "" && !oneReviewOf(v.AccountWait, "busy", "quota") {
+			return false
+		}
+		if s := v.SourceProgress; s != nil && (s.VerifiedPullCount < 0 || s.QueuePullCount < s.VerifiedPullCount ||
+			s.NextUnverifiedPullNumber != 0 && !validPullNumber(s.NextUnverifiedPullNumber)) {
+			return false
+		}
+	}
+	return true
 }

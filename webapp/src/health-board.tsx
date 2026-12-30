@@ -132,7 +132,7 @@ export function HealthBoard({ own }: { own?: OwnIssues }) {
   // It opens on the worst place and then stays put, whatever later reads say.
   // A status in the address is about FireController's list.
   const [picked, setPicked] = useState<string>();
-  if (picked === undefined && !query.isPending && !backups.loading) {
+  if (picked === undefined && !query.isPending && !backups.loading && !own?.loading) {
     const [worst] = computers;
     const computerFirst =
       worst &&

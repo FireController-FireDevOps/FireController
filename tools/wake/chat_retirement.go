@@ -308,8 +308,11 @@ func localCodexArchived(target string) (bool, error) {
 }
 
 func setCodexArchived(ctx context.Context, target string, archive bool) error {
-	codexQueueMu.Lock()
-	defer codexQueueMu.Unlock()
+	unlock, err := lockCodexQueue(ctx, target)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	verb := "unarchive"
 	if archive {
 		verb = "archive"

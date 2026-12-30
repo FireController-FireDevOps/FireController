@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -100,7 +101,7 @@ func (c *Client) WorkerReach(ctx context.Context, selectedWorker ...string) (Wor
 		return WorkerReach{}, err
 	}
 	if err != nil {
-		return WorkerReach{WakeLocation: location, ContactError: "Couldn't check whether an agent is connected now. Read it again to retry."}, nil
+		return WorkerReach{WakeLocation: location, ContactError: contactFailure(err)}, nil
 	}
 	return WorkerReach{WakeLocation: location, Contact: &presence.Items[0]}, nil
 }
@@ -277,4 +278,22 @@ func (c *Client) RevalidateHostWake(ctx context.Context, host, worker string, ge
 
 func validHostWakeClaim(claim HostWakeClaim) bool {
 	return validID(claim.WorkerID) && (claim.Kind == "codex" || claim.Kind == "claude") && wakeToken(claim.Target, 200) && !strings.HasPrefix(claim.Target, "-") && claim.ClaimGeneration > 0
+}
+
+// Do not expose service payloads or transport diagnostics in a reach summary.
+func contactFailure(err error) string {
+	var failure *Error
+	if errors.As(err, &failure) {
+		switch {
+		case transientIdentityFailure(failure):
+			return "Couldn't check whether an agent is connected now. Read it again to retry."
+		case failure.Status == 401 || failure.Status == 403:
+			return "Access to the agent's connection status was denied."
+		case failure.Code == "invalid_response":
+			return "The service returned an invalid connection status. Check client and server compatibility."
+		case failure.Code == "validation_failed":
+			return "The worker identifier for the connection check is invalid."
+		}
+	}
+	return "Couldn't check whether an agent is connected now."
 }
