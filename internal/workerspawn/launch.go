@@ -153,7 +153,7 @@ type WakeRegistration struct {
 }
 
 func (r WakeRegistration) Valid() bool {
-	return Token(r.Host, 253) && Token(r.Claim, 128) && chatID(r.ChatID) && r.ExpectedJobRevision > 0
+	return Token(r.Host, 253) && Token(r.Claim, 128) && ValidChatID(r.ChatID) && r.ExpectedJobRevision > 0
 }
 
 type Finish struct {
@@ -166,7 +166,7 @@ type Finish struct {
 }
 
 func (f Finish) Valid() bool {
-	if !Token(f.Host, 253) || !Token(f.Claim, 128) || f.ChatID != "" && !chatID(f.ChatID) ||
+	if !Token(f.Host, 253) || !Token(f.Claim, 128) || f.ChatID != "" && !ValidChatID(f.ChatID) ||
 		!StartedSettings(f.StartedModel, f.StartedEffort) {
 		return false
 	}

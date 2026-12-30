@@ -18,8 +18,8 @@ import (
 
 // When Codex is out of usage, a wake queued in a Codex chat starts a turn that
 // fails at once, and the messages it was about look handled. The helper reads
-// the account's usage before each Codex wake and holds the wake instead. See
-// docs/worker-wake.md#when-codex-is-out-of-usage.
+// the account's usage before each Codex wake and holds the wake instead.
+// The multi-worker notifier calls usageGate.admit before sending a wake.
 const (
 	usageFresh       = time.Minute
 	usageHeldRecheck = 15 * time.Minute
