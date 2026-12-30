@@ -266,7 +266,13 @@ const htmlItemParts =
 function unwrapHTMLItem(text: string): string {
   if (!htmlItem.test(text)) return text;
   const references = new Map<string, string>();
-  const lists: { ordered: boolean; items: number }[] = []; // the open lists, outermost first
+  const lists: {
+    ordered: boolean;
+    items: number;
+    itemStart: number;
+    paragraphEnd: number;
+    divDepth: number;
+  }[] = []; // the open lists, outermost first
   let innerEnd = -1; // where the last list inside another one ended
   const marker = (list: { ordered: boolean; items: number }) => (list.ordered ? `${list.items}. ` : '- ');
   return text
@@ -288,17 +294,40 @@ function unwrapHTMLItem(text: string): string {
         if (href !== undefined) return `[${label}](<${href}>)`;
         const open = lists.at(-1);
         if (tag === 'li' && open) {
-          if (closing) return at === innerEnd ? '' : '\n';
+          if (closing) {
+            open.itemStart = -1;
+            return at === innerEnd ? '' : '\n';
+          }
           open.items++;
+          open.itemStart = at + part.length;
+          open.paragraphEnd = -1;
+          open.divDepth = 0;
           const indent = lists.slice(0, -1).reduce((width, list) => width + marker(list).length, 0);
           return ' '.repeat(indent) + marker(open);
         }
         if (tag === 'ol' || tag === 'ul') {
-          if (!closing) return lists.push({ ordered: tag === 'ol', items: 0 }) > 1 ? '\n' : '\n\n';
+          if (!closing) {
+            const level = lists.push({ ordered: tag === 'ol', items: 0, itemStart: -1, paragraphEnd: -1, divDepth: 0 });
+            return level > 1 ? '\n' : '\n\n';
+          }
           lists.pop();
           if (lists.length) {
             innerEnd = at + part.length;
             return '';
+          }
+        }
+        if (open && open.itemStart >= 0) {
+          if (part === '<div>') {
+            if (open.divDepth++ > 0) return '\n\n';
+            // The first wrapper belongs beside the marker. Later paragraphs
+            // remain indented within this item's content column.
+            if (at === open.itemStart) return '';
+            const indent = lists.reduce((width, list) => width + marker(list).length, 0);
+            return (at === open.paragraphEnd ? '' : '\n\n') + ' '.repeat(indent);
+          }
+          if (part === '</div>' && open.divDepth > 0) {
+            open.divDepth--;
+            if (open.divDepth === 0) open.paragraphEnd = at + part.length;
           }
         }
         if (code === undefined) return '\n\n';
