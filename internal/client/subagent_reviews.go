@@ -348,6 +348,9 @@ func (c *Client) subagentMutation(ctx context.Context, path []string, in any, ke
 func validSubagentMutationReceipt(out SubagentReceipt, state, id string, minimum int64) bool {
 	// A successful update may leave an already-finalized report unchanged.
 	validState := out.State == state || state == "updated" && out.State == "unchanged"
+	if out.State == "updated" && out.Revision <= minimum {
+		return false
+	}
 	return validReviewRunID(out.ID) && (id == "" || out.ID == id) && validState && out.Revision >= 1 && out.Revision >= minimum && out.Revision < math.MaxInt64
 }
 func (c *Client) ReadSubagentReview(ctx context.Context, id string) (SubagentReport, error) {
