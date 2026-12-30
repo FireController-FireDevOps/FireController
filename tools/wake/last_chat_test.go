@@ -55,6 +55,21 @@ func hostNotifier(t *testing.T, state *cursorStore, reporter *fakeReporter, targ
 	return n
 }
 
+// Model a service that approves the saved chat only on the fallback check.
+// The primary lookup must still return the original missing claim each time.
+func approveFallback(n *notifier, target string) {
+	lookup := n.hostLookup
+	checkFallback := false
+	n.hostLookup = func(ctx context.Context) (client.WakeLocation, error) {
+		current, err := lookup(ctx)
+		if checkFallback {
+			current.WorkerID, current.HostWake, current.Revision, current.Target = n.worker.id, true, 1, target
+		}
+		checkFallback = !checkFallback
+		return current, err
+	}
+}
+
 func TestMissingClaimedChatFallsBackToLastWorkingChat(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "cursors.json")
 	reporter, target := &fakeReporter{}, "typo"
@@ -83,6 +98,7 @@ func TestMissingClaimedChatFallsBackToLastWorkingChat(t *testing.T) {
 	// A later typo, after a helper restart, still reaches the last working chat.
 	target = "typo-again"
 	n = hostNotifier(t, openCursorStore(path), reporter, &target, send)
+	approveFallback(n, "real")
 	for range 2 {
 		n.signal(1, 0)
 		n.fire(t.Context())
@@ -92,6 +108,120 @@ func TestMissingClaimedChatFallsBackToLastWorkingChat(t *testing.T) {
 	}
 	if want := []string{"worker_luna typo last=", "worker_luna typo-again last=real"}; !slices.Equal(reporter.missing, want) {
 		t.Fatalf("coordinator reports = %q, want %q", reporter.missing, want)
+	}
+}
+
+func TestMissingChatKeepsWakeWithoutCurrentApproval(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*client.WakeLocation)
+		err    error
+	}{
+		{"same missing claim", func(l *client.WakeLocation) { l.Target = "missing" }, nil},
+		{"different destination", func(l *client.WakeLocation) { l.Target = "other" }, nil},
+		{"other worker", func(l *client.WakeLocation) { l.WorkerID = "worker_other" }, nil},
+		{"other host", func(l *client.WakeLocation) { l.Host = "other" }, nil},
+		{"other kind", func(l *client.WakeLocation) { l.Kind = "claude" }, nil},
+		{"unapproved", func(l *client.WakeLocation) { l.HostWake = false }, nil},
+		{"no revision", func(l *client.WakeLocation) { l.Revision = 0 }, nil},
+		{"unclaimed", nil, errUnclaimed},
+		{"unavailable", nil, errors.New("read failed")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reporter, target := &fakeReporter{}, "missing"
+			path := filepath.Join(t.TempDir(), "cursors.json")
+			store := openCursorStore(path)
+			store.set(lastChatKey("i/p/worker_luna"), "codex previous")
+			var calls []string
+			n := hostNotifier(t, openCursorStore(path), reporter, &target, func(chat, text string) error {
+				calls = append(calls, chat)
+				if chat == target {
+					return errNoChat
+				}
+				return nil
+			})
+			lookup := n.hostLookup
+			n.hostLookup = func(ctx context.Context) (client.WakeLocation, error) {
+				l, err := lookup(ctx)
+				if len(calls) == 0 {
+					return l, err
+				}
+				l.WorkerID, l.HostWake, l.Revision, l.Target = n.worker.id, true, 1, "previous"
+				if tc.change != nil {
+					tc.change(&l)
+				}
+				return l, tc.err
+			}
+			n.signal(1, 0)
+			n.fire(t.Context())
+			if !n.outstanding() || !slices.Equal(calls, []string{"missing"}) ||
+				!slices.Equal(reporter.missing, []string{"worker_luna missing last="}) {
+				t.Fatalf("pending=%v calls=%q notices=%q", n.outstanding(), calls, reporter.missing)
+			}
+		})
+	}
+}
+
+func TestMissingChatRechecksAfterFailedFallback(t *testing.T) {
+	reporter, target := &fakeReporter{}, "missing"
+	var calls []string
+	n := hostNotifier(t, openCursorStore(filepath.Join(t.TempDir(), "state")), reporter, &target, func(chat, text string) error {
+		calls = append(calls, chat)
+		if chat == "previous" {
+			return errors.New("offline")
+		}
+		return errNoChat
+	})
+	n.state.set(lastChatKey(n.worker.key), "codex previous")
+	original := n.hostLookup
+	approveFallback(n, "previous")
+	n.signal(1, 0)
+	n.fire(t.Context())
+	n.hostLookup = original // the old destination is no longer approved
+	n.fire(t.Context())
+	if !n.outstanding() || !slices.Equal(calls, []string{"missing", "previous", "missing"}) ||
+		!slices.Equal(reporter.missing, []string{"worker_luna missing last="}) {
+		t.Fatalf("pending=%v calls=%q notices=%q", n.outstanding(), calls, reporter.missing)
+	}
+}
+
+func TestMissingChatApprovalMustSurviveUsageCheck(t *testing.T) {
+	r, _ := newUsageRig(t)
+	r.fine(100)
+	reporter, target := &fakeReporter{}, "missing"
+	n := hostNotifier(t, openCursorStore(filepath.Join(t.TempDir(), "state")), reporter, &target, func(chat, text string) error {
+		if chat != target {
+			t.Fatal("sent after approval changed")
+		}
+		return errNoChat
+	})
+	n.usage = r.gate
+	n.state.set(lastChatKey(n.worker.key), "codex previous")
+	location, _ := n.hostLookup(t.Context())
+	n.hostLookup = func(context.Context) (client.WakeLocation, error) {
+		l := location
+		l.WorkerID, l.HostWake, l.Revision, l.Target = n.worker.id, r.reads == 0, 1, "previous"
+		return l, nil
+	}
+	if _, err := n.sendWake(t.Context(), location, "wake"); !errors.Is(err, errNoChat) || r.reads != 1 ||
+		!slices.Equal(reporter.missing, []string{"worker_luna missing last="}) {
+		t.Fatal(err, r.reads, reporter.missing)
+	}
+}
+
+func TestMissingChatWithoutHostRevalidation(t *testing.T) {
+	reporter, target := &fakeReporter{}, "missing"
+	n := hostNotifier(t, openCursorStore(filepath.Join(t.TempDir(), "state")), reporter, &target, func(chat, text string) error {
+		if chat != target {
+			t.Fatal("used history without approval")
+		}
+		return errNoChat
+	})
+	location, _ := n.hostLookup(t.Context())
+	n.hostLookup = nil
+	n.state.set(lastChatKey(n.worker.key), "codex previous")
+	if _, err := n.sendWake(t.Context(), location, "wake"); !errors.Is(err, errNoChat) || len(reporter.missing) != 1 {
+		t.Fatal(err, reporter.missing)
 	}
 }
 
