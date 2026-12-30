@@ -104,3 +104,57 @@ flags. They do not receive message causes, sender IDs, sample resource IDs,
 destination details or private inbox flags. Project managers additionally
 see retained peer attention metadata and destination details, never message
 bodies or pause reasons.
+
+## Staged missing-chat handling
+
+When a claimed chat does not exist on this host, the staged notifier tells
+the coordinator once per claim. It rechecks the original claim and tries the
+last chat that took a wake here for that worker. The helper saves one such
+chat per worker, so it can fall back only when that chat is the same kind as
+the missing one. The wake explains how to correct the claim. If the report to
+the coordinator fails, the helper retries the report alone every minute. If another worker in the same project also has
+that chat saved, the notifier leaves the wake pending. Codex usage and quiet
+hours still apply. A failed fallback leaves the wake pending too. The current
+executable still uses the host loop described above.
+
+The notifier reads the claim again just before each send, including a retry,
+and holds the wake if the claim changed. A restarted Claude session gets five
+minutes to come back before the helper restarts it again, and that time counts
+towards the failed-wake alert.
+
+After a reminder, the notifier retries a failed save every minute without
+sending another wake. A restart before the save succeeds can repeat a
+reminder. If a launch command exits but its output times out, the result
+is unknown. Check the existing chat before retrying.
+
+## Staged usage checks
+
+The current executable runs the single-project Codex host loop. It does
+not start the Claude usage timer, send the usage notices or track job
+reminders with the turn checks described below.
+
+The helper ignores a cached Claude reading with invalid usage windows.
+The optional Claude usage timer stops on reported model use, a charge or
+output over 1 MiB. The helper discards the reading and saves a stop marker.
+If the marker cannot be saved, the timer stops only until the helper next
+starts, and a restart could run the command and be charged again. Turn off
+`claude_usage` before restarting the helper in that case. Check the installed
+command before clearing the marker. If a timeout cuts
+off a report before the helper detects use, a charge or overflow, the timer
+retries after 15 minutes. The missing data could hide a charge.
+
+A new exhausted reading without a reset time replaces the old estimate.
+A failed read then keeps the hold in place. The helper checks quiet hours
+before sending each direct usage notice. It sends notices in the background,
+one at a time, so a coordinator chat that stalls does not hold up any wake. A recovery that is still due when
+another hold starts waits for the next recovery, once per chat.
+
+Before sending a Codex usage recovery notice, the helper looks up the
+original chat. If a profile or lookup fails, the notice stays pending. If the lookup
+shows that the chat moved, paused or lost its coordinator role, the helper
+drops the notice without redirecting it.
+
+If the helper cannot confirm a turn within 30 minutes, it keeps job reminders
+for another check. A direct worker retains the count and a host helper
+rechecks the original job IDs. The timeout alone does not start a usage hold.
+A matching turn still running at the last check counts as delivery.

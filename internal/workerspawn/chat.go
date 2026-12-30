@@ -21,13 +21,14 @@ func ChatIDCommand(kind string) string {
 // chat ID. Both runtimes use UUIDs; an agent that copies a variable name or a
 // placeholder would otherwise never be woken.
 func WakeTargetProblem(kind, target string) string {
-	if kind != "codex" && kind != "claude" || chatID(target) {
+	if kind != "codex" && kind != "claude" || ValidChatID(target) {
 		return ""
 	}
 	return fmt.Sprintf("The wake target must be this chat's real ID, not a variable name or placeholder. Run %s in this chat's shell and send the value it prints.", ChatIDCommand(kind))
 }
 
-func chatID(value string) bool {
+// ValidChatID checks the native UUID format shared by wake registration and launch results.
+func ValidChatID(value string) bool {
 	if len(value) != 36 {
 		return false
 	}

@@ -117,6 +117,9 @@ var errUnverifiedCodexPeer = errors.New("could not verify that the Codex control
 // merely an owner inferred from its filesystem entry. Both the managed alias
 // and the direct socket use this check.
 func verifyCodexSocketPeer(conn net.Conn) error {
+	return checkPeer(conn, os.Geteuid())
+}
+func checkPeer(conn net.Conn, uid int) error {
 	socket, ok := conn.(*net.UnixConn)
 	if !ok {
 		return errUnverifiedCodexPeer
@@ -126,7 +129,7 @@ func verifyCodexSocketPeer(conn net.Conn) error {
 		return errUnverifiedCodexPeer
 	}
 	verified := false
-	if err := raw.Control(func(fd uintptr) { verified = codexPeerIsCurrentUser(fd) }); err != nil || !verified {
+	if err := raw.Control(func(fd uintptr) { verified = codexPeerIsUser(fd, uid) }); err != nil || !verified {
 		return errUnverifiedCodexPeer
 	}
 	return nil
@@ -192,6 +195,8 @@ func (r *appServerRPC) interrupted(err error) error {
 	return err
 }
 
+type rpcRejection struct{ error }
+
 // call sends one request and reads until its reply, skipping notifications.
 func (r *appServerRPC) call(method string, params any, result any) error {
 	r.next++
@@ -216,7 +221,7 @@ func (r *appServerRPC) call(method string, params any, result any) error {
 			continue
 		}
 		if reply.Error != nil {
-			return fmt.Errorf("%s: %s", method, reply.Error.Message)
+			return &rpcRejection{fmt.Errorf("%s: %s", method, reply.Error.Message)}
 		}
 		if result != nil {
 			return json.Unmarshal(reply.Result, result)

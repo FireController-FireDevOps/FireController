@@ -346,3 +346,60 @@ func validHostWakeJobIdentity(item HostWakeAttentionItem) bool {
 		return false
 	}
 }
+
+// validateHelperClaim is local only and mirrors the service rule.
+func validateHelperClaim(c WakeLocationClaim) error {
+	if c.Kind == "codex" {
+		return ValidateWakeLocationClaim(c)
+	}
+	switch c.Kind {
+	case "claude":
+		if wakeToken(c.Host, 253) && wakeToken(c.Target, 200) {
+			return nil
+		}
+	case "routine":
+		if c.Host == "" && strings.HasPrefix(c.Target, "trig_") && wakeToken(c.Target, 200) {
+			return nil
+		}
+	}
+	return mutationValidation()
+}
+
+func (c *Client) WakeLocation(ctx context.Context, selectedWorker ...string) (WakeLocation, error) {
+	worker, err := c.selectedWorker(selectedWorker)
+	if err != nil {
+		return WakeLocation{}, err
+	}
+	var value WakeLocation
+	if err := c.requestBounded(ctx, http.MethodGet, c.projectPath("workers", worker, "wake-location"), nil, true, "", nil, http.StatusOK, false, &value, 4<<10, decodeWakeLocation); err != nil {
+		return WakeLocation{}, err
+	}
+	if value.WorkerID != worker || value.Revision < 0 || value.HostWake && value.Kind == "routine" || value.Revision > 0 && validateHelperClaim(WakeLocationClaim{Kind: value.Kind, Host: value.Host, Target: value.Target}) != nil {
+		return WakeLocation{}, invalidResponse()
+	}
+	return value, nil
+}
+
+// ReportMissingWakeChat says that a worker's claimed chat does not exist on the
+// claimed host, so its coordinator can have it claim again. lastTarget is the
+// chat that still gets its wakes, if any.
+func (c *Client) ReportMissingWakeChat(ctx context.Context, key, worker string, claim WakeLocationClaim, lastTarget string) error {
+	if worker == "" {
+		worker = c.identity.WorkerID
+	}
+	if !validMutationKey(key) || !validID(worker) || claim.Kind == "routine" || validateHelperClaim(claim) != nil || lastTarget != "" && !wakeToken(lastTarget, 200) {
+		return mutationValidation()
+	}
+	body := map[string]string{"kind": claim.Kind, "host": claim.Host, "target": claim.Target}
+	if lastTarget != "" {
+		body["last_target"] = lastTarget
+	}
+	var value WorkerPauseReceipt
+	if err := c.mutate(ctx, http.MethodPost, c.projectPath("workers", worker, "wake-location", "missing"), key, body, http.StatusOK, &value); err != nil {
+		return err
+	}
+	if value.ID != worker || value.Outcome != "reported" && value.Outcome != "unchanged" {
+		return unknownMutation("invalid_response", "The service returned an invalid missing-chat receipt; its outcome is unknown.", http.StatusOK)
+	}
+	return nil
+}

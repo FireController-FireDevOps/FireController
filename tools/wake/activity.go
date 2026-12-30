@@ -1,60 +1,25 @@
 package main
 
-import "context"
+import (
+	"context"
+	"math"
 
-// One follower drains wake work synchronously, and one updater may replace
-// the process. Reserve admission before waiting for the activity slot, so a
-// pending replacement cannot be overtaken by another drain. Both waits are
-// cancellable; a failed exec releases the same slot for delivery to resume.
-type wakeActivity struct {
-	admission chan struct{}
-	inHand    chan struct{}
-}
+	"golang.org/x/sync/semaphore"
+)
 
-func newWakeActivity() *wakeActivity {
-	return &wakeActivity{admission: make(chan struct{}, 1), inHand: make(chan struct{}, 1)}
-}
+// Independent workers must be able to deliver concurrently. A queued
+// replacement reserves the next turn while current deliveries finish.
+// Only the outer operation takes a slot, including any nested reports.
+const allSlots = math.MaxInt64
+
+type wakeActivity struct{ slots *semaphore.Weighted }
+
+func newWakeActivity() *wakeActivity { return &wakeActivity{slots: semaphore.NewWeighted(allSlots)} }
 
 var activity = newWakeActivity()
 
-func takeActivity(ctx context.Context, slot chan struct{}) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case slot <- struct{}{}:
-		// Cancellation may be ready at the same time as acquisition.
-		if err := ctx.Err(); err != nil {
-			<-slot
-			return err
-		}
-		return nil
-	}
-}
-
-func (a *wakeActivity) Lock(ctx context.Context) error {
-	if err := takeActivity(ctx, a.admission); err != nil {
-		return err
-	}
-	defer func() { <-a.admission }()
-	return takeActivity(ctx, a.inHand)
-}
-
-func (a *wakeActivity) Unlock() { <-a.inHand }
-
-func (a *wakeActivity) TryLock() bool {
-	select {
-	case a.admission <- struct{}{}:
-		defer func() { <-a.admission }()
-	default:
-		return false
-	}
-	select {
-	case a.inHand <- struct{}{}:
-		return true
-	default:
-		return false
-	}
-}
+func (a *wakeActivity) RLock(ctx context.Context) error { return a.slots.Acquire(ctx, 1) }
+func (a *wakeActivity) RUnlock()                        { a.slots.Release(1) }
+func (a *wakeActivity) Lock(ctx context.Context) error  { return a.slots.Acquire(ctx, allSlots) }
+func (a *wakeActivity) Unlock()                         { a.slots.Release(allSlots) }
+func (a *wakeActivity) TryLock() bool                   { return a.slots.TryAcquire(allSlots) }

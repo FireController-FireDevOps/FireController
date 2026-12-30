@@ -217,14 +217,16 @@ func TestComputerSampleCopyIsolatesEveryMutableField(t *testing.T) {
 	s := &computerSampler{sample: computerSample{reading: computers.Reading{
 		StallPercent: &stall, Users: []computers.User{{Program: "original", MemoryMB: 42}},
 		Groups: []computers.Group{{Name: "original", MemoryMB: 3}},
-	}, hits: map[string]int64{"original": 7}}}
+	}, hits: map[string]int64{"original": 7}, claude: &computers.ClaudeUsage{Sampled: 1, Windows: []computers.ClaudeWindow{{Minutes: 300, Left: 40, Reset: 2}}}}}
 	first := s.copy()
 	first.reading.Users[0].Program = "modified"
 	*first.reading.StallPercent = 99
 	first.reading.Groups[0].Name = "modified"
 	first.hits["original"] = 99
+	first.claude.Windows[0].Left = 99
+	first.claude.Sampled = 99
 	for _, got := range []computerSample{s.sample, s.copy(), s.copy()} {
-		if got.reading.Users[0].Program != "original" || *got.reading.StallPercent != 12.5 || got.reading.Groups[0].Name != "original" || got.hits["original"] != 7 {
+		if got.reading.Users[0].Program != "original" || *got.reading.StallPercent != 12.5 || got.reading.Groups[0].Name != "original" || got.hits["original"] != 7 || got.claude.Sampled != 1 || got.claude.Windows[0].Left != 40 {
 			t.Fatalf("mutating one reporter changed cached reading: %+v", got)
 		}
 	}
@@ -556,5 +558,23 @@ func TestStaleClaudeRegistryDoesNotFollowReusedProcessID(t *testing.T) {
 	expect(want, false)
 	if len(s.registrations) != 0 {
 		t.Fatal("removed registry file retained an unbounded fence")
+	}
+}
+
+func TestReplacedClaudeProcess(t *testing.T) {
+	r := claudeRegistration{PID: os.Getpid(), PIDDomain: linuxPIDDomain("/etc/machine-id", "/proc/self/ns/pid"), ProcStart: "stale"}
+	if r.PIDDomain == "" {
+		t.Skip("no local pid domain")
+	}
+	if !replacedClaudeProcess(r) {
+		t.Fatal("accepted stale registration")
+	}
+	stat, err := os.ReadFile("/proc/self/stat")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.ProcStart = startTime(stat)
+	if r.ProcStart == "" || replacedClaudeProcess(r) {
+		t.Fatal("discarded current registration")
 	}
 }

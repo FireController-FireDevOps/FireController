@@ -1,6 +1,7 @@
 // Package computers holds the readings a wake helper sends about the computer
 // it runs on, and decides what FireController does about them. It is shared by
 // the server, its clients and the helper, and does no I/O.
+// See docs/computer-health.md.
 package computers
 
 import (
@@ -70,10 +71,18 @@ type Answer struct {
 
 // Report is what the helper sends. Stopping is its goodbye.
 type Report struct {
-	Host     string   `json:"host"`
-	Reading  Reading  `json:"reading"`
-	Stopping bool     `json:"stopping,omitempty"`
-	Answers  []Answer `json:"answers"`
+	ClaudeResets *ExpectedResets `json:"claude_expected,omitempty"`
+	CodexResets  *ExpectedResets `json:"codex_expected,omitempty"`
+	// "*" accepts all routines. "?" asks for the current routine. Echo only a routine
+	// that this helper wakes with a stored prompt.
+	UsageRoutine string       `json:"usage_routine,omitempty"`
+	Claude       *ClaudeUsage `json:"claude,omitempty"`
+	Codex        *CodexUsage  `json:"codex,omitempty"`
+	Session      string       `json:"codex_session,omitempty"` // random per login, private to the helper and server
+	Host         string       `json:"host"`
+	Reading      Reading      `json:"reading"`
+	Stopping     bool         `json:"stopping,omitempty"`
+	Answers      []Answer     `json:"answers"`
 }
 
 // Ask is a message for one chat on the computer. The helper passes it on only
@@ -87,8 +96,9 @@ type Ask struct {
 
 // Order is the reply to a report.
 type Order struct {
-	State string `json:"state"`
-	Asks  []Ask  `json:"asks"`
+	UsageRoutine string `json:"usage_routine,omitempty"`
+	State        string `json:"state"`
+	Asks         []Ask  `json:"asks"`
 }
 
 // Event is one line of a computer's recent history.
@@ -101,14 +111,20 @@ type Event struct {
 
 // Computer is what the page and agents see.
 type Computer struct {
-	Host    string  `json:"host"`
-	Name    string  `json:"name"`
-	State   string  `json:"state"`
-	Since   string  `json:"since"`
-	SeenAt  string  `json:"seen_at"`
-	StepsOn bool    `json:"steps_on"`
-	Reading Reading `json:"reading"`
-	Events  []Event `json:"events"`
+	ClaudeResets   *ExpectedResets `json:"claude_expected,omitempty"`
+	CodexResets    *ExpectedResets `json:"codex_expected,omitempty"`
+	Claude         *ClaudeUsage    `json:"claude,omitempty"`
+	Codex          *CodexUsage     `json:"codex,omitempty"`
+	HoldUntil      int64           `json:"hold_until,omitempty"`
+	WaitingWorkers []string        `json:"waiting_workers,omitempty"`
+	Host           string          `json:"host"`
+	Name           string          `json:"name"`
+	State          string          `json:"state"`
+	Since          string          `json:"since"`
+	SeenAt         string          `json:"seen_at"`
+	StepsOn        bool            `json:"steps_on"`
+	Reading        Reading         `json:"reading"`
+	Events         []Event         `json:"events"`
 }
 
 type List struct {
@@ -155,7 +171,23 @@ func (r Reading) Valid() bool {
 	return true
 }
 
+func validRoutine(id string) bool {
+	return id == "" || strings.HasPrefix(id, "trig_") && workerspawn.Token(id, 200)
+}
+
 func (r Report) Valid() bool {
+	if r.UsageRoutine != "*" && r.UsageRoutine != "?" && !validRoutine(r.UsageRoutine) {
+		return false
+	}
+	if !r.ClaudeResets.Valid() || !r.CodexResets.Valid() || r.CodexResets != nil && r.Codex == nil {
+		return false
+	}
+	if r.Claude != nil && !r.Claude.Valid() {
+		return false
+	}
+	if r.Codex != nil && (!r.Codex.Valid() || !workerspawn.Token(r.Session, 64)) || r.Codex == nil && r.Session != "" {
+		return false
+	}
 	if !workerspawn.Token(r.Host, 253) || !r.Reading.Valid() || r.Answers == nil || len(r.Answers) > maxAnswers {
 		return false
 	}
@@ -168,6 +200,9 @@ func (r Report) Valid() bool {
 }
 
 func (o Order) Valid() bool {
+	if !validRoutine(o.UsageRoutine) {
+		return false
+	}
 	if o.State != OK && o.State != Tight && o.State != Worse && o.State != Off || o.Asks == nil || len(o.Asks) > maxAnswers {
 		return false
 	}
