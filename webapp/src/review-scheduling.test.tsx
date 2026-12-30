@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import type { ComponentProps } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { MemoryRouter } from 'react-router';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { WorkspaceContext, type Session } from './workspace';
 import { BrowserActionMemory } from './browser-actions';
@@ -61,13 +62,15 @@ function fixture(writes: boolean, manager: boolean) {
   });
   const render = () =>
     renderToStaticMarkup(
-      <QueryClientProvider client={client}>
-        <WorkspaceContext.Provider value={{ session, key, home: '/projects/project_one', fail: vi.fn() }}>
-          <ReviewSchedulingBar />
-          <ReviewPullSchedulingControl number={7} />
-          <ReviewPullSchedulingControl number={8} />
-        </WorkspaceContext.Provider>
-      </QueryClientProvider>,
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <WorkspaceContext.Provider value={{ session, key, home: '/projects/project_one', fail: vi.fn() }}>
+            <ReviewSchedulingBar />
+            <ReviewPullSchedulingControl number={7} />
+            <ReviewPullSchedulingControl number={8} />
+          </WorkspaceContext.Provider>
+        </QueryClientProvider>
+      </MemoryRouter>,
     );
   return { client, api, render };
 }
@@ -93,6 +96,7 @@ describe('compact review scheduling controls', () => {
         html.includes('<summary title="Allow new Hosted and CLI reviews to start again.">Resume Reviews</summary>'),
       ).toBe(writes);
       expect(html.includes('Authorizing worker')).toBe(writes);
+      expect(html.includes('href="/projects/project_one/settings?section=reviews"')).toBe(writes);
       // Every editor opens as the same centered dialog, wherever its button sits.
       expect(html.includes('<div class="review-scheduling-editor" popover="manual" role="dialog"')).toBe(writes);
       expect(html.match(/class="review-scheduling-editor"/g)?.length ?? 0).toBe(

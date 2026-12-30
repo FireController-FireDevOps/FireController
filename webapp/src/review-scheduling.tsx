@@ -13,6 +13,7 @@ import {
   type RefObject,
 } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { Link } from 'react-router';
 import { AuthorizingWorker } from './authorizing-worker';
 import {
   ActionNotice,
@@ -221,7 +222,7 @@ function ProjectSchedulingEditor({
   value: ReviewScheduling;
   reload(): Promise<ReviewScheduling | undefined>;
 }) {
-  const { session, key } = useWorkspace();
+  const { session, key, home } = useWorkspace();
   const queryClient = useQueryClient();
   const form = useRef<HTMLFormElement>(null);
   const [choose, setChoose] = useState(false);
@@ -289,8 +290,8 @@ function ProjectSchedulingEditor({
           Automatic Hosted reviews
         </label>
         <p>
-          This control changes Hosted scheduling only. CLI scheduling is preserved; use CLI or MCP to change it.
-          Existing grants and review limits still apply.
+          This changes Hosted reviews only. Change automatic CLI reviews in{' '}
+          <Link to={`${home}/settings?section=reviews`}>Review settings</Link>. Review limits still apply.
         </p>
         {needsAuthorizer && !selected && (
           <AuthorizingWorker
