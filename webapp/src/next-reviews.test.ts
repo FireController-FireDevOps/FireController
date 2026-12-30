@@ -566,6 +566,9 @@ describe('independent queued priority during source failure', () => {
     );
     expect(reviewQueueBadge(pull(2))).toBeUndefined();
     const changed = currentNextReviews(snapshot, [{ ...pull(2), head_sha: 'c'.repeat(40) }], v);
+    expect(changed?.channels[0]).toMatchObject({ state: 'unknown', reason: 'visible_source_changed' });
+    expect(changed?.channels[0]?.queued_priority).toBeUndefined();
+    expect(reviewChannelPosition(pull(3), snapshot, 'hosted', changed)).toBeUndefined();
     expect(reviewQueueBadge(pull(2))).toBeUndefined();
     expect(reviewQueueBadge(pull(3))).toBeUndefined();
   });
