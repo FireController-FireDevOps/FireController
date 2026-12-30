@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/computers"
 )
 
 type fakePause struct{ value client.WorkerPause }
@@ -140,6 +141,16 @@ func TestDeliverIfWorkingNeverStartsAChat(t *testing.T) {
 	}
 	if len(got) != 0 {
 		t.Fatal("a sleeping session was sent something")
+	}
+
+	// An unreadable key means nothing was sent, so a computer's ask stays pending.
+	key := filepath.Join(sessions, fmt.Sprintf("%d.x.key", os.Getpid()))
+	if err := errors.Join(os.Remove(key), os.Mkdir(key, 0o700)); err != nil {
+		t.Fatal(err)
+	}
+	ask := []computers.Ask{{ID: "ask", ChatKind: "claude", ChatID: "chat", Text: "hello"}}
+	if answers := passOnAsks(t.Context(), config, ask); len(answers) != 0 {
+		t.Fatalf("answered an ask nobody could have been told: %+v", answers)
 	}
 }
 

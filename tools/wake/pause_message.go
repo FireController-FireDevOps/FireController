@@ -37,6 +37,9 @@ func deliverIfWorking(ctx context.Context, config *Config, location client.WakeL
 	case "claude":
 		session, key, err := findClaudeSession(location.Target)
 		if working, lookupErr := workingClaudeStatus(session.Status, err); !working {
+			if lookupErr != nil && !errors.Is(lookupErr, errPermanent) {
+				lookupErr = fmt.Errorf("%w: %w", errBeforeMessage, lookupErr)
+			}
 			return false, lookupErr
 		}
 		err = sendClaudeSession(ctx, session, key, text)

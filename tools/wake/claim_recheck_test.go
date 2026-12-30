@@ -207,6 +207,59 @@ func TestMissingChatReportRetriedWithoutAnotherWake(t *testing.T) {
 	})
 }
 
+// A report owed while the login is away waits for it to come back.
+func TestMissingChatReportWaitsForConnection(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		reporter, target := &fakeReporter{}, "typo"
+		n := hostNotifier(t, nil, reporter, &target, func(string, string) error { return nil })
+		n.worker.manager = nil
+		claim, _ := n.hostLookup(t.Context())
+		n.reportMissingChat(t.Context(), claim, "previous")
+		time.Sleep(time.Minute)
+		<-n.missingRetry
+		n.reportMissingChat(t.Context(), n.missingOwed, n.missingOwedLast)
+		n.worker.manager = reporter
+		time.Sleep(time.Minute)
+		<-n.missingRetry
+		n.reportMissingChat(t.Context(), n.missingOwed, n.missingOwedLast)
+		if n.missingRetry != nil || len(reporter.missing) != 1 || !strings.HasSuffix(reporter.missing[0], "last=previous") {
+			t.Fatalf("still owed=%v, reported %q", n.missingRetry != nil, reporter.missing)
+		}
+	})
+}
+
+// Two workers can share one stopped chat, and both may wake it at once.
+func TestConcurrentClaudeStartsRestartOnce(t *testing.T) {
+	bin := t.TempDir()
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	calls := filepath.Join(bin, "calls")
+	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\necho \"$@\" >> "+calls+"\nsleep 0.2\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { respawned.Delete("shared") })
+	for round := range 2 { // first start, then one after an expired wait
+		if round == 1 {
+			respawned.Store("shared", time.Now().Add(-respawnWait))
+		}
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		for range 8 {
+			wg.Go(func() {
+				<-start
+				if err := respawnClaude(t.Context(), "shared"); err != nil {
+					t.Error(err)
+				}
+			})
+		}
+		close(start)
+		wg.Wait()
+		data, _ := os.ReadFile(calls)
+		if got := strings.Count(string(data), "respawn shared\n"); got != round+1 {
+			t.Fatalf("restarts=%d, want %d", got, round+1)
+		}
+	}
+}
+
 type flakyMissingReporter struct {
 	fakeReporter
 	fails int

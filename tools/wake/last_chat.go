@@ -108,8 +108,15 @@ func (n *notifier) reportMissingChat(parent context.Context, location client.Wak
 	if n.missingReported == location {
 		return
 	}
+	// The wake itself may be done, so nothing else would report it. The
+	// service drops a report for a claim that has changed since.
+	retry := func() {
+		n.missingOwed, n.missingOwedLast = location, last
+		n.missingRetry = time.After(time.Minute)
+	}
 	c, worker := n.worker.reporter()
 	if c == nil {
+		retry() // not connected at the moment
 		return
 	}
 	ctx, cancel := context.WithTimeout(parent, 15*time.Second)
@@ -122,10 +129,7 @@ func (n *notifier) reportMissingChat(parent context.Context, location client.Wak
 		if errors.As(err, &refusal) && permanentStatus(refusal.Status) {
 			return // refused, such as for a retired worker
 		}
-		// The wake itself may be done, so nothing else would report it. The
-		// service drops a report for a claim that has changed since.
-		n.missingOwed, n.missingOwedLast = location, last
-		n.missingRetry = time.After(time.Minute)
+		retry()
 		return
 	}
 	n.missingReported = location

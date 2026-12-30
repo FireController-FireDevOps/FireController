@@ -500,10 +500,12 @@ var respawned sync.Map
 // claude respawn also restarts a running session, so repeating it could keep a
 // slow one from ever starting.
 func respawnClaude(ctx context.Context, shortID string) error {
-	if at, ok := respawned.Load(shortID); ok && time.Since(at.(time.Time)) < respawnWait {
+	// One chat may serve several workers, so only one caller may restart it.
+	now := time.Now()
+	if at, loaded := respawned.LoadOrStore(shortID, now); loaded &&
+		(now.Sub(at.(time.Time)) < respawnWait || !respawned.CompareAndSwap(shortID, at, now)) {
 		return nil
 	}
-	respawned.Store(shortID, time.Now())
 	out, err := wakeCommand(ctx, claudeBinary(), "respawn", shortID).CombinedOutput()
 	if err != nil {
 		if ctx.Err() == nil {
