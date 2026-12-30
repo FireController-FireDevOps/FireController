@@ -7,8 +7,7 @@ const iso = (seconds: number) => new Date(seconds * 1000).toISOString();
 const windowName = (minutes: number) =>
   minutes === 10080 ? 'Weekly' : minutes === 300 ? '5-hour' : minutes ? minutes + ' min' : 'Usage';
 
-function expectations(resets?: ExpectedResets) {
-  const now = Date.now() / 1000;
+function expectations(resets?: ExpectedResets, now = Date.now() / 1000) {
   return [{ label: 'Weekly', at: resets?.weekly ?? 0 }, ...(resets?.extra ?? []).map((at) => ({ label: 'Extra', at }))]
     .filter(({ at }) => at > now)
     .sort((a, b) => a.at - b.at);
@@ -76,10 +75,15 @@ function UsageReading({
 }
 
 export function ClaudeReading({ computer }: { computer: Computer }) {
+  const reading = renderClaudeReading(computer, Date.now() / 1000);
+  useMinuteRefresh(!!reading);
+  return reading;
+}
+
+// The Workers list uses the same result to decide whether to show the computer name.
+export function renderClaudeReading(computer: Computer, now: number) {
   const usage = computer.claude;
-  const expected = expectations(computer.claude_expected);
-  useMinuteRefresh(!!usage || !!expected.length);
-  const now = Date.now() / 1000;
+  const expected = expectations(computer.claude_expected, now);
   const windows = usage?.windows.filter((window) => window.reset > now) ?? [];
   if (!windows.length && !expected.length) return null;
   return <UsageReading provider="Claude" sampled={usage?.sampled} windows={windows} expected={expected} old />;
