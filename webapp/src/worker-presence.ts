@@ -1,6 +1,4 @@
-import { sessionExpiry, workerIdentity } from './browser-session';
-import { conforms } from './shape';
-import type { WorkerPresence } from './generated/api-types';
+import { workerIdentity } from './browser-session';
 
 export type { WorkerContact, WorkerPresence } from './generated/api-types';
 export function presenceWorkers(value: unknown): value is string[] {
@@ -15,19 +13,4 @@ export function presenceWorkers(value: unknown): value is string[] {
 // Contact is optional context; larger appended boards never trigger a fleet walk.
 export function presenceSelection(workers: string[]): string[] {
   return [...workers].sort().slice(0, 100);
-}
-export function validWorkerPresence(value: unknown, project: string, workers: string[]): value is WorkerPresence {
-  if (
-    !conforms(value, 'WorkerPresence') ||
-    value.project_id !== project ||
-    !sessionExpiry(value.evaluated_at) ||
-    !sessionExpiry(value.observed_since) ||
-    value.items.length !== workers.length
-  )
-    return false;
-  return value.items.every(
-    (item, index) =>
-      item.worker_id === workers[index] &&
-      (item.last_seen_at === null ? !item.attached : !!sessionExpiry(item.last_seen_at)),
-  );
 }

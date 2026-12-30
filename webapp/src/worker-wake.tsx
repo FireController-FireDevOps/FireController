@@ -1,5 +1,4 @@
 import { useQuery } from '@tanstack/react-query';
-import { DetailGap } from './detail-separator';
 import { RelativeTime } from './relative-time';
 import type { WorkerWakeLocation } from './types';
 import { ReadState, signalFor, useWorkspace } from './workspace';
@@ -8,19 +7,19 @@ const chats = { codex: 'Codex chat', claude: 'Claude Code chat', routine: 'Claud
 
 export function WorkerWakeContent({ value }: { value: WorkerWakeLocation }) {
   if (!value.kind) return <p className="worker-wake">No chat to wake. Messages wait until this worker looks.</p>;
+  const waiting = value.kind === 'codex' && !value.host_wake;
   return (
     <p className="worker-wake">
-      Messages wake its {chats[value.kind]}
+      {!waiting && 'Messages wake its '}
+      {chats[value.kind]}
       {value.host && ` on ${value.host}`}
+      {waiting && '. Messages wait until this worker looks.'}
       {value.claimed_at && (
-        <>
-          <DetailGap />
-          <span className="item-meta">
-            <span>
-              Set <RelativeTime value={value.claimed_at} />
-            </span>
+        <span className="item-meta">
+          <span>
+            Set <RelativeTime value={value.claimed_at} />
           </span>
-        </>
+        </span>
       )}
     </p>
   );

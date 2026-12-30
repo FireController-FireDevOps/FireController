@@ -142,8 +142,9 @@ type StuckWork struct {
 }
 
 type StuckWorkList struct {
-	ProjectID string      `json:"project_id"`
-	Items     []StuckWork `json:"items"`
+	MayBeIncomplete bool        `json:"may_be_incomplete,omitempty"`
+	ProjectID       string      `json:"project_id"`
+	Items           []StuckWork `json:"items"`
 }
 
 // StuckWork lists the project's stuck work, which the website shows as a banner.
@@ -156,7 +157,9 @@ func (c *Client) StuckWork(ctx context.Context) (StuckWorkList, error) {
 	if !result.Visible {
 		return StuckWorkList{}, fail("forbidden", "The issue list is not visible.", "Check the project and your health access.", 403)
 	}
-	out := StuckWorkList{ProjectID: c.identity.ProjectID, Items: []StuckWork{}}
+	// readStuckReviewOperations limits the instance-wide result before
+	// project filtering. A full page can hide even the first match.
+	out := StuckWorkList{ProjectID: c.identity.ProjectID, Items: []StuckWork{}, MayBeIncomplete: len(result.StuckWork) >= 50}
 	for _, item := range result.StuckWork {
 		if item.ProjectID != "" && item.ProjectID != c.identity.ProjectID {
 			continue
@@ -181,7 +184,7 @@ type WorkerRenameReceipt struct {
 }
 
 func ValidateRenameWorker(r RenameWorkerRequest) error {
-	if ValidateCreateWorker(CreateWorkerRequest{Name: r.Name}) != nil || ValidateCreateWorker(CreateWorkerRequest{Name: r.ExpectedName}) != nil {
+	if ValidateCreateWorker(CreateWorkerRequest{Name: r.Name}) != nil || !cleanText(r.ExpectedName, 200) {
 		return mutationValidation()
 	}
 	return nil

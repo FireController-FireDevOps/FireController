@@ -152,6 +152,22 @@ func TestStuckWorkKeepsOnlyTheBoundProject(t *testing.T) {
 	if err != nil || len(got.Items) != 1 || got.Items[0].ProjectID != "project-one" {
 		t.Fatal(got, err)
 	}
+	if got.MayBeIncomplete {
+		t.Fatal("short page marked incomplete")
+	}
+	reply.StuckWork = nil
+	for range 50 {
+		reply.StuckWork = append(reply.StuckWork, other)
+	}
+	got, err = c.StuckWork(t.Context())
+	if err != nil || !got.MayBeIncomplete || len(got.Items) != 0 {
+		t.Fatal("global limit hidden by project filter", got, err)
+	}
+	reply.StuckWork[0] = item
+	got, err = c.StuckWork(t.Context())
+	if err != nil || !got.MayBeIncomplete || len(got.Items) != 1 {
+		t.Fatal("partial result lost its warning or matching row", got, err)
+	}
 	reply.Visible = false
 	if _, err := c.StuckWork(t.Context()); err == nil {
 		t.Fatal("invisible list was accepted")
@@ -173,4 +189,20 @@ func statusClient(t *testing.T, suffix string, reply any) *client.Client {
 	}))
 	t.Cleanup(s.Close)
 	return newClient(t, s)
+}
+
+func TestRenameAcceptsStoredWorkerNames(t *testing.T) {
+	r := client.RenameWorkerRequest{ExpectedName: "Team\tA", Name: "Renamed"}
+	if err := client.ValidateRenameWorker(r); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.ValidateRenameWorker(client.RenameWorkerRequest{ExpectedName: r.Name, Name: r.ExpectedName}); err == nil {
+		t.Fatal("new name validation weakened")
+	}
+	for _, old := range []string{"", " Team", "Team ", strings.Repeat("a", 201), "\xff"} {
+		r.ExpectedName = old
+		if client.ValidateRenameWorker(r) == nil {
+			t.Fatalf("accepted invalid stored name %q", old)
+		}
+	}
 }
