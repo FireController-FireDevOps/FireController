@@ -217,3 +217,60 @@ func TestPullLabelsAndCommitStatusState(t *testing.T) {
 		t.Fatal("padded label accepted")
 	}
 }
+
+func TestNullableRunFieldsKeepOtherComparisons(t *testing.T) {
+	head, base := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	match := fmt.Sprintf(`{"id":1,"run_number":2,"event":"pull_request","head_sha":%q,"status":"completed","pull_requests":[{"number":7,"base":{"sha":%q,"ref":"main"}}]}`, head, base)
+	for _, field := range []string{`"status":null`, `"pull_requests":null`} {
+		row := fmt.Sprintf(`{"id":2,"run_number":3,"event":"pull_request","head_sha":%q,%s}`, head, field)
+		var page pullCIRunPage
+		if err := decodeProviderJSON([]byte(`{"total_count":2,"workflow_runs":[`+row+","+match+"]}"), &page); err != nil {
+			t.Errorf("%s blocked the page: %v", field, err)
+			continue
+		}
+		if len(page.Runs) != 2 || page.Runs[0].matches(7, head, base, "main") ||
+			!page.Runs[1].completed() || !page.Runs[1].matches(7, head, base, "main") || page.Runs[1].matches(7, head, base, "other") {
+			t.Fatalf("wrong comparison for %s", field)
+		}
+	}
+	var unknown pullCIRun
+	data := strings.Replace(match, `"completed"`, "null", 1)
+	if err := decodeProviderJSON([]byte(data), &unknown); err != nil || !unknown.matches(7, head, base, "main") || unknown.completed() {
+		t.Fatalf("null status changed the comparison or proved completion: %v", err)
+	}
+	for _, bad := range []string{`{"status":false}`, `{"pull_requests":{}}`, `{"pull_requests":[null]}`, `{"pull_requests":[{"base":{"sha":null}}]}`, `{"id":null}`} {
+		if decodeProviderJSON([]byte(bad), new(pullCIRun)) == nil {
+			t.Errorf("accepted %s", bad)
+		}
+	}
+}
+
+func TestNullableCommitStatusDescription(t *testing.T) {
+	for _, tc := range []struct {
+		desc, want string
+		bad        bool
+	}{
+		{"null", "", false}, {`"Quick checks"`, "Quick checks", false}, {"false", "", true},
+	} {
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodGet {
+				t.Error(r.Method)
+				w.WriteHeader(http.StatusMethodNotAllowed)
+				return
+			}
+			fmt.Fprintf(w, `[{"context":"Other","state":"success","description":null},{"context":"Full CI","state":"pending","description":%s},{"context":"Full CI","state":"failure"}]`, tc.desc)
+		}))
+		g := testGitHub(s, "fixture")
+		status, err := g.LatestCommitStatus(t.Context(), "owner/repo", strings.Repeat("c", 40), "Full CI")
+		s.Close()
+		if tc.bad {
+			if err == nil {
+				t.Error("accepted malformed description")
+			}
+			continue
+		}
+		if err != nil || status.Context != "Full CI" || status.State != "pending" || status.Description != tc.want || status.TestMerge() != "" {
+			t.Errorf("description %s: %+v %v", tc.desc, status, err)
+		}
+	}
+}
