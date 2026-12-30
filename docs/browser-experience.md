@@ -14,6 +14,8 @@ Use the normal project refresh and explicit queue continuation. A bounded page d
 
 The [review workspace](review-workspace.md) is a stored, provider-free read, with explicit continuation and channel facts. Independent source observations do not grant admission or merge authority.
 
+On a review history graph, press Enter or Space to show or hide the findings for the current round. The left and right arrow keys move between rounds.
+
 ## Authored Markdown
 
 Render supported Markdown with readable headings, prose, lists, quotes, code and safe links. Raw HTML, scripts and arbitrary remote embeds do not gain authority from stored text. Rendering does not change access, message acknowledgment, job state or review policy.
