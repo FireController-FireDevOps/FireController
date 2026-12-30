@@ -1,15 +1,16 @@
+import { TryAgain } from './recovery-notice';
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { Link, useSearchParams } from 'react-router';
 import { ApiError } from './api';
 import { terminalBrowserSession } from './browser-session';
-import { retryOverloaded, retryDelay } from './read-retry';
 import { DetailJoin } from './detail-separator';
 import { RelativeTime } from './relative-time';
 import { findingSourceAnchor, severityLabels } from './review-finding-display';
 import { highlightParts, searchTerms } from './search-words';
 import type { SearchItem, SearchResults } from './types';
 import { errorText, Pager, ReadState, signalFor, usePaging, useWorkspace } from './workspace';
+import { isRecoverableRead, retryOverloaded } from './read-retry';
 import './search-page.css';
 
 export type SearchKind = SearchItem['kind'];
@@ -149,7 +150,8 @@ function SearchGroup({ kind, label, results }: { kind: SearchKind; label: string
 function SearchResultsView({ query, kind }: { query: string; kind?: SearchKind }) {
   const { session, key } = useWorkspace();
   const client = useQueryClient();
-  const paging = usePaging();
+  const [restart, setRestart] = useState(0);
+  const paging = usePaging(JSON.stringify([key, kind, query, restart]));
   const read = useQuery({
     queryKey: [...searchQueryScope(key, query, kind), paging.cursor],
     queryFn: ({ signal }) =>
@@ -159,7 +161,6 @@ function SearchResultsView({ query, kind }: { query: string; kind?: SearchKind }
       ),
     staleTime: 30_000,
     retry: retryOverloaded,
-    retryDelay,
   });
   const results =
     read.data?.project_id === session.project.id && read.data.query === query && read.data.kind === kind
@@ -172,13 +173,17 @@ function SearchResultsView({ query, kind }: { query: string; kind?: SearchKind }
         <button
           type="button"
           disabled={read.isFetching}
-          onClick={() => restartSearch(client, key, query, kind, paging.reset)}
+          onClick={() => restartSearch(client, key, query, kind, () => setRestart((value) => value + 1))}
         >
           Restart search
         </button>
       </div>
     );
-  if (read.error && !(read.error instanceof ApiError && terminalBrowserSession(read.error)))
+  if (
+    read.error &&
+    (!results || !isRecoverableRead(read.error)) &&
+    !(read.error instanceof ApiError && terminalBrowserSession(read.error))
+  )
     return (
       <>
         <div className="notice" role="alert">
@@ -190,13 +195,7 @@ function SearchResultsView({ query, kind }: { query: string; kind?: SearchKind }
                 : errorText(read.error)}
           </p>
           {!(read.error instanceof ApiError && read.error.code === 'search_too_broad') && (
-            <button
-              type="button"
-              disabled={read.isFetching}
-              onClick={() => void read.refetch({ cancelRefetch: false })}
-            >
-              Retry
-            </button>
+            <TryAgain disabled={read.isFetching} onClick={() => void read.refetch({ cancelRefetch: false })} />
           )}
         </div>
         {kind && paging.number > 1 && <Pager paging={paging} label="matches" busy={read.isFetching} />}
@@ -204,7 +203,7 @@ function SearchResultsView({ query, kind }: { query: string; kind?: SearchKind }
     );
   const found = results ? results.counts.job + results.counts.note + results.counts.finding : 0;
   return (
-    <ReadState error={read.error} loading={read.isPending} empty={false}>
+    <ReadState read={read} error={read.error} loading={read.isPending} empty={false}>
       {results && (
         <>
           {results.indexing && (
@@ -285,7 +284,7 @@ export function SearchPage() {
       <form
         className="search-form"
         role="search"
-        data-browser-readonly-filter
+        data-browser-draft
         data-browser-dirty={draft !== query}
         onSubmit={submit}
       >
@@ -314,7 +313,7 @@ export function SearchPage() {
               : `Search for 1 to ${maxWords} words.`}
           </p>
         ) : (
-          <SearchResultsView key={JSON.stringify([key, kind, query])} query={query} kind={kind} />
+          <SearchResultsView key={`${kind ?? ''}/${query}`} query={query} kind={kind} />
         ))}
     </>
   );

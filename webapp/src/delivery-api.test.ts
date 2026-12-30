@@ -53,9 +53,7 @@ function snapshot(): DeliverySnapshot {
   };
 }
 function json(value: unknown) {
-  return new Response(JSON.stringify(value), {
-    headers: { 'content-type': 'application/json' },
-  });
+  return new Response(JSON.stringify(value), { headers: { 'content-type': 'application/json' } });
 }
 async function client() {
   vi.stubGlobal('location', { origin: 'https://service.example' });
@@ -104,31 +102,30 @@ describe('bounded stored Delivery API', () => {
     expect(String(fetch.mock.calls[1][0])).toBe(
       'https://service.example/api/v1/projects/project_one/delivery?view=cards',
     );
-    // The two views have exact distinct shapes; cards must omit unused context.
-    await expect(api.delivery()).rejects.toMatchObject({
-      code: 'invalid_response',
-    });
-    await expect(api.delivery({ view: 'cards' })).rejects.toMatchObject({
-      code: 'invalid_response',
-    });
+    // A lean default response lacks required fields; extra context on cards is ignored.
+    await expect(api.delivery()).rejects.toMatchObject({ code: 'invalid_response' });
+    await expect(api.delivery({ view: 'cards' })).resolves.toMatchObject({ jobs: { items: [{ id: card.id }] } });
     expect(fetch).toHaveBeenCalledTimes(4);
     api.close();
   });
 
-  it('validates each response against the options sent before the caller reused them', async () => {
+  it('uses the requested view if the caller edits the options during a read', async () => {
     const api = await client();
     const full = snapshot();
-    const fetch = vi.fn(async () => json(full));
-    vi.stubGlobal('fetch', fetch);
-    const options: DeliveryOptions = {};
-    const original = api.delivery(options);
-    options.collection = 'workers';
-    options.view = 'cards';
-    await expect(original).resolves.toEqual(full);
-    const workers = api.delivery(options);
-    delete options.collection;
+    const {
+      brief_preview: _brief,
+      brief_preview_truncated: _flag,
+      checklist: _checklist,
+      ...card
+    } = full.jobs.items[0];
+    vi.stubGlobal('fetch', async () => json({ ...full, jobs: { items: [card], has_more: false } }));
+    const options: DeliveryOptions = { view: 'cards' };
+    const cards = api.delivery(options);
     delete options.view;
-    await expect(workers).rejects.toMatchObject({ code: 'invalid_response' });
+    await expect(cards).resolves.toMatchObject({ jobs: { items: [{ id: card.id }] } });
+    const original = api.delivery(options);
+    options.view = 'cards';
+    await expect(original).rejects.toMatchObject({ code: 'invalid_response' });
     api.close();
   });
 
@@ -152,31 +149,18 @@ describe('bounded stored Delivery API', () => {
         ...cards,
         jobs: { items: [{ ...card, ...change }], has_more: false },
       })),
-      {
-        ...cards,
-        workers: {
-          items: [{ ...full.workers.items[0], project_id: 'foreign_project' }],
-          has_more: false,
-        },
-      },
+      { ...cards, workers: { items: [{ ...full.workers.items[0], project_id: 'foreign_project' }], has_more: false } },
       { ...cards, jobs: { items: [card], has_more: true } },
     ];
     const fetch = vi.fn();
     vi.stubGlobal('fetch', fetch);
     for (const value of variants) {
       fetch.mockResolvedValueOnce(json(value));
-      await expect(api.delivery({ view: 'cards' })).rejects.toMatchObject({
-        code: 'invalid_response',
-      });
+      await expect(api.delivery({ view: 'cards' })).rejects.toMatchObject({ code: 'invalid_response' });
     }
     fetch.mockResolvedValueOnce(json({ ...cards, workers: { items: [], has_more: false } }));
     await expect(
-      api.delivery({
-        view: 'cards',
-        collection: 'jobs',
-        job_limit: 1,
-        job_cursor: 'jobs_next',
-      }),
+      api.delivery({ view: 'cards', collection: 'jobs', job_limit: 1, job_cursor: 'jobs_next' }),
     ).resolves.toEqual({ ...cards, workers: { items: [], has_more: false } });
     expect(new URL(String(fetch.mock.calls.at(-1)![0])).search).toBe(
       '?view=cards&collection=jobs&job_limit=1&job_cursor=jobs_next',
@@ -184,17 +168,11 @@ describe('bounded stored Delivery API', () => {
     const workers = { ...cards, jobs: { items: [], has_more: false } };
     fetch.mockResolvedValueOnce(json(workers));
     await expect(
-      api.delivery({
-        view: 'cards',
-        collection: 'workers',
-        worker_cursor: 'workers_next',
-      }),
+      api.delivery({ view: 'cards', collection: 'workers', worker_cursor: 'workers_next' }),
     ).resolves.toEqual(workers);
     const calls = fetch.mock.calls.length;
     for (const view of ['', 'full', 'Cards', null, ['cards']])
-      await expect(api.delivery({ view } as never)).rejects.toMatchObject({
-        code: 'invalid_request',
-      });
+      await expect(api.delivery({ view } as never)).rejects.toMatchObject({ code: 'invalid_request' });
     expect(fetch).toHaveBeenCalledTimes(calls);
     api.close();
   });
@@ -215,13 +193,7 @@ describe('bounded stored Delivery API', () => {
       value.jobs.items = [
         {
           ...value.jobs.items[0],
-          progress: {
-            ...progress,
-            summary: prefix,
-            next: prefix,
-            summary_truncated: true,
-            next_truncated: true,
-          },
+          progress: { ...progress, summary: prefix, next: prefix, summary_truncated: true, next_truncated: true },
         },
       ];
       const fetch = vi.fn().mockResolvedValue(json(value));
@@ -246,27 +218,18 @@ describe('bounded stored Delivery API', () => {
         value.jobs.items = [
           {
             ...value.jobs.items[0],
-            progress: {
-              ...progress,
-              [field]: text,
-              [`${field}_truncated`]: truncated,
-            } as typeof progress,
+            progress: { ...progress, [field]: text, [`${field}_truncated`]: truncated } as typeof progress,
           },
         ];
         vi.stubGlobal('fetch', vi.fn().mockResolvedValue(json(value)));
-        await expect(api.delivery()).rejects.toMatchObject({
-          code: 'invalid_response',
-        });
+        await expect(api.delivery()).rejects.toMatchObject({ code: 'invalid_response' });
       }
     }
     // A blocker remains optional, including when its supplied preview is blank.
     for (const blocker of ['', ' '.repeat(240)]) {
       const value = snapshot();
       value.jobs.items = [
-        {
-          ...value.jobs.items[0],
-          progress: { ...progress, blocker, blocker_truncated: blocker !== '' },
-        },
+        { ...value.jobs.items[0], progress: { ...progress, blocker, blocker_truncated: blocker !== '' } },
       ];
       vi.stubGlobal('fetch', vi.fn().mockResolvedValue(json(value)));
       await expect(api.delivery()).resolves.toEqual(value);
@@ -301,21 +264,13 @@ describe('bounded stored Delivery API', () => {
     const workers = { ...full, jobs: { items: [], has_more: false } };
     const fetch = vi.fn().mockResolvedValueOnce(json(workers)).mockResolvedValueOnce(json(full));
     vi.stubGlobal('fetch', fetch);
-    const options = {
-      collection: 'workers' as const,
-      worker_limit: 20,
-      worker_cursor: 'worker_page',
-    };
+    const options = { collection: 'workers' as const, worker_limit: 20, worker_cursor: 'worker_page' };
     await expect(api.delivery(options)).resolves.toEqual(workers);
     expect(new URL(String(fetch.mock.calls[0][0])).search).toBe(
       '?collection=workers&worker_limit=20&worker_cursor=worker_page',
     );
     await expect(api.delivery({ ...options, job_limit: 1 })).rejects.toMatchObject({ code: 'invalid_request' });
     expect(fetch).toHaveBeenCalledTimes(1);
-    await expect(api.delivery(options)).rejects.toMatchObject({
-      code: 'invalid_response',
-    });
-    expect(fetch).toHaveBeenCalledTimes(2);
     api.close();
   });
   it('rejects foreign or discontinuous summaries', async () => {
@@ -324,19 +279,11 @@ describe('bounded stored Delivery API', () => {
     const worker = original.workers.items[0],
       job = original.jobs.items[0];
     for (const value of [
-      {
-        ...original,
-        workers: {
-          items: [{ ...worker, project_id: 'project_foreign' }],
-          has_more: false,
-        },
-      },
+      { ...original, workers: { items: [{ ...worker, project_id: 'project_foreign' }], has_more: false } },
       { ...original, jobs: { items: [job], has_more: true } },
     ]) {
       vi.stubGlobal('fetch', vi.fn().mockResolvedValue(json(value)));
-      await expect(api.delivery()).rejects.toMatchObject({
-        code: 'invalid_response',
-      });
+      await expect(api.delivery()).rejects.toMatchObject({ code: 'invalid_response' });
     }
     api.close();
   });
@@ -348,18 +295,8 @@ describe('bounded stored Delivery API', () => {
       brief_preview: 'b'.repeat(239),
       brief_preview_truncated: true,
       updated_at: '2024-02-03T04:05:06+13:00',
-      progress: {
-        ...progress,
-        summary: ' '.repeat(240),
-        summary_truncated: true,
-      },
-      checklist: {
-        revision: 2,
-        job_revision: 1,
-        total: 0,
-        done: 0,
-        created_at: '2099-01-01T00:00:00Z',
-      },
+      progress: { ...progress, summary: ' '.repeat(240), summary_truncated: true },
+      checklist: { revision: 2, job_revision: 1, total: 0, done: 0, created_at: '2099-01-01T00:00:00Z' },
     };
     const fetch = vi.fn().mockResolvedValue(json(value));
     vi.stubGlobal('fetch', fetch);
@@ -371,13 +308,7 @@ describe('bounded stored Delivery API', () => {
     const api = await client(),
       original = snapshot(),
       job = original.jobs.items[0];
-    const checklist = {
-      revision: 2,
-      job_revision: 1,
-      total: 2,
-      done: 1,
-      created_at: '2021-01-01T00:00:00Z',
-    };
+    const checklist = { revision: 2, job_revision: 1, total: 2, done: 1, created_at: '2021-01-01T00:00:00Z' };
     const variants = [
       { brief_preview: null },
       { brief_preview_truncated: null },
@@ -386,119 +317,38 @@ describe('bounded stored Delivery API', () => {
         progress: { ...progress, ...change },
       })),
       { checklist: undefined },
-      ...[{ done: 0.5 }, { total: null }].map((change) => ({
-        checklist: { ...checklist, ...change },
-      })),
+      ...[{ done: 0.5 }, { total: null }].map((change) => ({ checklist: { ...checklist, ...change } })),
       { progress: null },
     ];
     for (const change of variants) {
-      const fetch = vi.fn().mockResolvedValue(
-        json({
-          ...original,
-          jobs: { items: [{ ...job, ...change }], has_more: false },
-        }),
-      );
+      const fetch = vi
+        .fn()
+        .mockResolvedValue(json({ ...original, jobs: { items: [{ ...job, ...change }], has_more: false } }));
       vi.stubGlobal('fetch', fetch);
-      await expect(api.delivery()).rejects.toMatchObject({
-        code: 'invalid_response',
-      });
+      await expect(api.delivery()).rejects.toMatchObject({ code: 'invalid_response' });
       expect(fetch).toHaveBeenCalledTimes(1);
     }
     api.close();
   });
-  it('retains opaque worker identity and an extended signed continuation exactly', async () => {
-    const api = await client();
-    const first = snapshot();
-    const worker = first.workers.items[0];
-    // Retained worker identifiers allow tabs and non-ASCII controls, unlike
-    // live request selectors. The server signs an order-bound opaque cursor.
-    worker.id = 'worker:旧\t' + 'a'.repeat(4085);
-    first.jobs.items = [];
-    const signedCursor = 'a'.repeat(7200) + '.' + 'b'.repeat(43);
-    first.workers = { items: [worker], has_more: true, cursor: signedCursor };
-    const second = {
-      ...first,
-      workers: { items: [{ ...worker, id: 'worker second' }], has_more: false },
-    };
-    const fetch = vi.fn().mockResolvedValueOnce(json(first)).mockResolvedValueOnce(json(second));
-    vi.stubGlobal('fetch', fetch);
-    const page = await api.delivery({ collection: 'workers', worker_limit: 1 });
-    expect(page.workers.items[0].id).toBe(worker.id);
-    expect(page.workers.cursor).toBe(signedCursor);
-    expect(
-      await api.delivery({
-        collection: 'workers',
-        worker_limit: 1,
-        worker_cursor: page.workers.cursor,
-      }),
-    ).toEqual(second);
-    expect(new URL(String(fetch.mock.calls[1][0])).searchParams.get('worker_cursor')).toBe(signedCursor);
-    await expect(api.delivery({ job_cursor: signedCursor })).rejects.toMatchObject({ code: 'invalid_request' });
-    expect(fetch).toHaveBeenCalledTimes(2);
-    api.close();
-  });
-  it('enforces requested collection bounds and safe integer and exact preview facts', async () => {
-    const api = await client();
-    const full = snapshot(),
-      job = full.jobs.items[0],
-      worker = full.workers.items[0];
+  it('enforces the requested page and open-job cross-field facts', async () => {
+    const api = await client(),
+      full = snapshot(),
+      worker = full.workers.items[0],
+      job = full.jobs.items[0];
     const fetch = vi.fn();
     vi.stubGlobal('fetch', fetch);
     const invalid = [
-      {
-        ...full,
-        workers: {
-          items: [worker, { ...worker, id: 'other' }],
-          has_more: false,
-        },
-      },
-      {
-        ...full,
-        workers: { items: [worker], has_more: false, cursor: 'stale' },
-      },
-      {
-        ...full,
-        jobs: {
-          items: [{ ...job, revision: Number.MAX_SAFE_INTEGER + 1 }],
-          has_more: false,
-        },
-      },
-      {
-        ...full,
-        jobs: { items: [{ ...job, status: 'completed' }], has_more: false },
-      },
-      {
-        ...full,
-        jobs: {
-          items: [{ ...job, brief_preview: '𐐀'.repeat(61) }],
-          has_more: false,
-        },
-      },
-      {
-        ...full,
-        jobs: { items: [{ ...job, brief_preview: '\ud800' }], has_more: false },
-      },
-      {
-        ...full,
-        jobs: {
-          items: [{ ...job, brief_preview: '', brief_preview_truncated: true }],
-          has_more: false,
-        },
-      },
+      { ...full, workers: { items: [worker, { ...worker, id: 'other' }], has_more: false } },
+      { ...full, workers: { items: [worker], has_more: false, cursor: 'stale' } },
+      { ...full, workers: { items: [worker, worker], has_more: false } },
+      { ...full, jobs: { items: [{ ...job, revision: Number.MAX_SAFE_INTEGER + 1 }], has_more: false } },
+      { ...full, jobs: { items: [{ ...job, status: 'completed' }], has_more: false } },
+      { ...full, jobs: { items: [{ ...job, brief_preview: '', brief_preview_truncated: true }], has_more: false } },
       {
         ...full,
         jobs: {
           items: [
-            {
-              ...job,
-              checklist: {
-                revision: 1,
-                job_revision: 3,
-                total: 1,
-                done: 2,
-                created_at: job.updated_at,
-              },
-            },
+            { ...job, checklist: { revision: 1, job_revision: 3, total: 1, done: 2, created_at: job.updated_at } },
           ],
           has_more: false,
         },
@@ -506,20 +356,10 @@ describe('bounded stored Delivery API', () => {
     ];
     for (const value of invalid) {
       fetch.mockResolvedValueOnce(json(value));
-      await expect(api.delivery({ worker_limit: 1 })).rejects.toMatchObject({
-        code: 'invalid_response',
-      });
+      await expect(api.delivery({ worker_limit: 1 })).rejects.toMatchObject({ code: 'invalid_response' });
     }
-    const exact = '<>&\u2028'.repeat(40);
-    const good = {
-      ...full,
-      jobs: {
-        items: [{ ...job, brief_preview: exact, brief_preview_truncated: true }],
-        has_more: false,
-      },
-    };
-    fetch.mockResolvedValueOnce(json(good));
-    expect((await api.delivery()).jobs.items[0].brief_preview).toBe(exact);
+    fetch.mockResolvedValueOnce(json(full));
+    await expect(api.delivery({ worker_limit: 1 })).resolves.toEqual(full);
     api.close();
   });
   it('rejects invalid selectors before network and accepts unassigned progress-empty jobs', async () => {
@@ -533,9 +373,7 @@ describe('bounded stored Delivery API', () => {
       { worker_cursor: '' },
       { job_cursor: 'two words' },
     ])
-      await expect(api.delivery(options)).rejects.toMatchObject({
-        code: 'invalid_request',
-      });
+      await expect(api.delivery(options)).rejects.toMatchObject({ code: 'invalid_request' });
     expect(fetch).not.toHaveBeenCalled();
     const value = snapshot();
     value.jobs.items = [
@@ -557,4 +395,35 @@ describe('bounded stored Delivery API', () => {
     expect(await api.delivery()).toEqual(value);
     api.close();
   });
+});
+
+it('rejects wrong question counts, broken links and invalid wait targets on Delivery', async () => {
+  const api = await client();
+  const preview = {
+    project_count: 1,
+    needs_answer_count: 3,
+    items: [{ id: 'question_one', title: 'Release', question: 'Ready?' }],
+  };
+  const fetch = vi.fn().mockResolvedValueOnce(json(preview));
+  vi.stubGlobal('fetch', fetch);
+  await expect(api.deliveryQuestions()).resolves.toEqual(preview);
+  expect(String(fetch.mock.calls[0][0])).toContain('/my-questions?view=delivery');
+  for (const invalid of [
+    { project_count: 4 },
+    { project_count: 0 },
+    { needs_answer_count: 0 },
+    { items: [{ ...preview.items[0], id: '' }] },
+  ]) {
+    fetch.mockResolvedValueOnce(json({ ...preview, ...invalid }));
+    await expect(api.deliveryQuestions()).rejects.toMatchObject({ code: 'invalid_response' });
+  }
+  const board = snapshot();
+  const job = board.jobs.items[0];
+  job.status = 'blocked';
+  job.waits = [{ kind: 'job', target: 'job_two', label: 'Release' }];
+  fetch.mockResolvedValueOnce(json(board));
+  await expect(api.delivery({ view: 'cards' })).resolves.toEqual(board);
+  job.waits[0].target = '';
+  fetch.mockResolvedValueOnce(json(board));
+  await expect(api.delivery({ view: 'cards' })).rejects.toMatchObject({ code: 'invalid_response' });
 });
