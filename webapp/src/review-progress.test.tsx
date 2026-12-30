@@ -186,6 +186,28 @@ describe('current round progress', () => {
     );
     await expect(api.reviewProgress([31])).rejects.toMatchObject({ code: 'invalid_response' });
   });
+  it('accepts optional boolean Hosted chat-limit metadata and rejects other types', async () => {
+    const api = await connected();
+    const response = { ...result, hosted_cooldown_until: '2026-12-22T08:00:00.5Z' };
+    for (const body of [
+      response,
+      { ...response, hosted_cooldown_chat_limit: true },
+      { ...response, hosted_cooldown_chat_limit: false },
+    ]) {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => json(body)),
+      );
+      expect(await api.reviewProgress([31])).toEqual(body);
+    }
+    for (const invalid of ['false', 0, null]) {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => json({ ...response, hosted_cooldown_chat_limit: invalid })),
+      );
+      await expect(api.reviewProgress([31])).rejects.toMatchObject({ code: 'invalid_response' });
+    }
+  });
   it('retains the ordinary deadline and cancellation without a second request', async () => {
     const api = await connected();
     vi.useFakeTimers();

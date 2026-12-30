@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { ReviewLevelledOffLine, ReviewScoreGraphs, roundScores, sinceMajor } from './review-score-graphs';
+import {
+  adjacentScoreIndex,
+  ReviewLevelledOffLine,
+  ReviewScoreGraphs,
+  roundScores,
+  sinceMajor,
+} from './review-score-graphs';
 import type { ReviewAcceptedSeverity, ReviewRunSummary } from './types';
 
 const severity = (major: number, minor: number, trivial: number, complete = true): ReviewAcceptedSeverity => ({
@@ -39,6 +45,14 @@ const run = (
 });
 
 describe('review score graphs', () => {
+  it('moves from the displayed latest round before any round is selected', () => {
+    expect(adjacentScoreIndex(-1, 2, -1)).toBe(1);
+    expect(adjacentScoreIndex(-1, 2, 1)).toBe(3);
+    expect(adjacentScoreIndex(1, 2, -1)).toBe(0);
+    expect(adjacentScoreIndex(1, 2, 1)).toBe(2);
+    expect(adjacentScoreIndex(-1, 0, -1)).toBe(-1);
+  });
+
   it('weights accepted findings, numbers loaded rounds from the total and smooths over three rounds', () => {
     const runs = [
       run('c', '2026-12-03T00:00:00Z', severity(0, 1, 1)),

@@ -988,6 +988,9 @@ it('shows an older Hosted capacity holder and identifies it from another waiting
   expect(markup([], [], { ...current, closed: true }, undefined, { pull_number: 87, attempt: holder })).not.toContain(
     'Waiting on #87',
   );
+  expect(markup([], [], { ...current, closed: true }, undefined, { pull_number: 87, attempt: holder })).not.toContain(
+    'Waiting for #87 Hosted',
+  );
   expect(markup([], [newer], current)).not.toContain('holds the Hosted lane');
 });
 

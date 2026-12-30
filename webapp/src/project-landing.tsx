@@ -90,8 +90,9 @@ function Weeks({ pulls: { weeks, counted_at: counted } }: { pulls: ProjectPulls 
             onPointerEnter={() => setAt(index)}
           >
             <span className="visually-hidden">{`Week of ${monday(week.monday)}: ${week.merged}`}</span>
-            {(index === best || index === last) && <em aria-hidden="true">{week.merged}</em>}
-            <i style={{ height: `${(week.merged / top) * 100}%` }} />
+            <i style={{ height: `${(week.merged / top) * 100}%` }}>
+              {(index === best || index === last) && <em aria-hidden="true">{week.merged}</em>}
+            </i>
           </li>
         ))}
       </ol>

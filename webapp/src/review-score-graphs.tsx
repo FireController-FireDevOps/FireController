@@ -119,6 +119,11 @@ export function sinceMajor(points: RoundScore[], partial: boolean): string | und
   return `No major in the last ${clean === 1 ? 'round' : `${clean} rounds`}`;
 }
 
+/** The unselected slider exposes the latest round as its current value. */
+export function adjacentScoreIndex(picked: number, last: number, by: number): number {
+  return (picked < 0 ? last : picked) + by;
+}
+
 function Bars({
   title,
   points,
@@ -151,7 +156,7 @@ function Bars({
     const by = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
     if (!by) return;
     event.preventDefault();
-    const next = picked < 0 ? last : picked + by;
+    const next = adjacentScoreIndex(picked, last, by);
     if (points[next]) pick(next);
   };
   const current = points[picked] ?? points[last];

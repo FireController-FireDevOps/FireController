@@ -169,7 +169,7 @@
   display: flex;
   align-items: flex-end;
   height: 120px;
-  margin-top: 18px;
+  margin-top: calc(1.5 * var(--text-m) + 8px);
   border-bottom: 1px solid #ffffff50;
 }
 .landing-weeks li {
@@ -182,7 +182,9 @@
   padding: 0 1.5px;
 }
 .landing-weeks li i {
+  position: relative;
   display: block;
+  flex-shrink: 0;
   min-height: 2px;
   border-radius: 4px 4px 0 0;
   background: linear-gradient(#ffc9a8, #ff7a4d);
@@ -196,6 +198,9 @@
   }
 }
 .landing-weeks em {
+  position: absolute;
+  inset-inline: 0;
+  bottom: 100%;
   font-size: var(--text-m);
   font-style: normal;
   font-weight: 750;
