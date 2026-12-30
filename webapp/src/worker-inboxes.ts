@@ -47,6 +47,13 @@ export function findWorkers(workers: WorkerInbox[], typed: string): WorkerInbox[
     .map((item) => item.worker);
 }
 
+/** Remember first appearances across refreshes, including temporarily absent workers. */
+export function rememberWorkers(ids: string[], workers: WorkerInbox[]): string[] {
+  const known = new Set(ids);
+  for (const worker of workers) known.add(worker.worker_id);
+  return known.size === ids.length ? ids : [...known];
+}
+
 /** Keeps the order a list opened with, so nothing moves under a finger. New workers go last. */
 export function inOrder(workers: WorkerInbox[], ids: string[]): WorkerInbox[] {
   const positions = new Map<string, number>();

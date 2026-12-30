@@ -3,7 +3,7 @@ import type { FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router';
 import { workerPath } from './record-names';
 import type { WorkerInbox } from './types';
-import { findWorkers, inOrder, rolesLine, useWorkerInboxes } from './worker-inboxes';
+import { findWorkers, inOrder, rememberWorkers, rolesLine, useWorkerInboxes } from './worker-inboxes';
 import { ReadState, useVisitor, useWorkspace } from './workspace';
 import './worker-page.css';
 
@@ -78,7 +78,9 @@ function Choices({
   const [showUsage, setShowUsage] = useState(false);
   const navigate = useNavigate();
   const [typed, setTyped] = useState('');
-  const [order] = useState(() => workers.map((worker) => worker.worker_id));
+  const [order, setOrder] = useState(() => rememberWorkers([], workers));
+  const next = useMemo(() => rememberWorkers(order, workers), [order, workers]);
+  if (next !== order) setOrder(next);
   const ordered = useMemo(() => inOrder(workers, order), [workers, order]);
   const found = findWorkers(ordered, typed);
   const active = found.filter((worker) => !worker.retired);
