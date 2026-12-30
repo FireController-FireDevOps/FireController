@@ -195,6 +195,8 @@ func (r *appServerRPC) interrupted(err error) error {
 	return err
 }
 
+type rpcRejection struct{ error }
+
 // call sends one request and reads until its reply, skipping notifications.
 func (r *appServerRPC) call(method string, params any, result any) error {
 	r.next++
@@ -219,7 +221,7 @@ func (r *appServerRPC) call(method string, params any, result any) error {
 			continue
 		}
 		if reply.Error != nil {
-			return fmt.Errorf("%s: %s", method, reply.Error.Message)
+			return &rpcRejection{fmt.Errorf("%s: %s", method, reply.Error.Message)}
 		}
 		if result != nil {
 			return json.Unmarshal(reply.Result, result)

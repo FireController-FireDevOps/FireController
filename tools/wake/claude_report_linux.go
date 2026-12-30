@@ -101,13 +101,7 @@ func claudeReport(input io.Reader) (five, week *claudeLimit, spent bool) {
 					Cost   float64                `json:"total_cost_usd"`
 					Models map[string]claudeModel `json:"model_usage"`
 				} `json:"session"`
-				RateLimits struct {
-					Limits []struct {
-						Kind    string     `json:"kind"`
-						Percent *float64   `json:"percent"`
-						Reset   *time.Time `json:"resets_at"`
-					} `json:"limits"`
-				} `json:"rate_limits"`
+				RateLimits json.RawMessage `json:"rate_limits"`
 			} `json:"usage_report"`
 		}
 		err := decoder.Decode(&event)
@@ -129,7 +123,20 @@ func claudeReport(input io.Reader) (five, week *claudeLimit, spent bool) {
 		if event.Report.Session.Cost != 0 || spentClaudeTokens(event.Report.Session.Models) {
 			return nil, nil, true
 		}
-		for _, row := range event.Report.RateLimits.Limits {
+		// Decode presentation fields separately. Malformed limits must never
+		// obscure accounting data later in the command output.
+		var limits struct {
+			Limits []struct {
+				Kind    string     `json:"kind"`
+				Percent *float64   `json:"percent"`
+				Reset   *time.Time `json:"resets_at"`
+			} `json:"limits"`
+		}
+		if json.Unmarshal(event.Report.RateLimits, &limits) != nil {
+			five, week = nil, nil
+			continue
+		}
+		for _, row := range limits.Limits {
 			if row.Reset == nil {
 				continue
 			}

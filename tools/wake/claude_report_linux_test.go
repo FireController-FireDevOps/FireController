@@ -94,3 +94,11 @@ func TestClaudeRefreshStopsOnModelUseAcrossRestart(t *testing.T) {
 		t.Fatal("persisted a charged reading")
 	}
 }
+
+func TestBadLimitCannotHideChargedResult(t *testing.T) {
+	input := strings.Replace(usageReply, "2027-01-16T08:00:00Z", "not a time", 1)
+	input = strings.Replace(input, `"output_tokens":0`, `"output_tokens":1`, 1)
+	if _, _, spent := claudeReport(strings.NewReader(input)); !spent {
+		t.Fatal("missed charge after malformed limit")
+	}
+}

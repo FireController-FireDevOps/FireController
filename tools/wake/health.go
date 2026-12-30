@@ -92,6 +92,7 @@ func (p *problems) raise(w *Worker, kind, detail string) {
 	p.mu.Lock()
 	key := w.problemKey() + "/" + kind
 	already := p.open[key]
+	delete(p.synced, key)
 	p.open[key] = true
 	p.mu.Unlock()
 	if already {

@@ -11,6 +11,7 @@ import (
 
 // errNotSteered means the chat is not running a turn on the shared Codex
 // app-server, so the wake falls back to the queue.
+var errSteerUnknown = errors.New("steer outcome unknown")
 var errNotSteered = errors.New("not steered")
 
 // steerCodex adds the text to the thread's running turn (turn/steer) when the
@@ -55,6 +56,10 @@ func steerCodex(ctx context.Context, socket, thread, text string) error {
 		"input":          []map[string]any{{"type": "text", "text": text}},
 	}
 	if err := rpc.call("turn/steer", params, nil); err != nil {
+		var refusal *rpcRejection
+		if !errors.As(err, &refusal) {
+			return fmt.Errorf("%w: %v", errSteerUnknown, err)
+		}
 		// A turn that ended in between, or a turn kind Codex will not steer
 		// (such as a goal turn), still takes the wake through the queue.
 		return fmt.Errorf("%w: turn/steer: %v", errNotSteered, err)

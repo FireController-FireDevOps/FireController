@@ -5,5 +5,9 @@ package main
 import "syscall"
 
 func sessionRunning(pid int) bool {
-	return pid > 0 && syscall.Kill(pid, 0) == nil
+	if pid <= 0 || pid > 1<<31-1 {
+		return false
+	}
+	err := syscall.Kill(pid, 0)
+	return err == nil || err == syscall.EPERM
 }

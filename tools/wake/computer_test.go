@@ -114,3 +114,12 @@ func TestFollowComputer(t *testing.T) {
 	}
 	followComputer(t.Context(), t.Context(), &Config{Host: "desk"}, "project", service, &fakeComputer{take: func() (computerSample, error) { return computerSample{}, errNoReading }})
 }
+
+func TestFailedReportIgnoresRisingPressure(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		if !waitForReading(t.Context(), computerEvery, &fakeComputer{stall: true}, nil, false) || time.Since(start) != computerEvery {
+			t.Fatal("failed report retried early")
+		}
+	})
+}
