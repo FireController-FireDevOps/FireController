@@ -159,17 +159,17 @@ func (g *GitHub) RerunPullCI(ctx context.Context, repository, workflow string, n
 }
 
 type pullCIRun struct {
-	ID           int64  `json:"id"`
-	RunNumber    int64  `json:"run_number"`
-	RunAttempt   int64  `json:"run_attempt"`
-	Path         string `json:"path"`
-	DisplayTitle string `json:"display_title"`
-	Status       string `json:"status"`
-	Event        string `json:"event"`
-	HeadSHA      string `json:"head_sha"`
-	CreatedAt    string `json:"created_at"`
-	UpdatedAt    string `json:"updated_at"`
-	PullRequests []struct {
+	ID           int64   `json:"id"`
+	RunNumber    int64   `json:"run_number"`
+	RunAttempt   int64   `json:"run_attempt"`
+	Path         string  `json:"path"`
+	DisplayTitle string  `json:"display_title"`
+	Status       *string `json:"status"`
+	Event        string  `json:"event"`
+	HeadSHA      string  `json:"head_sha"`
+	CreatedAt    string  `json:"created_at"`
+	UpdatedAt    string  `json:"updated_at"`
+	PullRequests *[]struct {
 		Number int64 `json:"number"`
 		Base   struct {
 			SHA string `json:"sha"`
@@ -179,10 +179,10 @@ type pullCIRun struct {
 }
 
 func (r pullCIRun) matches(number int64, head, base, ref string) bool {
-	if r.Event != "pull_request" || r.HeadSHA != head || r.ID <= 0 || r.RunNumber <= 0 {
+	if r.Event != "pull_request" || r.HeadSHA != head || r.ID <= 0 || r.RunNumber <= 0 || r.PullRequests == nil {
 		return false
 	}
-	for _, pr := range r.PullRequests {
+	for _, pr := range *r.PullRequests {
 		if pr.Number == number && pr.Base.SHA == base && (ref == "" || pr.Base.Ref == ref) {
 			return true
 		}
@@ -220,8 +220,12 @@ func (g *GitHub) pullCIRuns(ctx context.Context, repository, workflow, head stri
 	return page, err
 }
 
+func (r pullCIRun) completed() bool {
+	return r.Status != nil && *r.Status == "completed"
+}
+
 func (g *GitHub) rerunPullRun(ctx context.Context, repository string, run pullCIRun) (bool, error) {
-	if run.ID <= 0 || run.Status != "completed" {
+	if run.ID <= 0 || !run.completed() {
 		return false, nil
 	}
 	if err := g.requestJSON(ctx, http.MethodPost, "/repos/"+repository+"/actions/runs/"+strconv.FormatInt(run.ID, 10)+"/rerun", nil, nil, http.StatusCreated, nil); err != nil {
@@ -276,7 +280,13 @@ func (g *GitHub) LatestCommitStatus(ctx context.Context, repository, sha, status
 	if !validRepositorySelector(repository) || !lowerCISHA(sha) || !validLabel(statusContext) {
 		return CommitStatus{}, invalidSelector()
 	}
-	var statuses []CommitStatus
+	var statuses []struct {
+		Context     string  `json:"context"`
+		State       string  `json:"state"`
+		Description *string `json:"description"`
+		TargetURL   *string `json:"target_url"`
+		CreatedAt   string  `json:"created_at"`
+	}
 	if err := g.getPages(ctx, "/repos/"+repository+"/commits/"+sha+"/statuses", &statuses); err != nil {
 		return CommitStatus{}, err
 	}
@@ -285,7 +295,14 @@ func (g *GitHub) LatestCommitStatus(ctx context.Context, repository, sha, status
 		if status.Context == statusContext {
 			switch status.State {
 			case "pending", "success", "failure", "error":
-				return status, nil
+				result := CommitStatus{
+					Context: status.Context, State: status.State,
+					TargetURL: status.TargetURL, CreatedAt: status.CreatedAt,
+				}
+				if status.Description != nil {
+					result.Description = *status.Description
+				}
+				return result, nil
 			}
 			return CommitStatus{}, providerError("provider_invalid_response", "The provider returned an unknown commit status state.", 0, 0, false)
 		}
