@@ -292,7 +292,7 @@ func (g *GitHub) LatestCommitStatus(ctx context.Context, repository, sha, status
 	}
 	// GitHub lists a commit's statuses newest first.
 	for _, status := range statuses {
-		if status.Context == statusContext {
+		if strings.EqualFold(status.Context, statusContext) {
 			switch status.State {
 			case "pending", "success", "failure", "error":
 				result := CommitStatus{

@@ -274,3 +274,34 @@ func TestNullableCommitStatusDescription(t *testing.T) {
 		}
 	}
 }
+
+func TestLatestCommitStatusUsesNewestContextIgnoringCase(t *testing.T) {
+	for _, state := range []string{"failure", "unexpected"} {
+		t.Run(state, func(t *testing.T) {
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet {
+					t.Errorf("unexpected method %s", r.Method)
+					w.WriteHeader(http.StatusMethodNotAllowed)
+					return
+				}
+				fmt.Fprintf(w, `[{"context":"CI-extra","state":"success"},
+					{"context":"CI","state":%q,"description":"new","target_url":"https://example.org/run/2","created_at":"2026-12-30T12:00:00Z"},
+					{"context":"ci","state":"success","description":"old"}]`, state)
+			}))
+			defer s.Close()
+			g := testGitHub(s, "fixture")
+			got, err := g.LatestCommitStatus(t.Context(), "owner/repo", strings.Repeat("c", 40), "ci")
+			if state == "unexpected" {
+				var failure *Error
+				if !errors.As(err, &failure) || failure.Code != "provider_invalid_response" || got != (CommitStatus{}) {
+					t.Fatalf("invalid newest state: %+v %v", got, err)
+				}
+				return
+			}
+			if err != nil || got.State != state || got.Context != "CI" || got.Description != "new" ||
+				got.TargetURL == nil || *got.TargetURL != "https://example.org/run/2" || got.CreatedAt != "2026-12-30T12:00:00Z" {
+				t.Fatalf("wrong status: %+v %v", got, err)
+			}
+		})
+	}
+}
