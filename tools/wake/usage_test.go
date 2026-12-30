@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/client"
@@ -634,5 +635,115 @@ func TestResetBeforeFirstPollKeepsUsageFailure(t *testing.T) {
 	}
 	if got, err := selectWakeTurn(turns, 101); err != nil || got.Status != "completed" {
 		t.Fatalf("included old failure: %+v %v", got, err)
+	}
+}
+
+func TestJobHintsSurviveRestartBeforeFirstTurnPoll(t *testing.T) {
+	for _, mode := range []string{"direct", "host", "timeout", "usage failure"} {
+		t.Run(mode, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r, _ := newUsageRig(t)
+				r.fine(100)
+				store := r.gate.store
+				target := "chat"
+				calls := 0
+				n := hostNotifier(t, store, &fakeReporter{}, &target, func(string, string) error { calls++; return nil })
+				n.usage = r.gate
+				n.inboxLookup = func(context.Context) (client.WakeInboxDigest, error) { return client.WakeInboxDigest{}, nil }
+				n.usage.turn = func(context.Context, string, int64) (codexTurn, error) {
+					if mode == "timeout" {
+						return codexTurn{Status: "inProgress"}, nil
+					}
+					done := time.Now().Unix()
+					turn := codexTurn{Status: "completed", CompletedAt: &done}
+					if mode == "usage failure" {
+						turn.Status = "failed"
+						_ = json.Unmarshal([]byte(`{"codexErrorInfo":"usageLimitExceeded"}`), &turn.Error)
+					}
+					return turn, nil
+				}
+				count := func() int { return newNotifier(n.config, n.worker, openCursorStore(store.path)).take().jobs }
+				if mode == "host" {
+					ledger, err := openHostWakeLedger(store, "host")
+					if err != nil {
+						t.Fatal(err)
+					}
+					item := client.HostWakeAttentionItem{WorkerID: "worker", Kind: "codex", Target: target, ClaimGeneration: 1, Sequence: 2, EventType: "job.ready", JobID: "job-one"}
+					delta, err := ledger.accept("c2", []client.HostWakeAttentionItem{item}, nil, "")
+					if err != nil {
+						t.Fatal(err)
+					}
+					work := delta[item.WorkerID]
+					n.hostDone = func(b wakeBatch) {
+						if err := ledger.acknowledge(work.Claim, b); err != nil {
+							t.Error(err)
+						}
+					}
+					n.hostReady = func(context.Context, []string) (bool, error) { return true, nil }
+					n.observe(work.batch())
+					count = func() int {
+						l, err := openHostWakeLedger(openCursorStore(store.path), "host")
+						if err != nil {
+							t.Fatal(err)
+						}
+						if got := l.snapshot().Claims[item.WorkerID].Jobs["job-one"]; got == 2 {
+							return 1
+						} else if got != 0 {
+							t.Fatal(got)
+						}
+						return 0
+					}
+				} else {
+					n.observe(wakeBatch{cursor: "c2", jobs: 1})
+				}
+				n.fire(t.Context())
+				if calls != 1 || n.outstanding() {
+					t.Fatal("wake was not accepted")
+				}
+				if count() != 1 {
+					t.Error("lost accepted job before first turn check")
+				}
+				if mode == "direct" {
+					n.observe(wakeBatch{cursor: "c3", jobs: 1})
+					n.fire(t.Context())
+					if calls != 2 || count() != 2 {
+						t.Error("lost an overlapping job")
+					}
+				}
+				time.Sleep(turnWatchEvery + time.Second)
+				synctest.Wait()
+				if mode == "usage failure" {
+					if count() != 1 || !n.outstanding() {
+						t.Fatal("lost failed turn")
+					}
+					return
+				}
+				if mode == "timeout" {
+					if count() != 1 {
+						t.Error("forgot running turn")
+					}
+					time.Sleep(turnWatchFor)
+					synctest.Wait()
+				}
+				if count() != 0 {
+					t.Fatal("replayed settled wake")
+				}
+			})
+		})
+	}
+}
+
+func TestTurnCheckpointFailureRetainsJobAndCursor(t *testing.T) {
+	r, _ := newUsageRig(t)
+	r.fine(100)
+	store := r.gate.store
+	target := "chat"
+	n := hostNotifier(t, store, &fakeReporter{}, &target, func(string, string) error { return nil })
+	n.usage = r.gate
+	n.observe(wakeBatch{cursor: "prior"})
+	n.observe(wakeBatch{cursor: "next", jobs: 1})
+	store.loadErr = errors.New("unwritable checkpoint")
+	if n.fire(t.Context()) <= 0 || !n.outstanding() || store.get(n.worker.key) != "prior" || n.turnWatch != 0 {
+		t.Fatal("checkpoint failure released the job or advanced the cursor")
 	}
 }
