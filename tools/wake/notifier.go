@@ -70,10 +70,13 @@ type notifier struct {
 	lastWake       time.Time
 	lastReminder   time.Time
 	stuckTimer     *time.Timer
+	stuckThread    string
+	stuckVersion   uint64
 	turnMu         sync.Mutex
 	turnWatch      int
 	watchThread    string
 	watched        wakeBatch
+	watchSince     int64
 
 	// Only the notifier goroutine reads and writes routine timing.
 	lastRoutineAttempt time.Time
@@ -449,11 +452,17 @@ func (n *notifier) fireRoutine(ctx context.Context, location client.WakeLocation
 	// Persist before dispatch so even a restart during an ambiguous provider
 	// response cannot immediately fire a second routine. Keep the saved
 	// event cursor behind the batch until the provider accepts it.
-	n.recordRoutineAttempt()
+	if err := n.recordRoutineAttempt(); err != nil {
+		log.Printf("worker %s: routine checkpoint failed, wake held: %v", n.worker.name(), err)
+		n.finish(batch, true)
+		return routineWakeRecheck
+	}
 	callCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	err = n.send(callCtx, n.config, location, message)
 	cancel()
-	n.recordRoutineAttempt()
+	if checkpointErr := n.recordRoutineAttempt(); checkpointErr != nil {
+		log.Printf("worker %s: keeping routine start checkpoint: %v", n.worker.name(), checkpointErr)
+	}
 	if reminder && err == nil {
 		n.recordReminder()
 	}
@@ -469,11 +478,15 @@ func (n *notifier) fireRoutine(ctx context.Context, location client.WakeLocation
 	return 0
 }
 
-func (n *notifier) recordRoutineAttempt() {
-	n.lastRoutineAttempt = n.now()
+func (n *notifier) recordRoutineAttempt() error {
+	now := n.now()
 	if n.state != nil {
-		n.state.set(routineWakeKey(n.worker.key), n.lastRoutineAttempt.Format(time.RFC3339Nano))
+		if err := n.state.replace(routineWakeKey(n.worker.key), now.Format(time.RFC3339Nano)); err != nil {
+			return err
+		}
 	}
+	n.lastRoutineAttempt = now
+	return nil
 }
 
 func (n *notifier) reportDelivery(location client.WakeLocation, batch wakeBatch, err error, retrying bool) {
@@ -519,8 +532,15 @@ func (n *notifier) watchCodex(thread string) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if n.stuckTimer != nil {
-		return
+		if n.stuckThread == thread {
+			return
+		}
+		n.stuckTimer.Stop()
+		openProblems.resolve(n.worker, "wake_stuck")
 	}
+	n.stuckThread = thread
+	n.stuckVersion++
+	version := n.stuckVersion
 	var check func()
 	check = func() {
 		if err := activity.RLock(context.Background()); err != nil {
@@ -532,6 +552,9 @@ func (n *notifier) watchCodex(thread string) {
 		cancel()
 		n.mu.Lock()
 		defer n.mu.Unlock()
+		if version != n.stuckVersion {
+			return
+		}
 		if err != nil {
 			n.stuckTimer = time.AfterFunc(stuckAfter, check)
 			return

@@ -555,3 +555,85 @@ func TestClaudeRejectAfterAuthAck(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestRoutineNeedsDurableCheckpoint(t *testing.T) {
+	state := openCursorStore(filepath.Join(t.TempDir(), "state"))
+	n := newNotifier(&Config{}, &Worker{key: "checkpoint"}, state)
+	n.inboxLookup = func(context.Context) (client.WakeInboxDigest, error) { return client.WakeInboxDigest{}, nil }
+	n.observe(wakeBatch{cursor: "c1", jobs: 1})
+	state.loadErr = errors.New("state unreadable")
+	n.send = func(context.Context, *Config, client.WakeLocation, string) error {
+		t.Fatal("sent before saving")
+		return nil
+	}
+	var location client.WakeLocation
+	location.Kind = "routine"
+	if n.fireRoutine(t.Context(), location, time.Minute) <= 0 || !n.outstanding() || !n.lastRoutineAttempt.IsZero() {
+		t.Fatal("failed checkpoint lost work or started cooldown")
+	}
+	state.loadErr = nil
+	sent := false
+	n.send = func(context.Context, *Config, client.WakeLocation, string) error {
+		sent = true
+		if state.get(routineWakeKey(n.worker.key)) == "" {
+			t.Fatal("missing checkpoint")
+		}
+		return nil
+	}
+	if n.fireRoutine(t.Context(), location, time.Minute) != 0 || !sent || n.outstanding() {
+		t.Fatal("retry failed")
+	}
+}
+
+func TestQueueLocksArePerChat(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	unlock, err := lockCodexQueue(ctx, "first")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	other, err := lockCodexQueue(ctx, "second")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other()
+	wait, stop := context.WithTimeout(ctx, 20*time.Millisecond)
+	defer stop()
+	if release, err := lockCodexQueue(wait, "first"); err == nil {
+		release()
+		t.Fatal("same chat overlapped")
+	} else if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal(err)
+	}
+}
+
+func TestLiveClaudeWithoutKeyWaits(t *testing.T) {
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	dir := claudeSessionsDir()
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := json.Marshal(claudeRegistration{PID: os.Getpid(), SessionID: "live", MessagingSocketPath: "unused"})
+	if err := os.WriteFile(filepath.Join(dir, "one.json"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := deliverClaude(t.Context(), "live", "wake"); err == nil || permanent(err) || errors.Is(err, errNoChat) {
+		t.Fatalf("expected transient failure: %v", err)
+	}
+}
+
+func TestStuckWatchFollowsChat(t *testing.T) {
+	n := newNotifier(&Config{StuckMinutes: 5}, &Worker{key: "stuck-watch"}, nil)
+	n.watchCodex("one")
+	first := n.stuckTimer
+	n.watchCodex("one")
+	if first != n.stuckTimer {
+		t.Fatal("same chat restarted the timer")
+	}
+	n.watchCodex("two")
+	defer n.stuckTimer.Stop()
+	if n.stuckThread != "two" || n.stuckTimer == first || first.Stop() {
+		t.Fatal("old watcher still running")
+	}
+}

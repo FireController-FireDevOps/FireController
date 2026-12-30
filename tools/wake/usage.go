@@ -139,7 +139,7 @@ func readCodexUsage(ctx context.Context) (codexUsage, error) {
 	return readAccountUsage(rpc.call)
 }
 
-// codexTurn is the last turn of a Codex chat.
+// codexTurn is one recent turn of a Codex chat.
 type codexTurn struct {
 	ID          string `json:"id"`
 	Status      string `json:"status"`
@@ -153,7 +153,7 @@ func (t codexTurn) outOfUsage() bool {
 	return t.Error != nil && strings.Trim(string(t.Error.CodexErrorInfo), `"`) == "usageLimitExceeded"
 }
 
-func latestCodexTurn(ctx context.Context, thread string) (codexTurn, error) {
+func wakeCodexTurn(ctx context.Context, thread string, since int64) (codexTurn, error) {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	rpc, err := dialAppServer(ctx, codexControlSocket())
@@ -164,13 +164,24 @@ func latestCodexTurn(ctx context.Context, thread string) (codexTurn, error) {
 	var turns struct {
 		Data []codexTurn `json:"data"`
 	}
-	if err := rpc.call("thread/turns/list", map[string]any{"threadId": thread, "limit": 1, "sortDirection": "desc", "itemsView": "notLoaded"}, &turns); err != nil {
+	if err := rpc.call("thread/turns/list", map[string]any{"threadId": thread, "limit": 32, "sortDirection": "desc", "itemsView": "notLoaded"}, &turns); err != nil {
 		return codexTurn{}, err
 	}
-	if len(turns.Data) == 0 {
+	return selectWakeTurn(turns.Data, since)
+}
+
+// A new successful turn after the allowance resets can obscure an earlier
+// usage failure between polls. Only inspect completions in this watch window.
+func selectWakeTurn(turns []codexTurn, since int64) (codexTurn, error) {
+	if len(turns) == 0 {
 		return codexTurn{}, errors.New("chat has no turns")
 	}
-	return turns.Data[0], nil
+	for _, turn := range turns {
+		if turn.CompletedAt != nil && *turn.CompletedAt >= since && turn.outOfUsage() {
+			return turn, nil
+		}
+	}
+	return turns[0], nil
 }
 
 // usageWaiter is one Codex chat whose wake is held.
@@ -203,7 +214,7 @@ type usageGate struct {
 	read     func(context.Context) (codexUsage, error)
 	lookup   func(context.Context) ([]outageChat, error)
 	send     func(context.Context, *Config, client.WakeLocation, string) error
-	turn     func(context.Context, string) (codexTurn, error)
+	turn     func(context.Context, string, int64) (codexTurn, error)
 	queued   func(context.Context, string) (bool, error)
 	every    time.Duration // how often a delivered wake's turn is checked
 
@@ -222,7 +233,7 @@ type usageGate struct {
 func newUsageGate(config *Config, store *cursorStore) *usageGate {
 	g := &usageGate{
 		config: config, store: store, now: time.Now, read: readCodexUsage, send: deliver,
-		turn: latestCodexTurn, queued: codexWakeWaiting, every: turnWatchEvery, gaveUp: map[outageChat]bool{},
+		turn: wakeCodexTurn, queued: codexWakeWaiting, every: turnWatchEvery, gaveUp: map[outageChat]bool{},
 		lookup: func(ctx context.Context) ([]outageChat, error) { return allCoordinatorChats(ctx, config) },
 	}
 	if store != nil {
@@ -552,11 +563,13 @@ func (n *notifier) watchTurn(thread string, batch wakeBatch) {
 	n.turnMu.Lock()
 	n.turnWatch++
 	watch := n.turnWatch
-	if n.watchThread != thread {
+	if n.watchThread != thread || n.watched.empty() {
+		n.watchSince = n.lastWake.Unix()
 		n.watched = wakeBatch{}
 	}
 	n.watchThread = thread
 	n.watched.add(batch)
+	since := n.watchSince
 	n.turnMu.Unlock()
 	// Codex can fail immediately while the helper is still saving the
 	// cursor or reporting delivery. Use the start of this send attempt.
@@ -585,9 +598,9 @@ func (n *notifier) watchTurn(thread string, batch wakeBatch) {
 				cancel()
 				continue
 			}
-			turn, err := g.turn(ctx, thread)
+			turn, err := g.turn(ctx, thread, since)
 			cancel()
-			if err != nil || turn.Status == "inProgress" || turn.CompletedAt == nil || *turn.CompletedAt < sent {
+			if err != nil || turn.Status == "inProgress" || turn.CompletedAt == nil || *turn.CompletedAt < sent && !(turn.outOfUsage() && *turn.CompletedAt >= since) {
 				continue
 			}
 			n.turnMu.Lock()
