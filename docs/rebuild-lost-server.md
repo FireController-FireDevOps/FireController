@@ -70,7 +70,7 @@ fcd backup-fetch --config /private/offsite.json --destination /private/fetched
 fcd restore --bundle /private/fetched/BACKUP_ID --data-dir /private/data --timeout 45m
 ```
 
-If `fcd` refuses the backup's layout, it names the release that can read it: follow [restoring an old backup](restore-old-backup.md). `restore` prints the new `instance_id`. Allow free space for about three times the unpacked backup.
+If `fcd` refuses the backup's layout, it names the release that wrote it, or says why it can't tell: follow [restoring an old backup](restore-old-backup.md). `restore` prints the new `instance_id`. Allow free space for about three times the unpacked backup.
 
 ## 4. Activate
 

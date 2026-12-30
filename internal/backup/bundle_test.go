@@ -47,20 +47,36 @@ func backupRows(t *testing.T, db *sql.DB) map[string]string {
 	rows.Close()
 	out := map[string]string{}
 	for _, name := range names {
-		items := restoreRows(t, db, `SELECT * FROM "`+name+`"`)
-		var encoded []string
-		for _, row := range items {
-			b, err := json.Marshal(row)
-			if err != nil {
-				t.Fatal(err)
-			}
-			encoded = append(encoded, string(b))
-		}
-		sort.Strings(encoded)
-		h := sha256.Sum256([]byte(strings.Join(encoded, "\n")))
-		out[name] = hex.EncodeToString(h[:])
+		out[name] = backupRowsHash(t, db, `SELECT * FROM "`+name+`"`)
 	}
 	return out
+}
+
+// backupSnapshotRows is backupRows for a bundle's database without the single
+// row a backup adds: the record of the release that wrote it.
+func backupSnapshotRows(t *testing.T, db *sql.DB) map[string]string {
+	t.Helper()
+	if added := len(restoreRows(t, db, `SELECT * FROM metadata WHERE key='`+writerKey+`'`)); added != 1 {
+		t.Fatal("a bundle needs one writer record, got", added)
+	}
+	out := backupRows(t, db)
+	out["metadata"] = backupRowsHash(t, db, `SELECT * FROM metadata WHERE key<>'`+writerKey+`'`)
+	return out
+}
+
+func backupRowsHash(t *testing.T, db *sql.DB, query string) string {
+	t.Helper()
+	var encoded []string
+	for _, row := range restoreRows(t, db, query) {
+		b, err := json.Marshal(row)
+		if err != nil {
+			t.Fatal(err)
+		}
+		encoded = append(encoded, string(b))
+	}
+	sort.Strings(encoded)
+	h := sha256.Sum256([]byte(strings.Join(encoded, "\n")))
+	return hex.EncodeToString(h[:])
 }
 func bundleNativeReferences(t *testing.T, f *restoreFixture) (string, string) {
 	t.Helper()
@@ -212,7 +228,7 @@ func TestBundleCreateInspectFullStateReferencesAndForensicFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	after := backupRows(t, snapshot)
+	after := backupSnapshotRows(t, snapshot)
 	snapshot.Close()
 	if !reflect.DeepEqual(before, after) || !reflect.DeepEqual(before, backupRows(t, f.store.DB())) {
 		t.Fatal("backup changed or dropped canonical records")
@@ -443,7 +459,7 @@ func TestCreateFromDirectoryDuringUncommittedWriter(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer snapshot.Close()
-	if !reflect.DeepEqual(before, backupRows(t, snapshot)) {
+	if !reflect.DeepEqual(before, backupSnapshotRows(t, snapshot)) {
 		t.Fatal("snapshot did not preserve precisely the committed prefix")
 	}
 	// Re-verification is distinct from the bounded backup operation and

@@ -62,9 +62,9 @@ func (p *batchPreparation) checkPackedArchive(ctx context.Context, archive strin
 		return err
 	}
 	packed, err := v.Finish(r.ID)
-	// The review warning comes from a database read, not the manifest.
-	// The digest binds the database bytes that produced that warning.
-	packed.Path, packed.State, packed.UnreadableReviews = s.Path, s.State, s.UnreadableReviews
+	// The review warning and the writer come from a database read, not the
+	// manifest. The digest binds the database bytes that produced both.
+	packed.Path, packed.State, packed.UnreadableReviews, packed.Origin = s.Path, s.State, s.UnreadableReviews, s.Origin
 	if err != nil || packed != s {
 		return failure("offsite_archive_invalid")
 	}

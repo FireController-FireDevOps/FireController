@@ -276,8 +276,9 @@ func unpackVerifiedArchive(ctx context.Context, f *os.File, destination string, 
 	s, err := backup.Inspect(ctx, filepath.Join(destination, r.ID))
 	if err != nil {
 		var refused *core.Error
-		if ctx.Err() == nil && errors.Is(err, backup.ErrReleaseMismatch) && errors.As(err, &refused) {
-			// Keep the message: it says which release can read this copy.
+		if ctx.Err() == nil && (errors.Is(err, backup.ErrReleaseMismatch) || errors.Is(err, backup.ErrLayoutUnproven)) && errors.As(err, &refused) {
+			// Keep the message: it says which release can read this copy,
+			// or why nobody can tell.
 			return backup.Summary{}, errors.Join(core.Fail("backup_release_mismatch", refused.Message, 409), err)
 		}
 		return backup.Summary{}, transferFailure(ctx, err, "offsite_archive_invalid")
