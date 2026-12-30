@@ -60,6 +60,17 @@
 .appearance-editor textarea {
   font-family: ui-monospace, monospace;
 }
+.connect-card label.write-consent {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  margin: 14px 0;
+}
+.connect-card .write-consent input[type="checkbox"] {
+  width: auto;
+  flex: none;
+  margin: 3px 0;
+}
 @media (max-width: 600px) {
   .browser-action-form {
     gap: 10px;
