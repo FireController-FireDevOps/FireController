@@ -1,0 +1,124 @@
+//go:build !windows
+
+package main
+
+import (
+	"context"
+
+	"os"
+	"path/filepath"
+	"testing"
+	"testing/synctest"
+	"time"
+)
+
+func TestPendingReplacementGetsBoundaryBeforeNextDrain(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "fc-wake")
+	if err := os.WriteFile(path, []byte("replacement"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		// The activity channels must belong to this fake-time bubble so
+		// synctest can observe the updater's blocked reservation.
+		previous := activity
+		activity = newWakeActivity()
+		defer func() { activity = previous }()
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		firstInHand := make(chan struct{})
+		releaseFirst := make(chan struct{})
+		order := make(chan string, 2)
+		followDone, updateDone := make(chan struct{}), make(chan struct{})
+		// The active follower takes a shared slot while it delivers.
+		go func() {
+			defer close(followDone)
+			if activity.RLock(ctx) != nil {
+				return
+			}
+			close(firstInHand)
+			select {
+			case <-releaseFirst:
+			case <-ctx.Done():
+				activity.RUnlock()
+				return
+			}
+			activity.RUnlock()
+			if activity.RLock(ctx) != nil {
+				return
+			}
+			defer activity.RUnlock()
+			order <- "drain"
+		}()
+		defer func() {
+			cancel()
+			<-followDone
+		}()
+		<-firstInHand
+		u := &selfUpdate{managed: true, executable: path, look: time.Millisecond,
+			execute: func(string, []string, []string) error {
+				order <- "replacement"
+				return os.ErrPermission
+			}}
+		go func() { defer close(updateDone); u.run(ctx) }()
+		defer func() { cancel(); <-updateDone }()
+		// The update observes its new executable while the first wake is
+		// in hand. With polling TryLock it misses the immediately following
+		// safe boundary, since the next probe would be at 51ms.
+		time.Sleep(2 * time.Millisecond)
+		synctest.Wait()
+		close(releaseFirst)
+		select {
+		case got := <-order:
+			if got != "replacement" {
+				t.Fatalf("pending replacement was overtaken by %s", got)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("replacement never obtained the safe boundary")
+		}
+		select {
+		case got := <-order:
+			if got != "drain" {
+				t.Fatalf("delivery did not resume after failed exec: %s", got)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("failed exec left delivery blocked")
+		}
+	})
+}
+
+func TestActivityCancellationReleasesAdmissionWithoutCuttingOffCurrentDrain(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := newWakeActivity()
+		ctx := t.Context()
+		if err := a.Lock(ctx); err != nil {
+			t.Fatal(err)
+		}
+		replacement, cancelReplacement := context.WithCancel(ctx)
+		defer cancelReplacement()
+		replaced := make(chan error, 1)
+		go func() { replaced <- a.Lock(replacement) }()
+		synctest.Wait() // replacement owns admission, but drain is in hand
+		next, cancelNext := context.WithCancel(ctx)
+		defer cancelNext()
+		admitted := make(chan error, 1)
+		go func() { admitted <- a.Lock(next) }()
+		synctest.Wait() // next drain waits behind the reservation
+		cancelNext()
+		if err := <-admitted; err != context.Canceled {
+			t.Fatalf("canceled drain did not leave admission wait: %v", err)
+		}
+		cancelReplacement()
+		if err := <-replaced; err != context.Canceled {
+			t.Fatalf("canceled replacement did not leave activity wait: %v", err)
+		}
+		if a.TryLock() {
+			a.Unlock()
+			t.Fatal("cancellation released the current drain's activity")
+		}
+		a.Unlock()
+		if !a.TryLock() {
+			t.Fatal("canceled replacement left its reservation behind")
+		}
+		a.Unlock()
+	})
+}

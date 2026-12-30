@@ -21,6 +21,7 @@ import (
 
 // errNotSteered means the chat is not running a turn on the shared Codex
 // app-server, so the wake falls back to the queue.
+var errSteerUnknown = errors.New("steer outcome unknown")
 var errNotSteered = errors.New("not steered")
 
 // codexControlSocket is the managed Codex app-server ("codex app-server
@@ -77,6 +78,10 @@ func steerCodex(ctx context.Context, socket, thread, text string) error {
 		"input":          []map[string]any{{"type": "text", "text": text}},
 	}
 	if err := rpc.call("turn/steer", params, nil); err != nil {
+		var refusal *rpcRejection
+		if !errors.As(err, &refusal) {
+			return fmt.Errorf("%w: %v", errSteerUnknown, err)
+		}
 		// A turn that ended in between, or a turn kind Codex will not steer
 		// (such as a goal turn), still takes the wake through the queue.
 		return fmt.Errorf("%w: turn/steer: %v", errNotSteered, err)
@@ -206,6 +211,8 @@ func (r *appServerRPC) Close() error {
 	return r.conn.Close()
 }
 
+type rpcRejection struct{ error }
+
 // call sends one request and reads until its reply, skipping notifications.
 func (r *appServerRPC) call(method string, params any, result any) error {
 	r.next++
@@ -230,7 +237,7 @@ func (r *appServerRPC) call(method string, params any, result any) error {
 			continue
 		}
 		if reply.Error != nil {
-			return fmt.Errorf("%s: %s", method, reply.Error.Message)
+			return &rpcRejection{fmt.Errorf("%s: %s", method, reply.Error.Message)}
 		}
 		if result != nil {
 			return json.Unmarshal(reply.Result, result)

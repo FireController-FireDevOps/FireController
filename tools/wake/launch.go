@@ -117,7 +117,7 @@ func launchClaude(ctx context.Context, req launchRequest) (launchedChat, error) 
 		args = append(args, "--effort", req.Effort)
 	}
 	args = append(args, "--", req.Message)
-	cmd := exec.CommandContext(ctx, claudeBinary(), args...)
+	cmd := wakeCommand(ctx, claudeBinary(), args...)
 	cmd.Dir = req.Directory
 	out, err := cmd.CombinedOutput()
 	text := strings.TrimSpace(string(out))
@@ -127,7 +127,11 @@ func launchClaude(ctx context.Context, req launchRequest) (launchedChat, error) 
 		if rest, ok := strings.CutPrefix(strings.TrimSpace(line), "backgrounded · "); ok {
 			id, _, _ := strings.Cut(rest, " ")
 			if err == nil && id != "" {
-				return launchedChat{ID: claudeSessionID(ctx, id)}, nil
+				full := claudeSessionID(ctx, id)
+				if full == "" {
+					return launchedChat{}, errors.New("Claude started but its full session ID is unconfirmed; check the existing session before retrying")
+				}
+				return launchedChat{ID: full}, nil
 			}
 		}
 	}
@@ -141,11 +145,22 @@ func launchClaude(ctx context.Context, req launchRequest) (launchedChat, error) 
 // prints. The chat claims its wakes and confirms startup with the full ID, and
 // the service compares the two.
 func claudeSessionID(ctx context.Context, short string) string {
-	out, err := exec.CommandContext(ctx, claudeBinary(), "agents", "--json").Output()
-	if err != nil {
-		return short
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	for ctx.Err() == nil {
+		out, err := wakeCommand(ctx, claudeBinary(), "agents", "--json").Output()
+		if err == nil {
+			if full := matchClaudeSession(out, short); full != short {
+				return full
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return ""
+		case <-time.After(250 * time.Millisecond):
+		}
 	}
-	return matchClaudeSession(out, short)
+	return ""
 }
 
 func matchClaudeSession(listing []byte, short string) string {
@@ -170,12 +185,12 @@ func projectCheckoutSetting(project string) string {
 func runLegacyLaunch(config *Config, project, kind, permission, model, effort, name, messageFile string) int {
 	if project == "" {
 		fmt.Fprintln(os.Stderr, "launch: supply -project HANDLE from project_checkouts")
-		return 1
+		return 2
 	}
 	dir := config.ProjectCheckouts[project]
 	if !checkoutDirectoryAvailable(dir) {
 		fmt.Fprintf(os.Stderr, "launch: configure an available checkout at %s\n", projectCheckoutSetting(project))
-		return 1
+		return 2
 	}
 	data, err := os.ReadFile(messageFile)
 	if err != nil {

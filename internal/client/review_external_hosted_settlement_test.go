@@ -29,18 +29,26 @@ func TestExternalHostedSettlementStrictInput(t *testing.T) {
 	if _, err = client.DecodeExternalHostedSettlementRequest([]byte(rejected)); err != nil {
 		t.Fatal("complete rejected decision rejected", err)
 	}
+	deferred := strings.Replace(rejected, `"rejected"`, `"deferred"`, 1)
+	if _, err = client.DecodeExternalHostedSettlementRequest([]byte(deferred)); err != nil {
+		t.Fatal("supported deferred decision rejected", err)
+	}
+	if _, err = client.DecodeExternalHostedSettlementRequest([]byte(strings.Replace(accepted, `"accepted"`, `"deferred"`, 1))); err == nil {
+		t.Fatal("deferred with fix accepted")
+	}
+
 	for name, raw := range map[string]string{
-		"deferred decision": strings.Replace(rejected, `"rejected"`, `"deferred"`, 1),
-		"omitted choice":    strings.Replace(clean, `"count_round":false,`, "", 1),
-		"null choice":       strings.Replace(clean, "false", "null", 1),
-		"omitted findings":  strings.Replace(clean, `,"findings":[]`, "", 1),
-		"null findings":     strings.Replace(clean, `"findings":[]`, `"findings":null`, 1),
-		"duplicate run":     strings.Replace(clean, run, run+","+run, 1),
-		"duplicate finding": strings.Replace(accepted, finding, finding+","+finding, 1),
-		"absent proof":      strings.Replace(accepted, `,"proof_note":"Published fix"`, "", 1),
-		"null fix":          strings.Replace(accepted, `"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"`, "null", 1),
-		"rejected with fix": strings.Replace(accepted, `"accepted"`, `"rejected"`, 1),
-		"unknown field":     strings.Replace(accepted, `"reason":"Verified"`, `"reason":"Verified","extra":0`, 1),
+		"unsupported decision": strings.Replace(rejected, `"rejected"`, `"ignored"`, 1),
+		"omitted choice":       strings.Replace(clean, `"count_round":false,`, "", 1),
+		"null choice":          strings.Replace(clean, "false", "null", 1),
+		"omitted findings":     strings.Replace(clean, `,"findings":[]`, "", 1),
+		"null findings":        strings.Replace(clean, `"findings":[]`, `"findings":null`, 1),
+		"duplicate run":        strings.Replace(clean, run, run+","+run, 1),
+		"duplicate finding":    strings.Replace(accepted, finding, finding+","+finding, 1),
+		"absent proof":         strings.Replace(accepted, `,"proof_note":"Published fix"`, "", 1),
+		"null fix":             strings.Replace(accepted, `"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"`, "null", 1),
+		"rejected with fix":    strings.Replace(accepted, `"accepted"`, `"rejected"`, 1),
+		"unknown field":        strings.Replace(accepted, `"reason":"Verified"`, `"reason":"Verified","extra":0`, 1),
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := client.DecodeExternalHostedSettlementRequest([]byte(raw)); err == nil {

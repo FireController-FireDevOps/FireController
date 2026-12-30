@@ -14,8 +14,8 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/client"
 )
 
-// The reply logged on 27 December 2026, when the weekly allowance ran out.
-const usedUpReply = `{"rateLimits":{"limitId":"codex","primary":{"usedPercent":100,"windowDurationMins":10080,"resetsAt":1798845486},"secondary":null,"credits":{"hasCredits":false,"unlimited":false,"balance":"0"},"planType":"prolite","rateLimitReachedType":"rate_limit_reached"}}`
+// Synthetic exhausted weekly allowance with no extra credits.
+const usedUpReply = `{"rateLimits":{"limitId":"example","primary":{"usedPercent":100,"windowDurationMins":10080,"resetsAt":1800000000},"secondary":null,"credits":{"hasCredits":false,"unlimited":false,"balance":"0"},"planType":"example","rateLimitReachedType":"weekly"}}`
 
 func parseUsage(t *testing.T, reply string) codexUsage {
 	t.Helper()
@@ -28,25 +28,25 @@ func parseUsage(t *testing.T, reply string) codexUsage {
 
 func TestCodexUsageReading(t *testing.T) {
 	u := parseUsage(t, usedUpReply)
-	if !u.out || u.credits || u.weeklyLeft != 0 || !u.resetsAt.Equal(time.Unix(1798845486, 0)) || !u.weeklyResets.Equal(u.resetsAt) {
+	if !u.out || u.credits || u.weeklyLeft != 0 || !u.resetsAt.Equal(time.Unix(1800000000, 0)) || !u.weeklyResets.Equal(u.resetsAt) {
 		t.Fatalf("used up: %+v", u)
 	}
-	u = parseUsage(t, `{"rateLimits":{"primary":{"usedPercent":86,"windowDurationMins":10080,"resetsAt":1798845486},"secondary":{"usedPercent":20,"windowDurationMins":300,"resetsAt":1798000000},"credits":{"hasCredits":true,"unlimited":false,"balance":"12.5"}}}`)
+	u = parseUsage(t, `{"rateLimits":{"primary":{"usedPercent":86,"windowDurationMins":10080,"resetsAt":1800000000},"secondary":{"usedPercent":20,"windowDurationMins":300,"resetsAt":1798000000},"credits":{"hasCredits":true,"unlimited":false,"balance":"12.5"}}}`)
 	if u.out || !u.credits || u.weeklyLeft != 14 {
 		t.Fatalf("low: %+v", u)
 	}
 	// The five-hour window running out holds wakes too, until it resets.
-	u = parseUsage(t, `{"rateLimits":{"primary":{"usedPercent":40,"windowDurationMins":10080,"resetsAt":1798845486},"secondary":{"usedPercent":100,"windowDurationMins":300,"resetsAt":1798000000}}}`)
+	u = parseUsage(t, `{"rateLimits":{"primary":{"usedPercent":40,"windowDurationMins":10080,"resetsAt":1800000000},"secondary":{"usedPercent":100,"windowDurationMins":300,"resetsAt":1798000000}}}`)
 	if !u.out || !u.resetsAt.Equal(time.Unix(1798000000, 0)) || u.weeklyLeft != 60 {
 		t.Fatalf("five hours used: %+v", u)
 	}
 	// The backend's own answer wins over the percentages.
-	u = parseUsage(t, `{"ordinaryUsageAllowed":true,"rateLimits":{"primary":{"usedPercent":100,"windowDurationMins":10080,"resetsAt":1798845486}}}`)
+	u = parseUsage(t, `{"ordinaryUsageAllowed":true,"rateLimits":{"primary":{"usedPercent":100,"windowDurationMins":10080,"resetsAt":1800000000}}}`)
 	if u.out {
 		t.Fatalf("allowed: %+v", u)
 	}
-	u = parseUsage(t, `{"ordinaryUsageAllowed":false,"rateLimits":{"primary":{"usedPercent":90,"windowDurationMins":10080,"resetsAt":1798845486}}}`)
-	if !u.out || !u.resetsAt.Equal(time.Unix(1798845486, 0)) {
+	u = parseUsage(t, `{"ordinaryUsageAllowed":false,"rateLimits":{"primary":{"usedPercent":90,"windowDurationMins":10080,"resetsAt":1800000000}}}`)
+	if !u.out || !u.resetsAt.Equal(time.Unix(1800000000, 0)) {
 		t.Fatalf("not allowed: %+v", u)
 	}
 }
@@ -430,12 +430,17 @@ func TestWakeTurnThatCompletesIsDelivered(t *testing.T) {
 	r.fine(100)
 	done := time.Now().Unix() + 1
 	calls := 0
+	checked := make(chan struct{}, 1)
 	var mu sync.Mutex
 	r.gate.every = time.Millisecond
 	r.gate.turn = func(context.Context, string) (codexTurn, error) {
 		mu.Lock()
 		defer mu.Unlock()
 		calls++
+		select {
+		case checked <- struct{}{}:
+		default:
+		}
 		return codexTurn{Status: "completed", CompletedAt: &done}, nil
 	}
 	r.gate.queued = func(context.Context, string) (bool, error) { return false, nil }
@@ -444,7 +449,11 @@ func TestWakeTurnThatCompletesIsDelivered(t *testing.T) {
 	n.usage = r.gate
 	n.signal(1, 0)
 	n.fire(t.Context())
-	time.Sleep(30 * time.Millisecond)
+	select {
+	case <-checked:
+	case <-time.After(3 * time.Second):
+		t.Fatal("turn was never checked")
+	}
 	mu.Lock()
 	defer mu.Unlock()
 	if n.outstanding() || calls != 1 {
@@ -509,5 +518,106 @@ func TestRetryTurnCannotAcknowledgeANewerHostMessage(t *testing.T) {
 	}
 	if got := resumed.snapshot().Claims["one"]; got.Messages != 1 || len(got.Jobs) != 0 {
 		t.Fatalf("retry affected new message or missed its own job: %+v", got)
+	}
+}
+
+func TestTransientNoticeFailuresRetryOnlyMissingRecipients(t *testing.T) {
+	r, restart := newUsageRig(t)
+	r.fine(12)
+	original := r.gate.send
+	r.gate.send = func(ctx context.Context, c *Config, l client.WakeLocation, text string) error {
+		if l.Target == "coord" {
+			return errors.New("offline")
+		}
+		return original(ctx, c, l, text)
+	}
+	r.admit(t, "a")
+	if got := r.takeSent(); got != "codex-coord low" {
+		t.Fatal(got)
+	}
+	restart()
+	r.admit(t, "a")
+	if got := r.takeSent(); got != "coord low" {
+		t.Fatal(got)
+	}
+	r.out(r.now.Add(time.Hour))
+	r.now = r.now.Add(2 * time.Minute)
+	r.admit(t, "a")
+	if got := r.takeSent(); got != "coord out" {
+		t.Fatal(got)
+	}
+	r.fine(90)
+	r.now = r.now.Add(time.Hour)
+	r.gate.send = func(context.Context, *Config, client.WakeLocation, string) error { return errors.New("offline") }
+	if wait := r.admit(t, "a"); wait > 0 {
+		t.Fatal("failed recovery held a wake")
+	}
+	restart()
+	r.admit(t, "a")
+	r.admit(t, "a")
+	if got := r.takeSent(); got != "coord back" {
+		t.Fatal(got)
+	}
+}
+
+func TestOverlappingTurnWatchesKeepBothJobsAndIgnoreLateResult(t *testing.T) {
+	r, _ := newUsageRig(t)
+	g := r.gate
+	g.every = time.Millisecond
+	target := "chat"
+	n := hostNotifier(t, nil, &fakeReporter{}, &target, nil)
+	n.usage = g
+	n.lastWake = time.Now()
+	restored := make(chan wakeBatch, 2)
+	n.hostRetryJobs = func(batch wakeBatch) error { restored <- batch; return nil }
+	var mu sync.Mutex
+	attempts := 0
+	g.queued = func(context.Context, string) (bool, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		attempts++
+		if attempts == 1 {
+			return false, errors.New("temporary")
+		}
+		return attempts == 2, nil
+	}
+	first, release := make(chan struct{}), make(chan struct{})
+	calls := 0
+	g.turn = func(ctx context.Context, _ string) (codexTurn, error) {
+		mu.Lock()
+		calls++
+		call, probes := calls, attempts
+		mu.Unlock()
+		if probes < 3 {
+			t.Error("turn read before queue cleared")
+		}
+		if call == 1 {
+			close(first)
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return codexTurn{}, ctx.Err()
+			}
+		}
+		done := time.Now().Unix() + 1
+		turn := codexTurn{Status: "failed", CompletedAt: &done}
+		_ = json.Unmarshal([]byte(`{"codexErrorInfo":"usageLimitExceeded"}`), &turn.Error)
+		return turn, nil
+	}
+	n.watchTurn(target, wakeBatch{jobs: 1, hostSequence: 1, hostJobs: map[string]int64{"one": 1}})
+	select {
+	case <-first:
+	case <-time.After(3 * time.Second):
+		t.Fatal("no first probe")
+	}
+	n.watchTurn(target, wakeBatch{jobs: 1, hostSequence: 2, hostJobs: map[string]int64{"two": 2}})
+	close(release)
+	select {
+	case b := <-restored:
+		if b.jobs != 2 || b.hostJobs["one"] != 1 || b.hostJobs["two"] != 2 {
+			t.Fatal(b)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("jobs lost")
 	}
 }

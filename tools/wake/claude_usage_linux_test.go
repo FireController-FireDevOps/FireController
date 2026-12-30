@@ -97,3 +97,17 @@ func TestClaudeStatusReachesComputerReport(t *testing.T) {
 		t.Fatal(report)
 	}
 }
+
+func TestOldRedrawCannotReplaceFreshSession(t *testing.T) {
+	home := t.TempDir()
+	now := time.Unix(1800000000, 0)
+	used := 10.0
+	week := &claudeLimit{Used: &used, Reset: now.Add(7 * 24 * time.Hour).Unix()}
+	for i := 0; i <= 128; i++ {
+		storeClaude(home, now.Add(time.Duration(i)*time.Second), nil, week, fmt.Sprint(i), 1)
+	}
+	storeClaude(home, now.Add(time.Hour), nil, week, "0", 1)
+	if sample := lastClaudeUsage(home, now.Add(time.Hour)); sample == nil || sample.Sampled != now.Unix()+128 {
+		t.Fatalf("redraw changed reading: %+v", sample)
+	}
+}

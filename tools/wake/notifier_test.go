@@ -283,8 +283,15 @@ func fakeAppServer(t *testing.T, thread, turnStatus string) (string, *[]map[stri
 			case "thread/loaded/list":
 				result = map[string]any{"data": []string{thread}}
 			case "thread/turns/list":
+				if turnStatus == "disconnect" {
+					result = map[string]any{"data": []map[string]any{{"id": "turn-1", "status": "inProgress"}}}
+					break
+				}
 				result = map[string]any{"data": []map[string]any{{"id": "turn-1", "status": turnStatus}}}
 			case "turn/steer":
+				if turnStatus == "disconnect" {
+					return
+				}
 				steers = append(steers, call.Params)
 				result = map[string]any{"turnId": "turn-1"}
 			case "thread/resume":
@@ -308,6 +315,14 @@ func TestCheckPeerRefusesAnotherUsersSocket(t *testing.T) {
 	}
 	if checkPeer(conn, os.Getuid()+1) == nil {
 		t.Fatal("another user's socket accepted")
+	}
+}
+
+func TestUnknownSteerDoesNotFallBackToQueue(t *testing.T) {
+	socket, _ := fakeAppServer(t, "thread-1", "disconnect")
+	err := steerCodex(t.Context(), socket, "thread-1", "synthetic wake")
+	if !errors.Is(err, errSteerUnknown) || errors.Is(err, errNotSteered) {
+		t.Fatal(err)
 	}
 }
 
@@ -480,5 +495,61 @@ func TestLocalWakeWaitsForPauseState(t *testing.T) {
 	}
 	if n.fire(t.Context()) != 0 || n.outstanding() {
 		t.Fatal("confirmed pause did not suppress the wake")
+	}
+}
+
+func TestQuietHoursUseWallClockAcrossDST(t *testing.T) {
+	loc, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []time.Time{time.Date(2026, 3, 8, 0, 0, 0, 0, loc), time.Date(2026, 11, 1, 0, 0, 0, 0, loc)} {
+		for _, start := range []string{"00:00", "23:00"} {
+			c := Config{QuietHours: &QuietHours{Start: start, End: "08:00"}}
+			want := time.Date(d.Year(), d.Month(), d.Day(), 8, 0, 0, 0, loc)
+			at := d
+			if start == "23:00" {
+				at = d.Add(-time.Minute)
+			}
+			if got := c.quietUntil(at); !got.Equal(want) || !c.quietUntil(want).IsZero() {
+				t.Fatalf("%v: %v, want %v", at, got, want)
+			}
+		}
+	}
+}
+
+func TestUncertainOpenRequiresFreshResolution(t *testing.T) {
+	r := &fakeReporter{}
+	w := &Worker{id: "worker_test", manager: r}
+	p := newProblems()
+	p.resolve(w, "wake_stuck")
+	r.down = true
+	p.raise(w, "wake_stuck", "test")
+	r.down = false
+	p.resolve(w, "wake_stuck")
+	if len(r.health) != 2 {
+		t.Fatal(r.health)
+	}
+}
+
+func TestQueueInspectionDistinguishesMissingAndUnreadable(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("CODEX_HOME", home)
+	if pending, err := codexWakeWaiting(t.Context(), "test"); err != nil || pending {
+		t.Fatal(pending, err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "queue_1.sqlite"), []byte("broken"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := codexWakeWaiting(t.Context(), "test"); err == nil {
+		t.Fatal("unreadable queue accepted")
+	}
+}
+func TestClaudeRejectAfterAuthAck(t *testing.T) {
+	if !permanent(checkClaudeReplies(strings.NewReader("{\"type\":\"auth_ok\"}\n{\"type\":\"error\"}\n"), 12)) {
+		t.Fatal("missed user rejection")
+	}
+	if err := checkClaudeReplies(strings.NewReader(""), 12); err != nil {
+		t.Fatal(err)
 	}
 }

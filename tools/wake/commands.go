@@ -98,8 +98,7 @@ func lookUpCommand(ctx context.Context, config *Config, id string) (status int, 
 	for _, arg := range config.CommandStatus[1:] {
 		args = append(args, strings.ReplaceAll(arg, "{id}", id))
 	}
-	command := exec.CommandContext(ctx, config.CommandStatus[0], args...)
-	command.WaitDelay = 5 * time.Second
+	command := wakeCommand(ctx, config.CommandStatus[0], args...)
 	err = command.Run()
 	if ctx.Err() != nil {
 		return 0, false, ctx.Err()
@@ -112,4 +111,12 @@ func lookUpCommand(ctx context.Context, config *Config, id string) (status int, 
 		return failed.ExitCode(), failed.ExitCode() != config.CommandUnfinished, nil
 	}
 	return 0, err == nil, err
+}
+
+// A descendant may inherit stdout or stderr. Bound the wait for those
+// descriptors once the command exits or the caller cancels.
+func wakeCommand(ctx context.Context, name string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.WaitDelay = 5 * time.Second
+	return cmd
 }

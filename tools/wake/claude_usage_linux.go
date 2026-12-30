@@ -56,6 +56,7 @@ type claudeState struct {
 type claudeResponse struct {
 	Key       string `json:"key"`
 	APIMillis int64  `json:"api_ms"`
+	Until     int64  `json:"until,omitempty"`
 }
 
 func claudeUsagePath(home string) string {
@@ -140,10 +141,16 @@ func storeClaude(home string, now time.Time, five, week *claudeLimit, session st
 			}
 			state.Seen = slices.Delete(state.Seen, i, i+1)
 		}
-		state.Seen = append(state.Seen, claudeResponse{Key: key, APIMillis: apiMillis})
-		if len(state.Seen) > 128 {
-			state.Seen = state.Seen[len(state.Seen)-128:]
+		state.Seen = slices.DeleteFunc(state.Seen, func(r claudeResponse) bool { return r.Until > 0 && r.Until <= sample.Sampled })
+		// Hold a new reading rather than evict a still valid redraw marker.
+		if len(state.Seen) >= 200 {
+			return
 		}
+		var until int64
+		for _, w := range sample.Windows {
+			until = max(until, w.Reset)
+		}
+		state.Seen = append(state.Seen, claudeResponse{Key: key, APIMillis: apiMillis, Until: until})
 	}
 	state.Latest = sample
 	_ = savePrivateJSON(path, state)

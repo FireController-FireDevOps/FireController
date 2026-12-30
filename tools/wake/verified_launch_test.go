@@ -307,3 +307,14 @@ func TestClaudeLaunchReportsFullSessionID(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestMissingLaunchArgumentsAndUnknownSession(t *testing.T) {
+	if code := runLegacyLaunch(&Config{}, "", "", "", "", "", "", ""); code != 2 {
+		t.Fatal(code)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if id := claudeSessionID(ctx, "short"); id != "" {
+		t.Fatal("unconfirmed session", id)
+	}
+}

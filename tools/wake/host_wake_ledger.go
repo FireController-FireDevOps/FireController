@@ -44,9 +44,20 @@ type hostWakeLedger struct {
 	key   string
 	saved hostWakeCheckpoint
 	acks  []hostWakeAcknowledgement
+	// Only in-process callbacks can outlive an acknowledged claim. Keep
+	// their generation and message watermark until this helper exits.
+	recent map[string]hostWakeReceipt
+}
+
+type hostWakeReceipt struct {
+	claim           client.HostWakeClaim
+	messagesThrough int64
 }
 
 func openHostWakeLedger(s *cursorStore, key string) (*hostWakeLedger, error) {
+	if s.loadErr != nil {
+		return nil, s.loadErr
+	}
 	raw := s.get(key)
 	state := hostWakeCheckpoint{Cursor: raw}
 	if strings.HasPrefix(raw, "{") {
@@ -57,7 +68,7 @@ func openHostWakeLedger(s *cursorStore, key string) (*hostWakeLedger, error) {
 	if state.Claims == nil {
 		state.Claims = map[string]hostWakeWork{}
 	}
-	return &hostWakeLedger{store: s, key: key, saved: state}, nil
+	return &hostWakeLedger{store: s, key: key, saved: state, recent: map[string]hostWakeReceipt{}}, nil
 }
 
 func (l *hostWakeLedger) snapshot() hostWakeCheckpoint {
@@ -85,6 +96,9 @@ func (l *hostWakeLedger) accept(cursor string, items []client.HostWakeAttentionI
 			continue
 		}
 		claim := client.HostWakeClaim{WorkerID: item.WorkerID, Kind: item.Kind, Target: item.Target, ClaimGeneration: item.ClaimGeneration}
+		if previous, ok := l.recent[item.WorkerID]; ok && (previous.claim.ClaimGeneration > claim.ClaimGeneration || previous.claim.ClaimGeneration == claim.ClaimGeneration && previous.claim != claim) {
+			continue
+		}
 		work := next.Claims[item.WorkerID]
 		additional := delta[item.WorkerID]
 		if work.Claim.ClaimGeneration > claim.ClaimGeneration {
@@ -123,7 +137,15 @@ func (l *hostWakeLedger) accept(cursor string, items []client.HostWakeAttentionI
 	if len(next.Claims) > maxHostWakeClaims {
 		return nil, errors.New("pending host wake claim limit reached")
 	}
-	return delta, l.persist(next)
+	if err := l.persist(next); err != nil {
+		return nil, err
+	}
+	for worker, work := range delta {
+		if l.recent[worker].claim != work.Claim {
+			l.recent[worker] = hostWakeReceipt{claim: work.Claim}
+		}
+	}
+	return delta, nil
 }
 
 // Restore job hints after an accepted wake ran out of usage. Preserve the
@@ -133,6 +155,9 @@ func (l *hostWakeLedger) retryJobs(claim client.HostWakeClaim, batch wakeBatch) 
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	next := l.withAcknowledgements()
+	if recent, ok := l.recent[claim.WorkerID]; ok && recent.claim != claim {
+		return nil
+	}
 	work, exists := next.Claims[claim.WorkerID]
 	if exists && work.Claim != claim {
 		return nil
@@ -156,7 +181,23 @@ func (l *hostWakeLedger) retryJobs(claim client.HostWakeClaim, batch wakeBatch) 
 func (l *hostWakeLedger) acknowledge(claim client.HostWakeClaim, batch wakeBatch) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.acks = append(l.acks, hostWakeAcknowledgement{claim, batch})
+	if w, ok := l.saved.Claims[claim.WorkerID]; ok && claim == w.Claim {
+		r := l.recent[claim.WorkerID]
+		if r.claim != claim {
+			r = hostWakeReceipt{claim: claim}
+		}
+		if batch.messages > 0 {
+			if batch.hostSequence <= r.messagesThrough {
+				batch.messages = 0
+			} else {
+				r.messagesThrough = batch.hostSequence
+			}
+		}
+		l.recent[claim.WorkerID] = r
+		if batch.messages > 0 || len(batch.hostJobs) > 0 {
+			l.acks = append(l.acks, hostWakeAcknowledgement{claim, batch})
+		}
+	}
 	return l.persist(l.withAcknowledgements())
 }
 

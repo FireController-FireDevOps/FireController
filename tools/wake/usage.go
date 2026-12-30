@@ -183,6 +183,7 @@ type usageWaiter struct {
 // usageState is saved, so a restart neither repeats a notice nor loses the
 // order in which held chats are woken.
 type usageState struct {
+	Warned    []outageChat  `json:"warned,omitempty"`
 	HeldSince time.Time     `json:"held_since,omitzero"`
 	ResetsAt  time.Time     `json:"resets_at,omitzero"`
 	Told      []outageChat  `json:"told,omitempty"` // told Codex is out, not yet that it is back
@@ -261,6 +262,9 @@ func (g *usageGate) admit(ctx context.Context, chat string) time.Duration {
 	g.warn(ctx, u)
 	if !g.state.HeldSince.IsZero() {
 		g.back(ctx, now)
+	} else if len(g.state.Told) > 0 {
+		g.retryRecovery(ctx)
+		g.save()
 	}
 	if g.state.BackSince.IsZero() {
 		return 0
@@ -354,10 +358,8 @@ func (g *usageGate) hold(ctx context.Context, u codexUsage, now time.Time) {
 // staged release.
 func (g *usageGate) back(ctx context.Context, now time.Time) {
 	log.Printf("codex usage: back, held since %s; waking %d held Codex chats a few at a time", g.state.HeldSince.UTC().Format(time.RFC3339), len(g.state.Waiting))
-	for _, chat := range g.state.Told {
-		g.tell(ctx, chat, usageBackText())
-	}
-	g.state.HeldSince, g.state.ResetsAt, g.state.Told = time.Time{}, time.Time{}, nil
+	g.retryRecovery(ctx)
+	g.state.HeldSince, g.state.ResetsAt = time.Time{}, time.Time{}
 	g.state.BackSince, g.state.Released = now, nil
 	if len(g.state.Waiting) == 0 {
 		g.state.BackSince = time.Time{}
@@ -365,17 +367,27 @@ func (g *usageGate) back(ctx context.Context, now time.Time) {
 	g.save()
 }
 
-// warn tells every coordinator once a week when little usage is left.
-// Codex's estimate of the same reset can drift by a few seconds.
+// Retry transient failures on later admissions, independently of the hold.
+func (g *usageGate) retryRecovery(ctx context.Context) {
+	g.state.Told = slices.DeleteFunc(g.state.Told, func(chat outageChat) bool {
+		return g.tell(ctx, chat, usageBackText()) || g.gaveUp[chat]
+	})
+}
+
+// Warn once per recipient and reset. The reset can drift by a few seconds.
 func (g *usageGate) warn(ctx context.Context, u codexUsage) {
-	if u.out || u.weeklyLeft < 0 || u.weeklyLeft > usageWarnLeft || u.weeklyResets.IsZero() || g.state.WarnedFor.Sub(u.weeklyResets).Abs() <= time.Minute {
+	if u.out || u.weeklyLeft < 0 || u.weeklyLeft > usageWarnLeft || u.weeklyResets.IsZero() {
 		return
 	}
-	g.state.WarnedFor = u.weeklyResets
-	g.save()
-	log.Printf("codex usage: %d%% of the weekly allowance left, telling coordinators", u.weeklyLeft)
+	if g.state.WarnedFor.Sub(u.weeklyResets).Abs() > time.Minute {
+		g.state.WarnedFor = u.weeklyResets
+		g.state.Warned = nil
+	}
 	for _, chat := range g.coordinators(ctx) {
-		g.tell(ctx, chat, usageLowText(u.weeklyLeft, u.weeklyResets))
+		if !slices.Contains(g.state.Warned, chat) && g.tell(ctx, chat, usageLowText(u.weeklyLeft, u.weeklyResets)) {
+			g.state.Warned = append(g.state.Warned, chat)
+			g.save()
+		}
 	}
 }
 
@@ -531,48 +543,63 @@ func (n *notifier) retryTurn(batch wakeBatch) {
 // watchTurn checks how the turn that takes a Codex wake ends. A turn that
 // fails because Codex is out of usage did not deliver the wake: its counts go
 // back into the pending wake and Codex wakes are held. A newer wake to the
-// same chat replaces the watch.
+// same chat takes over the pending job hints.
 func (n *notifier) watchTurn(thread string, batch wakeBatch) {
 	g := n.usage
 	if g == nil {
 		return
 	}
-	n.mu.Lock()
+	n.turnMu.Lock()
 	n.turnWatch++
 	watch := n.turnWatch
-	n.mu.Unlock()
+	if n.watchThread != thread {
+		n.watched = wakeBatch{}
+	}
+	n.watchThread = thread
+	n.watched.add(batch)
+	n.turnMu.Unlock()
 	// Codex can fail immediately while the helper is still saving the
 	// cursor or reporting delivery. Use the start of this send attempt.
 	sent := n.lastWake.Unix()
 	go func() {
+		defer func() {
+			n.turnMu.Lock()
+			defer n.turnMu.Unlock()
+			if n.turnWatch == watch {
+				n.watched = wakeBatch{}
+			}
+		}()
 		for range int(turnWatchFor / max(g.every, time.Millisecond)) {
 			time.Sleep(g.every)
-			n.mu.Lock()
+			n.turnMu.Lock()
 			current := n.turnWatch == watch
-			n.mu.Unlock()
+			n.turnMu.Unlock()
 			if !current {
 				return
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-			turn, err := g.turn(ctx, thread)
-			if err != nil || turn.Status == "inProgress" || turn.CompletedAt == nil || *turn.CompletedAt < sent {
+			// Read the queue first. A turn observed before a pending wake
+			// leaves the queue cannot confirm that wake.
+			waiting, err := g.queued(ctx, thread)
+			if err != nil || waiting {
 				cancel()
 				continue
 			}
-			if turn.outOfUsage() {
-				cancel()
-				log.Printf("worker %s: Codex chat %s ran out of usage, the wake was not delivered", n.worker.name(), thread)
-				g.limitHit(thread)
-				n.retryTurn(batch)
+			turn, err := g.turn(ctx, thread)
+			cancel()
+			if err != nil || turn.Status == "inProgress" || turn.CompletedAt == nil || *turn.CompletedAt < sent {
+				continue
+			}
+			n.turnMu.Lock()
+			defer n.turnMu.Unlock()
+			if n.turnWatch != watch {
 				return
 			}
-			// A turn that was running when the wake was queued has ended; the
-			// wake's own turn is still to come.
-			waiting, err := g.queued(ctx, thread)
-			cancel()
-			if err == nil && waiting {
-				continue
+			if turn.outOfUsage() {
+				g.limitHit(thread)
+				n.retryTurn(n.watched)
 			}
+			n.watched = wakeBatch{}
 			return
 		}
 	}()

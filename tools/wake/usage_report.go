@@ -26,6 +26,8 @@ type usageSample struct {
 
 type usageReporter struct {
 	latest atomic.Pointer[usageSample]
+	// Only observe writes these fields, under the usage gate lock.
+	account, series string
 }
 
 type accountReply struct {
@@ -103,11 +105,10 @@ func (r *usageReporter) observe(now time.Time, u codexUsage, spend bool) {
 		r.latest.Store(nil)
 		return
 	}
-	if old := r.latest.Load(); old != nil && old.Account == sample.Account {
-		sample.Session = old.Session
-	} else {
-		sample.Session = rand.Text()
+	if r.account != sample.Account || r.series == "" {
+		r.account, r.series = sample.Account, rand.Text()
 	}
+	sample.Session = r.series
 	r.latest.Store(&sample)
 }
 

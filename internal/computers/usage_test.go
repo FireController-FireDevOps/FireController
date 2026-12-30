@@ -77,3 +77,14 @@ func TestClaudeUsageExpiresIndependentlyAndNeverHolds(t *testing.T) {
 		t.Fatal("duplicate window")
 	}
 }
+
+func TestEarlierReadingFromNewLoginReplacesPreviousHold(t *testing.T) {
+	now := time.Unix(1800000000, 0)
+	r := Record{Seen: now}
+	r.applyUsage(now, Report{Session: "a", Codex: &CodexUsage{Sampled: now.Unix(), Held: true, Reached: true, Windows: []UsageWindow{}}})
+	u := &CodexUsage{Sampled: now.Unix() - 30, Windows: []UsageWindow{{Minutes: 300, Left: 100}}}
+	r.applyUsage(now, Report{Session: "b", Codex: u})
+	if r.Session != "b" || r.Codex == nil || r.Codex.Held || len(r.History) != 1 || r.History[0].Sampled != u.Sampled {
+		t.Fatal("stale account retained")
+	}
+}

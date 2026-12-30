@@ -92,12 +92,15 @@ func listHostWakeProjects(ctx context.Context, c hostWakeProjectClient) ([]clien
 			return nil, err
 		}
 		projects = append(projects, page.Items...)
-		if !page.HasMore || page.Cursor == "" {
+		if !page.HasMore {
 			return projects, nil
+		}
+		if page.Cursor == "" || page.Cursor == cursor {
+			return nil, errors.New("project list did not advance")
 		}
 		cursor = page.Cursor
 	}
-	return projects, nil
+	return nil, errors.New("project list exceeded 100 pages")
 }
 
 type hostWakeEnded struct {

@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"maps"
 	"os"
 	"path/filepath"
@@ -18,16 +19,25 @@ type cursorStore struct {
 	// existed is false when no state file was found: the helper then only
 	// records positions and skips the first-seen unread backlog wake.
 	existed bool
+	loadErr error
 }
 
 func openCursorStore(path string) *cursorStore {
 	s := &cursorStore{path: path, cursors: map[string]string{}}
-	if data, err := os.ReadFile(path); err == nil {
-		var loaded map[string]string
-		if json.Unmarshal(data, &loaded) == nil && loaded != nil {
-			s.cursors, s.existed = loaded, true
-		}
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return s
 	}
+	if err != nil {
+		s.loadErr = err
+		return s
+	}
+	var loaded map[string]string
+	if err := json.Unmarshal(data, &loaded); err != nil || loaded == nil {
+		s.loadErr = errors.New("unreadable wake cursors, preserving the original file")
+		return s
+	}
+	s.cursors, s.existed = loaded, true
 	return s
 }
 
@@ -43,6 +53,9 @@ func (s *cursorStore) set(key, cursor string) { _ = s.replace(key, cursor) }
 func (s *cursorStore) replace(key, value string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.loadErr != nil {
+		return s.loadErr
+	}
 	if s.cursors[key] == value {
 		return nil
 	}

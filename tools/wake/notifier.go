@@ -70,7 +70,10 @@ type notifier struct {
 	lastWake       time.Time
 	lastReminder   time.Time
 	stuckTimer     *time.Timer
+	turnMu         sync.Mutex
 	turnWatch      int
+	watchThread    string
+	watched        wakeBatch
 
 	// Only the notifier goroutine reads and writes routine timing.
 	lastRoutineAttempt time.Time
@@ -351,7 +354,7 @@ func (n *notifier) fire(ctx context.Context) time.Duration {
 		callCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 		location, err = n.sendWake(callCtx, location, message)
 		cancel()
-		if err == nil || permanent(err) || errors.Is(err, errNoChat) || errors.Is(err, errUnclaimed) || errors.Is(err, errElsewhere) || errors.Is(err, errBusy) {
+		if err == nil || permanent(err) || errors.Is(err, errNoChat) || errors.Is(err, errUnclaimed) || errors.Is(err, errElsewhere) || errors.Is(err, errSteerUnknown) || errors.Is(err, errBusy) {
 			break
 		}
 		if attempt == 3 {
@@ -529,14 +532,16 @@ func (n *notifier) watchCodex(thread string) {
 		cancel()
 		n.mu.Lock()
 		defer n.mu.Unlock()
-		if err == nil && waiting {
+		if err != nil {
+			n.stuckTimer = time.AfterFunc(stuckAfter, check)
+			return
+		}
+		if waiting {
 			openProblems.raise(n.worker, "wake_stuck", fmt.Sprintf("a wake has waited over %d minutes in Codex chat %s: the chat was stopped or is closed", n.config.StuckMinutes, thread))
 			n.stuckTimer = time.AfterFunc(stuckAfter, check)
 			return
 		}
-		if err == nil {
-			openProblems.resolve(n.worker, "wake_stuck")
-		}
+		openProblems.resolve(n.worker, "wake_stuck")
 		n.stuckTimer = nil
 	}
 	n.stuckTimer = time.AfterFunc(stuckAfter, check)

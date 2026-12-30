@@ -359,15 +359,15 @@ func (c *Config) quietUntil(now time.Time) time.Time {
 	if start == end {
 		return time.Time{}
 	}
-	midnight := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
-	offset := now.Sub(midnight)
+	offset := time.Duration(now.Hour())*time.Hour + time.Duration(now.Minute())*time.Minute
+	day := 0
 	switch {
 	case start < end && offset >= start && offset < end:
-		return midnight.Add(end)
 	case start > end && offset >= start:
-		return midnight.AddDate(0, 0, 1).Add(end)
+		day = 1
 	case start > end && offset < end:
-		return midnight.Add(end)
+	default:
+		return time.Time{}
 	}
-	return time.Time{}
+	return time.Date(now.Year(), now.Month(), now.Day()+day, int(end/time.Hour), int(end/time.Minute)%60, 0, 0, now.Location())
 }
