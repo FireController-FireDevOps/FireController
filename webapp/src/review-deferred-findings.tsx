@@ -129,7 +129,7 @@ function DeferredList({ number }: { number?: number }) {
   }, [query.error, fail]);
   const page = query.data;
   const terminal = query.error instanceof ApiError && terminalBrowserSession(query.error);
-  const notice = query.error && (!page || terminal) && (
+  const notice = query.error && (
     <p
       className="notice"
       role="status"
@@ -146,13 +146,14 @@ function DeferredList({ number }: { number?: number }) {
         review workflow. To revisit an imported decision, update its source observation instead.
       </p>
       {notice}
-      {query.error && !page ? (
+      {query.error ? (
         <TryAgain
           aria-label="Try again to load deferred findings"
           disabled={query.isFetching}
           onClick={() => void query.refetch({ cancelRefetch: false })}
         />
-      ) : page ? (
+      ) : null}
+      {page ? (
         page.items.length ? (
           <ul className="review-routed-list">
             {page.items.map((item) => (
@@ -162,7 +163,7 @@ function DeferredList({ number }: { number?: number }) {
         ) : (
           <p className="empty-line">No deferred findings.</p>
         )
-      ) : (
+      ) : query.error ? null : (
         <p className="empty-line" role="status">
           Loading deferred findings…
         </p>
