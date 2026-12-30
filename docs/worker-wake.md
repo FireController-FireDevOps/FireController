@@ -107,7 +107,18 @@ bodies or pause reasons.
 
 ## Staged missing-chat handling
 
-When the claimed chat is missing, the notifier tells the coordinator once per claim. It may use the last working chat only if the service still approves that exact destination for the same worker, host and chat kind. Without confirmation, the wake stays pending. The saved address grants no permission. The current executable still uses the host loop described above.
+When a claimed chat does not exist on this host, the staged notifier tells
+the coordinator once per claim. It rechecks the original claim and tries the
+last chat that worked here for that worker and chat kind. The wake explains
+how to correct the claim. If another worker in the same project also has
+that chat saved, the notifier leaves the wake pending. Codex usage and quiet
+hours still apply. A failed fallback leaves the wake pending too. The current
+executable still uses the host loop described above.
+
+After a reminder, the notifier retries a failed save every minute without
+sending another wake. A restart before the save succeeds can repeat a
+reminder. If a launch command exits but its output times out, the result
+is unknown. Check the existing chat before retrying.
 
 ## Staged usage checks
 
@@ -115,14 +126,20 @@ The current executable runs the single-project Codex host loop. It does
 not start the Claude usage timer, send the usage notices or track job
 reminders with the turn checks described below.
 
+The helper ignores a cached Claude reading with invalid usage windows.
 The optional Claude usage timer stops on reported model use, a charge or
 output over 1 MiB. The helper discards the reading and saves a stop marker.
 Check the installed command before clearing the marker. If a timeout cuts
 off a report before the helper detects use, a charge or overflow, the timer
 retries after 15 minutes. The missing data could hide a charge.
 
+A new exhausted reading without a reset time replaces the old estimate.
+A failed read then keeps the hold in place. The helper checks quiet hours
+before sending each direct usage notice. A recovery that is still due when
+another hold starts waits for the next recovery, once per chat.
+
 Before sending a Codex usage recovery notice, the helper looks up the
-original chat. If the lookup fails, the notice stays pending. If the lookup
+original chat. If a profile or lookup fails, the notice stays pending. If the lookup
 shows that the chat moved, paused or lost its coordinator role, the helper
 drops the notice without redirecting it.
 

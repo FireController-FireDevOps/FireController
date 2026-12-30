@@ -22,9 +22,21 @@ func (n *notifier) lastChat(kind string) string {
 	if n.state == nil {
 		return ""
 	}
-	saved, target, _ := strings.Cut(n.state.get(lastChatKey(n.worker.key)), " ")
+	key := lastChatKey(n.worker.key)
+	project := key[:strings.LastIndexByte(key, '/')+1]
+	n.state.mu.Lock()
+	defer n.state.mu.Unlock()
+	address := n.state.cursors[key]
+	saved, target, _ := strings.Cut(address, " ")
 	if saved != kind {
 		return ""
+	}
+	// A chat may serve different projects. Within this project, do not
+	// guess if it also took a wake for another worker.
+	for other, value := range n.state.cursors {
+		if other != key && strings.HasPrefix(other, project) && value == address {
+			return ""
+		}
 	}
 	return target
 }
@@ -35,21 +47,25 @@ func (n *notifier) saveLastChat(location client.WakeLocation) {
 	}
 }
 
-// A saved chat is only a hint. Only the service lookup bound to this worker
-// and attention can confirm the destination. A profile read is not approval.
-func (n *notifier) approvedLastChat(ctx context.Context, missing client.WakeLocation) (client.WakeLocation, bool) {
-	last := n.lastChat(missing.Kind)
-	if last == "" || last == missing.Target || n.hostLookup == nil || n.worker.id == "" ||
-		(missing.Kind != "codex" && missing.Kind != "claude") ||
-		!strings.EqualFold(missing.Host, n.config.Host) || ctx.Err() != nil {
-		return client.WakeLocation{}, false
+// Revalidate the missing claim itself. The service cannot return the
+// previous target for this generation, even when it was just a typo.
+func (n *notifier) claimStillCurrent(ctx context.Context, missing client.WakeLocation) bool {
+	if missing.Revision <= 0 || missing.WorkerID == "" {
+		return false
 	}
 	check, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	current, err := n.hostLookup(check)
-	return current, err == nil && check.Err() == nil && current.HostWake && current.Revision > 0 &&
-		current.WorkerID == n.worker.id && current.Kind == missing.Kind &&
-		strings.EqualFold(current.Host, missing.Host) && current.Target == last
+	if n.hostLookup != nil {
+		current, err := n.hostLookup(check)
+		return err == nil && check.Err() == nil && current.HostWake &&
+			current.WorkerID == n.worker.id && current == missing
+	}
+	c := n.worker.client.Load()
+	if c == nil || c.Identity().WorkerID != missing.WorkerID {
+		return false
+	}
+	current, err := c.WakeLocation(check)
+	return err == nil && check.Err() == nil && current == missing
 }
 
 // sendWake returns the actual destination on success. Keep the original
@@ -62,16 +78,15 @@ func (n *notifier) sendWake(ctx context.Context, location client.WakeLocation, m
 	if ctx.Err() != nil {
 		return location, ctx.Err()
 	}
-	fallback, approved := n.approvedLastChat(ctx, location)
-	if approved && n.usage != nil && fallback.Kind == "codex" {
-		// Admission can wait on other work. Recheck before sending.
-		approved = n.usage.admit(ctx, fallback.Target) == 0
-		if approved {
-			current, ok := n.approvedLastChat(ctx, location)
-			approved = ok && current == fallback
-		}
+	fallback := location
+	fallback.Target = n.lastChat(location.Kind)
+	available := (location.Kind == "codex" || location.Kind == "claude") &&
+		strings.EqualFold(location.Host, n.config.Host) && fallback.Target != "" && fallback.Target != location.Target
+	if available && n.usage != nil && fallback.Kind == "codex" {
+		available = n.usage.admit(ctx, fallback.Target) == 0
 	}
-	if approved && n.quietWait() == 0 && ctx.Err() == nil {
+	if available && n.claimStillCurrent(ctx, location) && n.lastChat(location.Kind) == fallback.Target &&
+		n.quietWait() == 0 && ctx.Err() == nil {
 		note := fmt.Sprintf("\nYour wake address is wrong: %s chat %s does not exist on %s. This chat is %s. Claim again with worker_wake_location_claim: kind %s, host %s, target %s.",
 			location.Kind, location.Target, n.config.Host, fallback.Target, location.Kind, n.config.Host, fallback.Target)
 		if sendErr := n.send(ctx, n.config, fallback, message+note); sendErr == nil {
