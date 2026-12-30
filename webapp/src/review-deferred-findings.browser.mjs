@@ -76,9 +76,10 @@ test('the Deferred count filters the routed findings list to deferred findings i
     assert.equal(await panel.locator('li').count(), 0);
     await filter.click();
     assert.equal(await filter.getAttribute('aria-pressed'), 'true');
-    const guidance = await panel.locator('.review-routed-empty').first().innerText();
-    assert.match(guidance, /still needs fixing is\s+routed instead/);
-    assert.match(guidance, /imported decision, update its source observation/);
+    const guidance = await panel.getByText('Real findings left for later.', { exact: false }).innerText();
+    assert.match(guidance, /Real findings left for later\. They never block a PR\./);
+    assert.match(guidance, /native decision, change it to accepted in its\s+review workflow/);
+    assert.match(guidance, /imported decision, update its source observation instead\./);
     const first = panel.locator('li').nth(0).locator('details');
     const second = panel.locator('li').nth(1).locator('details');
     await first.locator('summary').click();

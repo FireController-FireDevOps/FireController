@@ -362,6 +362,18 @@ describe('bounded stored Delivery API', () => {
     await expect(api.delivery({ worker_limit: 1 })).resolves.toEqual(full);
     api.close();
   });
+  it('rejects duplicate worker IDs even when both rows fit the requested page', async () => {
+    const api = await client();
+    const full = snapshot();
+    const first = full.workers.items[0];
+    const second = { ...first, id: 'worker_two', name: 'Reviewer', primary_job_id: '' };
+    const page = { ...full, workers: { items: [first, second], has_more: false } };
+    const duplicate = { ...page, workers: { ...page.workers, items: [first, { ...second, id: first.id }] } };
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(json(page)).mockResolvedValueOnce(json(duplicate)));
+    await expect(api.delivery({ worker_limit: 2 })).resolves.toEqual(page);
+    await expect(api.delivery({ worker_limit: 2 })).rejects.toMatchObject({ code: 'invalid_response' });
+    api.close();
+  });
   it('rejects invalid selectors before network and accepts unassigned progress-empty jobs', async () => {
     const api = await client();
     const fetch = vi.fn();
