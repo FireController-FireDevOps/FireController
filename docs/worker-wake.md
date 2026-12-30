@@ -105,6 +105,10 @@ destination details or private inbox flags. Project managers additionally
 see retained peer attention metadata and destination details, never message
 bodies or pause reasons.
 
+## Staged missing-chat handling
+
+When the claimed chat is missing, the notifier tells the coordinator once per claim. It may use the last working chat only if the service still approves that exact destination for the same worker, host and chat kind. Without confirmation, the wake stays pending. The saved address grants no permission. The current executable still uses the host loop described above.
+
 ## Staged usage checks
 
 The current executable runs the single-project Codex host loop. It does
