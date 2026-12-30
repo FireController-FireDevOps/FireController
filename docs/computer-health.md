@@ -67,13 +67,15 @@ The `computers` table of the `instance_health` domain keeps only the latest memo
 
 Health shows each Codex window's percentage left and expected reset, the credit balance when known and whether wakes are waiting. The lowest percentage comes first. Tap a reset or hover over a relative time for the exact time in your time zone. The computer list in the CLI and MCP includes the same figures in `codex`. Times there are Unix seconds. `reached` is the plan limit. `held` takes the [credit setting](worker-wake.md#when-codex-is-out-of-usage) into account.
 
-The helper samples every 15 minutes even when no wake is due. Wake checks can refresh the reading sooner. It checks the login before and after each reading with `account/read`. The computer report carries a random series ID, never the email, account key or provider reply. A change of login starts a separate series. The server keeps at most 96 samples from the last day alongside the computer, one per quarter hour. It drops optional history first if the record is full. The computer list returns just the latest reading.
+The helper samples every 15 minutes even when no wake is due. Wake checks can refresh the reading sooner. It checks the login before and after each reading with `account/read`. The computer report carries a random series ID, never the email, account key or provider reply. A change of login starts a separate series when the helper can distinguish the logins. The server keeps at most 96 samples from the last day alongside the computer, one per quarter hour. It drops optional history first if the record is full. The computer list returns just the latest reading.
 
 A worker's page, message form and open job question show when a Codex wake will wait. The [send receipt](worker-pause.md#what-senders-are-told) tells agents too. Only active, unpaused workers with a current Codex claim on the reporting computer qualify. A warning expires at the earliest of the expected reset, 20 minutes after the usage reading or five minutes without a computer report. A failed read, an uncertain login, a stopped helper or a fresh reading that permits wakes clears the warning. The [wake helper](worker-wake.md#when-codex-is-out-of-usage) decides when to wake the waiting chats.
 
 ### Private history on the computer
 
-The helper keeps up to 90 days of quarter-hour readings in `~/.local/state/fc-wake/usage.json`, separated by local account keys. The old logger's CSV has no reliable account key. Run `python3 tools/wake/usage_history.py import` once to preserve its successful readings separately in `usage-unassigned.json`. It skips raw replies, errors and identities. Keep the CSV intact. After at least three days with both running, run `python3 tools/wake/usage_history.py compare` and check differences and gaps before disabling the old timer.
+The helper keeps up to 90 days of quarter-hour readings in `~/.local/state/fc-wake/usage.json`, separated by local account keys. If Codex supplies only an email address, the helper still reports usage. Unnamed workspaces that return the same email without an account ID can share history and reset estimates.
+
+The old logger's CSV has no reliable account key. Run `python3 tools/wake/usage_history.py import` once to preserve its successful readings separately in `usage-unassigned.json`. It skips raw replies, errors and identities. Keep the CSV intact. After at least three days with both running, run `python3 tools/wake/usage_history.py compare` and check differences and gaps before disabling the old timer.
 
 ## Claude usage
 
