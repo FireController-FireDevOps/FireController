@@ -256,6 +256,10 @@ func (o *outageWatch) tell(ctx context.Context, chat outageChat, text string) bo
 		return false
 	}
 	defer activity.RUnlock()
+	// An earlier notice or the activity wait can cross into quiet hours.
+	if o.held() {
+		return false
+	}
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	err := o.send(ctx, o.config, client.WakeLocation{Kind: chat.Kind, Host: chat.Host, Target: chat.Target}, text)

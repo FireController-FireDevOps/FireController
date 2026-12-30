@@ -338,3 +338,28 @@ func TestOutageRecoveryRetryDoesNotBackdateNextOutage(t *testing.T) {
 	restart()
 	r.want(t, "no repeated notices", 3, "")
 }
+
+func TestOutageNoticeQuietHoursBetweenChats(t *testing.T) {
+	r, _ := newOutageRig(t)
+	r.watch.config.QuietHours = &QuietHours{Start: "22:00", End: "08:00"}
+	send := r.watch.send
+	r.watch.send = func(ctx context.Context, c *Config, l client.WakeLocation, text string) error {
+		err := send(ctx, c, l, text)
+		r.now = r.now.Add(time.Minute)
+		return err
+	}
+	r.want(t, "remember chats", 1, "")
+	r.now = time.Date(2026, 12, 23, 21, 57, 0, 0, time.UTC)
+	r.up = false
+	r.want(t, "only first before quiet hours", 3, "one down")
+	r.want(t, "second stays pending", 1, "")
+	r.now = time.Date(2026, 12, 24, 8, 0, 0, 0, time.UTC)
+	r.want(t, "second after quiet hours", 1, "trig_two down")
+	r.up = true
+	r.now = time.Date(2026, 12, 24, 21, 58, 0, 0, time.UTC)
+	r.want(t, "only first recovery", 2, "one back")
+	r.want(t, "second recovery stays pending", 1, "")
+	r.now = time.Date(2026, 12, 25, 8, 0, 0, 0, time.UTC)
+	r.want(t, "only second recovery", 1, "trig_two back")
+	r.want(t, "no repeat", 1, "")
+}
