@@ -698,3 +698,26 @@ func TestStuckWatchFollowsNewQueueEntry(t *testing.T) {
 		t.Fatal("new entry inherited old timer")
 	}
 }
+
+func TestLiveCursorAdvancesWithUnreadableCheckpoint(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "cursors.json")
+	if err := os.WriteFile(path, []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	store := openCursorStore(path)
+	n := newNotifier(&Config{}, &Worker{key: "worker"}, store)
+	for _, cursor := range []string{"first", "second"} {
+		n.observe(wakeBatch{messages: 1, cursor: cursor})
+		batch := n.take()
+		if batch.cursor != cursor || batch.messages != 1 {
+			t.Fatalf("replayed attention: %+v", batch)
+		}
+		n.finish(batch, false)
+		if n.outstanding() || store.get("worker") != "" {
+			t.Fatal("failed checkpoint changed live or saved attention")
+		}
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != "{" {
+		t.Fatal("original checkpoint changed", err)
+	}
+}

@@ -85,6 +85,8 @@ Both readers use the default local Claude Code login. They never read the sign-i
 
 With the computer owner’s agreement, set `"claude_usage": true` in the [wake helper configuration](../tools/wake/README.md#configuration). It defaults to off. Restart the updated helper. At startup and then every 15 minutes it runs only `claude -p "/usage" --output-format stream-json --verbose` with closed input and a 30-second timeout. It never sends a chat prompt. The helper reads the [structured usage report](https://code.claude.com/docs/en/agent-sdk/typescript#sdkusagereport) for the session and all-model weekly meters, subtracts the percentages used from 100 and ignores model-specific rows. It discards the command output.
 
+Before enabling scheduled readings, check the [startup hooks](https://code.claude.com/docs/en/headless) that run under the computer owner’s login in their home directory. A hook can make its own model call outside the usage report. If that could happen, leave scheduled readings off and use the status line.
+
 The command can be rate limited. Missing reports, unsuccessful results and timeouts do not trigger immediate retries. A field with an unexpected type invalidates the reading. The helper still checks the remaining events for charges and retries at the usual interval if none are reported. If a run reports tokens or a charge, the helper logs a warning and stops the timer across restarts. Check the installed Claude Code version and confirm the command is free before removing `~/.local/state/fc-wake/claude-usage-stopped` and restarting. Set `claude_usage` to false to disable the timer.
 
 ### Optional status line on Linux or WSL
