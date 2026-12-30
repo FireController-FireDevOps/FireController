@@ -88,6 +88,15 @@ describe('private recorded backup status', () => {
       expect(validBackupHealth(bad)).toBe(false);
     expect(validBackupHealth({ ...health, added_later: 1, local: { ...health.local, added_later: 1 } })).toBe(true);
   });
+  it('shows the failed first attempt without implying a successful run', () => {
+    const local = { state: 'failed' as const, last_attempt_at: health.checked_at };
+    const first = copy(card({ ...health, local }), 'On the server');
+    expect(first).toContain('Last attempt');
+    expect(first).not.toContain('Hasn’t run yet');
+    const retry = copy(card({ ...health, local: { ...health.local, ...local } }), 'On the server');
+    expect(retry).toContain('Last worked');
+    expect(retry).not.toContain('Last attempt');
+  });
   it('says when only the clearing of older copies failed', () => {
     const html = card({
       ...health,
