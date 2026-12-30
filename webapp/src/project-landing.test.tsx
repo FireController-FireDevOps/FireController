@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter } from 'react-router';
@@ -176,4 +177,33 @@ it('reads a step’s word and its note, and the month of the first merge', () =>
   const now = new Date('2026-12-25T00:00:00Z');
   expect(mergedSince('2026-10-12T00:00:00Z', now)).toBe('October');
   expect(mergedSince('2025-04-03T00:00:00Z', now)).toBe('April 2025');
+});
+
+it('keeps count labels inside their percentage-height bars rather than beside them in the flex column', () => {
+  const html = draw({
+    ...full,
+    pulls: {
+      ...full.pulls!,
+      weeks: [
+        { monday: '2026-12-07', merged: 100 },
+        { monday: '2026-12-14', merged: 99 },
+        { monday: '2026-12-21', merged: 1 },
+      ],
+    },
+  });
+  expect(html).toContain('<i style="height:100%"><em aria-hidden="true">100</em></i>');
+  expect(html).toContain('<i style="height:99%"></i>');
+  expect(html).toContain('<i style="height:1%"><em aria-hidden="true">1</em></i>');
+});
+
+it('keeps week labels out of bar sizing and reserves room above the plot', () => {
+  const css = readFileSync(new URL('./project-landing.css', import.meta.url), 'utf8');
+  const bar = css.match(/\.landing-weeks li i \{([^}]+)\}/)?.[1];
+  const label = css.match(/\.landing-weeks em \{([^}]+)\}/)?.[1];
+  const plot = css.match(/\.landing \.landing-weeks ol \{([^}]+)\}/)?.[1];
+  expect(bar).toContain('flex-shrink: 0;');
+  expect(bar).toContain('position: relative;');
+  expect(label).toContain('position: absolute;');
+  expect(label).toContain('bottom: 100%;');
+  expect(plot).toContain('margin-top: calc(1.5 * var(--text-m) + 8px);');
 });
