@@ -2,7 +2,7 @@
 
 ## Job attachment client
 
-The upload client allows 45 seconds after identity verification. A service refusal for size (HTTP 413) or a request timeout (HTTP 408) confirms that this attempt saved nothing. A proxy error or an interrupted upload can leave the outcome unknown. Check the job's files first. To recover a receipt, retry with the original file, caption, key and binding.
+The upload client allows 45 seconds after identity verification. Only a validated service refusal for size (HTTP 413) or a body timeout (HTTP 408) confirms that this attempt saved nothing. A proxy can return either status and leave the outcome unknown, as can an interrupted upload. Check the job's files first. To recover a receipt, retry with the original file, caption, key and binding.
 
 The download client publishes a complete file with an exclusive hard link. Choose a new destination on a filesystem that supports hard links. The CLI parsers and MCP definitions are staged. This change does not register the commands, tools or server routes.
 
