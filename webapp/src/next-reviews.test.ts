@@ -342,6 +342,11 @@ describe('current review position badges', () => {
     const v = value();
     v.channels = [{ ...next('hosted', 3), queued_priority: priority(2) }];
     const current = currentNextReviews(snapshot, [{ ...pull(2), head_sha: 'c'.repeat(40) }, pull(3), pull(4)], v);
+    expect(current?.channels[0]).toMatchObject({ state: 'unknown', reason: 'visible_source_changed' });
+    expect(current?.channels[0]?.pull_number).toBeUndefined();
+    expect(current?.channels[0]?.queued_priority).toBeUndefined();
+    expect(reviewChannelPosition(pull(3), snapshot, 'hosted', current)).toBeUndefined();
+    expect(reviewChannelPosition(pull(4), snapshot, 'hosted', current)).toBeUndefined();
     expect(reviewQueueBadge(pull(3))).toBeUndefined();
     expect(reviewQueueBadge(pull(4))).toBeUndefined();
     expect(currentNextReviews('review_snapshot_old', [pull(2)], v)).toBeUndefined();
@@ -681,7 +686,14 @@ it('preserves a shared CLI account wait when the selected PR changes source', ()
   expect(current?.channels[0]).toMatchObject({ state: 'unknown', queued_priority: priority(2) });
   expect(current?.channels[0].pull_number).toBeUndefined();
   expect(reviewChannelPosition(pull(4), snapshot, 'cli', current, undefined, now)?.text).toBe('Quota wait · in 35m');
-  v.channels[0] = { ...v.channels[0], account_wait: 'busy', busy_pull_number: 2 };
+  v.channels[0] = { ...v.channels[0], file_limit_holds: [priority(4)] };
+  const changedPriority = currentNextReviews(snapshot, [{ ...pull(2), head_sha: 'c'.repeat(40) }, pull(3), pull(4)], v);
+  expect(changedPriority?.channels[0]).toMatchObject({ state: 'unknown', file_limit_holds: [priority(4)] });
+  expect(reviewChannelPosition(pull(3), snapshot, 'cli', changedPriority, undefined, now)?.text).toBe(
+    'Quota wait · in 35m',
+  );
+  expect(reviewChannelPosition(pull(4), snapshot, 'cli', changedPriority)?.text).toBe('Too many files');
+  v.channels[0] = { ...v.channels[0], file_limit_holds: undefined, account_wait: 'busy', busy_pull_number: 2 };
   expect(reviewChannelPosition(pull(4), snapshot, 'cli', currentNextReviews(snapshot, visible, v))).toMatchObject({
     text: 'Queued',
     waitingOn: 2,

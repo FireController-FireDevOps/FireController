@@ -369,6 +369,7 @@ export function validReviewProgress(
     value.project_id !== project ||
     !sessionExpiry(value.evaluated_at) ||
     (Object.hasOwn(value, 'hosted_cooldown_until') && !sessionExpiry(value.hosted_cooldown_until)) ||
+    (Object.hasOwn(value, 'hosted_cooldown_chat_limit') && typeof value.hosted_cooldown_chat_limit !== 'boolean') ||
     !Array.isArray(value.items) ||
     value.items.length !== pulls.length
   )
