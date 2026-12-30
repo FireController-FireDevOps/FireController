@@ -12,11 +12,12 @@ func TestRoutineUsageSentOnlyOnce(t *testing.T) {
 	calls := 0
 	g := &usageGate{config: config, send: func(context.Context, *Config, client.WakeLocation, string) error { calls++; return nil }}
 	chat := outageChat{Kind: "routine", Target: "trig_one"}
-	if config.usageRoutine("") != "*" || !g.tell(t.Context(), chat, usageBackText()) || calls != 0 {
+	told := func() bool { ok, _ := g.tell(t.Context(), chat, usageBackText()); return ok }
+	if config.usageRoutine("") != "*" || !told() || calls != 0 {
 		t.Fatal("duplicate direct wake")
 	}
 	config.RoutineTokens = map[string]string{chat.Target: "file"}
-	if config.usageRoutine(chat.Target) != "?" || !g.tell(t.Context(), chat, usageBackText()) || calls != 1 {
+	if config.usageRoutine(chat.Target) != "?" || !told() || calls != 1 {
 		t.Fatal("lost token wake")
 	}
 	config.RoutineRuns = []string{"trig_two"}
@@ -25,7 +26,7 @@ func TestRoutineUsageSentOnlyOnce(t *testing.T) {
 	}
 	config.hostWakeSources = nil
 	chat.Target = "trig_two"
-	if !g.tell(t.Context(), chat, usageBackText()) || calls != 2 {
+	if !told() || calls != 2 {
 		t.Fatal("lost standalone wake")
 	}
 }
