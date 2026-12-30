@@ -8,11 +8,16 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The resync reapplies the same base branch once per exact pair within the
 // spacing, and the ancestry read decides containment from behind_by.
 func TestResyncPullBaseWritesSameBaseOncePerPair(t *testing.T) {
+	// This nonparallel fixture needs fresh ancestry and write history on every run.
+	previous := pullBaseResyncs
+	pullBaseResyncs = &pullBaseResyncMemo{contains: make(map[string]bool), written: make(map[string]time.Time)}
+	t.Cleanup(func() { pullBaseResyncs = previous })
 	head, parent := strings.Repeat("a", 40), strings.Repeat("c", 40)
 	var patches []string
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
