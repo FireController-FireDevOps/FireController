@@ -75,15 +75,49 @@ func deliver(ctx context.Context, config *Config, location client.WakeLocation, 
 // joins the running turn at its next step. Otherwise it queues the text on the
 // thread; whichever Codex process holds the thread (CLI, desktop app or IDE
 // panel) runs it as a new turn, after any running turn. A chat the shared
-// app-server has unloaded is loaded there again so it runs the wake at once. codexQueueMu serializes the check-then-queue
+// app-server has unloaded is loaded there again so it runs the wake at once. lockCodexQueue serializes the check-then-queue
 // below, so two workers that live in the same chat cannot both queue a wake
 // at once.
-var codexQueueMu sync.Mutex
+var codexQueues = struct {
+	sync.Mutex
+	busy map[string]chan struct{}
+}{busy: make(map[string]chan struct{})}
+
+func lockCodexQueue(ctx context.Context, thread string) (func(), error) {
+	for {
+		codexQueues.Lock()
+		if err := ctx.Err(); err != nil {
+			codexQueues.Unlock()
+			return nil, err
+		}
+		done := codexQueues.busy[thread]
+		if done == nil {
+			done = make(chan struct{})
+			codexQueues.busy[thread] = done
+			codexQueues.Unlock()
+			return func() {
+				codexQueues.Lock()
+				delete(codexQueues.busy, thread)
+				close(done)
+				codexQueues.Unlock()
+			}, nil
+		}
+		codexQueues.Unlock()
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-done:
+		}
+	}
+}
 
 func deliverCodex(ctx context.Context, thread, text string) error {
-	codexQueueMu.Lock()
-	defer codexQueueMu.Unlock()
-	err := steerCodex(ctx, codexControlSocket(), thread, text)
+	unlock, err := lockCodexQueue(ctx, thread)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	err = steerCodex(ctx, codexControlSocket(), thread, text)
 	if err == nil {
 		log.Printf("codex: steered wake into the running turn of %s", thread)
 		return nil
@@ -229,6 +263,9 @@ func findClaudeSession(sessionID string) (claudeRegistration, string, error) {
 func deliverClaude(ctx context.Context, sessionID, text string) error {
 	session, key, err := findClaudeSession(sessionID)
 	if err != nil {
+		if session.PID > 0 {
+			return errors.New("claude: live session messaging key unavailable")
+		}
 		// A stopped background session (such as one fc-wake -launch started)
 		// is resumed under its own ID with the wake as its next message, as a
 		// closed Codex chat is reloaded. Other stopped sessions stay stopped.

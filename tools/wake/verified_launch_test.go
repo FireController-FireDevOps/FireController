@@ -110,7 +110,7 @@ func TestLaunchModelRoleAndDeliberateOverride(t *testing.T) {
 }
 
 func TestCodexLaunchRequiresAcknowledgedTurnID(t *testing.T) {
-	for _, raw := range []string{"null", "{}", `{"turn":{"id":""}}`, `{"turn":{"id":"real-turn"}}`} {
+	for _, raw := range []string{"", "null", "{}", `{"turn":{"id":""}}`, `{"turn":{"id":"real-turn"}}`} {
 		t.Run(raw, func(t *testing.T) {
 			local, remote := net.Pipe()
 			defer local.Close()
@@ -163,6 +163,9 @@ func TestCodexLaunchRequiresAcknowledgedTurnID(t *testing.T) {
 			}})
 			if e := <-done; e != nil {
 				t.Fatal(e)
+			}
+			if err != nil && launchStarted(err) != nil {
+				t.Fatalf("unconfirmed launch reported as %v", launchStarted(err))
 			}
 			if got != (launchedChat{ID: "fresh-chat", Model: "gpt-current-sol", Effort: "high"}) || (err == nil) != (strings.Contains(raw, "real-turn")) {
 				t.Fatalf("%+v %v", got, err)
@@ -289,7 +292,7 @@ func TestCodexLaunchStopsOnOtherSettings(t *testing.T) {
 				t.Fatalf("first message kept the placeholder: %q", message)
 			}
 			_, configured := params["config"]
-			if sent != tc.sent || errors.Is(err, errLaunchSettings) == tc.sent || chat.ID != "chat" || params["model"] != "asked" ||
+			if sent != tc.sent || tc.sent && err != nil || !tc.sent && !errors.Is(err, errLaunchSettings) || chat.ID != "chat" || params["model"] != "asked" ||
 				configured != (tc.effort != workerspawn.EffortNotApplicable) {
 				t.Fatalf("sent %v, chat %+v, params %v, err %v", sent, chat, params, err)
 			}

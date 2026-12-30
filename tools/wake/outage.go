@@ -56,6 +56,7 @@ type outageWatch struct {
 
 	state     outageState
 	misses    int
+	firstMiss time.Time
 	answers   int
 	refreshed time.Time
 	// gaveUp holds chats that refused the current notice for good.
@@ -152,6 +153,7 @@ func (o *outageWatch) run(ctx context.Context) {
 func (o *outageWatch) check(ctx context.Context) {
 	if o.ready(ctx) {
 		o.misses = 0
+		o.firstMiss = time.Time{}
 		o.answers++
 		if o.state.DownSince.IsZero() || o.answers >= outageBack {
 			o.up(ctx)
@@ -163,12 +165,15 @@ func (o *outageWatch) check(ctx context.Context) {
 		return // this machine is offline, or has just woken from sleep
 	}
 	// Counted, not timed: the clock here can jump and the machine can sleep.
+	if o.misses == 0 {
+		o.firstMiss = o.now().UTC().Truncate(time.Second)
+	}
 	o.misses++
 	if o.misses < o.config.OutageMinutes {
 		return
 	}
 	if o.state.DownSince.IsZero() {
-		o.state.DownSince = o.now().Add(-time.Duration(o.misses) * outageCheck).UTC().Truncate(time.Second)
+		o.state.DownSince = o.firstMiss
 		clear(o.gaveUp)
 		o.save()
 		log.Printf("outage notice: FireController has not answered since %s", o.state.DownSince.Format(time.RFC3339))
@@ -293,7 +298,11 @@ func coordinatorChats(ctx context.Context, bindings []profile.Binding) ([]outage
 	defer cancel()
 	var chats []outageChat
 	var refusal error
-	var incomplete bool
+	unread := map[string]error{}
+	refused := func(err error) bool {
+		var ce *client.Error
+		return errors.As(err, &ce) && (ce.Status == 401 || ce.Status == 403 || ce.Status == 404)
+	}
 	seen := map[string]bool{}
 	read := func(binding profile.Binding) error {
 		c, err := client.New(ctx, binding)
@@ -305,7 +314,7 @@ func coordinatorChats(ctx context.Context, bindings []profile.Binding) ([]outage
 		if err != nil {
 			return err
 		}
-		incomplete = true
+
 		for _, project := range projects {
 			if seen[project.ID] {
 				continue
@@ -315,6 +324,11 @@ func coordinatorChats(ctx context.Context, bindings []profile.Binding) ([]outage
 				return err
 			}
 			chat, err := coordinatorChat(ctx, pc)
+			if refused(err) {
+				unread[project.ID] = err
+				continue
+			}
+			delete(unread, project.ID)
 			if err != nil {
 				return err
 			}
@@ -326,17 +340,15 @@ func coordinatorChats(ctx context.Context, bindings []profile.Binding) ([]outage
 		return nil
 	}
 	for _, binding := range bindings {
-		incomplete = false
 		if err := read(binding); err != nil {
-			if incomplete {
-				return nil, err
-			}
-			var ce *client.Error
-			if !errors.As(err, &ce) || ce.Status != 401 && ce.Status != 403 && ce.Status != 404 {
+			if !refused(err) {
 				return nil, err
 			}
 			refusal = err
 		}
+	}
+	for _, err := range unread {
+		return nil, err
 	}
 	if len(seen) == 0 && refusal != nil {
 		return nil, refusal

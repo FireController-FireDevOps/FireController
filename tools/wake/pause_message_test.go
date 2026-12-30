@@ -83,8 +83,10 @@ func TestDeliverIfWorkingNeverStartsAChat(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer listener.Close()
-	got := make(chan string, 4)
+	got := make(chan string, 8)
+	stopped := make(chan struct{})
 	go func() {
+		defer close(stopped)
 		for {
 			conn, err := listener.Accept()
 			if err != nil {
@@ -107,7 +109,7 @@ func TestDeliverIfWorkingNeverStartsAChat(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(sessions, "1.json"), data, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		told, err := deliverIfWorking(t.Context(), config, client.WakeLocation{Kind: kind, Host: host, Target: "chat"}, "please pause")
+		told, err := deliverIfWorking(t.Context(), config, client.WakeLocation{Kind: kind, Host: host, Target: "chat"}, "please pause "+kind+" "+host+" "+status)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -123,11 +125,17 @@ func TestDeliverIfWorkingNeverStartsAChat(t *testing.T) {
 	}
 	select {
 	case line := <-got:
-		if !strings.Contains(line, "please pause") {
+		if !strings.Contains(line, "please pause claude DESK busy") {
 			t.Fatalf("sent %q", line)
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("nothing sent")
+	}
+	listener.Close()
+	select {
+	case <-stopped:
+	case <-time.After(5 * time.Second):
+		t.Fatal("listener did not stop")
 	}
 	if len(got) != 0 {
 		t.Fatal("a sleeping session was sent something")

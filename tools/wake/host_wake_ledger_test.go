@@ -279,3 +279,21 @@ func TestHostMessageAckRetryAndHeldJobSurviveRestart(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestLedgerHoldsUnkeyedReadyEvent(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state")
+	l, err := openHostWakeLedger(openCursorStore(path), "host")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = l.accept("prior", nil, nil, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = l.accept("later", []client.HostWakeAttentionItem{{Sequence: 1, WorkerID: "worker", EventType: "job.ready"}}, nil, ""); err == nil {
+		t.Fatal("accepted missing job ID")
+	}
+	reopened, err := openHostWakeLedger(openCursorStore(path), "host")
+	if err != nil || reopened.snapshot().Cursor != "prior" {
+		t.Fatalf("checkpoint advanced: %v", err)
+	}
+}
