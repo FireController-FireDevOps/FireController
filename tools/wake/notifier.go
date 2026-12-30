@@ -377,7 +377,21 @@ func (n *notifier) fire(ctx context.Context) time.Duration {
 	if retain {
 		n.finish(batch, true)
 	} else {
-		n.finish(deliveredBatch, false)
+		checkpoint := deliveredBatch
+		if err == nil && location.Kind == "codex" && n.usage != nil {
+			// Save the direct count before advancing the cursor. The host
+			// ledger already holds the exact IDs. Only acknowledge messages
+			// until the watcher settles the jobs.
+			if saveErr := n.watchTurn(location.Target, deliveredBatch); saveErr != nil {
+				log.Printf("worker %s: turn checkpoint failed, retaining wake: %v", n.worker.name(), saveErr)
+				n.finish(batch, true)
+				return max(n.localInterval(), routineWakeRecheck)
+			}
+			if deliveredBatch.jobs > 0 {
+				checkpoint.jobs, checkpoint.hostJobs = 0, nil
+			}
+		}
+		n.finish(checkpoint, false)
 		if !heldBatch.empty() {
 			n.observe(heldBatch)
 		}
@@ -513,9 +527,6 @@ func (n *notifier) reportDelivery(location client.WakeLocation, batch wakeBatch,
 		}
 		n.saveLastChat(location)
 		openProblems.wakeDelivered(w)
-		if location.Kind == "codex" {
-			n.watchTurn(location.Target, batch)
-		}
 		if location.Kind == "codex" && n.hostLookup == nil {
 			n.watchCodex(location.Target)
 		}
