@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { Api, type BrowserSessionView } from './api';
 import { ProjectSwitcher, browserProjectSwitchSafe, verifyProjectSwitch } from './App';
@@ -33,12 +33,17 @@ const failure = (status: number) =>
     },
     status,
   );
+// Keep the fabricated session's expiry stable within each test, independent of its run date.
+let fixtureExpiry: string;
+beforeEach(() => {
+  fixtureExpiry = new Date(Date.now() + 24 * 60 * 60_000).toISOString();
+});
 function session(selector = sourceID, projectID = projects[0].id, admin = true): BrowserSessionView {
   return {
     session_id: selector,
     project_id: projectID,
     instance_id: instance,
-    expires_at: '2026-11-22T00:00:00Z',
+    expires_at: fixtureExpiry,
     allow_writes: admin,
     can_edit_presentation: admin,
     projects: structuredClone(projects),
