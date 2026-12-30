@@ -47,8 +47,16 @@ func (f *workerLaunchFixture) FinishWorkerLaunch(_ context.Context, _, key strin
 }
 
 func TestWorkerLaunchHostDelivery(t *testing.T) {
-	root := t.TempDir()
-	otherCheckout := t.TempDir()
+	checkout := func() string {
+		t.Helper()
+		dir, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+	root := checkout()
+	otherCheckout := checkout()
 	replacedCheckout := filepath.Join(root, "replaced")
 	if err := os.Symlink(otherCheckout, replacedCheckout); err != nil {
 		t.Fatal(err)

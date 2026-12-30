@@ -135,7 +135,10 @@ func launchClaude(ctx context.Context, req launchRequest) (launchedChat, error) 
 	for _, line := range strings.Split(text, "\n") {
 		if rest, ok := strings.CutPrefix(strings.TrimSpace(line), "backgrounded · "); ok {
 			id, _, _ := strings.Cut(rest, " ")
-			if err == nil && id != "" {
+			if err != nil {
+				return launchedChat{}, fmt.Errorf("%w: Claude reported a background session before exiting with an error", errLaunchUnknown)
+			}
+			if id != "" {
 				full := claudeSessionID(ctx, id)
 				if full == "" {
 					return launchedChat{}, fmt.Errorf("%w: Claude started but its full session ID is unconfirmed", errLaunchUnknown)

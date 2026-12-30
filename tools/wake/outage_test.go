@@ -310,3 +310,26 @@ func TestOutageRetriesCheckpointWithoutRepeatingNotice(t *testing.T) {
 		t.Fatal("repeated a saved notice")
 	}
 }
+
+func TestOutageRecoveryRetryDoesNotBackdateNextOutage(t *testing.T) {
+	r, restart := newOutageRig(t)
+	r.want(t, "healthy", 1, "")
+	r.up = false
+	r.want(t, "first outage", 3, bothDown)
+	r.fail["trig_two"] = errBusy
+	r.up = true
+	r.want(t, "partial recovery", 2, "one back")
+	restart()
+	start := r.now
+	r.up = false
+	r.want(t, "second outage", 3, "one down")
+	if !r.watch.state.DownSince.Equal(start) {
+		t.Errorf("second outage started %v, want %v", r.watch.state.DownSince, start)
+	}
+	restart()
+	clear(r.fail)
+	r.up = true
+	r.want(t, "both recoveries", 2, bothBack)
+	restart()
+	r.want(t, "no repeated notices", 3, "")
+}

@@ -791,3 +791,42 @@ func TestStoppedNotifierLeavesUnsettledJobsForRestart(t *testing.T) {
 		}
 	})
 }
+
+func TestDequeuedWakeWaitsForItsOwnTurn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r, _ := newUsageRig(t)
+		target := "chat"
+		n := hostNotifier(t, r.gate.store, &fakeReporter{}, &target, nil)
+		n.usage = r.gate
+		n.lastWake = time.Now()
+		n.queuedAt = n.lastWake
+		n.usage.every = time.Second
+		n.usage.queued = func(context.Context, string) (bool, error) { return false, nil }
+		calls := 0
+		n.usage.turn = func(context.Context, string, int64) (codexTurn, error) {
+			calls++
+			done := time.Now().Unix()
+			turn := codexTurn{Status: "completed", CompletedAt: &done}
+			switch calls {
+			case 1:
+				started := n.queuedAt.Unix() - 1
+				turn.StartedAt = &started
+			case 2: // Missing start time cannot identify the queued turn.
+			default:
+				started := n.queuedAt.Unix() + 1
+				turn.StartedAt = &started
+			}
+			return turn, nil
+		}
+		if err := n.watchTurn(t.Context(), target, wakeBatch{jobs: 1}); err != nil {
+			t.Fatal(err)
+		}
+		for i, want := range []int{1, 1, 0} {
+			time.Sleep(time.Second)
+			synctest.Wait()
+			if got := newNotifier(n.config, n.worker, openCursorStore(n.state.path)).take().jobs; got != want {
+				t.Fatalf("poll %d: got %d saved jobs, want %d", i+1, got, want)
+			}
+		}
+	})
+}
