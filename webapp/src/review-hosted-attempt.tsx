@@ -20,6 +20,22 @@ export type HostedAttemptDiagnostic = {
     }
 );
 
+// The display consumes the retained timestamp, whether the staged API still
+// names it check_observed_at or the composed API already names it observed_at.
+type HostedAttemptDisplayRead = Pick<HostedAttemptDiagnostic, 'attempt_id' | 'pull_number' | 'head_sha' | 'state'> & {
+  check_observed_at?: string;
+  observed_at?: string;
+};
+
+export function hostedAttemptDisplayValue(value: HostedAttemptDisplayRead): HostedAttemptDiagnostic {
+  const identity = { attempt_id: value.attempt_id, pull_number: value.pull_number, head_sha: value.head_sha };
+  if (value.state !== 'check_observed') return { ...identity, state: value.state };
+  const observed_at = value.observed_at ?? value.check_observed_at;
+  return observed_at
+    ? { ...identity, state: 'check_observed', observed_at }
+    : { ...identity, state: 'check_evidence_unavailable' };
+}
+
 type Attempt = { source: string; channel: string; source_attempt_id: string; head_sha: string };
 
 export function HostedAttemptObservation({ value }: { value: HostedAttemptDiagnostic }) {
@@ -92,12 +108,14 @@ function HostedAttemptDetails({
         attempt.head_sha,
       ],
       opening,
-      (signal) =>
-        session.api.hostedAttemptDiagnostic(
-          number,
-          attempt.source_attempt_id,
-          attempt.head_sha,
-          AbortSignal.any([signalFor(session, signal), session.projectController.signal]),
+      async (signal) =>
+        hostedAttemptDisplayValue(
+          await session.api.hostedAttemptDiagnostic(
+            number,
+            attempt.source_attempt_id,
+            attempt.head_sha,
+            AbortSignal.any([signalFor(session, signal), session.projectController.signal]),
+          ),
         ),
       !session.controller.signal.aborted && !session.projectController.signal.aborted,
     ),

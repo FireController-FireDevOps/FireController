@@ -1193,6 +1193,28 @@ describe('findings CodeRabbit writes as one HTML list item', () => {
     expect(reviewProviderText(source, '').full).toBe('Steps:\n\n1. One\n   - a\n   - b\n2. Two\n\nEnd');
   });
 
+  it('keeps wrapped paragraphs beside their list marker and within their item', () => {
+    const cases = [
+      {
+        source: '<li><div>Steps:</div><ul><li><div>One</div></li><li><div>Two</div></li></ul></li>',
+        lines: ['- One', '- Two'],
+      },
+      {
+        source: '<li><div>Steps:</div><ul><li><div>One</div>\n      <div>More</div></li><li><div>Two</div></li></ul></li>',
+        lines: ['- One', '  More', '- Two'],
+      },
+      {
+        source:
+          '<li><div>Steps:</div><ol><li><div>One</div><ul><li><div>Inner</div><div>More</div></li></ul></li><li><div>Two</div></li></ol></li>',
+        lines: ['1. One', '   - Inner', '     More', '2. Two'],
+      },
+    ];
+    for (const test of cases) {
+      const lines = reviewProviderText(test.source, '').full.split('\n');
+      expect(lines.filter((line) => test.lines.includes(line))).toEqual(test.lines);
+    }
+  });
+
   it('shows HTML lists as lists', () => {
     // The shape of Hosted finding 4 on #237, 24 Dec 2026, shortened.
     const source = [
