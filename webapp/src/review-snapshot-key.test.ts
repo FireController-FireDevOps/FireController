@@ -1,6 +1,6 @@
 import { QueryClient } from '@tanstack/react-query';
 import { expect, it } from 'vitest';
-import { reviewSnapshotKey } from './App';
+import { reviewSnapshotKey } from './review-workspace';
 
 it('invalidates current review history without invalidating explicitly pinned snapshots', async () => {
   const client = new QueryClient();

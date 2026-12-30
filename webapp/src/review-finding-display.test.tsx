@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { FindingView } from './App';
+import { MemoryRouter } from 'react-router';
+import { ReviewFindingView } from './review-workspace';
 import {
   CompactReviewFinding,
   findingSourceAnchor,
@@ -8,13 +9,10 @@ import {
   scrollFindingNavigation,
 } from './review-finding-display';
 import { reviewProviderText } from './review-provider-text';
-import { WorkspaceContext, workspaceDisplayProps, type Session } from './workspace';
+import { WorkspaceContext, type Session } from './workspace';
 import type { ReviewFinding } from './types';
 
 vi.mock('./review-provider-text', { spy: true });
-
-const providerURL = 'https://example.invalid/provider-notes';
-const operatorURL = 'https://example.invalid/operator-notes';
 
 const finding: ReviewFinding = {
   source_finding_id: 'synthetic-finding',
@@ -49,35 +47,68 @@ function visibleWithDisclosure(html: string, expanded?: string): string {
   }
   return visible;
 }
-function renderFinding(value: ReviewFinding, repository = 'example/project', originalSource?: object): string {
-  const session = { project: { repository } } as Session;
+function renderFinding(
+  value: ReviewFinding,
+  repository = 'example/project',
+  originalSource?: object,
+  visitor = false,
+): string {
+  const session = { project: { repository }, visitor: visitor ? {} : undefined } as Session;
   return renderToStaticMarkup(
-    <WorkspaceContext.Provider
-      value={{
-        session,
-        key: ['synthetic'],
-        home: '/projects/synthetic',
-        ready: true,
-        fail: () => {},
-        selectWorker: () => {},
-      }}
-    >
-      <CompactReviewFinding finding={value} originalSource={originalSource} />
-    </WorkspaceContext.Provider>,
+    <MemoryRouter>
+      <WorkspaceContext.Provider
+        value={{
+          session,
+          key: ['synthetic'],
+          home: '/projects/synthetic',
+          fail: () => {},
+        }}
+      >
+        <CompactReviewFinding finding={value} originalSource={originalSource} />
+      </WorkspaceContext.Provider>
+    </MemoryRouter>,
   );
 }
 
 describe('compact review finding', () => {
+  it('shows the original severity and the separate correction reason', () => {
+    const corrected: ReviewFinding = {
+      ...finding,
+      severity: 'low',
+      original_severity: 'high',
+      severity_reason: 'Only a label changes.',
+    };
+    const html = renderFinding(corrected);
+    expect(html).toContain('Minor (was Major)');
+    expect(html).toContain('Only a label changes.');
+    expect(renderFinding(corrected, 'example/project', undefined, true)).not.toContain('Only a label changes.');
+  });
+  it('parses only the public detail once for a visitor', () => {
+    vi.mocked(reviewProviderText).mockClear();
+    const html = renderFinding(finding, 'example/project', undefined, true);
+    expect(html).toContain('Duplicate keys disappear');
+    expect(html).not.toContain(finding.decision_reason);
+    expect(reviewProviderText).toHaveBeenCalledExactlyOnceWith(finding.detail, finding.title);
+  });
+
+  it('never turns HTML from a list-item finding into live HTML', () => {
+    const html = renderFinding({
+      ...finding,
+      detail:
+        '<li><div><strong>Preserve original bytes</strong></div>\n<div>Bad: &lt;img src=x&gt; <img src=x onerror="alert(1)"><script>alert(2)</script><iframe src="https://example.invalid"></iframe></div></li>',
+    });
+    expect(initial(html)).toContain('Bad: &lt;img src=x&gt;');
+    expect(initial(html)).not.toMatch(/&lt;\/?(?:li|div)&gt;/u);
+    expect(html).not.toMatch(/<(?:img|script|iframe)/u);
+  });
+
   it('renders guarded provider detail as escaped, wrapping literal text in the disclosure', () => {
     vi.mocked(reviewProviderText).mockReturnValueOnce({
       rationale: '**Plain rationale.**',
       full: '**Notes**\n\nSize < limit & ready.',
       literal: true,
     });
-    const html = renderFinding({
-      ...finding,
-      detail: 'Ordinary provider detail.',
-    });
+    const html = renderFinding({ ...finding, detail: 'Ordinary provider detail.' });
     expect(initial(html)).toContain('**Plain rationale.**');
     expect(initial(html)).not.toContain('<strong>Plain rationale.</strong>');
     expect(visibleWithDisclosure(html)).not.toContain('**Notes**');
@@ -87,6 +118,8 @@ describe('compact review finding', () => {
   });
 
   it.each([false, true])('keeps retained rationale and decision links passive for receiving view: %s', (receiving) => {
+    const providerURL = 'https://example.invalid/provider-notes';
+    const operatorURL = 'https://example.invalid/operator-notes';
     const value = {
       ...finding,
       detail: `Read [provider notes](${providerURL}) for the full explanation.`,
@@ -106,26 +139,16 @@ describe('compact review finding', () => {
 
   it('keeps a literal compact decision out of the editorial parser', () => {
     vi.mocked(reviewProviderText)
-      .mockReturnValueOnce({
-        rationale: '**Ordinary rationale.**',
-        full: 'Ordinary rationale.',
-      })
-      .mockReturnValueOnce({
-        rationale: '**Literal decision.**',
-        full: '**Literal decision.**',
-        literal: true,
-      });
-    const html = renderFinding({
-      ...finding,
-      decision_reason: 'Ordinary stored decision.',
-    });
+      .mockReturnValueOnce({ rationale: '**Ordinary rationale.**', full: 'Ordinary rationale.' })
+      .mockReturnValueOnce({ rationale: '**Literal decision.**', full: '**Literal decision.**', literal: true });
+    const html = renderFinding({ ...finding, decision_reason: 'Ordinary stored decision.' });
     expect(initial(html)).toContain('<strong>Ordinary rationale.</strong>');
     expect(initial(html)).toContain('**Literal decision.**');
     expect(initial(html)).not.toContain('<strong>Literal decision.</strong>');
   });
 
   it('puts title, display severity, disposition, rationale and concise decision ahead of closed disclosures', () => {
-    const html = renderFinding({ ...finding, severity: 'low' });
+    const html = renderFinding({ ...finding, display_severity: 'low' });
     expect(initial(html)).toContain('review-severity-low');
     expect(initial(html)).toContain('Minor');
     expect(initial(html)).toContain('Preserve original bytes');
@@ -144,27 +167,25 @@ describe('compact review finding', () => {
     expect(html).toContain('dateTime="2026-10-24T00:00:00Z"');
     expect(html).toContain('Resolved: <time dateTime="2026-10-24T01:00:00Z"');
     expect(html).toContain(`href="https://github.com/example/project/commit/${'a'.repeat(40)}"`);
-    expect(html).toContain('&quot;severity&quot;: &quot;low&quot;');
+    expect(html).toContain('&quot;severity&quot;: &quot;unknown&quot;');
     expect(html).toContain('&lt;details&gt;&lt;summary&gt;Prompt for AI Agents');
   });
 
   it('keeps long rationale and decisions reachable without overwhelming the initial card', () => {
     const detail = 'Readable rationale. '.repeat(150) + 'RATIONALE_END';
     const decision = 'Verified behavior. '.repeat(70) + 'DECISION_END';
-    const html = renderFinding({
-      ...finding,
-      detail,
-      decision_reason: decision,
-    });
+    const html = renderFinding({ ...finding, detail, decision_reason: decision });
     expect(initial(html)).toContain('…');
     expect(initial(html)).not.toContain('RATIONALE_END');
     expect(initial(html)).not.toContain('DECISION_END');
-    expect(html).toContain('Full finding detail · continued');
+    expect(html).toContain('Full finding detail (continued)');
     expect(html).toContain('RATIONALE_END');
     expect(html).toContain('DECISION_END');
   });
 
   it('falls back to raw severity and keeps route, fix and source metadata in disclosures', () => {
+    const operatorURL = 'https://example.invalid/operator-notes';
+    const providerURL = 'https://example.invalid/provider-notes';
     const html = renderFinding({
       ...finding,
       severity: 'high',
@@ -188,7 +209,7 @@ describe('compact review finding', () => {
     expect(initial(html)).toContain('Routed');
     expect(initial(html)).not.toContain('Receiving');
     expect(html).toContain('Receiving PR #23');
-    expect(html).toContain('href="https://github.com/example/project/pull/23"');
+    expect(html).toMatch(/href="[^"]*\/reviews\/pulls\/23"[^>]*>Receiving PR #23</u);
     expect(html).toContain('Receiving change owns this fix.');
     expect(html).toContain('b'.repeat(40));
     expect(html).toContain('Receiving proof.');
@@ -200,6 +221,30 @@ describe('compact review finding', () => {
     expect(html).toContain('dateTime="2026-10-24T02:00:00Z"');
     expect(html).toContain('Resolved: <time dateTime="2026-10-24T03:00:00Z"');
     expect(html).toContain('synthetic-route');
+  });
+
+  it('displays retained source and receiver timestamps with Go-compatible offsets and spelling', () => {
+    const html = renderFinding({
+      ...finding,
+      disposition: 'routed',
+      decided_at: '2026-11-02T01:00:00+24:00',
+      route: {
+        id: 'route',
+        target_pull_number: 37,
+        revision: 1,
+        state: 'active',
+        disposition: 'accepted',
+        reason: 'Fixed',
+        actor: 'receiver',
+        decided_at: '2026-11-02T2:00:00,125-24:00',
+        fix_sha: 'b'.repeat(40),
+        proof_note: 'Proof',
+        fixed_at: '2026-11-04T03:00:00Z',
+      },
+    });
+    for (const iso of ['2026-11-01T01:00:00Z', '2026-11-03T02:00:00.125Z', '2026-11-04T03:00:00Z'])
+      expect(html).toContain(`dateTime="${iso}"`);
+    expect(html).not.toContain('Date unknown');
   });
 
   it('shows operational verification without a commit link', () => {
@@ -266,46 +311,6 @@ describe('compact review finding', () => {
 });
 
 describe('retained run finding receiver', () => {
-  it('displays retained source and receiver timestamps with Go-compatible offsets and spelling', () => {
-    const session = { project: { repository: 'example/project' } } as Session;
-    const value: ReviewFinding = {
-      ...finding,
-      disposition: 'routed',
-      decided_at: '2026-11-02T01:00:00+24:00',
-      route: {
-        id: 'route',
-        target_pull_number: 37,
-        revision: 1,
-        state: 'active',
-        disposition: 'accepted',
-        reason: 'Fixed',
-        actor: 'receiver',
-        decided_at: '2026-11-02T2:00:00,125-24:00',
-        fix_sha: 'b'.repeat(40),
-        proof_note: 'Proof',
-        fixed_at: '2026-11-04T03:00:00Z',
-      },
-    };
-    const html = renderToStaticMarkup(
-      <WorkspaceContext.Provider
-        value={{
-          session,
-          key: [],
-          home: '/',
-          ready: true,
-          fail: () => {},
-          selectWorker: () => {},
-        }}
-      >
-        <FindingView finding={value} />
-      </WorkspaceContext.Provider>,
-    );
-    for (const iso of ['2026-11-01T01:00:00Z', '2026-11-03T02:00:00.125Z', '2026-11-04T03:00:00Z']) {
-      expect(html).toContain(new Date(iso).toLocaleString());
-    }
-    expect(html).not.toContain('Invalid Date');
-  });
-
   it.each([0, 37])('renders receiver %d without inventing a target', (target) => {
     const session = { project: { repository: 'example/project' } } as Session;
     const value: ReviewFinding = {
@@ -326,113 +331,86 @@ describe('retained run finding receiver', () => {
       },
     };
     const html = renderToStaticMarkup(
-      <WorkspaceContext.Provider
-        value={{
-          session,
-          key: [],
-          home: '/',
-          ready: true,
-          fail: () => {},
-          selectWorker: () => {},
-        }}
-      >
-        <CompactReviewFinding finding={value} />
-      </WorkspaceContext.Provider>,
+      <MemoryRouter>
+        <WorkspaceContext.Provider value={{ session, key: [], home: '/', fail: () => {} }}>
+          <ReviewFindingView finding={value} />
+        </WorkspaceContext.Provider>
+      </MemoryRouter>,
     );
     expect(html).toContain('Keep this obligation');
     expect(html).toContain('Unadjudicated');
     expect(html).toContain('Active');
-    expect(html).not.toContain('/pull/0');
+    expect(html).not.toMatch(/\/pulls?\/0/u);
     if (target === 0) expect(html).toContain('Unassigned finding');
     else {
-      expect(html).toMatch(/<a href="https:\/\/github\.com\/example\/project\/pull\/37"[^>]*>Receiving PR #37<\/a>/u);
+      expect(html).toMatch(/<a href="[^"]*\/reviews\/pulls\/37"[^>]*>Receiving PR #37<\/a>/u);
       expect(html).not.toContain('Unassigned finding');
     }
   });
 });
 
-it('keeps a finding link attached to its exact source after a reorder and never uses an old position', () => {
-  const a = { source_finding_id: 'a: /#%🔒' } as ReviewFinding;
-  const b = { source_finding_id: 'b' } as ReviewFinding;
-  const id = findingSourceAnchor(a.source_finding_id);
-  expect(resolveFindingLink('#' + id, [b, a])).toEqual({ id, missing: false });
-  expect(resolveFindingLink('#' + id, [b])).toEqual({ missing: true });
-  expect(resolveFindingLink('#finding-0', [b, a])).toEqual({ missing: false });
+describe('stable retained finding anchors', () => {
+  it('resolves by source identity after manual reorder and never falls back when the finding is gone', () => {
+    const a = { ...finding, source_finding_id: 'manual: /#%🔒' };
+    const b = { ...finding, source_finding_id: 'other' };
+    const id = findingSourceAnchor(a.source_finding_id);
+    const hash = `#${id}`;
+    expect(id).toBe('finding-source-6d616e75616c3a202f2325f09f9492');
+    expect(resolveFindingLink(hash, [a, b])).toEqual({ id, missing: false });
+    expect(resolveFindingLink(hash, [b, a])).toEqual({ id, missing: false });
+    expect(resolveFindingLink(hash, [b])).toEqual({ missing: true });
+    expect(resolveFindingLink('#finding-source-invalid', [b])).toEqual({ missing: true });
+  });
 });
 
-it('scrolls once when a finding becomes available, not on later observations, and resets on navigation', () => {
+it('scrolls once per navigation when a finding becomes available, not on refresh', () => {
   const state = { navigation: '', scrolled: false };
-  const first = findingSourceAnchor('a'),
-    second = findingSourceAnchor('b');
-  const scrollIntoView = vi.fn();
+  const first = findingSourceAnchor('a');
+  const second = findingSourceAnchor('b');
+  const scroll = vi.fn();
+  const target = {} as HTMLElement;
   let available = false;
-  const lookup = vi.fn((_id: string) => (available ? { scrollIntoView } : null));
+  const lookup = vi.fn((_id: string) => (available ? target : null));
   const navigation = (scope: string, location: string, run: string, hash: string) =>
     JSON.stringify([[scope], location, run, hash]);
   const a = navigation('scope-a', 'location-a', 'run-a', '#' + first);
-  scrollFindingNavigation(state, a, undefined, lookup);
-  scrollFindingNavigation(state, a, first, lookup);
-  expect(scrollIntoView).not.toHaveBeenCalled();
+  const check = (nav: string, id?: string) => scrollFindingNavigation(state, nav, id, lookup, scroll);
+  check(a);
+  check(a, first);
+  expect(scroll).not.toHaveBeenCalled();
   available = true;
-  scrollFindingNavigation(state, a, first, lookup);
-  expect(scrollIntoView).toHaveBeenCalledTimes(1);
-  // An observation can refresh the same finding, remove it, then bring it back.
-  scrollFindingNavigation(state, a, first, lookup);
-  scrollFindingNavigation(state, a, undefined, lookup);
-  scrollFindingNavigation(state, a, first, lookup);
-  expect(scrollIntoView).toHaveBeenCalledTimes(1);
-  const b = navigation('scope-a', 'location-b', 'run-a', '#' + second);
-  scrollFindingNavigation(state, b, second, lookup);
+  check(a, first);
+  expect(scroll).toHaveBeenCalledWith(target);
+  check(a, first);
+  check(a);
+  check(a, first);
+  expect(scroll).toHaveBeenCalledTimes(1);
+  check(navigation('scope-a', 'location-b', 'run-a', '#' + second), second);
   expect(lookup).toHaveBeenLastCalledWith(second);
-  expect(scrollIntoView).toHaveBeenCalledTimes(2);
-  // Back navigation and a new workspace or run must consume their own target.
+  expect(scroll).toHaveBeenCalledTimes(2);
   for (const next of [
     a,
     navigation('scope-b', 'location-a', 'run-a', '#' + first),
     navigation('scope-b', 'location-a', 'run-b', '#' + first),
     navigation('scope-b', 'location-c', 'run-b', '#' + first),
   ]) {
-    scrollFindingNavigation(state, next, first, lookup);
+    check(next, first);
   }
-  expect(scrollIntoView).toHaveBeenCalledTimes(6);
+  expect(scroll).toHaveBeenCalledTimes(6);
 });
 
-it('updates repository links without changing the session identity that owns archive pagination', () => {
-  const projectController = new AbortController();
-  const session = {
-    projectController,
-    project: { repository: 'example/project' },
-  } as Session;
-  const old = workspaceDisplayProps(session);
-  const updated = workspaceDisplayProps(session, {
-    lifetime: projectController,
-    repository: 'new-owner/new-name',
-  });
-  expect(updated.session).toBe(old.session);
-  expect(updated.session.project).toBe(old.session.project);
-  expect(updated.displayProject.repository).toBe('new-owner/new-name');
-  const late = workspaceDisplayProps(session, {
-    lifetime: new AbortController(),
-    repository: 'unrelated/project',
-  });
-  expect(late.displayProject).toBe(session.project);
-  const html = renderToStaticMarkup(
-    <WorkspaceContext.Provider
-      value={{
-        ...updated,
-        key: ['synthetic'],
-        home: '/projects/synthetic',
-        ready: true,
-        fail: () => {},
-        selectWorker: () => {},
-      }}
-    >
-      <CompactReviewFinding finding={finding} />
-      <FindingView finding={finding} />
-    </WorkspaceContext.Provider>,
-  );
-  expect(html.match(new RegExp('https://github.com/new-owner/new-name/commit/' + 'a'.repeat(40), 'gu'))).toHaveLength(
-    2,
-  );
-  expect(html).not.toContain('https://github.com/example/project');
+it('updates repository links from display context without changing the bound session', () => {
+  const session = { project: { repository: 'example/project' } } as Session;
+  const key = ['synthetic'];
+  const render = (repository?: string) =>
+    renderToStaticMarkup(
+      <MemoryRouter>
+        <WorkspaceContext.Provider value={{ session, key, home: '/projects/synthetic', repository, fail: () => {} }}>
+          <CompactReviewFinding finding={finding} />
+        </WorkspaceContext.Provider>
+      </MemoryRouter>,
+    );
+  expect(render()).toContain('https://github.com/example/project/commit/');
+  expect(render('new-owner/new-name')).toContain('https://github.com/new-owner/new-name/commit/');
+  expect(session.project.repository).toBe('example/project');
 });

@@ -1,6 +1,8 @@
 import type { ReviewAttemptSummary } from './types';
 import {
-  roundProgressStop,
+  reviewLaneWork,
+  replyCooldown,
+  replyCooldownElapsed,
   roundProgressStopDetail,
   roundProgressStopReason,
   validActivityEvidence,
@@ -9,12 +11,7 @@ import {
   type ReviewActivityEvidence,
   type ReviewRoundProgress,
 } from './review-progress';
-import {
-  formatReviewReason,
-  hasUnclassifiedClosedPending,
-  reviewFixesPending,
-  type ReviewChannelPosition,
-} from './review-fronts';
+import { formatReviewReason, reviewFixesPending, type ReviewChannelPosition } from './next-reviews';
 
 export interface ReviewAttemptStatus {
   text: string;
@@ -152,13 +149,9 @@ function replyWaitStatus(
         'The Hosted wait expired without queuing a replacement. Once capacity frees up, you can make one fresh Hosted review request.',
     };
   }
-  if (wait.outcome === 'reply_cooldown_window_elapsed' && (wait.state === 'waiting' || wait.state === 'expired')) {
+  if (wait.outcome === replyCooldownElapsed && (wait.state === 'waiting' || wait.state === 'expired')) {
     return wait.state === 'waiting'
-      ? {
-          text: 'Allowance cooldown reaches deadline',
-          description:
-            'CodeRabbit replied, but there is no time left for another check before the deadline. No review has started.',
-        }
+      ? { text: replyCooldown.text, description: replyCooldown.detail }
       : {
           text: 'Allowance cooldown outlasted the check window',
           kind: 'attention',
@@ -249,11 +242,15 @@ export function reviewAttemptCause(attempt: ReviewAttemptSummary): string {
     hosted_finished_inventory_unproven: 'CodeRabbit finished. FireController could not verify all findings.',
     hosted_finished_incomplete:
       'CodeRabbit finished but FireController couldn’t read the review. The review agent records it by hand.',
+    hosted_request_lost: 'The request never reached the PR, so FireController asks again',
+    target_superseded: 'The PR changed, so this review ended without a result',
+    hosted_comparison_changed: 'The PR changed, so the result covers another comparison',
     hosted_allowance_cooldown: 'Hosted allowance stopped this attempt',
     allowance_exhausted: 'Included CLI quota was exhausted',
     allowance_unavailable: 'CLI quota could not be checked',
     process_not_started: 'The review process could not start',
     execution_interrupted: 'The review process was interrupted',
+    cli_time_limit: 'The review was still running when its time limit ran out',
     cli_partial_settled: 'The CLI review ended without full coverage',
     source_rate_limit_wait: 'GitHub rate limit delayed preparation',
     cli_partial_comparison_already_reviewed: 'Automatic CLI is waiting for the comparison to change',
@@ -295,7 +292,7 @@ export function isRetainedActiveAttempt(
     attempt.head_sha === currentHead &&
     progress?.configured &&
     progress.channel === attempt.channel &&
-    progress.pending_execution === 0 &&
+    reviewLaneWork(progress).execution === 0 &&
     !activeAttemptStatus(attempt, progress).activity?.evidence,
   );
 }
@@ -357,9 +354,10 @@ export function reviewAttemptStatus(
       description: `${hostedImportIncomplete(attempt) ? 'Reconcile the attempt before retrying.' : 'The provider outcome is unconfirmed. Reconcile it before retrying.'} ${diagnostic}`,
     };
   }
+  const work = reviewLaneWork(progress);
   const retainedActive = isRetainedActiveAttempt(attempt, progress, currentHead);
   if (
-    progress?.retained_adjudication_pending &&
+    work.retained &&
     (retainedActive ||
       !(attempt && !attempt.finished_at && ['preparing', 'prepared', 'posting', 'active'].includes(attempt.state)))
   )
@@ -367,8 +365,8 @@ export function reviewAttemptStatus(
       text: 'Needs adjudication',
       description: 'Retained partial findings need decisions. No completed review round is claimed.',
     };
-  const roundStop = roundProgressStop(progress);
-  if (progress?.wait && !roundStop && (!progress.source_retry || progress.wait.paused)) return undefined; // Render the actual retained wait badge.
+  const roundStop = work.stop;
+  if (work.wait) return undefined; // Render the actual retained wait badge.
   if (retainedActive)
     return {
       text: 'Retained attempt',
@@ -378,28 +376,28 @@ export function reviewAttemptStatus(
   if (attempt && !attempt.finished_at && ['preparing', 'prepared', 'posting', 'active'].includes(attempt.state)) {
     return activeAttemptStatus(attempt, progress, now);
   }
-  if (hasUnclassifiedClosedPending(progress) && !progress?.fixes_pending)
+  if (roundStop && work.unclassified && !work.fixes)
     return {
       text: 'Pending',
       description: 'New rounds are closed, but the stage of existing pending reviews is unavailable.',
     };
+  const owed = (work.decisions ?? 0) > 0 ? { text: 'Needs adjudication' } : work.fixes ? reviewFixesPending : undefined;
   if (progress?.configured && progress.closed) {
-    if ((progress.pending_adjudication ?? 0) > 0) return { text: 'Needs adjudication' };
-    if (progress.fixes_pending) return reviewFixesPending;
+    if (owed) return owed;
     if (roundStop === 'exhausted') return exhaustedRounds;
     if (roundStop === 'tapered') return taperStop(progress);
     return { text: 'Closed' };
   }
-  if (!roundStop && progress?.source_retry && !progress.wait?.paused) return { text: 'Queued' };
+  if (!roundStop && work.sourceRetry) return { text: 'Queued' };
   const githubHold = stopped && isGitHubPreparationHold(attempt.reason);
   const priorSourceWait = stopped && attempt.reason === sourceRateLimitWait;
-  if ((githubHold || priorSourceWait) && (progress?.pending_execution ?? 0) > 0) return { text: 'Queued' };
-  if ((progress?.pending_execution ?? 0) > 0 && progress?.deployment_draining)
+  if ((githubHold || priorSourceWait) && work.executing) return { text: 'Queued' };
+  if (work.executing && work.draining)
     return {
       text: 'Waiting for FireController update',
       description: 'FireController is updating to a new version. This review starts when the update finishes.',
     };
-  if ((progress?.pending_execution ?? 0) > 0)
+  if (work.executing)
     return {
       text: 'Queued',
       cause: undefined,
@@ -408,21 +406,26 @@ export function reviewAttemptStatus(
           ? `A review request is pending after the stopped attempt. This does not establish that a provider review has started. ${diagnostic}`
           : undefined,
     };
-  if ((progress?.pending_adjudication ?? 0) > 0) return { text: 'Needs adjudication' };
-  if (progress?.fixes_pending) return reviewFixesPending;
+  if (owed) return owed;
   // Older servers expose only a combined pending count. It cannot prove a
   // retry, a running provider, or that the previous failure was resolved.
-  if ((progress?.pending ?? 0) > 0)
+  if (work.pending > 0)
     return {
       text: 'Pending',
-      description: `Pending work is recorded, but its stage is unavailable.${settled ? '' : ` ${diagnostic}`}`,
+      description: [
+        'Pending work is recorded, but its stage is unavailable.',
+        position?.text === 'Queue order only' ? position.description : undefined,
+        settled ? undefined : diagnostic,
+      ]
+        .filter(Boolean)
+        .join(' '),
     };
   const cancelled = progress?.cancelled_wait;
   if (
     attempt?.state === 'held' &&
     progress?.channel === attempt.channel &&
-    progress.pending_execution === 0 &&
-    progress.pending_adjudication === 0 &&
+    work.execution === 0 &&
+    work.decisions === 0 &&
     validCancelledWait(cancelled) &&
     cancelled.baseline_attempt_id === attempt.source_attempt_id &&
     cancelled.head_sha === attempt.head_sha &&
@@ -449,8 +452,8 @@ export function reviewAttemptStatus(
       text: 'Status unavailable',
       description:
         attempt.channel === 'hosted'
-          ? 'Last check found a Hosted cooldown. Current status could not be loaded.'
-          : 'Last check found the CLI quota exhausted. Current status could not be loaded.',
+          ? 'Last check found a Hosted cooldown. Current status could not be loaded; this page keeps trying.'
+          : 'Last check found the CLI quota exhausted. Current status could not be loaded; this page keeps trying.',
     };
   }
   if (stopped && !settled && !priorSourceWait) {
@@ -539,14 +542,3 @@ const exhaustedRounds: ReviewAttemptStatus = {
   text: 'Cap reached',
   description: 'Rounds used up (your limit). Set more rounds to continue.',
 };
-
-export function visibleReviewOperationWait(
-  status: ReviewAttemptStatus | undefined,
-  wait: ReviewRoundProgress['wait'],
-  historical: boolean,
-): ReviewRoundProgress['wait'] {
-  return !historical && !status ? wait : undefined;
-}
-
-// Use the same 45-minute window as the local lane policy for the display
-// only. Age is not evidence of external termination or available capacity.

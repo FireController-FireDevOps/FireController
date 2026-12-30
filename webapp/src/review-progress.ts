@@ -1,3 +1,4 @@
+import type { ReviewRoundProgress as WireRound } from './generated/api-types';
 import { sessionExpiry } from './browser-session';
 import { validOperationWait, type ReviewOperationWait, type ReviewQueueDetails } from './review-operation-wait';
 import type { ReviewAttemptSummary } from './types';
@@ -47,25 +48,9 @@ export interface ReviewSubmissionEvidence {
   trigger_id: string;
   submitted_at: string;
 }
-export interface ReviewRoundProgress {
+// Keep the generated server fields. Narrow only the values checked by the browser.
+export interface ReviewRoundProgress extends WireRound {
   channel: 'hosted' | 'cli';
-  configured: boolean;
-  revision: number;
-  epoch: number;
-  closed: boolean;
-  minimum: number;
-  maximum: number;
-  maximum_unbounded?: boolean;
-  taper: number;
-  used: number;
-  dry: number;
-  tapered: boolean;
-  pending: number;
-  pending_execution?: number;
-  pending_adjudication?: number;
-  fixes_pending?: boolean;
-  retained_adjudication_pending?: boolean;
-  unread_reviews?: boolean;
   wait?: ReviewOperationWait;
   queue?: ReviewQueueDetails;
   cancelled_wait?: ReviewCancelledWait;
@@ -74,25 +59,33 @@ export interface ReviewRoundProgress {
   submission_evidence?: ReviewSubmissionEvidence;
   source_retry?: ReviewSourceRetry;
   reply_wait?: ReviewReplyWait;
-  queued_since?: string;
-  /** The queued request waits only because the controller is draining dispatch for a deploy. */
-  deployment_draining?: boolean;
 }
 export interface HostedLaneHold {
   pull_number: number;
   attempt: ReviewAttemptSummary;
+  /** CodeRabbit has started this review, so the next PR no longer waits for it. */
+  confirmed?: boolean;
 }
 export interface ReviewProgressItem {
   pull_number: number;
   channels: ReviewRoundProgress[];
   incoming_routes_pending?: number;
+  subagent_pending?: number;
+  /** A saved review record of this PR can’t be read, so it has no channels. */
+  unreadable?: boolean;
   hostedLaneHold?: HostedLaneHold;
+  hostedCooldownUntil?: string;
+  hostedCooldownChatLimit?: boolean;
 }
 export interface ReviewProgress {
   project_id: string;
   evaluated_at: string;
   items: ReviewProgressItem[];
   hosted_lane_hold?: HostedLaneHold;
+  /** When the project's known CodeRabbit rate limit ends; no Hosted review starts before it. */
+  hosted_cooldown_until?: string;
+  /** That cooldown is CodeRabbit’s chat limit, not its review limit. */
+  hosted_cooldown_chat_limit?: boolean;
 }
 
 export function progressPulls(value: unknown): value is number[] {
@@ -293,6 +286,10 @@ export function validRoundProgress(value: unknown, channel: string): value is Re
     (!validQueueDetails(value.queue) || !natural(value.pending_execution) || value.pending_execution < 1)
   )
     return false;
+  if (Object.hasOwn(value, 'place') || Object.hasOwn(value, 'place_behind')) {
+    if (!natural(value.place) || value.place < 1) return false;
+    if (value.place === 1 ? value.place_behind !== undefined : !progressPulls([value.place_behind])) return false;
+  }
   if (
     Object.hasOwn(value, 'cancelled_wait') &&
     (!Object.hasOwn(value, 'pending_execution') || !validCancelledWait(value.cancelled_wait))
@@ -367,9 +364,11 @@ export function validReviewProgress(
       'evaluated_at',
       'items',
       ...(Object.hasOwn(value, 'hosted_lane_hold') ? ['hosted_lane_hold'] : []),
+      ...(Object.hasOwn(value, 'hosted_cooldown_until') ? ['hosted_cooldown_until'] : []),
     ]) ||
     value.project_id !== project ||
     !sessionExpiry(value.evaluated_at) ||
+    (Object.hasOwn(value, 'hosted_cooldown_until') && !sessionExpiry(value.hosted_cooldown_until)) ||
     !Array.isArray(value.items) ||
     value.items.length !== pulls.length
   )
@@ -382,6 +381,7 @@ export function validReviewProgress(
       !natural(hold.pull_number) ||
       hold.pull_number < 1 ||
       hold.pull_number > 2_147_483_647 ||
+      (Object.hasOwn(hold, 'confirmed') && hold.confirmed !== true) ||
       !validAttempt(hold.attempt) ||
       hold.attempt.channel !== 'hosted' ||
       !['active', 'uncertain'].includes(hold.attempt.state) ||
@@ -395,14 +395,19 @@ export function validReviewProgress(
       fields(item, [
         'pull_number',
         'channels',
+        ...(Object.hasOwn(item, 'subagent_pending') ? ['subagent_pending'] : []),
         ...(Object.hasOwn(item, 'incoming_routes_pending') ? ['incoming_routes_pending'] : []),
       ]) &&
+      (!Object.hasOwn(item, 'subagent_pending') || natural(item.subagent_pending)) &&
       (!Object.hasOwn(item, 'incoming_routes_pending') || natural(item.incoming_routes_pending)) &&
       item.pull_number === pulls[index] &&
       Array.isArray(item.channels) &&
-      item.channels.length === 2 &&
-      validRoundProgress(item.channels[0], 'hosted') &&
-      validRoundProgress(item.channels[1], 'cli'),
+      (item.unreadable === true
+        ? item.channels.length === 0
+        : !Object.hasOwn(item, 'unreadable') &&
+          item.channels.length === 2 &&
+          validRoundProgress(item.channels[0], 'hosted') &&
+          validRoundProgress(item.channels[1], 'cli')),
   );
 }
 export function roundProgressState(c: ReviewRoundProgress): string {
@@ -416,6 +421,118 @@ export function roundProgressStop(c?: ReviewRoundProgress): 'tapered' | 'exhaust
   if (c.tapered) return 'tapered';
   if (!c.maximum_unbounded && c.used >= c.maximum) return 'exhausted';
   if (c.closed) return 'closed';
+}
+
+// The service keeps a known reply in the waiting state until the deadline,
+// even when the cooldown rules out another check.
+export const replyCooldownElapsed = 'reply_cooldown_window_elapsed';
+export const replyCooldown = {
+  text: 'No time left for another check',
+  detail: 'CodeRabbit replied, but there is no time left for another check before the deadline. No review has started.',
+  notice: 'CodeRabbit replied. No time left for another check.',
+};
+const awaitingReply = {
+  text: 'Waiting for CodeRabbit',
+  detail: 'FireController asked CodeRabbit whether a review may start and is waiting for the answer.',
+  count: '1 waiting for CodeRabbit’s answer',
+};
+
+// A lane can owe work on a previous result while a new request is waiting.
+// Only execution and unfinalized results reserve rounds. Keep a missing split
+// distinct from a confirmed zero, especially on a stopped lane.
+export function reviewLaneWork(c?: ReviewRoundProgress) {
+  const execution = c?.pending_execution;
+  const decisions = c?.pending_adjudication;
+  const pending = c?.pending ?? 0;
+  const stop = roundProgressStop(c);
+  const sourceRetry = c?.wait?.paused ? undefined : c?.source_retry;
+  const retained = !!c?.retained_adjudication_pending;
+  const fixes = !!c?.fixes_pending;
+  const needsDecision = retained || (decisions ?? 0) > 0;
+  const waiting = !!(
+    c?.wait ||
+    c?.queue ||
+    c?.place !== undefined ||
+    c?.queued_since ||
+    c?.source_retry ||
+    c?.deployment_draining
+  );
+  return {
+    execution,
+    decisions,
+    pending,
+    stop,
+    retained,
+    fixes,
+    needsDecision,
+    owesWork: needsDecision || fixes,
+    executing: (execution ?? 0) > 0,
+    unclassified: pending > 0 && execution === undefined && decisions === undefined,
+    waiting,
+    unstarted: !!(c?.queued_since || c?.wait),
+    sourceRetry,
+    wait: stop || sourceRetry ? undefined : c?.wait,
+    stoppedWait: stop && !c?.closed && pending > 0 ? c?.wait : undefined,
+    draining: !!c?.deployment_draining,
+    unread: !!c?.unread_reviews,
+    // A held allowance query reserves no round, even if another review is pending.
+    reply:
+      c && c.reply_wait?.state === 'waiting'
+        ? c.reply_wait.outcome === replyCooldownElapsed
+          ? replyCooldown
+          : awaitingReply
+        : undefined,
+  };
+}
+
+type HeldStage = Extract<keyof WireRound, `pending_${string}`>;
+type LaneWork = ReturnType<typeof reviewLaneWork>;
+
+// The queue and PR use the same lane. A current result can supply a more
+// precise count than the lane, which may also carry older work.
+export function laneObligations(
+  work: LaneWork,
+  current: { showDecisions: boolean; undecided?: number; fixesDue?: number; earlierFixes: boolean },
+) {
+  const { undecided = 0, fixesDue = 0, earlierFixes } = current;
+  const count = work.decisions ?? 0;
+  const adjudication =
+    current.showDecisions && (undecided > 0 || work.needsDecision)
+      ? undecided > 0 && count <= 1
+        ? `${undecided} ${undecided === 1 ? 'finding' : 'findings'} to adjudicate`
+        : count > 0
+          ? `${count} ${count === 1 ? 'review' : 'reviews'} to adjudicate`
+          : 'Needs adjudication'
+      : undefined;
+  const owedFirst = !!adjudication || fixesDue > 0;
+  const hasObligation = owedFirst || earlierFixes;
+  return {
+    adjudication,
+    owedFirst,
+    hasObligation,
+    showEarlierFixes: !hasObligation && work.fixes && work.executing,
+    // The obligation or stop takes the first line, hiding the request.
+    coveredReply: hasObligation || work.stop ? work.reply : undefined,
+  };
+}
+
+const heldStageWords: Record<HeldStage, (work: LaneWork, count: number) => string> = {
+  pending_adjudication: () => 'waiting for decisions',
+  pending_execution: ({ waiting }, count) =>
+    waiting ? (count > 1 ? 'queued or in progress' : 'queued') : 'in progress',
+};
+
+/** Include legacy totals even when the service cannot name their stage. */
+export function heldReviews(c: ReviewRoundProgress, work = reviewLaneWork(c)): string[] {
+  const parts: string[] = [];
+  let unnamed = work.pending;
+  for (const stage of Object.keys(heldStageWords) as HeldStage[]) {
+    const count = c[stage] ?? 0;
+    if (count > 0) parts.push(`${count} ${heldStageWords[stage](work, count)}`);
+    unnamed -= count;
+  }
+  if (unnamed > 0) parts.push(`${unnamed} not finished`);
+  return parts;
 }
 
 // Whether the lane can still take a review beyond those already pending.
@@ -454,6 +571,12 @@ export function roundProgressStopDetail(c: ReviewRoundProgress): string | undefi
 
 const reviewsNoun = (n: number) => (n === 1 ? 'review' : 'reviews');
 
+// A place counts the next review for display before a request reserves it.
+// Until then the editable grant still includes that review (B06).
+export function queuedInGrant(c?: ReviewRoundProgress) {
+  return !!c?.place && c.pending === 0 && roundProgressHasMore(c);
+}
+
 // Only outcomes the rules can reach: an open channel ends early only after a
 // completed review leaves the minimum met and the clean streak at the taper
 // target, so the earliest stop is whichever of those comes later. The count
@@ -462,10 +585,10 @@ const reviewsNoun = (n: number) => (n === 1 ? 'review' : 'reviews');
 //
 // This is the only place lane counts are worded, for every lane and state
 // (fixes due included): "N more reviews", and "N more after this" while a
-// review is pending. Never "runs" or "further" (Ben, 20 Dec 2026).
+// review is pending or has a place. Never "runs" or "further" (Ben, 20 Dec 2026).
 export function roundProgressAllowance(c: ReviewRoundProgress): string {
   if (roundProgressStop(c)) return 'No reviews remaining';
-  const held = c.pending;
+  const held = queuedInGrant(c) ? 1 : c.pending;
   const after = held > 1 ? 'after these' : 'after this';
   const count = (n: number) => (held > 0 ? `${n} more ${after}` : `${n} more ${reviewsNoun(n)}`);
   const earliest = Math.max(c.minimum - c.used - held, c.taper - c.dry - held, held > 0 ? 0 : 1);

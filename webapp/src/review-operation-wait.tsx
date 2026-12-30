@@ -1,6 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { sessionExpiry } from './browser-session';
-import { relativeAge } from './relative-time';
+import { exactTime, relativeMoment } from './relative-time';
 import { listenForReviewDetailsEscape, ReviewLaneDetailsBadge } from './review-attempt-badge';
 import { DetailParts } from './detail-separator';
 
@@ -21,6 +21,10 @@ export interface ReviewOperationWait {
   cli_allowance?: CLIAllowance;
 }
 
+// Which CodeRabbit limit a Hosted wait is for; the page adds it from the
+// progress read.
+type LimitedWait = ReviewOperationWait & { chatLimit?: boolean };
+
 export interface ReviewQueueDetails {
   ahead?: number[];
   holding?: number[];
@@ -29,10 +33,12 @@ export interface ReviewQueueDetails {
   ahead_count?: number;
 }
 
-export function reviewQueueDescription(details?: ReviewQueueDetails): string | undefined {
+export function reviewQueueDescription(details?: ReviewQueueDetails, channel?: string): string | undefined {
   if (!details) return undefined;
   const list = (pulls: number[]) => pulls.map((pull) => `#${pull}`).join(', ');
-  const holding = details.holding?.length ? `Holding a slot: ${list(details.holding)}.` : '';
+  const holding = details.holding?.length
+    ? `${channel === 'hosted' ? 'In review' : 'Holding a slot'}: ${list(details.holding)}.`
+    : '';
   const ahead = details.ahead?.length
     ? `Ahead in queue: ${list(details.ahead)}${details.more ? ', and more' : ''}.`
     : '';
@@ -99,7 +105,7 @@ function validCLIAllowance(value: unknown): value is CLIAllowance {
   );
 }
 
-export function operationWaitLabel(wait: ReviewOperationWait, now = Date.now(), channel = 'hosted'): string {
+export function operationWaitLabel(wait: LimitedWait, now = Date.now(), channel = 'hosted'): string {
   if (wait.paused) return 'Paused';
   if (channel === 'hosted' && wait.queue_ahead_pull_number !== undefined)
     return `Behind #${wait.queue_ahead_pull_number}`;
@@ -119,9 +125,10 @@ export function operationWaitLabel(wait: ReviewOperationWait, now = Date.now(), 
     return `Quota wait · in ${minutes >= 60 ? `${Math.floor(minutes / 60)}h ${minutes % 60}m` : `${minutes}m`}`;
   }
   const minutes = Math.ceil((Date.parse(wait.retry_not_before) - now) / 60000);
-  if (minutes <= 0) return 'Rate limit · retry due';
+  const limit = wait.chatLimit ? 'Chat limit' : 'Rate limit';
+  if (minutes <= 0) return `${limit} · retry due`;
   const remaining = minutes >= 60 ? `${Math.floor(minutes / 60)}h ${minutes % 60}m` : `${minutes}m`;
-  return `Rate limit · retry in ${remaining}`;
+  return `${limit} · retry in ${remaining}`;
 }
 
 // Times stay relative to now in the GUI, never a clock time.
@@ -138,10 +145,12 @@ export function reviewWaitExpandedForKey(key: string, expanded: boolean): boolea
   return undefined;
 }
 
-export function operationWaitDescription(wait: ReviewOperationWait, now: number, channel: string): string | undefined {
+export function operationWaitDescription(wait: LimitedWait, now: number, channel: string): string | undefined {
   if (wait.paused) return 'Resume this request to let it run.';
   if (!wait.retry_not_before) return undefined;
   if (channel === 'cli') return 'The review is queued while CLI quota is exhausted.';
+  if (wait.chatLimit)
+    return `CodeRabbit’s chat limit is reached. It counts comments, not reviews, so this is not the normal review limit. The review stays in the queue and FireController tries again ${relativeWhen(wait.retry_not_before, now)}.`;
   return `CodeRabbit’s rate limit is used up, so no review has started. FireController checks again ${relativeWhen(wait.retry_not_before, now)}.`;
 }
 
@@ -222,7 +231,7 @@ export function ReviewOperationWaitBadge({
   const allowance = channel === 'cli' ? wait.cli_allowance : undefined;
   const estimate = allowance ? Date.parse(allowance.observed_at) + allowance.full_capacity_in_ms : undefined;
   const tone = !wait.paused && wait.retry_not_before ? 'timed' : undefined;
-  const position = reviewQueueDescription(queue);
+  const position = reviewQueueDescription(queue, channel);
   const explanation = [description, position].filter(Boolean).join(' ') || undefined;
   if (channel !== 'cli' || !wait.retry_not_before) {
     if (explanation)
@@ -240,11 +249,6 @@ export function ReviewOperationWaitBadge({
     );
   }
   const retry = Date.parse(wait.retry_not_before);
-  const relative = (stamp: number) => {
-    if (stamp <= now) return relativeAge(new Date(stamp).toISOString(), now);
-    const minutes = Math.ceil((stamp - now) / 60000);
-    return `in ${minutes >= 60 ? `${Math.floor(minutes / 60)}h ${minutes % 60}m` : `${minutes}m`}`;
-  };
   return (
     <span
       ref={wrapper}
@@ -322,13 +326,17 @@ export function ReviewOperationWaitBadge({
           {estimate !== undefined && (
             <span>
               Provider full-capacity estimate:{' '}
-              <time dateTime={new Date(estimate).toISOString()}>{relative(estimate)}</time>
+              <time dateTime={new Date(estimate).toISOString()} title={exactTime(estimate)}>
+                {relativeMoment(estimate, now)}
+              </time>
               {estimate <= now ? ' (past estimate)' : ''}.
             </span>
           )}
           <span>
             {wait.paused ? 'Retained recheck' : 'Next quota recheck'}:{' '}
-            <time dateTime={wait.retry_not_before}>{relative(retry)}</time>
+            <time dateTime={wait.retry_not_before} title={exactTime(retry)}>
+              {relativeMoment(retry, now)}
+            </time>
             {retry <= now ? ' (awaiting recheck)' : ''}.
           </span>
           <span>Review starts depend on quota at the recheck.</span>
