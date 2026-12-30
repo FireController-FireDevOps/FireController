@@ -84,7 +84,7 @@ type claudeModel struct {
 // result, which tells us whether this really was a free command.
 func claudeReport(input io.Reader) (five, week *claudeLimit, spent bool) {
 	decoder := json.NewDecoder(input)
-	ok := false
+	ok, malformed := false, false
 	for {
 		var event struct {
 			Type    string                 `json:"type"`
@@ -104,12 +104,18 @@ func claudeReport(input io.Reader) (five, week *claudeLimit, spent bool) {
 				RateLimits json.RawMessage `json:"rate_limits"`
 			} `json:"usage_report"`
 		}
-		err := decoder.Decode(&event)
-		if err == io.EOF && ok {
+		var raw json.RawMessage
+		err := decoder.Decode(&raw)
+		if err == io.EOF && ok && !malformed {
 			return five, week, false
 		}
 		if err != nil {
 			return nil, nil, false
+		}
+		// A field type mismatch invalidates the reading. Still inspect the
+		// decoded charges and every subsequent event before allowing a retry.
+		if json.Unmarshal(raw, &event) != nil {
+			malformed = true
 		}
 		if event.Usage != nil && *event.Usage != (claudeTokens{}) || event.Message.Usage != (claudeTokens{}) || event.Cost != nil && *event.Cost != 0 || spentClaudeTokens(event.Models) {
 			return nil, nil, true
@@ -117,11 +123,11 @@ func claudeReport(input io.Reader) (five, week *claudeLimit, spent bool) {
 		if event.Type == "result" {
 			ok = event.Subtype == "success" && !event.IsError && event.Usage != nil && event.Cost != nil
 		}
-		if event.Type != "assistant" || event.Report == nil {
-			continue
-		}
-		if event.Report.Session.Cost != 0 || spentClaudeTokens(event.Report.Session.Models) {
+		if event.Report != nil && (event.Report.Session.Cost != 0 || spentClaudeTokens(event.Report.Session.Models)) {
 			return nil, nil, true
+		}
+		if malformed || event.Type != "assistant" || event.Report == nil {
+			continue
 		}
 		// Decode presentation fields separately. Malformed limits must never
 		// obscure accounting data later in the command output.

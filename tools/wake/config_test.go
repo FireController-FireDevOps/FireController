@@ -86,3 +86,15 @@ func TestLoadConfigRejectsInvalidKnownFields(t *testing.T) {
 		}
 	}
 }
+
+func TestIgnoredSettingPreservesMemberOrder(t *testing.T) {
+	for _, tail := range []string{"", ",\"future\":true"} {
+		c, _, err := decodeConfig([]byte("{\"host\":\"first\",\"HOST\":\"second\"" + tail + "}"))
+		if err != nil || c.Host != "second" {
+			t.Fatalf("host changed with tail %q: %v %v", tail, c, err)
+		}
+		if _, _, err := decodeConfig([]byte("{\"host\":1,\"host\":\"valid\"" + tail + "}")); err == nil {
+			t.Fatal("lost invalid known field")
+		}
+	}
+}

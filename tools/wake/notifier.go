@@ -72,6 +72,7 @@ type notifier struct {
 	lastReminder   time.Time
 	stuckTimer     *time.Timer
 	stuckThread    string
+	stuckQueuedAt  time.Time
 	stuckVersion   uint64
 	turnMu         sync.Mutex
 	turnWatch      int
@@ -569,7 +570,9 @@ func (n *notifier) watchCodex(thread string) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if n.stuckTimer != nil {
-		if n.stuckThread == thread {
+		// Only a successful new enqueue replaces the timer on the same
+		// thread. Busy probes and direct steers clear queuedAt.
+		if n.stuckThread == thread && (n.queuedAt.IsZero() || n.stuckQueuedAt.Equal(n.queuedAt)) {
 			return
 		}
 		n.stuckTimer.Stop()
@@ -581,6 +584,7 @@ func (n *notifier) watchCodex(thread string) {
 	lifetime, stop := context.WithCancel(context.Background())
 	n.stopStuck = stop
 	n.stuckThread = thread
+	n.stuckQueuedAt = n.queuedAt
 	n.stuckVersion++
 	version := n.stuckVersion
 	var check func()
