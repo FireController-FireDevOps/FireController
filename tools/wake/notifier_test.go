@@ -13,10 +13,12 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/client"
@@ -205,6 +207,11 @@ func TestRoutineWakeFailureKeepsCursor(t *testing.T) {
 	if wait := n.fireRoutine(t.Context(), location, 15*time.Minute); wait != 0 || state.get(w.key) != "c1" || !n.outstanding() {
 		t.Fatal("successful retry did not checkpoint exactly the delivered batch")
 	}
+	now = now.Add(15 * time.Minute)
+	n.send = func(context.Context, *Config, client.WakeLocation, string) error { return errPermanent }
+	if wait := n.fireRoutine(t.Context(), location, 15*time.Minute); wait != routineWakeRecheck || state.get(w.key) != "c1" || !n.outstanding() {
+		t.Fatal("configuration failure discarded routine events")
+	}
 }
 
 func TestDeliverOnlyWakesChatsThisHelperOwns(t *testing.T) {
@@ -238,13 +245,32 @@ func TestDeliverOnlyWakesChatsThisHelperOwns(t *testing.T) {
 	}
 }
 
+func shortWakeSocketTempDir(t *testing.T) string {
+	t.Helper()
+	// Use the short system path, not t.TempDir's test-name component or
+	// a potentially deep TMPDIR. MkdirTemp creates a private directory.
+	if runtime.GOOS == "windows" {
+		return t.TempDir()
+	}
+	dir, err := os.MkdirTemp("/tmp", "fcw-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.RemoveAll(dir); err != nil {
+			t.Error(err)
+		}
+	})
+	return dir
+}
+
 // fakeAppServer serves the app-server control socket protocol: a WebSocket
 // over a Unix socket carrying JSON-RPC. It reports one loaded thread whose
 // latest turn has the given status, and records turn/steer and thread/resume
 // calls.
 func fakeAppServer(t *testing.T, thread, turnStatus string) (string, func() []map[string]any) {
 	t.Helper()
-	socket := filepath.Join(t.TempDir(), "s.sock")
+	socket := filepath.Join(shortWakeSocketTempDir(t), "s.sock")
 	listener, err := net.Listen("unix", socket)
 	if err != nil {
 		t.Fatal(err)
@@ -340,6 +366,11 @@ func TestUnknownSteerDoesNotFallBackToQueue(t *testing.T) {
 }
 
 func TestSteerCodexOnlySteersARunningTurn(t *testing.T) {
+	deep := filepath.Join(t.TempDir(), strings.Repeat("d", 110))
+	if err := os.Mkdir(deep, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TMPDIR", deep)
 	socket, steers := fakeAppServer(t, "thread-1", "inProgress")
 	if err := steerCodex(t.Context(), socket, "thread-1", "wake"); err != nil {
 		t.Fatalf("busy chat: %v", err)
@@ -356,7 +387,7 @@ func TestSteerCodexOnlySteersARunningTurn(t *testing.T) {
 	if err := steerCodex(t.Context(), socket, "thread-2", "wake"); !errors.Is(err, errNotSteered) {
 		t.Fatalf("chat held elsewhere: err=%v", err)
 	}
-	if err := steerCodex(t.Context(), filepath.Join(t.TempDir(), "none"), "thread-1", "wake"); !errors.Is(err, errNotSteered) {
+	if err := steerCodex(t.Context(), filepath.Join(shortWakeSocketTempDir(t), "none"), "thread-1", "wake"); !errors.Is(err, errNotSteered) {
 		t.Fatalf("no shared app-server: err=%v", err)
 	}
 }
@@ -721,5 +752,99 @@ func TestLiveCursorAdvancesWithUnreadableCheckpoint(t *testing.T) {
 	}
 	if data, err := os.ReadFile(path); err != nil || string(data) != "{" {
 		t.Fatal("original checkpoint changed", err)
+	}
+}
+
+func TestQuietHoursRecheckedAfterActivityWait(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		previous := activity
+		activity = newWakeActivity()
+		defer func() { activity = previous }()
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		target := "test"
+		var calls atomic.Int32
+		n := hostNotifier(t, nil, &fakeReporter{}, &target, func(string, string) error { calls.Add(1); return nil })
+		n.config.QuietHours = &QuietHours{Start: "22:00", End: "08:00"}
+		n.now = func() time.Time { return time.Now().UTC() }
+		time.Sleep(22*time.Hour - time.Second)
+		if err := activity.Lock(ctx); err != nil {
+			t.Fatal(err)
+		}
+		n.signal(1, 0)
+		go n.run(ctx)
+		synctest.Wait()
+		time.Sleep(2 * time.Second)
+		activity.Unlock()
+		synctest.Wait()
+		if calls.Load() != 0 || !n.outstanding() {
+			t.Fatal("wake escaped during quiet hours")
+		}
+		time.Sleep(10*time.Hour - time.Second)
+		synctest.Wait()
+		if calls.Load() != 1 || n.outstanding() {
+			t.Fatal("wake did not resume after quiet hours")
+		}
+		cancel()
+		synctest.Wait()
+	})
+}
+
+func TestStuckWatchRetriesResolution(t *testing.T) {
+	t.Setenv("CODEX_HOME", t.TempDir())
+	synctest.Test(t, func(t *testing.T) {
+		target := "drained"
+		reporter := &fakeReporter{}
+		n := hostNotifier(t, nil, reporter, &target, nil)
+		defer n.stopWatches()
+		n.config.StuckMinutes = 1
+		openProblems.raise(n.worker, "wake_stuck", "test")
+		reporter.down = true
+		n.watchCodex(target)
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		n.mu.Lock()
+		retry := n.stuckTimer != nil
+		reporter.down = false
+		n.mu.Unlock()
+		if !retry {
+			t.Fatal("lost retry after report failure")
+		}
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		n.mu.Lock()
+		defer n.mu.Unlock()
+		if n.stuckTimer != nil || len(reporter.health) != 2 || !strings.HasSuffix(reporter.health[1], "wake_stuck resolved") {
+			t.Fatal(reporter.health)
+		}
+	})
+}
+
+func TestCursorRetriesSyncAfterRename(t *testing.T) {
+	dir := t.TempDir()
+	state := openCursorStore(filepath.Join(dir, "state"))
+	key := routineWakeKey("test")
+	calls := 0
+	failed := errors.New("sync failed")
+	syncDir := func(path string) error {
+		calls++
+		if path != dir || openCursorStore(state.path).get(key) != "new" {
+			t.Fatal("sync before rename or wrong directory")
+		}
+		if calls == 1 {
+			return failed
+		}
+		return syncCursorDirectory(path)
+	}
+	if err := state.replaceWithSync(key, "new", syncDir); !errors.Is(err, failed) || state.get(key) != "new" {
+		t.Fatal(err, state.get(key))
+	}
+	for range 2 {
+		if err := state.replaceWithSync(key, "new", syncDir); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if calls != 2 {
+		t.Fatalf("directory synced %d times", calls)
 	}
 }

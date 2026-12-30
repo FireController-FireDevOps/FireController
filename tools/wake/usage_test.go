@@ -812,6 +812,9 @@ func TestDequeuedWakeWaitsForItsOwnTurn(t *testing.T) {
 				started := n.queuedAt.Unix() - 1
 				turn.StartedAt = &started
 			case 2: // Missing start time cannot identify the queued turn.
+			case 3: // A previous turn may have started in the same second.
+				started := n.queuedAt.Unix()
+				turn.StartedAt = &started
 			default:
 				started := n.queuedAt.Unix() + 1
 				turn.StartedAt = &started
@@ -821,12 +824,53 @@ func TestDequeuedWakeWaitsForItsOwnTurn(t *testing.T) {
 		if err := n.watchTurn(t.Context(), target, wakeBatch{jobs: 1}); err != nil {
 			t.Fatal(err)
 		}
-		for i, want := range []int{1, 1, 0} {
+		for i, want := range []int{1, 1, 1, 0} {
 			time.Sleep(time.Second)
 			synctest.Wait()
 			if got := newNotifier(n.config, n.worker, openCursorStore(n.state.path)).take().jobs; got != want {
 				t.Fatalf("poll %d: got %d saved jobs, want %d", i+1, got, want)
 			}
 		}
+	})
+}
+
+func TestTurnSettlementPreservesOverlappingRetry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r, _ := newUsageRig(t)
+		n := newNotifier(r.config, &Worker{key: "overlap"}, r.gate.store)
+		n.usage = r.gate
+		defer n.stopWatches()
+		saved := func(want int) {
+			t.Helper()
+			if got := newNotifier(n.config, n.worker, openCursorStore(n.state.path)).take().jobs; got != want {
+				t.Fatalf("saved jobs %d, want %d", got, want)
+			}
+		}
+		n.signal(0, 1)
+		newer := n.take()
+		// A failure on the previous turn arrives during the next send.
+		n.retryTurn(wakeBatch{jobs: 2})
+		if err := n.watchTurn(t.Context(), "chat", newer); err != nil {
+			t.Fatal(err)
+		}
+		n.finish(wakeBatch{}, false)
+		saved(3)
+		retry := n.take()
+		n.turnMu.Lock()
+		n.settleTurnJobs()
+		n.turnMu.Unlock()
+		saved(2)
+		if retry.jobs != 2 {
+			t.Fatal(retry)
+		}
+		if err := n.watchTurn(t.Context(), "chat", retry); err != nil {
+			t.Fatal(err)
+		}
+		saved(2)
+		n.finish(wakeBatch{}, false)
+		n.turnMu.Lock()
+		n.settleTurnJobs()
+		n.turnMu.Unlock()
+		saved(0)
 	})
 }
