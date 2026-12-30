@@ -899,3 +899,87 @@ func TestConfirmedLimitWithoutResetSurvivesFailedRead(t *testing.T) {
 		}
 	}
 }
+
+func TestUsageRecoveryRechecksOriginalChat(t *testing.T) {
+	for _, mode := range []string{"paused", "moved", "unavailable"} {
+		t.Run(mode, func(t *testing.T) {
+			r, restart := newUsageRig(t)
+			r.out(r.now.Add(2 * time.Minute))
+			r.admit(t, "a")
+			if got := r.takeSent(); got != "coord out" {
+				t.Fatal(got)
+			}
+			r.now = r.now.Add(2 * time.Minute)
+			r.fine(90)
+			r.gate.lookup = func(context.Context) ([]outageChat, error) {
+				switch mode {
+				case "paused":
+					return nil, nil
+				case "moved":
+					return []outageChat{{Kind: "claude", Host: "pc", Target: "elsewhere"}}, nil
+				default:
+					return nil, errors.New("temporarily unavailable")
+				}
+			}
+			r.admit(t, "a")
+			if got := r.takeSent(); got != "" {
+				t.Fatalf("recovery sent without current recipient: %s", got)
+			}
+			restart()
+			r.admit(t, "a")
+			r.admit(t, "a")
+			want := ""
+			if mode == "unavailable" {
+				want = "coord back"
+			}
+			if got := r.takeSent(); got != want {
+				t.Fatalf("after restart got %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+func TestTurnExpiryKeepsUnconfirmedJobs(t *testing.T) {
+	for _, mode := range []string{"direct", "host"} {
+		t.Run(mode, func(t *testing.T) {
+			host := mode == "host"
+			synctest.Test(t, func(t *testing.T) {
+				r, _ := newUsageRig(t)
+				n := newNotifier(r.config, &Worker{key: "unknown"}, r.gate.store)
+				n.usage, n.lastWake = r.gate, time.Now()
+				defer n.stopWatches()
+				r.gate.every = time.Minute
+				r.gate.queued = func(context.Context, string) (bool, error) {
+					return false, errors.New("queue unavailable")
+				}
+				b := wakeBatch{jobs: 1}
+				var acknowledged, restored bool
+				if host {
+					b.hostSequence, b.hostJobs = 9, map[string]int64{"one": 9}
+					n.hostDone = func(wakeBatch) { acknowledged = true }
+					n.hostRetryJobs = func(batch wakeBatch) error {
+						restored = batch.hostJobs["one"] == 9
+						return nil
+					}
+				}
+				if err := n.watchTurn(t.Context(), "chat", b); err != nil {
+					t.Fatal(err)
+				}
+				synctest.Wait()
+				time.Sleep(turnWatchFor)
+				synctest.Wait()
+				retry := n.take()
+				if retry.jobs != 1 || acknowledged || r.gate.forced {
+					t.Fatalf("jobs=%d acknowledged=%v forced=%v", retry.jobs, acknowledged, r.gate.forced)
+				}
+				if host {
+					if !restored || retry.hostJobs["one"] != 9 {
+						t.Fatal("lost original host job")
+					}
+				} else if retry.retryJobs != 1 || newNotifier(n.config, n.worker, openCursorStore(n.state.path)).take().jobs != 1 {
+					t.Fatal("lost direct reminder on restart")
+				}
+			})
+		})
+	}
+}

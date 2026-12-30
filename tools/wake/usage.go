@@ -381,8 +381,19 @@ func (g *usageGate) back(ctx context.Context, now time.Time) {
 
 // Retry transient failures on later admissions, independently of the hold.
 func (g *usageGate) retryRecovery(ctx context.Context) {
+	if len(g.state.Told) == 0 {
+		return
+	}
+	// The cached list can predate a pause or a move. A failed lookup
+	// leaves the original recipients pending for the next admission.
+	current, err := g.lookup(ctx)
+	if err != nil {
+		log.Printf("codex usage: recovery recipients not read: %s", describe(err))
+		return
+	}
+	g.chats, g.chatsAt = current, g.now()
 	g.state.Told = slices.DeleteFunc(g.state.Told, func(chat outageChat) bool {
-		return g.tell(ctx, chat, usageBackText()) || g.gaveUp[chat]
+		return !slices.Contains(current, chat) || g.tell(ctx, chat, usageBackText()) || g.gaveUp[chat]
 	})
 }
 
@@ -604,6 +615,7 @@ func (n *notifier) watchTurn(parent context.Context, thread string, batch wakeBa
 	queuedAt := n.queuedAt
 	go func() {
 		defer stop()
+		var running bool
 		for range int(turnWatchFor / max(g.every, time.Millisecond)) {
 			if !hostWakeWait(lifetime, g.every) {
 				return
@@ -617,6 +629,7 @@ func (n *notifier) watchTurn(parent context.Context, thread string, batch wakeBa
 			ctx, cancel := context.WithTimeout(lifetime, 20*time.Second)
 			// Read the queue first. A turn observed before a pending wake
 			// leaves the queue cannot confirm that wake.
+			running = false
 			waiting, err := g.queued(ctx, thread)
 			if err != nil || waiting {
 				cancel()
@@ -624,7 +637,13 @@ func (n *notifier) watchTurn(parent context.Context, thread string, batch wakeBa
 			}
 			turn, err := g.turn(ctx, thread, since)
 			cancel()
-			if err != nil || turn.Status == "inProgress" || turn.CompletedAt == nil || *turn.CompletedAt < sent && !(turn.outOfUsage() && *turn.CompletedAt >= since) {
+			if err == nil && turn.Status == "inProgress" {
+				// A steer can join the running turn. A queued wake needs
+				// proof this turn started after it was queued.
+				running = queuedAt.IsZero() || turn.StartedAt != nil && *turn.StartedAt > queuedAt.Unix()
+				continue
+			}
+			if err != nil || turn.CompletedAt == nil || *turn.CompletedAt < sent && !(turn.outOfUsage() && *turn.CompletedAt >= since) {
 				continue
 			}
 			// The queue can empty before the new turn is visible. An older
@@ -652,13 +671,22 @@ func (n *notifier) watchTurn(parent context.Context, thread string, batch wakeBa
 		n.turnMu.Lock()
 		defer n.turnMu.Unlock()
 		if n.turnWatch == watch && lifetime.Err() == nil {
-			n.settleTurnJobs()
+			if running {
+				n.settleTurnJobs()
+				return
+			}
+			// Expiry proves neither delivery nor a usage failure. Restore only
+			// job-bearing batches for the normal readiness checks, without a hold.
+			if n.watched.jobs > 0 {
+				n.retryTurn(n.watched)
+			}
+			n.watched = wakeBatch{}
 		}
 	}()
 	return nil
 }
 
-// Called under turnMu on completion or watch expiry, only by the current
+// Called under turnMu on a confirmed turn, only by the current
 // watcher. Never acknowledge messages or a newer sequence for the same job.
 func (n *notifier) settleTurnJobs() {
 	b := n.watched
