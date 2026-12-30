@@ -124,10 +124,16 @@ export function adjacentScoreIndex(picked: number, last: number, by: number): nu
   return (picked < 0 ? last : picked) + by;
 }
 
+function togglesRound(key: string): boolean {
+  return key === 'Enter' || key === ' ';
+}
+
 export function scoreKeyIndex(key: string, picked: number, last: number): number | undefined {
-  if (key === 'Enter' || key === ' ') return picked < 0 ? last : picked;
-  if (key === 'ArrowLeft') return adjacentScoreIndex(picked, last, -1);
-  if (key === 'ArrowRight') return adjacentScoreIndex(picked, last, 1);
+  if (togglesRound(key)) return picked < 0 ? last : picked;
+  if (key === 'Home') return 0;
+  if (key === 'End') return last;
+  if (key === 'ArrowLeft' || key === 'ArrowDown') return adjacentScoreIndex(picked, last, -1);
+  if (key === 'ArrowRight' || key === 'ArrowUp') return adjacentScoreIndex(picked, last, 1);
   return undefined;
 }
 
@@ -163,7 +169,7 @@ function Bars({
     const next = scoreKeyIndex(event.key, picked, last);
     if (next === undefined) return;
     event.preventDefault();
-    if (points[next]) pick(next);
+    if (points[next] && (next !== picked || togglesRound(event.key))) pick(next);
   };
   const current = points[picked] ?? points[last];
   return (

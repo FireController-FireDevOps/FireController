@@ -287,10 +287,12 @@ describe('truthful stored review presentation', () => {
       pull(78),
     ];
     const html = markup(<ReviewQueueView />, queue(items));
+    for (const number of [89, 77, 88, 78]) expect(html).toContain(`>#${number} Change ${number}</a>`);
     expect(html.indexOf('Change 89')).toBeLessThan(html.indexOf('Change 77'));
     expect(html.indexOf('Change 77')).toBeLessThan(html.indexOf('Change 88'));
     expect(html.indexOf('Change 88')).toBeLessThan(html.indexOf('Change 78'));
     const history = markup(<ReviewQueueView history />, queue(items), undefined, { history: true });
+    for (const number of [88, 77, 89]) expect(history).toContain(`>#${number} Change ${number}</a>`);
     expect(history.indexOf('Change 88')).toBeLessThan(history.indexOf('Change 77'));
   });
 
@@ -312,6 +314,7 @@ describe('truthful stored review presentation', () => {
       'Queue distance −01',
       'Queue distance +01: first open PR',
     ]);
+    for (const number of [89, 88]) expect(html).toContain(`>#${number} Change ${number}</a>`);
     expect(html.indexOf('Change 89')).toBeLessThan(html.indexOf('Change 88'));
   });
 
@@ -1321,6 +1324,8 @@ describe('truthful stored review presentation', () => {
     );
     expect(html).toContain('<h2 id="review-queue-title">Queue history</h2>');
     expect(html).toMatch(/href="\/projects\/project\/reviews"[^>]*>Back to review queue/u);
+    expect(html).toContain('id="review-pr-9"');
+    expect(html).toContain('id="review-pr-2"');
     expect(html.indexOf('id="review-pr-9"')).toBeLessThan(html.indexOf('id="review-pr-2"'));
     expect(html).toContain('Queue distance −01');
     expect(html).toContain('Queue distance −08');
