@@ -2,9 +2,11 @@ package cli
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/base64"
 	"io"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -117,15 +119,56 @@ func saveJobFile(ctx context.Context, service *client.Client, read *jobFileRead)
 	if err != nil {
 		return savedJobFile{}, nil, err
 	}
-	f, err := os.OpenFile(read.out, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err == nil {
-		_, err = f.Write(data)
-		if closed := f.Close(); err == nil {
-			err = closed
-		}
-	}
+	err = publishJobFile(read.out, func(f *os.File) error {
+		_, err := f.Write(data)
+		return err
+	})
 	if err != nil {
 		return savedJobFile{}, &diagnostic{Code: "output_failed", Message: "The file in --out could not be written, or already exists.", Action: "Choose a new path in a folder you can write to."}, nil
 	}
 	return savedJobFile{body.File(), read.out}, nil, nil
+}
+
+// publishJobFile uses the same exclusive link as other CLI exports. A write
+// or close failure never leaves partial data at the requested destination.
+func publishJobFile(path string, write func(*os.File) error) error {
+	parent, name := filepath.Split(path)
+	if parent == "" {
+		parent = "."
+	}
+	dir, err := os.OpenRoot(parent)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	stage := ".fc-job-" + rand.Text()
+	f, err := dir.OpenFile(stage, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	original, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return err
+	}
+	owned := func() bool {
+		info, err := dir.Lstat(stage)
+		return err == nil && os.SameFile(original, info)
+	}
+	defer func() {
+		if owned() {
+			_ = dir.Remove(stage)
+		}
+	}()
+	err = write(f)
+	if closed := f.Close(); err == nil {
+		err = closed
+	}
+	if err != nil {
+		return err
+	}
+	if !owned() {
+		return os.ErrInvalid
+	}
+	return dir.Link(stage, name)
 }

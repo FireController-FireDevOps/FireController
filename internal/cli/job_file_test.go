@@ -42,3 +42,37 @@ func TestJobFileClientBoundsAndSelectors(t *testing.T) {
 		t.Fatal("lost removal selectors")
 	}
 }
+
+func TestJobFilePublishFailureAndRetry(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "page.html")
+	for _, fail := range []func(*os.File) error{
+		func(f *os.File) error {
+			if _, err := f.WriteString("partial"); err != nil {
+				t.Fatal(err)
+			}
+			return os.ErrInvalid
+		},
+		func(f *os.File) error { return f.Close() },
+	} {
+		if err := publishJobFile(path, fail); err == nil {
+			t.Fatal("reported success after failed write or close")
+		}
+		if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+			t.Fatalf("left output or staging file: %v %v", entries, err)
+		}
+	}
+	write := func(f *os.File) error { _, err := f.WriteString("complete"); return err }
+	if err := publishJobFile(path, write); err != nil {
+		t.Fatal(err)
+	}
+	if err := publishJobFile(path, func(f *os.File) error { _, err := f.WriteString("replacement"); return err }); err == nil {
+		t.Fatal("overwrote output")
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != "complete" {
+		t.Fatalf("output changed: %q %v", data, err)
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 1 {
+		t.Fatalf("unexpected extra files: %v %v", entries, err)
+	}
+}
