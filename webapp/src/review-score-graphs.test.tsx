@@ -66,6 +66,15 @@ describe('review score graphs', () => {
     expect(scoreKeyIndex('Tab', -1, 0)).toBeUndefined();
   });
 
+  it('navigates the loaded rounds from the current value with vertical arrows, Home and End', () => {
+    expect(scoreKeyIndex('ArrowDown', -1, 2)).toBe(1);
+    expect(scoreKeyIndex('ArrowUp', 1, 2)).toBe(2);
+    expect(scoreKeyIndex('Home', -1, 2)).toBe(0);
+    expect(scoreKeyIndex('End', 0, 2)).toBe(2);
+    expect(scoreKeyIndex('Home', 0, 0)).toBe(0);
+    expect(scoreKeyIndex('End', 0, 0)).toBe(0);
+  });
+
   it('weights accepted findings, numbers loaded rounds from the total and smooths over three rounds', () => {
     const runs = [
       run('c', '2026-12-03T00:00:00Z', severity(0, 1, 1)),
