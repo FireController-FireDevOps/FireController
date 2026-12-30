@@ -763,8 +763,8 @@ func TestQuietHoursRecheckedAfterActivityWait(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		target := "test"
-		calls := 0
-		n := hostNotifier(t, nil, &fakeReporter{}, &target, func(string, string) error { calls++; return nil })
+		var calls atomic.Int32
+		n := hostNotifier(t, nil, &fakeReporter{}, &target, func(string, string) error { calls.Add(1); return nil })
 		n.config.QuietHours = &QuietHours{Start: "22:00", End: "08:00"}
 		n.now = func() time.Time { return time.Now().UTC() }
 		time.Sleep(22*time.Hour - time.Second)
@@ -777,12 +777,12 @@ func TestQuietHoursRecheckedAfterActivityWait(t *testing.T) {
 		time.Sleep(2 * time.Second)
 		activity.Unlock()
 		synctest.Wait()
-		if calls != 0 || !n.outstanding() {
+		if calls.Load() != 0 || !n.outstanding() {
 			t.Fatal("wake escaped during quiet hours")
 		}
 		time.Sleep(10*time.Hour - time.Second)
 		synctest.Wait()
-		if calls != 1 || n.outstanding() {
+		if calls.Load() != 1 || n.outstanding() {
 			t.Fatal("wake did not resume after quiet hours")
 		}
 		cancel()
@@ -803,12 +803,17 @@ func TestStuckWatchRetriesResolution(t *testing.T) {
 		n.watchCodex(target)
 		time.Sleep(time.Minute)
 		synctest.Wait()
-		if n.stuckTimer == nil {
+		n.mu.Lock()
+		retry := n.stuckTimer != nil
+		reporter.down = false
+		n.mu.Unlock()
+		if !retry {
 			t.Fatal("lost retry after report failure")
 		}
-		reporter.down = false
 		time.Sleep(time.Minute)
 		synctest.Wait()
+		n.mu.Lock()
+		defer n.mu.Unlock()
 		if n.stuckTimer != nil || len(reporter.health) != 2 || !strings.HasSuffix(reporter.health[1], "wake_stuck resolved") {
 			t.Fatal(reporter.health)
 		}
