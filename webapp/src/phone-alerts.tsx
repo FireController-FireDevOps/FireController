@@ -1,5 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router';
+import { ApiError } from './api';
+import { terminalBrowserSession } from './browser-session';
 import type { PhoneAlert, PhoneAlertList } from './generated/api-types';
 import { refreshEvery, retryOverloaded } from './read-retry';
 import { RelativeTime } from './relative-time';
@@ -56,15 +58,17 @@ export function PhoneAlertsPanel() {
     refetchInterval: refreshEvery(60000),
     retry: retryOverloaded,
   });
+  const terminal = query.error instanceof ApiError && terminalBrowserSession(query.error);
+  const showCached = query.data && query.isError && !terminal;
   return (
     <section className="panel phone-alerts" aria-label="Phone alerts">
       <div className="section-heading">
         <h3>Phone alerts</h3>
       </div>
-      <ReadState error={query.data ? null : query.error} loading={query.isPending} empty={false}>
+      <ReadState error={showCached ? null : query.error} loading={query.isPending} empty={false}>
         {query.data && <PhoneAlertRows list={query.data} issues={`${home}/health`} />}
       </ReadState>
-      {query.data && query.isError && (
+      {showCached && (
         <p className="notice" role="status">
           Could not refresh the phone alerts. Showing the last known list.
         </p>
