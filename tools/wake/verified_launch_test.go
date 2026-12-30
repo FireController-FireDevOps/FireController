@@ -361,3 +361,22 @@ func TestInterruptedClaudeLaunchNeedsConfirmation(t *testing.T) {
 		t.Fatalf("cancelled before start: %v", err)
 	}
 }
+
+func TestClaudeBackgroundConfirmationWithFailedExit(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("local shell fixture")
+	}
+	dir := t.TempDir()
+	script := filepath.Join(dir, "claude")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\necho 'backgrounded · abc123 · test'\nexit 1\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	if claudeBinary() != script {
+		t.Fatal("missing local launch fixture")
+	}
+	_, err := launchClaude(t.Context(), launchRequest{Directory: dir, Name: "test", Permission: "default", Message: "test"})
+	if !errors.Is(err, errLaunchUnknown) || launchStarted(err) != nil {
+		t.Fatalf("contradictory result: %v", err)
+	}
+}

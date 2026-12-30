@@ -106,7 +106,7 @@ Only add the `statusLine` key with the computer owner’s agreement. Leave all o
 
 The reader prints nothing. If the command is missing, fails or receives no limits, the custom status line remains blank and the session can continue. A failed read leaves the previous observation to age and expire. To disable this source, remove just the added key. The helper can keep reporting any unexpired reading.
 
-The private file `~/.local/state/fc-wake/claude-usage.json` holds the latest reading and up to 128 local session hashes with cumulative API time. The reader checks for an increase in that time so a redraw of an idle session cannot refresh the reading. Neither the session markers nor the original input go to FireController. The computer’s normal report carries only the observation time, window lengths, percentages left and resets.
+The private file `~/.local/state/fc-wake/claude-usage.json` holds the latest reading and up to 200 local session hashes with cumulative API time. The reader checks for an increase in that time so a redraw of an idle session cannot refresh the reading. Each marker lasts until the last window it tracks expires. At capacity, a new session waits for space so an old redraw cannot replace a fresh reading. The scheduled check can still supply readings. A fresh reading can replace corrupt data in a readable private cache file. Neither the session markers nor the original input go to FireController. The computer’s normal report carries only the observation time, window lengths, percentages left and resets.
 
 ## Expected resets
 

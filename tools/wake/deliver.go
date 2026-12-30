@@ -29,6 +29,11 @@ var errPermanent = errors.New("permanent")
 
 func permanent(err error) bool { return errors.Is(err, errPermanent) }
 
+// A timed-out routine request is retryable on either endpoint.
+func permanentRoutineStatus(status int) bool {
+	return status >= 400 && status < http.StatusTooManyRequests && status != http.StatusRequestTimeout
+}
+
 // errBusy marks a chat that cannot take a wake yet (busy, or an earlier wake
 // is still waiting); the notifier keeps the attention and tries again later.
 var errBusy = errors.New("busy")
@@ -48,6 +53,14 @@ func (c *Config) storedPrompt(target string) bool {
 
 // deliver wakes the chat the worker last claimed in FireController.
 func deliver(ctx context.Context, config *Config, location client.WakeLocation, text string) error {
+	return deliverTracked(ctx, config, location, text, nil)
+}
+
+// Only a queued wake needs a new turn. Steering joins an existing turn.
+func deliverTracked(ctx context.Context, config *Config, location client.WakeLocation, text string, queuedAt *time.Time) error {
+	if queuedAt != nil {
+		*queuedAt = time.Time{}
+	}
 	switch location.Kind {
 	case "":
 		return fmt.Errorf("%w: the worker has not said which chat it lives in (worker_wake_location_claim)", errUnclaimed)
@@ -56,7 +69,7 @@ func deliver(ctx context.Context, config *Config, location client.WakeLocation, 
 			return fmt.Errorf("%w: chat is on %s", errElsewhere, location.Host)
 		}
 		if location.Kind == "codex" {
-			return deliverCodex(ctx, location.Target, text)
+			return deliverCodex(ctx, location.Target, text, queuedAt)
 		}
 		return deliverClaude(ctx, location.Target, text)
 	case "routine":
@@ -111,7 +124,7 @@ func lockCodexQueue(ctx context.Context, thread string) (func(), error) {
 	}
 }
 
-func deliverCodex(ctx context.Context, thread, text string) error {
+func deliverCodex(ctx context.Context, thread, text string, queuedAt *time.Time) error {
 	unlock, err := lockCodexQueue(ctx, thread)
 	if err != nil {
 		return err
@@ -139,8 +152,12 @@ func deliverCodex(ctx context.Context, thread, text string) error {
 		return fmt.Errorf("%w: an earlier wake is still queued for this chat", errBusy)
 	}
 	// The runtime may echo part of the digest in its diagnostics.
+	start := time.Now()
 	if err := queueCodex(ctx, thread, text); err != nil {
 		return err
+	}
+	if queuedAt != nil {
+		*queuedAt = start
 	}
 	// The queue is the one copy of the wake: whichever process runs it removes
 	// it, so loading the chat cannot run it twice, and Codex still runs it
@@ -349,7 +366,7 @@ func deliverRoutine(ctx context.Context, id, tokenFile, text string) error {
 	switch {
 	case response.StatusCode == http.StatusOK:
 		return nil
-	case response.StatusCode >= 400 && response.StatusCode < 429:
+	case permanentRoutineStatus(response.StatusCode):
 		return fmt.Errorf("%w: routine fire %d", errPermanent, response.StatusCode)
 	default:
 		return fmt.Errorf("routine fire %d", response.StatusCode)
@@ -400,7 +417,7 @@ func deliverRoutineRun(ctx context.Context, id string) error {
 	switch {
 	case response.StatusCode == http.StatusOK:
 		return nil
-	case response.StatusCode >= 400 && response.StatusCode < 429:
+	case permanentRoutineStatus(response.StatusCode):
 		return fmt.Errorf("%w: routine run %d: %s", errPermanent, response.StatusCode, reply)
 	default:
 		return fmt.Errorf("routine run %d: %s", response.StatusCode, reply)

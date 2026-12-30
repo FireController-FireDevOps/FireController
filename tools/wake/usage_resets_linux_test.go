@@ -88,7 +88,7 @@ func TestCodexScheduleStaysWithLocalAccount(t *testing.T) {
 	if err := saveUsage(path, sample); err != nil {
 		t.Fatal(err)
 	}
-	args := []string{"codex", "extra", now.Add(time.Hour).Format(time.RFC3339)}
+	args := []string{"codex", "extra", now.Add(2 * time.Hour).Format(time.RFC3339)}
 	if err := editResets(home, args, now); err != nil {
 		t.Fatal(err)
 	}

@@ -63,6 +63,8 @@ func claudeUsagePath(home string) string {
 	return filepath.Join(home, ".local", "state", "fc-wake", "claude-usage.json")
 }
 
+var errCorruptClaudeCache = errors.New("invalid Claude reading cache")
+
 func readClaudeState(path string) (claudeState, error) {
 	var state claudeState
 	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
@@ -71,15 +73,18 @@ func readClaudeState(path string) (claudeState, error) {
 	}
 	defer file.Close()
 	info, err := file.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Size() > 32768 {
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
 		return state, os.ErrInvalid
 	}
 	data, err := io.ReadAll(io.LimitReader(file, 32769))
 	if err != nil {
 		return state, err
 	}
-	err = json.Unmarshal(data, &state)
-	return state, err
+	// Only replace invalid cache data from a readable private regular file.
+	if len(data) > 32768 || json.Unmarshal(data, &state) != nil {
+		return claudeState{}, errCorruptClaudeCache
+	}
+	return state, nil
 }
 
 func lastClaudeUsage(home string, now time.Time) *computers.ClaudeUsage {
@@ -130,7 +135,7 @@ func storeClaude(home string, now time.Time, five, week *claudeLimit, session st
 		return
 	}
 	state, err := readClaudeState(path)
-	if err != nil && !errors.Is(err, os.ErrNotExist) || state.Latest.Sampled > sample.Sampled {
+	if (err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, errCorruptClaudeCache)) || state.Latest.Sampled > sample.Sampled {
 		return
 	}
 	if session != "" {

@@ -41,7 +41,13 @@ type outageState struct {
 	Chats     []outageChat `json:"chats,omitempty"`
 	DownSince time.Time    `json:"down_since,omitzero"`
 	// Told holds the chats that know about the outage and not yet of its end.
-	Told []outageChat `json:"told,omitempty"`
+	Told       []outageChat     `json:"told,omitempty"`
+	Recoveries []outageRecovery `json:"recoveries,omitempty"`
+}
+
+type outageRecovery struct {
+	Chat  outageChat `json:"chat"`
+	Since time.Time  `json:"since"`
 }
 
 type outageWatch struct {
@@ -187,7 +193,9 @@ func (o *outageWatch) check(ctx context.Context) {
 		return
 	}
 	for _, chat := range o.state.Chats {
-		if slices.Contains(o.state.Told, chat) || o.gaveUp[chat] {
+		// A chat still waiting for recovery already believes the service is down.
+		if slices.Contains(o.state.Told, chat) || o.gaveUp[chat] ||
+			slices.ContainsFunc(o.state.Recoveries, func(p outageRecovery) bool { return p.Chat == chat }) {
 			continue
 		}
 		if o.tell(ctx, chat, outageText(o.state.DownSince)) {
@@ -201,7 +209,18 @@ func (o *outageWatch) check(ctx context.Context) {
 // were told about it.
 func (o *outageWatch) up(ctx context.Context) {
 	ending := !o.state.DownSince.IsZero()
-	if ending || o.refreshed.IsZero() || o.now().Sub(o.refreshed) >= outageRefresh {
+	if ending {
+		for _, chat := range o.state.Told {
+			o.state.Recoveries = append(o.state.Recoveries, outageRecovery{Chat: chat, Since: o.state.DownSince})
+		}
+		log.Printf("outage notice: FireController is back, it was down since %s", o.state.DownSince.Format(time.RFC3339))
+		o.state.DownSince = time.Time{}
+		o.state.Told = nil
+		clear(o.gaveUp)
+		o.save()
+	}
+	pending := len(o.state.Recoveries) > 0
+	if ending || pending || o.refreshed.IsZero() || o.now().Sub(o.refreshed) >= outageRefresh {
 		chats, err := o.lookup(ctx)
 		if err != nil {
 			log.Printf("outage notice: coordinators not read, keeping the saved ones: %s", describe(err))
@@ -213,21 +232,16 @@ func (o *outageWatch) up(ctx context.Context) {
 			o.save()
 		}
 	}
-	if !ending || len(o.state.Told) > 0 && o.held() {
+	if !pending || o.held() {
 		return
 	}
-	for _, chat := range slices.Clone(o.state.Told) {
+	for _, notice := range slices.Clone(o.state.Recoveries) {
+		chat := notice.Chat
 		// A chat that was paused or has moved since does not need this one.
-		if slices.Contains(o.state.Chats, chat) && !o.tell(ctx, chat, outageOverText(o.state.DownSince)) && !o.gaveUp[chat] {
+		if slices.Contains(o.state.Chats, chat) && !o.tell(ctx, chat, outageOverText(notice.Since)) && !o.gaveUp[chat] {
 			continue
 		}
-		o.state.Told = slices.DeleteFunc(o.state.Told, func(told outageChat) bool { return told == chat })
-		o.save()
-	}
-	if len(o.state.Told) == 0 {
-		log.Printf("outage notice: FireController is back, it was down since %s", o.state.DownSince.Format(time.RFC3339))
-		o.state.DownSince = time.Time{}
-		clear(o.gaveUp)
+		o.state.Recoveries = slices.DeleteFunc(o.state.Recoveries, func(p outageRecovery) bool { return p.Chat == chat })
 		o.save()
 	}
 }
