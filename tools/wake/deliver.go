@@ -297,6 +297,9 @@ func deliverClaude(ctx context.Context, sessionID, text string) error {
 	return sendClaudeSession(ctx, session, key, text)
 }
 
+// A failed dial or handshake cannot have sent the user frame.
+var errBeforeMessage = errors.New("message not sent")
+
 // Send only to the registration that was checked. Pause notices must never
 // try to restart a session if that registration disappears.
 func sendClaudeSession(ctx context.Context, session claudeRegistration, key, text string) error {
@@ -305,7 +308,7 @@ func sendClaudeSession(ctx context.Context, session claudeRegistration, key, tex
 	var dialer net.Dialer
 	conn, err := dialer.DialContext(ctx, "unix", session.MessagingSocketPath)
 	if err != nil {
-		return fmt.Errorf("session %d socket: %w", session.PID, err)
+		return fmt.Errorf("%w: session %d socket: %w", errBeforeMessage, session.PID, err)
 	}
 	defer conn.Close()
 	deadline := time.Now().Add(10 * time.Second)
@@ -313,11 +316,7 @@ func sendClaudeSession(ctx context.Context, session claudeRegistration, key, tex
 		deadline = d
 	}
 	_ = conn.SetDeadline(deadline)
-	encoder := json.NewEncoder(conn)
-	if err := encoder.Encode(map[string]any{"type": "auth", "token": key}); err != nil {
-		return err
-	}
-	if err := encoder.Encode(map[string]any{"type": "user", "message": map[string]any{"role": "user", "content": text}}); err != nil {
+	if err := writeClaudeFrames(ctx, conn, key, text); err != nil {
 		return err
 	}
 	// This socket can be silent on success. Check every immediate reply:
@@ -326,6 +325,28 @@ func sendClaudeSession(ctx context.Context, session claudeRegistration, key, tex
 		return err
 	}
 	return checkClaudeReplies(conn, session.PID)
+}
+
+func writeClaudeFrames(ctx context.Context, conn net.Conn, key, text string) error {
+	// Interrupt blocked writes, but leave the reply window alone once the
+	// complete message has been sent. Cancellation then must not cause a retry.
+	stop := context.AfterFunc(ctx, func() { _ = conn.SetWriteDeadline(time.Now()) })
+	defer stop()
+	encoder := json.NewEncoder(conn)
+	write := func(frame any) error {
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("%w: %w", errBeforeMessage, err)
+		}
+		err := encoder.Encode(frame)
+		if err != nil && ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return err
+	}
+	if err := write(map[string]any{"type": "auth", "token": key}); err != nil {
+		return fmt.Errorf("%w: %w", errBeforeMessage, err)
+	}
+	return write(map[string]any{"type": "user", "message": map[string]any{"role": "user", "content": text}})
 }
 
 func checkClaudeReplies(input io.Reader, pid int) error {

@@ -848,3 +848,84 @@ func TestCursorRetriesSyncAfterRename(t *testing.T) {
 		t.Fatalf("directory synced %d times", calls)
 	}
 }
+
+type cancellingFrames struct {
+	net.Conn
+	cancel        context.CancelFunc
+	after, writes int
+}
+
+func (c *cancellingFrames) Write(p []byte) (int, error) {
+	c.writes++
+	if c.writes == c.after {
+		c.cancel()
+	}
+	return len(p), nil
+}
+
+func TestClaudeFramesRespectCancellation(t *testing.T) {
+	for _, after := range []int{0, 1, 2} {
+		ctx, cancel := context.WithCancel(t.Context())
+		left, right := net.Pipe()
+		c := &cancellingFrames{Conn: left, cancel: cancel, after: after}
+		if after == 0 {
+			cancel()
+		}
+		err := writeClaudeFrames(ctx, c, "fixture", "example")
+		cancel()
+		left.Close()
+		right.Close()
+		if c.writes != after || (after == 2 && err != nil) || (after < 2 && !errors.Is(err, context.Canceled)) {
+			t.Errorf("cancel after %d: writes %d, error %v", after, c.writes, err)
+		}
+	}
+}
+
+func TestClaudeCancelUnblocksWrite(t *testing.T) {
+	left, right := net.Pipe()
+	defer left.Close()
+	defer right.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- writeClaudeFrames(ctx, left, "fixture", "example") }()
+	if _, err := bufio.NewReader(right).ReadString('\n'); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("write still blocked")
+	}
+}
+
+func TestFailedWakeResolutionWithoutAnotherWake(t *testing.T) {
+	for _, newFailure := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			target := "chat"
+			reporter := &fakeReporter{}
+			n := hostNotifier(t, nil, reporter, &target, nil)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			openProblems.raise(n.worker, "wake_failed", "first")
+			reporter.down = true
+			n.reportDelivery(client.WakeLocation{}, wakeBatch{}, nil, false)
+			reporter.down = false
+			want := "wake_failed resolved"
+			if newFailure {
+				n.reportDelivery(client.WakeLocation{}, wakeBatch{}, errPermanent, false)
+				want = "wake_failed open"
+			}
+			go n.run(ctx)
+			time.Sleep(3 * time.Minute)
+			synctest.Wait()
+			if len(reporter.health) != 2 || !strings.HasSuffix(reporter.health[1], want) {
+				t.Fatal(reporter.health)
+			}
+		})
+	}
+}

@@ -85,7 +85,8 @@ type notifier struct {
 	savedRetries   int // under turnMu, includes retries in the middle of a send
 	watchSince     int64
 
-	// Only the notifier goroutine reads and writes routine timing.
+	// Only the notifier goroutine schedules health retries and routine wakes.
+	resolutionRetry    <-chan time.Time
 	lastRoutineAttempt time.Time
 	loggedHoldUntil    time.Time
 	lastHostProbe      string
@@ -251,15 +252,7 @@ func (n *notifier) run(ctx context.Context) {
 	for ctx.Err() == nil {
 		wait, ok := n.due(n.hostLookup != nil)
 		kick := n.kick
-		if !ok {
-			select {
-			case <-ctx.Done():
-				return
-			case <-kick:
-				continue
-			}
-		}
-		if wait == 0 {
+		if ok && wait == 0 {
 			if err := activity.RLock(ctx); err != nil {
 				return
 			}
@@ -277,14 +270,28 @@ func (n *notifier) run(ctx context.Context) {
 			// it ends the settle time and live interval are checked again.
 			kick = nil
 		}
-		timer := time.NewTimer(wait)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return
-		case <-kick:
-			timer.Stop()
-		case <-timer.C:
+		var due <-chan time.Time
+		if ok {
+			due = time.After(wait)
+		}
+		// A health retry must neither shorten a delivery hold nor require
+		// a new wake to arrive.
+	waiting:
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-kick:
+				break waiting
+			case <-due:
+				break waiting
+			case <-n.resolutionRetry:
+				if err := activity.RLock(ctx); err != nil {
+					return
+				}
+				n.trackResolution(openProblems.resolveIssue(n.worker, "wake_failed", true))
+				activity.RUnlock()
+			}
 		}
 	}
 }
@@ -546,6 +553,13 @@ func (n *notifier) recordRoutineAttempt() error {
 	return nil
 }
 
+func (n *notifier) trackResolution(resolved bool) {
+	n.resolutionRetry = nil
+	if !resolved {
+		n.resolutionRetry = time.After(time.Minute)
+	}
+}
+
 func (n *notifier) reportDelivery(location client.WakeLocation, batch wakeBatch, err error, retrying bool) {
 	w := n.worker
 	switch {
@@ -569,7 +583,7 @@ func (n *notifier) reportDelivery(location client.WakeLocation, batch wakeBatch,
 			log.Printf("worker %s: woke %s %s (%d messages, %d jobs)", w.name(), location.Kind, location.Target, batch.messages, batch.jobs)
 		}
 		n.saveLastChat(location)
-		openProblems.wakeDelivered(w)
+		n.trackResolution(openProblems.wakeDelivered(w))
 		if location.Kind == "codex" && n.hostLookup == nil {
 			n.watchCodex(location.Target)
 		}
