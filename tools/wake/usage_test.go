@@ -86,7 +86,7 @@ func newUsageRig(t *testing.T) (*usageRig, func()) {
 			return nil
 		}
 		// Tests that watch a turn set their own; none reaches a real Codex.
-		g.turn = func(context.Context, string) (codexTurn, error) { return codexTurn{}, errors.New("no chat") }
+		g.turn = func(context.Context, string, int64) (codexTurn, error) { return codexTurn{}, errors.New("no chat") }
 		g.queued = func(context.Context, string) (bool, error) { return false, nil }
 		r.gate = g
 	}
@@ -350,7 +350,7 @@ func TestWakeTurnOutOfUsageIsNotDelivered(t *testing.T) {
 	var mu sync.Mutex
 	turn := codexTurn{Status: "inProgress"}
 	r.gate.every = time.Millisecond
-	r.gate.turn = func(context.Context, string) (codexTurn, error) {
+	r.gate.turn = func(context.Context, string, int64) (codexTurn, error) {
 		mu.Lock()
 		defer mu.Unlock()
 		return turn, nil
@@ -395,7 +395,7 @@ func TestWakeTurnOutOfUsageIsNotDelivered(t *testing.T) {
 func TestWakeTurnJobSurvivesUsageHoldRestart(t *testing.T) {
 	r, restart := newUsageRig(t)
 	r.gate.every = time.Millisecond
-	r.gate.turn = func(context.Context, string) (codexTurn, error) {
+	r.gate.turn = func(context.Context, string, int64) (codexTurn, error) {
 		done := time.Now().Unix() + 1
 		turn := codexTurn{Status: "failed", CompletedAt: &done}
 		_ = json.Unmarshal([]byte(`{"codexErrorInfo":"usageLimitExceeded"}`), &turn.Error)
@@ -433,7 +433,7 @@ func TestWakeTurnThatCompletesIsDelivered(t *testing.T) {
 	checked := make(chan struct{}, 1)
 	var mu sync.Mutex
 	r.gate.every = time.Millisecond
-	r.gate.turn = func(context.Context, string) (codexTurn, error) {
+	r.gate.turn = func(context.Context, string, int64) (codexTurn, error) {
 		mu.Lock()
 		defer mu.Unlock()
 		calls++
@@ -583,7 +583,7 @@ func TestOverlappingTurnWatchesKeepBothJobsAndIgnoreLateResult(t *testing.T) {
 	}
 	first, release := make(chan struct{}), make(chan struct{})
 	calls := 0
-	g.turn = func(ctx context.Context, _ string) (codexTurn, error) {
+	g.turn = func(ctx context.Context, _ string, _ int64) (codexTurn, error) {
 		mu.Lock()
 		calls++
 		call, probes := calls, attempts
@@ -619,5 +619,20 @@ func TestOverlappingTurnWatchesKeepBothJobsAndIgnoreLateResult(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("jobs lost")
+	}
+}
+
+func TestResetBeforeFirstPollKeepsUsageFailure(t *testing.T) {
+	before, after := int64(100), int64(102)
+	failed := codexTurn{Status: "failed", CompletedAt: &before}
+	if err := json.Unmarshal([]byte(`{"codexErrorInfo":"usageLimitExceeded"}`), &failed.Error); err != nil {
+		t.Fatal(err)
+	}
+	turns := []codexTurn{{Status: "completed", CompletedAt: &after}, failed}
+	if got, err := selectWakeTurn(turns, 100); err != nil || !got.outOfUsage() {
+		t.Fatalf("lost wake failure: %+v %v", got, err)
+	}
+	if got, err := selectWakeTurn(turns, 101); err != nil || got.Status != "completed" {
+		t.Fatalf("included old failure: %+v %v", got, err)
 	}
 }

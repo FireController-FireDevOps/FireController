@@ -32,6 +32,8 @@ type launchedChat struct {
 	ID, Model, Effort string
 }
 
+var errLaunchUnknown = errors.New("launch outcome unknown, check the existing chat before retrying")
+
 var errLaunchSettings = errors.New("the runtime opened the chat with another model or effort than requested; no task was sent")
 
 // launchCodex creates the chat with its settings fixed at thread start, names
@@ -93,10 +95,14 @@ func launchCodexRPC(rpc *appServerRPC, req launchRequest) (launchedChat, error) 
 	}
 	input := []map[string]any{{"type": "text", "text": strings.ReplaceAll(req.Message, workerspawn.ChatIDPlaceholder, thread.ID)}}
 	if err := rpc.call("turn/start", map[string]any{"threadId": thread.ID, "input": input}, &turn); err != nil {
-		return thread, err
+		var refused *rpcRejection
+		if errors.As(err, &refused) {
+			return thread, err
+		}
+		return thread, fmt.Errorf("%w: %w", errLaunchUnknown, err)
 	}
 	if !workerspawn.Token(turn.Turn.ID, 128) {
-		return thread, errors.New("turn/start did not confirm an actual turn ID")
+		return thread, fmt.Errorf("%w: turn/start did not confirm an actual turn ID", errLaunchUnknown)
 	}
 	return thread, nil
 }
@@ -129,14 +135,14 @@ func launchClaude(ctx context.Context, req launchRequest) (launchedChat, error) 
 			if err == nil && id != "" {
 				full := claudeSessionID(ctx, id)
 				if full == "" {
-					return launchedChat{}, errors.New("Claude started but its full session ID is unconfirmed; check the existing session before retrying")
+					return launchedChat{}, fmt.Errorf("%w: Claude started but its full session ID is unconfirmed", errLaunchUnknown)
 				}
 				return launchedChat{ID: full}, nil
 			}
 		}
 	}
 	if err == nil {
-		err = errors.New("no session id in claude output")
+		err = fmt.Errorf("%w: no session id in claude output", errLaunchUnknown)
 	}
 	return launchedChat{}, fmt.Errorf("%w: %s", err, text)
 }
@@ -182,6 +188,14 @@ func projectCheckoutSetting(project string) string {
 	return fmt.Sprintf("project_checkouts[%q]", project)
 }
 
+// A lost acknowledgement is neither a confirmed start nor a safe retry.
+func launchStarted(err error) any {
+	if errors.Is(err, errLaunchUnknown) {
+		return nil
+	}
+	return err == nil
+}
+
 func runLegacyLaunch(config *Config, project, kind, permission, model, effort, name, messageFile string) int {
 	if project == "" {
 		fmt.Fprintln(os.Stderr, "launch: supply -project HANDLE from project_checkouts")
@@ -201,7 +215,7 @@ func runLegacyLaunch(config *Config, project, kind, permission, model, effort, n
 	defer cancel()
 	req := launchRequest{Kind: kind, Permission: permission, Directory: dir, Model: model, Effort: effort, Name: name, Message: string(data)}
 	chat, err := startWorkerChat(ctx, req)
-	out, _ := json.Marshal(map[string]any{"kind": kind, "id": chat.ID, "name": name, "project": project, "model": model, "effort": effort, "started_model": chat.Model, "started_effort": chat.Effort, "started": err == nil})
+	out, _ := json.Marshal(map[string]any{"kind": kind, "id": chat.ID, "name": name, "project": project, "model": model, "effort": effort, "started_model": chat.Model, "started_effort": chat.Effort, "started": launchStarted(err)})
 	fmt.Println(string(out))
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "launch: %v\n", err)

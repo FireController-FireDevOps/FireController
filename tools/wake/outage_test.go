@@ -182,7 +182,8 @@ func TestCoordinatorChats(t *testing.T) {
 				{Role: "coordinator", WorkerID: id, State: state, Revision: 1, UpdatedAt: "2026-12-21T00:00:00Z"},
 			}}
 		}
-		if r.Header.Get("Authorization") != "Bearer good" && r.URL.Path != "/api/v1/instance" {
+		auth := r.Header.Get("Authorization")
+		if auth != "Bearer good" && r.URL.Path != "/api/v1/instance" && (auth != "Bearer partial" || r.URL.Path == "/api/v1/projects/p2/roles") {
 			w.WriteHeader(http.StatusForbidden)
 			_, _ = w.Write([]byte(`{"error":{"code":"forbidden","message":"No."},"request_id":"request_test"}`))
 			return
@@ -239,6 +240,12 @@ func TestCoordinatorChats(t *testing.T) {
 	if err != nil || !slices.Equal(chats, want) {
 		t.Fatalf("got %+v: %v", chats, err)
 	}
+	if got, err := coordinatorChats(t.Context(), []profile.Binding{binding("partial"), binding("good")}); err != nil || !slices.Equal(got, want) {
+		t.Fatalf("later login failed: %v %v", got, err)
+	}
+	if _, err := coordinatorChats(t.Context(), []profile.Binding{binding("partial")}); err == nil {
+		t.Fatal("used an incomplete list")
+	}
 	if _, err := coordinatorChats(t.Context(), []profile.Binding{binding("refused")}); err == nil {
 		t.Fatal("a refused login looked like a service without coordinators")
 	}
@@ -269,5 +276,19 @@ func TestServiceReady(t *testing.T) {
 	server.Close()
 	if serviceReady(t.Context(), server.URL) || answers(t.Context(), server.URL) {
 		t.Error("a closed server answered")
+	}
+}
+
+func TestOutageStartIgnoresOfflineGaps(t *testing.T) {
+	r, _ := newOutageRig(t)
+	r.up = false
+	first := r.now
+	r.minutes(t, 1)
+	r.online = false
+	r.minutes(t, 59)
+	r.online = true
+	r.minutes(t, 2)
+	if !r.watch.state.DownSince.Equal(first) {
+		t.Fatalf("got %v, want %v", r.watch.state.DownSince, first)
 	}
 }
