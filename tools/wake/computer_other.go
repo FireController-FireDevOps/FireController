@@ -22,3 +22,5 @@ func (noComputer) read() (computerSample, error) { return computerSample{}, errN
 func (noComputer) rising() bool                  { return false }
 
 func sampleComputer(string) computerSource { return noComputer{} }
+
+func replacedClaudeProcess(claudeRegistration) bool { return false }

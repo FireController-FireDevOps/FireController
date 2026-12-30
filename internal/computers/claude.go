@@ -30,7 +30,7 @@ func (u ClaudeUsage) Valid() bool {
 
 // Unexpired keeps the original observation time, even across helper restarts.
 func (u *ClaudeUsage) Unexpired(now time.Time) *ClaudeUsage {
-	if u == nil || !u.Valid() || u.Sampled > now.Unix() {
+	if u == nil || !u.Valid() || u.Sampled > now.Unix()+60 {
 		return nil
 	}
 	out := &ClaudeUsage{Sampled: u.Sampled}

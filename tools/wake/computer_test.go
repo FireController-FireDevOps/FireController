@@ -123,3 +123,17 @@ func TestFailedReportIgnoresRisingPressure(t *testing.T) {
 		}
 	})
 }
+
+func TestPassOnAsksBoundsActivityWait(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		if err := activity.Lock(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		defer activity.Unlock()
+		start := time.Now()
+		got := passOnAsks(t.Context(), &Config{}, []computers.Ask{{ID: "ask"}})
+		if got == nil || len(got) != 0 || time.Since(start) != 20*time.Second {
+			t.Fatalf("lock wait %v, answers %#v", time.Since(start), got)
+		}
+	})
+}

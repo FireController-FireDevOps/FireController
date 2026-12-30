@@ -560,3 +560,21 @@ func TestStaleClaudeRegistryDoesNotFollowReusedProcessID(t *testing.T) {
 		t.Fatal("removed registry file retained an unbounded fence")
 	}
 }
+
+func TestReplacedClaudeProcess(t *testing.T) {
+	r := claudeRegistration{PID: os.Getpid(), PIDDomain: linuxPIDDomain("/etc/machine-id", "/proc/self/ns/pid"), ProcStart: "stale"}
+	if r.PIDDomain == "" {
+		t.Skip("no local pid domain")
+	}
+	if !replacedClaudeProcess(r) {
+		t.Fatal("accepted stale registration")
+	}
+	stat, err := os.ReadFile("/proc/self/stat")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.ProcStart = startTime(stat)
+	if r.ProcStart == "" || replacedClaudeProcess(r) {
+		t.Fatal("discarded current registration")
+	}
+}

@@ -34,7 +34,11 @@ func (s *resetSchedule) observe(sampled, reset int64, left float64) {
 	}
 	// A refill before the regular boundary consumes one occurrence, including
 	// the case where several projects report the very same reading.
-	if s.Observed > 0 && left > s.Left && (s.Weekly > sampled || s.Weekly == 0 && s.Manual > sampled) && len(s.Extra) > 0 {
+	boundary := s.Weekly
+	if boundary <= s.Observed && s.Manual > 0 {
+		boundary = s.manualAfter(s.Observed)
+	}
+	if s.Observed > 0 && left > s.Left && boundary > sampled && len(s.Extra) > 0 {
 		s.Extra = s.Extra[1:]
 	}
 	if reset > sampled {
@@ -53,16 +57,20 @@ func (s *resetSchedule) prune(now int64) {
 	s.Extra = s.Extra[i:]
 }
 
+func (s resetSchedule) manualAfter(now int64) int64 {
+	if s.Manual > now {
+		return s.Manual
+	}
+	return s.Manual + ((now-s.Manual)/weekSeconds+1)*weekSeconds
+}
+
 func (s resetSchedule) expected(now int64, claude bool) *computers.ExpectedResets {
 	r := computers.ExpectedResets{Extra: s.Extra}
 	if s.Weekly <= now {
 		if s.Manual == 0 && claude && !s.Moved && s.Weekly > 0 && now-s.Weekly < weekSeconds {
 			r.Weekly = s.Weekly + weekSeconds
 		} else if s.Manual > 0 {
-			r.Weekly = s.Manual
-			if r.Weekly <= now {
-				r.Weekly += ((now-r.Weekly)/weekSeconds + 1) * weekSeconds
-			}
+			r.Weekly = s.manualAfter(now)
 		}
 	}
 	return r.Upcoming(now)
