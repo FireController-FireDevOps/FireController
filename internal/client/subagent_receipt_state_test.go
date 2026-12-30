@@ -15,6 +15,9 @@ func TestSubagentMutationReceiptState(t *testing.T) {
 		want                        bool
 	}{
 		{"updated", "updated", runID, 17, SubagentReceipt{ID: runID, State: "updated", Revision: 23}, true},
+		{"updated next revision", "updated", runID, 17, SubagentReceipt{ID: runID, State: "updated", Revision: 18}, true},
+		{"updated same revision", "updated", runID, 17, SubagentReceipt{ID: runID, State: "updated", Revision: 17}, false},
+		{"updated stale revision", "updated", runID, 17, SubagentReceipt{ID: runID, State: "updated", Revision: 16}, false},
 		{"unchanged", "updated", runID, 17, SubagentReceipt{ID: runID, State: "unchanged", Revision: 17}, true},
 		{"unchanged newer", "updated", runID, 17, SubagentReceipt{ID: runID, State: "unchanged", Revision: 23}, true},
 		{"unchanged different ID", "updated", runID, 17, SubagentReceipt{ID: otherID, State: "unchanged", Revision: 17}, false},
