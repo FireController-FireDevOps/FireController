@@ -160,4 +160,6 @@ Later that day the same backup was fetched and restored three times, once from e
 
 The server kit tool saved the real server later that day: 195 files, all matching the server apart from status files that change every minute and two that were removed in between. A kit has not yet been used to set up a new server.
 
+On 31 December 2026 the release choice was practised with synthetic data. A folder behind an encrypted rclone remote stood in for the cloud, and the source server was deleted first. A build with a newer layout refused the backup and named the commit that wrote it. That commit was fetched from GitHub and built, and it fetched, restored and activated the copy; the newer build then migrated it and served its project and job without a network. A backup from before this record was reported as "Version unknown" and still restored.
+
 Gaps found: the server's set-up was saved nowhere else (now the server kit), no page covered the whole job (now this one), the example offsite settings refused a backup this size, and the build steps for an old release left out the website.
