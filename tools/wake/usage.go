@@ -553,19 +553,25 @@ func (n *notifier) retryTurn(batch wakeBatch) {
 
 // watchTurn checks how the turn that takes a Codex wake ends. A turn that
 // fails because Codex is out of usage did not deliver the wake: its counts go
-// back into the pending wake and Codex wakes are held. A newer wake to the
-// same chat takes over the pending job hints.
-func (n *notifier) watchTurn(thread string, batch wakeBatch) {
+// back into the pending wake and Codex wakes are held. A newer wake for
+// this worker takes over its job hints and starts a fresh watch if the chat changes.
+func (n *notifier) watchTurn(thread string, batch wakeBatch) error {
 	g := n.usage
 	if g == nil {
-		return
+		return nil
 	}
 	n.turnMu.Lock()
+	if batch.jobs > 0 && n.hostDone == nil && n.state != nil {
+		count := n.watched.jobs + batch.jobs
+		if err := n.state.replace(usageRetryKey(n.worker.key), strconv.Itoa(count)); err != nil {
+			n.turnMu.Unlock()
+			return err
+		}
+	}
 	n.turnWatch++
 	watch := n.turnWatch
 	if n.watchThread != thread || n.watched.empty() {
 		n.watchSince = n.lastWake.Unix()
-		n.watched = wakeBatch{}
 	}
 	n.watchThread = thread
 	n.watched.add(batch)
@@ -575,13 +581,6 @@ func (n *notifier) watchTurn(thread string, batch wakeBatch) {
 	// cursor or reporting delivery. Use the start of this send attempt.
 	sent := n.lastWake.Unix()
 	go func() {
-		defer func() {
-			n.turnMu.Lock()
-			defer n.turnMu.Unlock()
-			if n.turnWatch == watch {
-				n.watched = wakeBatch{}
-			}
-		}()
 		for range int(turnWatchFor / max(g.every, time.Millisecond)) {
 			time.Sleep(g.every)
 			n.turnMu.Lock()
@@ -611,9 +610,35 @@ func (n *notifier) watchTurn(thread string, batch wakeBatch) {
 			if turn.outOfUsage() {
 				g.limitHit(thread)
 				n.retryTurn(n.watched)
+				// The retry owns the saved hints now.
+				n.watched = wakeBatch{}
+			} else {
+				n.settleTurnJobs()
 			}
-			n.watched = wakeBatch{}
 			return
 		}
+		n.turnMu.Lock()
+		defer n.turnMu.Unlock()
+		if n.turnWatch == watch {
+			n.settleTurnJobs()
+		}
 	}()
+	return nil
+}
+
+// Called under turnMu on completion or watch expiry, only by the current
+// watcher. Never acknowledge messages or a newer sequence for the same job.
+func (n *notifier) settleTurnJobs() {
+	b := n.watched
+	n.watched = wakeBatch{}
+	if b.jobs == 0 {
+		return
+	}
+	if n.hostDone != nil {
+		n.hostDone(wakeBatch{hostSequence: b.hostSequence, hostJobs: b.hostJobs})
+	} else if n.state != nil {
+		if err := n.state.replace(usageRetryKey(n.worker.key), ""); err != nil {
+			log.Printf("worker %s: completed job wake may repeat after restart: %v", n.worker.name(), err)
+		}
+	}
 }
