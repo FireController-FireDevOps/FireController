@@ -18,6 +18,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"testing/synctest"
 	"time"
 
@@ -927,5 +928,100 @@ func TestFailedWakeResolutionWithoutAnotherWake(t *testing.T) {
 				t.Fatal(reporter.health)
 			}
 		})
+	}
+}
+
+func TestClaudeReplyReadFailureRetainsWakeWithoutImmediateRetry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		target, calls := "working", 0
+		n := hostNotifier(t, nil, &fakeReporter{}, &target, func(string, string) error {
+			calls++
+			return checkClaudeReplies(iotest.ErrReader(errors.New("reply interrupted")), 1)
+		})
+		n.signal(1, 1)
+		wait := n.fire(t.Context())
+		if calls != 1 || wait < routineWakeRecheck || n.pending.messages != 1 || n.pending.jobs != 1 {
+			t.Fatalf("calls=%d wait=%v pending=%+v", calls, wait, n.pending)
+		}
+	})
+}
+
+type healthDetailRecorder struct {
+	fakeReporter
+	detail string
+}
+
+func (r *healthDetailRecorder) ReportHealthIssue(_ context.Context, _, _, _, _, detail, _ string) (client.HealthReport, error) {
+	r.detail = detail
+	return client.HealthReport{}, nil
+}
+
+func TestHealthDetailPreservesUTF8Limit(t *testing.T) {
+	r := &healthDetailRecorder{}
+	w := &Worker{manager: r}
+	for _, suffix := range []string{"é", "話", "🌒"} {
+		for room := 1; room <= len(suffix); room++ {
+			prefix := strings.Repeat("a", 2000-room)
+			want := prefix
+			if room == len(suffix) {
+				want += suffix
+			}
+			if !report(w, "wake_failed", "open", prefix+suffix+"!") || r.detail != want {
+				t.Errorf("%d bytes left for %q, got %d bytes, want %d", room, suffix, len(r.detail), len(want))
+			}
+		}
+	}
+}
+
+func TestQuietHoursAtWakeRetry(t *testing.T) {
+	for _, before := range []time.Duration{time.Second, time.Minute} {
+		synctest.Test(t, func(t *testing.T) {
+			time.Sleep(22*time.Hour - before)
+			target, calls := "working", 0
+			n := hostNotifier(t, nil, &fakeReporter{}, &target, func(string, string) error {
+				calls++
+				if calls == 1 {
+					return errBeforeMessage
+				}
+				return nil
+			})
+			n.config.QuietHours = &QuietHours{Start: "22:00", End: "08:00"}
+			n.now = func() time.Time { return time.Now().UTC() }
+			n.signal(1, 1)
+			wait := n.fire(t.Context())
+			if before == time.Second {
+				if calls != 1 || wait != 10*time.Hour-4*time.Second || n.pending.messages != 1 || n.pending.jobs != 1 {
+					t.Fatalf("during quiet hours: calls=%d wait=%v pending=%+v", calls, wait, n.pending)
+				}
+				time.Sleep(wait)
+				wait = n.fire(t.Context())
+			}
+			if calls != 2 || wait != 0 || n.outstanding() {
+				t.Fatalf("outside quiet hours: calls=%d wait=%v outstanding=%t", calls, wait, n.outstanding())
+			}
+		})
+	}
+}
+
+func TestQuietHoursBeforeFallbackAndRoutine(t *testing.T) {
+	now := time.Date(2026, 12, 23, 21, 59, 59, 0, time.UTC)
+	target, calls := "missing", 0
+	store := openCursorStore(filepath.Join(t.TempDir(), "cursors.json"))
+	n := hostNotifier(t, store, &fakeReporter{}, &target, func(string, string) error {
+		calls++
+		now = now.Add(time.Second)
+		return errNoChat
+	})
+	n.now = func() time.Time { return now }
+	n.config.QuietHours = &QuietHours{Start: "22:00", End: "08:00"}
+	store.set(lastChatKey(n.worker.key), "codex previous")
+	n.signal(1, 0)
+	n.fire(t.Context())
+	if calls != 1 || !n.outstanding() {
+		t.Fatal("a fallback escaped quiet hours or lost the pending wake")
+	}
+	wait := n.fireRoutine(t.Context(), client.WakeLocation{}, 0)
+	if calls != 1 || wait != 10*time.Hour || !n.outstanding() || !n.lastRoutineAttempt.IsZero() {
+		t.Fatal("routine dispatch or cooldown started during quiet hours")
 	}
 }

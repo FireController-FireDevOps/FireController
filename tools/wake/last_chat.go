@@ -51,7 +51,7 @@ func (n *notifier) sendWake(ctx context.Context, location client.WakeLocation, m
 	if ctx.Err() != nil {
 		return location, ctx.Err()
 	}
-	if last == "" {
+	if last == "" || n.quietWait() > 0 {
 		return location, err
 	}
 	log.Printf("worker %s: claimed %s chat %s does not exist here; waking its last working chat %s", n.worker.name(), location.Kind, location.Target, last)

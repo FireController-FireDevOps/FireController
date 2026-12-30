@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/client"
@@ -157,4 +158,57 @@ func TestResumeCountsAsWaitingMessages(t *testing.T) {
 	if err != nil || delta["one"].Messages != 1 {
 		t.Fatalf("a resume did not look for messages: %v %v", delta, err)
 	}
+}
+
+func TestPauseRetriesOnlyConfirmedWorkingLookupFailure(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		failure := errors.New("unavailable")
+		for _, status := range []string{"", "idle"} {
+			if ok, err := workingClaudeStatus(status, failure); ok || err != nil {
+				t.Fatalf("%q should be skipped, got %v, %v", status, ok, err)
+			}
+		}
+		old := sendIfWorking
+		defer func() { sendIfWorking = old }()
+		w := &Worker{key: "i/p/worker_busy"}
+		defer pausesTold.Delete(w.key)
+		reader := &fakePause{client.WorkerPause{WorkerID: "worker_busy", Paused: true, Revision: 1}}
+		calls := 0
+		sendIfWorking = func(context.Context, *Config, client.WakeLocation, string) (bool, error) {
+			calls++
+			if calls == 1 {
+				return workingClaudeStatus("busy", failure)
+			}
+			return workingClaudeStatus("busy", nil)
+		}
+		locate := func(context.Context) (client.WakeLocation, error) { return client.WakeLocation{}, nil }
+		askToPause(t.Context(), &Config{}, w, reader, locate)
+		if calls != 2 {
+			t.Fatalf("got %d attempts before replay, want one retry", calls)
+		}
+		askToPause(t.Context(), &Config{}, w, reader, locate)
+		if calls != 2 {
+			t.Fatal("replayed a confirmed pause notice")
+		}
+		reader.value.Revision++
+		calls = 0
+		sendIfWorking = func(context.Context, *Config, client.WakeLocation, string) (bool, error) {
+			calls++
+			return false, errClaudeReplyUnknown
+		}
+		askToPause(t.Context(), &Config{}, w, reader, locate)
+		if calls != 1 {
+			t.Fatal("immediately repeated a pause notice after an uncertain reply")
+		}
+		reader.value.Revision++
+		calls = 0
+		sendIfWorking = func(context.Context, *Config, client.WakeLocation, string) (bool, error) {
+			calls++
+			return workingClaudeStatus("busy", failure)
+		}
+		askToPause(t.Context(), &Config{}, w, reader, locate)
+		if calls != 3 {
+			t.Fatalf("persistent pre-send failure got %d attempts, want three", calls)
+		}
+	})
 }

@@ -296,6 +296,15 @@ func (n *notifier) run(ctx context.Context) {
 	}
 }
 
+// The schedule can change during a lookup or the retry delay.
+func (n *notifier) quietWait() time.Duration {
+	now := n.now()
+	if until := n.config.quietUntil(now); !until.IsZero() {
+		return until.Sub(now)
+	}
+	return 0
+}
+
 func (n *notifier) fire(ctx context.Context) time.Duration {
 	var location client.WakeLocation
 	if n.hostLookup == nil {
@@ -401,11 +410,16 @@ func (n *notifier) fire(ctx context.Context) time.Duration {
 				return wait
 			}
 		}
+		if wait := n.quietWait(); wait > 0 {
+			n.finish(batch, true)
+			return wait
+		}
 		n.lastWake = n.now()
 		callCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 		location, err = n.sendWake(callCtx, location, message)
 		cancel()
-		if err == nil || permanent(err) || errors.Is(err, errNoChat) || errors.Is(err, errUnclaimed) || errors.Is(err, errElsewhere) || errors.Is(err, errSteerUnknown) || errors.Is(err, errBusy) {
+		if err == nil || permanent(err) || errors.Is(err, errNoChat) || errors.Is(err, errUnclaimed) ||
+			errors.Is(err, errElsewhere) || errors.Is(err, errSteerUnknown) || errors.Is(err, errClaudeReplyUnknown) || errors.Is(err, errBusy) {
 			break
 		}
 		if attempt == 3 {
@@ -509,6 +523,10 @@ func (n *notifier) fireRoutine(ctx context.Context, location client.WakeLocation
 	if message == "" {
 		n.finish(batch, false)
 		return 0
+	}
+	if wait := n.quietWait(); wait > 0 {
+		n.finish(batch, true)
+		return wait
 	}
 	n.lastWake = n.now()
 	// Persist before dispatch so even a restart during an ambiguous provider
