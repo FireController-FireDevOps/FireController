@@ -85,7 +85,8 @@ type notifier struct {
 	savedRetries   int // under turnMu, includes retries in the middle of a send
 	watchSince     int64
 
-	// Only the notifier goroutine schedules health retries and routine wakes.
+	// Only the notifier goroutine schedules retries and routine wakes.
+	reminderRetry      <-chan time.Time
 	resolutionRetry    <-chan time.Time
 	lastRoutineAttempt time.Time
 	loggedHoldUntil    time.Time
@@ -285,6 +286,14 @@ func (n *notifier) run(ctx context.Context) {
 				break waiting
 			case <-due:
 				break waiting
+			case <-n.reminderRetry:
+				if err := activity.RLock(ctx); err != nil {
+					return
+				}
+				n.mu.Lock()
+				n.saveReminderLocked()
+				n.mu.Unlock()
+				activity.RUnlock()
 			case <-n.resolutionRetry:
 				if err := activity.RLock(ctx); err != nil {
 					return

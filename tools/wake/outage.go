@@ -76,7 +76,7 @@ func outageWatches(config *Config, store *cursorStore) []*outageWatch {
 	if config.OutageMinutes == 0 {
 		return nil
 	}
-	order, bindings := instanceBindings(config)
+	order, bindings, _ := instanceBindings(config) // Watch each readable instance independently.
 	var watches []*outageWatch
 	for _, id := range order {
 		own := bindings[id]
@@ -95,7 +95,8 @@ func outageWatches(config *Config, store *cursorStore) []*outageWatch {
 }
 
 // instanceBindings groups this machine's logins by the FireController they use.
-func instanceBindings(config *Config) ([]string, map[string][]profile.Binding) {
+func instanceBindings(config *Config) ([]string, map[string][]profile.Binding, error) {
+	var incomplete error
 	var refs []profileRef
 	refs = append(refs, config.hostWakeSources...)
 	for _, w := range config.Workers {
@@ -106,6 +107,7 @@ func instanceBindings(config *Config) ([]string, map[string][]profile.Binding) {
 	for _, ref := range refs {
 		binding, err := profile.LoadBinding(ref.file, ref.name)
 		if err != nil {
+			incomplete = errors.New("could not load every coordinator profile")
 			continue
 		}
 		id := binding.Context.InstanceID
@@ -114,13 +116,17 @@ func instanceBindings(config *Config) ([]string, map[string][]profile.Binding) {
 		}
 		bindings[id] = append(bindings[id], binding)
 	}
-	return order, bindings
+	return order, bindings, incomplete
 }
 
 // allCoordinatorChats reads the coordinator chats of every FireController
 // this machine's logins use.
 func allCoordinatorChats(ctx context.Context, config *Config) ([]outageChat, error) {
-	order, bindings := instanceBindings(config)
+	order, bindings, err := instanceBindings(config)
+	// Absence from a partial list is not evidence that a chat moved.
+	if err != nil {
+		return nil, err
+	}
 	var chats []outageChat
 	for _, id := range order {
 		found, err := coordinatorChats(ctx, bindings[id])
