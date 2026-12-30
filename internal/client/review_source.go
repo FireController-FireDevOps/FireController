@@ -158,7 +158,7 @@ func (c *Client) RefreshReviewSource(ctx context.Context, key string, request Re
 			return decodeReviewResponse(data, value.Operation)
 		}
 		value.Receipt = &ReviewRequestReceipt{}
-		return decodeReviewResponse(data, value.Receipt)
+		return decodeReviewReceiptWithoutSize(data, value.Receipt)
 	}
 	if err := c.requestBoundedOptions(ctx, http.MethodPost, c.projectPath("reviews", "source-refreshes"), nil, true, key, body, http.StatusAccepted, true, &value, 16<<10, decode, &sourceWaitOptions{seconds: waitSeconds, status: &status}); err != nil {
 		return ReviewSourceResult{}, err

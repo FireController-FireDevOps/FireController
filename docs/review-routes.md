@@ -1,5 +1,7 @@
 # Same-Project Finding Routes
 
+The Go client distinguishes an entry recorded directly from a route backed by a review finding. Creating an unassigned entry requires an explicit choice. Moving it later requires the entry ID and current revision, and cannot replace its original title or detail. These request types do not enable an additional write command.
+
 ## Implementation status
 
 Native routing implements the same-project ledger, source/receiving guards, transactional browser projection, incoming-policy holds and bound CLI/MCP controls described below. Focused SQLite, HTTP, client and SDK tests, full repository checks and clean packaged CLI/MCP/browser proof pass. This slice does not establish native operational cutover.

@@ -1,5 +1,7 @@
 # Native Review Evidence Controls
 
+The Go client validates severity corrections per finding and keeps operational proof separate from a commit fix. It also checks the input for settling a manual Hosted result. These client types do not register a new server route, CLI command or MCP tool. Use only the actions advertised by the connected service.
+
 ## Boundary
 
 The service exposes retained native CLI and hosted evidence and its decision/fix ledger through project-scoped API, CLI and MCP operations. These controls use the same authorization and private client binding as jobs and messages. They do not start a review, upload a capture, refresh GitHub or publish a public checkpoint. The [execution contract](review-execution.md) owns trusted capture ingestion and provider admission; the [review workspace](review-workspace.md) owns stored browser projections.

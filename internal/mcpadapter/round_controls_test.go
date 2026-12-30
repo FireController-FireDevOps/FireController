@@ -104,3 +104,27 @@ func TestReviewRoundsMCPExplicitGrantAndTaperWire(t *testing.T) {
 		t.Fatal(receipt)
 	}
 }
+
+func TestReviewRoundsMCPShowsExhaustionAlongsideClosure(t *testing.T) {
+	binding := localContext()
+	stored := client.ReviewRoundControl{ProjectID: binding.ProjectID, PullNumber: 2, Channel: "cli", Configured: true, Revision: 2, Epoch: 1, Closed: true, Maximum: 3, Used: 3, Taper: 2, ActorID: "worker-one", CreatedAt: "2026-11-01T00:00:00Z", UpdatedAt: "2026-11-03T00:00:00Z"}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/api/v1/instance" {
+			_ = json.NewEncoder(w).Encode(map[string]string{"instance_id": binding.InstanceID})
+			return
+		}
+		if r.Method != http.MethodGet || !strings.HasSuffix(r.URL.Path, "/reviews/rounds/2/cli") {
+			t.Error("wrong round read", r.Method, r.URL.Path)
+		}
+		_ = json.NewEncoder(w).Encode(stored)
+	}))
+	defer server.Close()
+	binding.ServerURL = server.URL
+	session := reviewControlsStdio(t, profiles(t, map[string]profile.Context{"chosen": binding}, credential(t)), "chosen")
+	var view client.ReviewRoundView
+	decodeResult(t, call(t, session, "review_rounds_read", map[string]any{"pull_number": 2, "channel": "cli"}), &view)
+	if view.ReviewRoundControl != stored || view.State != client.RoundStateRoundsUsedUp || view.StateDetail == "" {
+		t.Fatal(view)
+	}
+}

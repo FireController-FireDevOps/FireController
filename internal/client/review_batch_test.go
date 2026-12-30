@@ -114,3 +114,18 @@ func TestReviewBatchClientBoundRequestCompactReceiptAndNoRetry(t *testing.T) {
 		t.Fatal("bad committed receipt lost outcome uncertainty/retried", err, calls.Load())
 	}
 }
+
+func TestReviewBatchSeverityIsScopedToOneDecision(t *testing.T) {
+	add := func(fields string) []byte {
+		return []byte(strings.Replace(decisionBatchJSON, `"finding":0`, `"finding":0,`+fields, 1))
+	}
+	value, err := client.DecodeReviewDecisionBatchRequest(add(`"severity":"medium","severity_reason":"Only on a retry"`))
+	if err != nil || len(value.Items) != 2 || value.Items[0].Severity != "medium" || value.Items[0].SeverityReason != "Only on a retry" || value.Items[1].Severity != "" {
+		t.Fatal(value, err)
+	}
+	for _, bad := range []string{`"severity":null`, `"severity":"urgent"`, `"severity_reason":"alone"`, `"severity":"low","severity_reason":null`, `"severity":"high","severity":"low"`} {
+		if _, err := client.DecodeReviewDecisionBatchRequest(add(bad)); err == nil {
+			t.Fatal("accepted", bad)
+		}
+	}
+}

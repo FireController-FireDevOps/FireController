@@ -421,6 +421,7 @@ func (c *Client) requestBounded(ctx context.Context, method string, segments []s
 // transport state remain unchanged.
 type readFacts struct{ ciAssessment, mergeGateHold bool }
 type sourceWaitOptions struct {
+	reviewProgress                                     bool
 	deploymentDraining                                 *bool
 	hostedQuery                                        bool
 	ciFailedJobs, ciFailedTests, mergeGateHold         bool
@@ -575,12 +576,18 @@ func (c *Client) requestWithResponseBudgets(ctx context.Context, method string, 
 			r.Header.Set("X-FC-Incoming-Routes", "1")
 			r.Header.Set("X-FC-Hosted-Running", "1")
 		}
+		if wait.reviewProgress {
+			r.Header.Set("X-FC-Operation-Wait", "5")
+			r.Header.Set("X-FC-Operation-Source-Retry", "1")
+		}
 		if wait.ownPendingFixes {
 			r.Header.Set("X-FC-Subagent-Findings", "1")
 			r.Header.Set("X-FC-Own-Pending-Fixes", "1")
 			r.Header.Set("X-FC-Own-Undecided-Findings", "1")
 		}
-		r.Header.Set("Prefer", "wait="+strconv.Itoa(wait.seconds))
+		if !wait.reviewProgress {
+			r.Header.Set("Prefer", "wait="+strconv.Itoa(wait.seconds))
+		}
 	}
 	if len(body) != 0 {
 		r.Header.Set("Content-Type", "application/json")
