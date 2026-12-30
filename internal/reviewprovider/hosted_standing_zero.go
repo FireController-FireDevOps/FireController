@@ -55,7 +55,7 @@ func standingZeroClaim(line string) bool {
 	return line == "No actionable comments were generated in the recent review. 🎉" || line == "No actionable comments were generated in the recent review."
 }
 
-var standingRootRiskLabel = regexp.MustCompile("^\\*\\*Merge Risk:\\*\\* \\*\\*(?:🔵 Low|⚪ Minimal|🟡 Moderate)\\*\\* · up to `([a-f0-9]{5})`$")
+var standingRootRiskLabel = regexp.MustCompile("^\\*\\*Merge Risk:\\*\\* \\*\\*(?:🔵 Low|⚪ Minimal|🟡 Moderate|Low|Minimal|Moderate)\\*\\* · up to `([a-f0-9]{5}|[a-f0-9]{40})`$")
 
 type standingRiskParser struct {
 	root             bool
