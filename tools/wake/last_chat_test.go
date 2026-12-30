@@ -46,28 +46,13 @@ func hostNotifier(t *testing.T, state *cursorStore, reporter *fakeReporter, targ
 	w := &Worker{Name: "worker_luna", key: "i/p/worker_luna", id: "worker_luna", manager: reporter}
 	n := newNotifier(&Config{Host: "host"}, w, state)
 	n.hostLookup = func(context.Context) (client.WakeLocation, error) {
-		return client.WakeLocation{Kind: "codex", Host: "host", Target: *target}, nil
+		return client.WakeLocation{WorkerID: w.id, HostWake: true, Revision: 1, Kind: "codex", Host: "host", Target: *target}, nil
 	}
 	n.inboxLookup = func(context.Context) (client.WakeInboxDigest, error) { return client.WakeInboxDigest{Pending: 1}, nil }
 	n.send = func(_ context.Context, _ *Config, l client.WakeLocation, text string) error {
 		return send(l.Target, text)
 	}
 	return n
-}
-
-// Model a service that approves the saved chat only on the fallback check.
-// The primary lookup must still return the original missing claim each time.
-func approveFallback(n *notifier, target string) {
-	lookup := n.hostLookup
-	checkFallback := false
-	n.hostLookup = func(ctx context.Context) (client.WakeLocation, error) {
-		current, err := lookup(ctx)
-		if checkFallback {
-			current.WorkerID, current.HostWake, current.Revision, current.Target = n.worker.id, true, 1, target
-		}
-		checkFallback = !checkFallback
-		return current, err
-	}
 }
 
 func TestMissingClaimedChatFallsBackToLastWorkingChat(t *testing.T) {
@@ -98,7 +83,6 @@ func TestMissingClaimedChatFallsBackToLastWorkingChat(t *testing.T) {
 	// A later typo, after a helper restart, still reaches the last working chat.
 	target = "typo-again"
 	n = hostNotifier(t, openCursorStore(path), reporter, &target, send)
-	approveFallback(n, "real")
 	for range 2 {
 		n.signal(1, 0)
 		n.fire(t.Context())
@@ -117,7 +101,7 @@ func TestMissingChatKeepsWakeWithoutCurrentApproval(t *testing.T) {
 		change func(*client.WakeLocation)
 		err    error
 	}{
-		{"same missing claim", func(l *client.WakeLocation) { l.Target = "missing" }, nil},
+		{"new claim generation", func(l *client.WakeLocation) { l.Revision++ }, nil},
 		{"different destination", func(l *client.WakeLocation) { l.Target = "other" }, nil},
 		{"other worker", func(l *client.WakeLocation) { l.WorkerID = "worker_other" }, nil},
 		{"other host", func(l *client.WakeLocation) { l.Host = "other" }, nil},
@@ -146,7 +130,7 @@ func TestMissingChatKeepsWakeWithoutCurrentApproval(t *testing.T) {
 				if len(calls) == 0 {
 					return l, err
 				}
-				l.WorkerID, l.HostWake, l.Revision, l.Target = n.worker.id, true, 1, "previous"
+				l.WorkerID, l.HostWake, l.Revision, l.Target = n.worker.id, true, 1, "missing"
 				if tc.change != nil {
 					tc.change(&l)
 				}
@@ -174,10 +158,15 @@ func TestMissingChatRechecksAfterFailedFallback(t *testing.T) {
 	})
 	n.state.set(lastChatKey(n.worker.key), "codex previous")
 	original := n.hostLookup
-	approveFallback(n, "previous")
 	n.signal(1, 0)
 	n.fire(t.Context())
-	n.hostLookup = original // the old destination is no longer approved
+	n.hostLookup = func(ctx context.Context) (client.WakeLocation, error) {
+		l, err := original(ctx)
+		if len(calls) >= 3 {
+			l.HostWake = false
+		}
+		return l, err
+	}
 	n.fire(t.Context())
 	if !n.outstanding() || !slices.Equal(calls, []string{"missing", "previous", "missing"}) ||
 		!slices.Equal(reporter.missing, []string{"worker_luna missing last="}) {
@@ -200,7 +189,7 @@ func TestMissingChatApprovalMustSurviveUsageCheck(t *testing.T) {
 	location, _ := n.hostLookup(t.Context())
 	n.hostLookup = func(context.Context) (client.WakeLocation, error) {
 		l := location
-		l.WorkerID, l.HostWake, l.Revision, l.Target = n.worker.id, r.reads == 0, 1, "previous"
+		l.WorkerID, l.HostWake, l.Revision, l.Target = n.worker.id, r.reads == 0, 1, "missing"
 		return l, nil
 	}
 	if _, err := n.sendWake(t.Context(), location, "wake"); !errors.Is(err, errNoChat) || r.reads != 1 ||
@@ -319,5 +308,47 @@ func TestMissingChatHonorsSenderCancellation(t *testing.T) {
 	_, err := n.sendWake(ctx, location, "wake")
 	if !errors.Is(err, context.Canceled) || len(reporter.missing) != 0 {
 		t.Fatal(err, reporter.missing)
+	}
+}
+
+func TestFallbackAvoidsAnotherWorkerInSameProject(t *testing.T) {
+	for _, tc := range []struct {
+		owner string
+		want  bool
+	}{{"i/p/other", false}, {"i/other/other", true}} {
+		reporter, target := &fakeReporter{}, "typo"
+		var sent bool
+		n := hostNotifier(t, openCursorStore(filepath.Join(t.TempDir(), "state")), reporter, &target, func(chat, text string) error {
+			if chat == target {
+				return errNoChat
+			}
+			sent = true
+			return nil
+		})
+		n.state.set(lastChatKey(n.worker.key), "codex previous")
+		n.state.set(lastChatKey(tc.owner), "codex previous")
+		n.signal(1, 0)
+		n.fire(t.Context())
+		if sent != tc.want || n.outstanding() == sent || len(reporter.missing) != 1 {
+			t.Errorf("owner %s sent=%v pending=%v reports=%v", tc.owner, sent, n.outstanding(), reporter.missing)
+		}
+	}
+}
+
+func TestMissingChatChecksFallbackUsage(t *testing.T) {
+	r, _ := newUsageRig(t)
+	r.out(time.Time{})
+	reporter, target := &fakeReporter{}, "typo"
+	n := hostNotifier(t, openCursorStore(filepath.Join(t.TempDir(), "state")), reporter, &target, func(chat, text string) error {
+		if chat != target {
+			t.Fatal("woke fallback while held")
+		}
+		return errNoChat
+	})
+	n.usage = r.gate
+	n.state.set(lastChatKey(n.worker.key), "codex previous")
+	l, _ := n.hostLookup(t.Context())
+	if _, err := n.sendWake(t.Context(), l, "test"); !errors.Is(err, errNoChat) || len(r.gate.state.Waiting) != 1 || r.gate.state.Waiting[0].Chat != "previous" {
+		t.Fatal(err, r.gate.state.Waiting)
 	}
 }
