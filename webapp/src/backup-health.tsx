@@ -117,7 +117,7 @@ export function useBackups(): { health?: BackupHealth; now: number; loading: boo
   }, []);
   const query = useQuery({
     queryKey: ['fc', session.nonce, session.instanceId, session.project.id, 'backup-health'],
-    queryFn: ({ signal }) => session.api.backupHealthReport(signal),
+    queryFn: ({ signal }) => session.api.backupHealth(signal),
     staleTime: 30000,
     refetchInterval: refreshEvery(60000),
     retry: retryOverloaded,

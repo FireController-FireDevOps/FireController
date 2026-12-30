@@ -103,10 +103,10 @@ func (g *GitHub) ObserveScopedStackCI(ctx context.Context, original CIObservatio
 		return nil, err
 	}
 	currentResults, err := g.CIResults(ctx, target.Repository, target.HeadSHA)
-	if err != nil || !sameCIResults(*results, currentResults) {
+	if err != nil || !sameCIResults(*results, actions.comparisonResults(currentResults)) {
 		return nil, err
 	}
-	currentActions, err := g.ActionsRunsForHead(ctx, target.Repository, target.RepositoryID, target.HeadSHA)
+	currentActions, err := g.ActionsRunsForComparison(ctx, target, target.HeadSHA)
 	if err != nil || !sameCIActions(*actions, currentActions) {
 		return nil, err
 	}

@@ -69,41 +69,28 @@ func TestManagedOwnedTransactionRollbackStop(t *testing.T) {
 				runtime.Gosched()
 			}
 			observed := afterTransactionDoneCheck{ctx}
-			_, err = m.pendingRetention(observed, tx)
-			if managedStop(ctx, err) != tc.stop {
-				t.Fatalf("pending retained stop=%v want=%v err=%v", managedStop(ctx, err), tc.stop, err)
-			}
 			_, err = loadManaged(observed, tx)
 			if managedStop(ctx, err) != tc.stop {
 				t.Fatalf("load retained stop=%v want=%v err=%v", managedStop(ctx, err), tc.stop, err)
 			}
 			for _, readCtx := range []context.Context{ctx, observed} {
-				_, err = validateSchemaMode(readCtx, tx, false, false, false)
+				_, err = validateSchema(readCtx, tx, false)
 				backupCode(t, err, "backup_unavailable")
 				if managedStop(ctx, err) != tc.stop {
 					t.Errorf("owned schema read stop=%v want=%v err=%v", managedStop(ctx, err), tc.stop, err)
 				}
 			}
 			for _, hard := range []error{sql.ErrNoRows, coordinationReadFailure(sqlite3.SQLITE_FULL), coordinationReadFailure(sqlite3.SQLITE_CORRUPT), errors.Join(sql.ErrTxDone, sql.ErrNoRows), errors.Join(context.Canceled, sql.ErrNoRows)} {
-				failure := classifySchemaInventoryRead(ctx, hard)
-				if got := ownedSchemaReadError(ctx, tx, failure); got != failure || managedStop(ctx, got) != backupphase.NoStop || !errors.Is(got, hard) {
+				if got := snapshotReadError(ctx, tx, hard, hard); got != hard || managedStop(ctx, got) != backupphase.NoStop {
 					t.Fatal("independent schema read acquired stop provenance", got)
 				}
 			}
-			failure := classifySchemaInventoryRead(ctx, sql.ErrTxDone)
-			if got := ownedSchemaReadError(ctx, m.store.DB(), failure); got != failure || managedStop(ctx, got) != backupphase.NoStop {
-				t.Fatal("non-owned schema read acquired rollback provenance", got)
-			}
-			for _, validate := range []func(context.Context, sqlReader) error{validateProjectUpsertKeys, validateReviewOrderRows} {
+			for _, validate := range []func(context.Context, sqlReader) error{validatePublicSiteIdentity, validateJobUpdateIdentity, validateReviewOrderRows, validateSharedProjectRows, validateJobSummaryRows, validateJobChangeEntries} {
 				err = validate(observed, tx)
 				backupCode(t, err, "backup_unavailable")
 				if managedStop(ctx, err) != tc.stop {
 					t.Errorf("owned follow-on schema/review-order read stop=%v want=%v err=%v", managedStop(ctx, err), tc.stop, err)
 				}
-			}
-			err = validateInstalledRetainedReviewProjections(observed, tx, false)
-			if managedStop(ctx, err) != tc.stop {
-				t.Fatalf("retained review projection stop=%v want=%v err=%v", managedStop(ctx, err), tc.stop, err)
 			}
 			raw := reviews.ValidateHistoryReferences(observed, tx)
 			if raw != sql.ErrTxDone {
@@ -113,12 +100,12 @@ func TestManagedOwnedTransactionRollbackStop(t *testing.T) {
 				t.Fatalf("snapshot history stop=%v want=%v err=%v", managedStop(ctx, err), tc.stop, err)
 			}
 			for _, hard := range []error{sql.ErrTxDone, errors.Join(sql.ErrTxDone, sql.ErrNoRows), sql.ErrNoRows} {
-				if managedStop(ctx, retentionReadError(ctx, hard)) != backupphase.NoStop || managedStop(ctx, managedTransactionReadError(ctx, m.store.DB(), hard)) != backupphase.NoStop || managedStop(ctx, retainedReviewTransactionError(ctx, m.store.DB(), hard)) != backupphase.NoStop || managedStop(ctx, validatedSchemaTransactionError(ctx, m.store.DB(), hard)) != backupphase.NoStop {
+				if managedStop(ctx, retentionReadError(ctx, hard)) != backupphase.NoStop || managedStop(ctx, managedTransactionReadError(ctx, m.store.DB(), hard)) != backupphase.NoStop || managedStop(ctx, retainedReviewTransactionError(ctx, m.store.DB(), hard)) != backupphase.NoStop || managedStop(ctx, snapshotReadError(ctx, m.store.DB(), hard, invalid())) != backupphase.NoStop {
 					t.Fatal("generic read incorrectly acquired owned rollback provenance", hard)
 				}
 			}
 			for _, hard := range []error{errors.Join(sql.ErrTxDone, sql.ErrNoRows), sql.ErrNoRows} {
-				if managedStop(ctx, managedTransactionReadError(ctx, tx, hard)) != backupphase.NoStop || managedStop(ctx, retainedReviewTransactionError(ctx, tx, hard)) != backupphase.NoStop || managedStop(ctx, validatedSchemaTransactionError(ctx, tx, hard)) != backupphase.NoStop {
+				if managedStop(ctx, managedTransactionReadError(ctx, tx, hard)) != backupphase.NoStop || managedStop(ctx, retainedReviewTransactionError(ctx, tx, hard)) != backupphase.NoStop || managedStop(ctx, snapshotReadError(ctx, tx, hard, invalid())) != backupphase.NoStop {
 					t.Fatal("independent transaction failure became a stop", hard)
 				}
 			}
@@ -132,7 +119,7 @@ func TestManagedOwnedTransactionRollbackStop(t *testing.T) {
 	if err = tx.Rollback(); err != nil {
 		t.Fatal(err)
 	}
-	_, err = validateSchemaMode(t.Context(), tx, false, false, false)
+	_, err = validateSchema(t.Context(), tx, false)
 	backupCode(t, err, "backup_unavailable")
 	if managedStop(t.Context(), err) != backupphase.NoStop {
 		t.Fatal("independently closed schema transaction became a stop", err)
@@ -140,7 +127,7 @@ func TestManagedOwnedTransactionRollbackStop(t *testing.T) {
 	if err = retainedReviewTransactionError(t.Context(), tx, sql.ErrTxDone); managedStop(t.Context(), err) != backupphase.NoStop {
 		t.Fatal("independently closed history transaction became a stop", err)
 	}
-	_, err = m.pendingRetention(t.Context(), tx)
+	_, err = loadManaged(t.Context(), tx)
 	if managedStop(t.Context(), err) != backupphase.NoStop {
 		t.Fatal("independently closed transaction became a stop", err)
 	}

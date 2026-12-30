@@ -1,12 +1,10 @@
 package mcpadapter
 
 import (
-	"context"
 	"encoding/json"
 	"math/big"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/client"
 	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
@@ -55,24 +53,6 @@ func normalizeIntegerArgument(field json.RawMessage) (json.RawMessage, error) {
 		return nil, invalidArguments()
 	}
 	return json.RawMessage(exact.Num().String()), nil
-}
-
-// toolDispatchContext is used before service bootstrap so Actions diagnostics
-// retain their full read budget after establishing the authenticated client.
-func toolDispatchContext(parent context.Context, connector *connectorRequest, tool string, timeout time.Duration) (context.Context, context.CancelFunc, time.Duration) {
-	if actionsReadTool(tool) {
-		timeout = max(timeout, client.ActionsDiagnosticCommandBudget())
-	}
-	timeout = max(timeout, 15*time.Second)
-	// Setup and reads share the original request clock. Reserve the final
-	// credential check and response write even after slow project selection.
-	if connector != nil {
-		if end, ok := connector.lifetime.Deadline(); ok {
-			timeout = min(timeout, time.Until(end)-remoteAuthBudget-remoteWriteBudget)
-		}
-	}
-	ctx, cancel := context.WithTimeout(parent, timeout)
-	return ctx, cancel, timeout
 }
 
 func actionsDiagnosticArguments(raw json.RawMessage) (arguments, error) {

@@ -5,6 +5,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
 func TestProjectIndexRankingAndLifecycle(t *testing.T) {
@@ -55,22 +57,8 @@ func TestProjectIndexRankingAndLifecycle(t *testing.T) {
 	tx, err := f.store.DB().Begin()
 	f.must(err)
 	defer tx.Rollback()
-	// This PR predecessor does not have the project deletion API. Simulate its
-	// final authoritative row removal in this disposable fixture with normal
-	// foreign-key enforcement, as opposed to removing only the index.
-	for _, statement := range []string{
-		"DELETE FROM job_assignment_provenance WHERE project_id=?",
-		"DELETE FROM jobs WHERE project_id=?",
-		"DELETE FROM project_archives WHERE project_id=?",
-		"DELETE FROM events WHERE project_id=?",
-		"DELETE FROM grants WHERE project_id=?",
-		"DELETE FROM project_handles WHERE project_id=?",
-		"DELETE FROM workers WHERE project_id=?",
-		"DELETE FROM projects WHERE id=?",
-	} {
-		_, err = tx.Exec(statement, "project_two")
-		f.must(err)
-	}
+	_, err = core.DeleteProjectRows(t.Context(), tx, "project_two", "")
+	f.must(err)
 	f.must(tx.Commit())
 	f.must(f.index.follow(t.Context()))
 	if exists("project_two") || !exists("project_one") {

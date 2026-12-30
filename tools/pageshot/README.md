@@ -7,10 +7,11 @@ npm --prefix webapp ci   # once per checkout
 (cd webapp && npx --no-install playwright install chromium)
 node tools/pageshot/pageshot.mjs reviews --size phone
 node tools/pageshot/pageshot.mjs jobs/JOB_ID --full
+node tools/pageshot/pageshot.mjs 'settings?section=reviews' --scroll-to 'Git fetch budget'
 node tools/pageshot/pageshot.mjs delivery --project other-project
 ```
 
-It prints one line of JSON: the picture, a text file with the page's visible words, whether the page finished loading (`state`), whether more page continues below the picture (`cut_off`) and any requests the page made that failed. Open the picture to check the layout; read the text file to check wording. `--help` lists the options. The picture and text are separate, bounded observations of the same settled main-frame route. Matching text and layout before and after the picture can detect ordinary changes but not every transient update; this is not an atomic renderer or application snapshot.
+It prints one line of JSON: the picture, a text file with the page's visible words, whether the page finished loading (`state`), whether more page continues below the picture (`cut_off`) and any requests the page made that failed. Open the picture to check the layout; read the text file to check wording. The picture and text are separate, bounded browser observations of the same settled main-frame route. Matching text and layout before and after the picture detects ordinary changes, not every transient update; this is not an atomic renderer or application snapshot. `--help` lists the options.
 
 Agents connected to a controller that has page pictures turned on can instead call the [`page_picture` tool](../../docs/page-pictures.md). `capture.mjs` takes the picture for both; `service.mjs` is the browser service behind the tool.
 
@@ -20,19 +21,19 @@ Agents connected to a controller that has page pictures turned on can instead ca
 
 ## What it can and cannot see
 
-- The server enforces view-only. Use a key with `read` permission alone. The server always creates an explicitly read-only browser session, even when a supplied key has wider access. The command refuses any session offering write or presentation capabilities.
-- A view-only visitor is not shown the controls for making changes, such as writable Settings controls, review scheduling and round buttons. Check those on a local build.
+- The server enforces view-only. The key has `read` permission alone, so the server refuses every change made with it or with a browser session opened from it. The command also refuses to run with a key that can change anything.
+- A view-only visitor is not shown the controls for making changes, such as review scheduling and round buttons, or the manager-only parts of Settings. Settings itself is shown without anything to save. Check the rest on a local build.
 - Pictures use the Inter font. People whose device lacks Inter see their own system font, so exact text widths can differ.
 
 ## Keeping it private
 
-Pictures go to `~/.local/state/firecontroller/page-shots`, readable only by you, and pruning targets the newest 100. Concurrent captures receive a ten-minute file-age grace; a subsequent pruning pass removes expired overflow. A PC clock correction of more than ten minutes backwards can remove another command’s fresh scratch picture before it reports the paths. If that happens, take another picture. The command refuses an output folder inside a Git checkout. Never add a picture of a private page to a commit, a PR or a public page.
+Pictures go to `~/.local/state/firecontroller/page-shots`, readable only by you, and the newest 100 are kept. Files whose modification times are within ten minutes of the current PC clock are also kept, even when that temporarily exceeds 100 pictures. A larger clock correction can remove another newly saved scratch capture before its command reports it; take the picture again if its files are missing. This grace period is not a cross-process reservation. The command refuses an output folder inside a Git checkout. Never add a picture of a private page to a commit, a PR or a public page.
 
 The key stays in its own file. It is sent only to the profile's server, is never given to the page and is never printed.
 
 ## Setting up the key
 
-A project manager does this once per computer. Put a new random secret in an owner-only file and register it with `fc credentials grant --credential-file FILE --permission read --key KEY`. Never use a person's own login. To give the existing credential read access to another project, use `POST /api/v1/projects/{project_id}/credentials/{credential_id}` with `{"permissions":["read"]}` as described in [adding an existing login or connector](../../docs/project-lifecycle.md#adding-an-existing-login-or-connector). The project manager must manage both the target project and another project where the credential is active; otherwise arrange separate provisioning. The CLI does not add existing credentials to other projects.
+A project manager does this once per computer. Put a new random secret in an owner-only file, register it with `fc credentials grant --credential-file FILE --permission read --key KEY`, and give it other projects with `fc credentials add CREDENTIAL_ID --permission read --project PROJECT_ID --key KEY`. Never use a person's own login.
 
 Then write `~/.config/firecontroller/page-shot/profiles.json`, also owner-only:
 
@@ -51,3 +52,74 @@ Then write `~/.config/firecontroller/page-shot/profiles.json`, also owner-only:
 ```
 
 `TestPackagedPageShot` in `tools/packagedsmoke` runs the command against a built server, as part of `make browser-smoke`. `TestPackagedPagePictures` and `TestPagePictureServiceIsolation` do the same for the browser service.
+
+## Measuring website traffic
+
+Run one browser at a time through the shared queue. Start with a built daemon
+containing the web app. On Linux, from the checkout root, these commands run
+the disposable fixture and compare server time and allocations.
+
+```sh
+FC_TRAFFIC_FCD="$PWD/bin/fcd" FC_TRAFFIC_REPLAY=1 heavy --small go test -tags=packaged_smoke -run '^TestWebsiteTraffic$' -count=1 -timeout=16m -v ./tools/packagedsmoke
+FC_TRAFFIC_COST=1 heavy --small go test -run '^TestWebsiteTraffic.*Cost$|^TestProjectLatestActive$' -count=1 -v ./internal/jobs ./internal/reviews ./internal/reviewexec
+heavy --small go test -run '^$' -bench BenchmarkViewRevalidation -benchmem ./internal/core
+```
+
+The fixture creates synthetic jobs and a long PR history. Set
+`FC_TRAFFIC_PICTURES` to a private directory outside the checkout to capture
+the fixture. Replay advances browser timers for two ten-minute windows. The
+first has keepalives, the second has an observation or activity notification
+every 30 seconds. Each observation publishes a fresh snapshot of the same PRs to the
+disposable daemon. Browser requests go through the real handlers. The fixture's
+own writes and simulated event frames are excluded. This measures polling and
+refreshes with changed snapshots but no new findings or provider activity.
+
+For a live sample, use the read-only page-shot profile above. Substitute a
+current PR with review history for 123. The live run never opens editing
+controls. The second command observes one event stream for ten minutes.
+
+```sh
+heavy --small node tools/pageshot/traffic.mjs --live 123
+node tools/pageshot/traffic-events.mjs --live
+```
+
+Each JSON line from the browser gives counts by category and API path.
+Triples are network requests, encoded body bytes and decoded body bytes.
+The build check is counted separately from the HTML document. Headers and
+responses served from memory or disk are excluded. Stream
+counts are connections opened and payload bytes seen by Chromium, measured
+separately from completed reads. Missing categories mean zero. Fields are
+sums of serialized values for selected keys across the page, excluding key
+names. These overlap the totals. Check the errors array before using a row.
+
+First visits use fresh contexts with a session cookie, return visits reload
+in place and navigation uses one running tab. To resume cold and return reads
+from a particular page, set `FC_TRAFFIC_FROM=queue` or another page name.
+Detail pages need their corresponding list visit to discover a link. For a real-time dwell on a
+particular page, set `FC_TRAFFIC_SECONDS=600` and `FC_TRAFFIC_PAGE=queue`
+(or another page name), without replay. Keep raw results outside Git.
+
+### First visit on a slow phone
+
+Build the current and previous daemons with their respective web assets. Point
+`FC_TRAFFIC_PRIOR` at the previous binary. For example, from the new checkout run
+
+```sh
+FC_TRAFFIC_FCD="$PWD/bin/fcd" FC_TRAFFIC_PRIOR="/absolute/path/to/previous/bin/fcd" heavy go test -tags=packaged_smoke -run '^TestWebsiteTraffic$' -count=1 -timeout=16m -v ./tools/packagedsmoke
+```
+
+This mode uses only the disposable fixture. Each page gets a new browser
+context with a login cookie. For the second pass a separate tab loads the
+same page with the previous build first. Both builds use the same loopback
+address and the current fixture API. Chromium decides which files it can
+reuse. A 390px viewport, fourfold CPU slowdown, 150ms network latency,
+1.6 Mbps down and 750 kbps up approximate a slow phone. This excludes real
+DNS and TLS setup. The rounds editor opens from the loaded queue.
+
+`timing.usefulMS` measures from navigation to the frame after the page first
+renders its own data, such as a populated job list or an empty Inbox message.
+The selectors are in `first-visit.mjs`. The rounds editor measures from the
+click. `timing.timeline` lists completed network reads by category or API
+route, encoded bytes, start, first byte and finish in milliseconds from
+navigation or the rounds click. Overlapping reads can share a round trip. Streams are counted
+separately.

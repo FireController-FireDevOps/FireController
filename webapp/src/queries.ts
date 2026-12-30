@@ -1,19 +1,21 @@
+import { isCancelledError } from '@tanstack/react-query';
 import type { QueryClient, QueryKey } from '@tanstack/react-query';
 import { ApiError } from './api';
 
-export type EventQueryFailure = { queryKey: QueryKey; error: unknown };
-
-// Require a post-event read before the caller advances its processed cursor.
-// Invalidation alone can reuse a pending first read with a pre-event snapshot.
+// Force a post-event read. Invalidation alone can reuse a pending first read
+// with a pre-event snapshot. Live feeds call this through CoalescedRefresh so a
+// failure stays with its view rather than the feed.
 export async function refreshEventQueries(
   client: QueryClient,
   queryKey: QueryKey,
   signal: AbortSignal,
   skipFirstPage = false,
-  reportFailures?: (failures: EventQueryFailure[]) => void,
+  ignoreInactiveCancellation = false,
+  include: (queryKey: QueryKey) => boolean = () => true,
 ): Promise<void> {
   if (signal.aborted) return;
-  const predicate = (query: { queryKey: QueryKey }) => !skipFirstPage || query.queryKey.at(-1) !== '';
+  const predicate = (query: { queryKey: QueryKey }) =>
+    include(query.queryKey) && (!skipFirstPage || query.queryKey.at(-1) !== '');
   await client.cancelQueries({ queryKey, predicate, type: 'active' });
   if (signal.aborted) return;
   // Inactive pages must also become stale for their next explicit visit.
@@ -31,10 +33,17 @@ export async function refreshEventQueries(
     if (result.status !== 'rejected') return [];
     const error: unknown = result.reason;
     if (error instanceof ApiError && error.code === 'not_found' && error.status === 404) return [];
-    return [{ queryKey: active[index].queryKey, error }];
+    // Only a cancelled observer fetch that no current view needs can be ignored.
+    // Its active peers still owe a read; real authorization failures still propagate.
+    if (
+      ignoreInactiveCancellation &&
+      isCancelledError(error) &&
+      !client.getQueryCache().find({ queryKey: active[index].queryKey, exact: true })?.isActive()
+    )
+      return [];
+    return [error];
   });
-  reportFailures?.(failures);
-  throwEventQueryFailures(failures.map(({ error }) => error));
+  throwEventQueryFailures(failures);
 }
 
 // Prefer an authorization failure, then an invalid response, so one broken

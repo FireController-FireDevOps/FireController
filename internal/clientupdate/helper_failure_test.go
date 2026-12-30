@@ -367,7 +367,7 @@ func TestInterruptedHelperReplacementPreservesPriorRollbackIntent(t *testing.T) 
 				t.Fatal(err)
 			}
 			working := i.readState()
-			if installed, err := i.installHelperWithRename(t.Context(), release, target, false, &working, failRename); installed || !errors.Is(err, interrupted) {
+			if installed, err := i.installHelperTransitionWithRename(t.Context(), release, target, false, false, &working, failRename); installed || !errors.Is(err, interrupted) {
 				t.Fatal(installed, err)
 			}
 			retained, found, err := i.activeHelperTrial()
@@ -557,7 +557,7 @@ func TestUnmarkedSameRevisionRollbackRecovery(t *testing.T) {
 				}
 				interrupted := errors.New("interrupted before replacement rename")
 				working := i.readState()
-				if installed, err := i.installHelperWithRename(t.Context(), release, revisionA, false, &working, func(_, _ string) error { return interrupted }); installed || !errors.Is(err, interrupted) {
+				if installed, err := i.installHelperTransitionWithRename(t.Context(), release, revisionA, false, false, &working, func(_, _ string) error { return interrupted }); installed || !errors.Is(err, interrupted) {
 					t.Fatal(installed, err)
 				}
 			}

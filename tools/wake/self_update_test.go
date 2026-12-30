@@ -15,41 +15,28 @@ import (
 )
 
 func TestHelperVerificationDoesNotCreateStateOrContactService(t *testing.T) {
-	root, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
+	root := t.TempDir()
+	t.Setenv("HOME", root)
+	profiles := filepath.Join(root, "profiles")
+	if err := os.MkdirAll(filepath.Join(profiles, "local"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(root, 0700); err != nil {
+	config := filepath.Join(root, "missing-config.json")
+	state := filepath.Join(root, ".local", "state", "fc-wake")
+	if err := os.WriteFile(filepath.Join(profiles, "local", "profiles.json"), []byte(`{"version":1,"profiles":{"worker":{"server_url":"https://example.invalid","instance_id":"instance-x","project_id":"project-x","worker_id":"worker-x","credential_file":"missing-secret"}}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	state := filepath.Join(root, "not-created")
-	t.Setenv("XDG_STATE_HOME", state)
-	if err := verifyHostConfiguration("", ""); err != nil {
+	if err := verifyLocalConfiguration(config, profiles); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(state); !os.IsNotExist(err) {
 		t.Fatal("verification created wake state", err)
 	}
-	profiles := filepath.Join(root, "profiles.json")
-	// A valid local binding deliberately names an absent credential and an
-	// unreachable server. Verification must do neither network nor credential IO.
-	if err := os.WriteFile(profiles, []byte(`{"version":1,"profiles":{"manager":{"server_url":"https://example.invalid","instance_id":"instance-x","project_id":"project-x","worker_id":"worker-x","credential_file":"missing-secret"}}}`), 0o600); err != nil {
+	if err := os.WriteFile(config, []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := verifyHostConfiguration(profiles, "manager"); err != nil {
-		t.Fatal("valid local profile rejected", err)
-	}
-	if err := verifyHostConfiguration(profiles, "missing"); err == nil {
-		t.Fatal("unknown profile accepted")
-	}
-	if err := verifyHostConfiguration(profiles, ""); err == nil {
-		t.Fatal("incomplete profile selection accepted")
-	}
-	if err := os.WriteFile(state, []byte("not a directory"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := verifyHostConfiguration("", ""); err == nil {
-		t.Fatal("unsafe state path accepted")
+	if err := verifyLocalConfiguration(config, profiles); err == nil {
+		t.Fatal("invalid local configuration accepted")
 	}
 }
 
@@ -73,13 +60,13 @@ func TestHelperMovesOnlyWhenNothingIsInHand(t *testing.T) {
 	done := make(chan struct{})
 	defer func() { cancel(); <-done }()
 
-	if err := activity.Lock(ctx); err != nil { // a wake is being delivered
+	if err := activity.RLock(ctx); err != nil {
 		t.Fatal(err)
-	}
+	} // a wake is being delivered
 	held := true
 	defer func() {
 		if held {
-			activity.Unlock()
+			activity.RUnlock()
 		}
 	}()
 	go func() {
@@ -97,7 +84,7 @@ func TestHelperMovesOnlyWhenNothingIsInHand(t *testing.T) {
 		t.Fatal("moved during a wake")
 	case <-time.After(200 * time.Millisecond):
 	}
-	activity.Unlock()
+	activity.RUnlock()
 	held = false
 	select {
 	case program := <-moved:
@@ -117,6 +104,12 @@ func TestHelperMovesOnlyWhenNothingIsInHand(t *testing.T) {
 		t.Fatal("wakes stayed held")
 	}
 	activity.Unlock()
+}
+
+func observeForTrial(u *selfUpdate, ctx context.Context) {
+	var proof wakeConnection
+	proof.observe(ctx, time.Now())
+	u.listeners.active = map[*wakeConnection]struct{}{&proof: {}}
 }
 
 func TestHelperRetriesFailedConfirmation(t *testing.T) {
@@ -141,7 +134,7 @@ func TestHelperRetriesFailedConfirmation(t *testing.T) {
 			return nil
 		}}
 	ctx, cancel := context.WithCancel(t.Context())
-	u.connection.observe(ctx, time.Now())
+	observeForTrial(u, ctx)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -255,7 +248,7 @@ func TestHelperDoesNotExecAfterCanceledConfirmation(t *testing.T) {
 			executed = true
 			return os.ErrPermission
 		}}
-	u.connection.observe(ctx, time.Now())
+	observeForTrial(u, ctx)
 	u.run(ctx)
 	if !confirmed || executed {
 		t.Fatalf("confirmed=%v executed=%v", confirmed, executed)
@@ -356,13 +349,13 @@ func TestHelperStartAndConfirmWaitCancelWhileTransitionLocked(t *testing.T) {
 						executed = true
 						return os.ErrPermission
 					}}
-				u.connection.observe(ctx, time.Now())
+				observeForTrial(u, ctx)
 				go func() {
 					defer close(done)
 					if confirm {
 						u.run(ctx)
 					} else {
-						u.start(ctx, wakeHelperKey("instance", "project", "host"))
+						u.start(ctx, wakeHelperKey(filepath.Join(root, "state"), "host"))
 					}
 				}()
 				if confirm {

@@ -7,8 +7,6 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
-
-	"github.com/FireController-FireDevOps/FireController/internal/client"
 )
 
 func TestHelperTrialNeedsContinuousLiveProof(t *testing.T) {
@@ -26,13 +24,15 @@ func TestHelperTrialNeedsContinuousLiveProof(t *testing.T) {
 		stream, stop := context.WithCancel(ctx)
 		confirmed := make(chan struct{}, 1)
 		u := &selfUpdate{managed: true, executable: path, started: installed, trialID: "trial", look: time.Second, settle: selfUpdateSettle, confirm: func(context.Context, string, string) error { confirmed <- struct{}{}; return nil }}
-		u.connection.observe(stream, time.Now())
+		var proof wakeConnection
+		u.listeners.active = map[*wakeConnection]struct{}{&proof: {}}
+		proof.observe(stream, time.Now())
 		done := make(chan struct{})
 		go func() { defer close(done); u.run(ctx) }()
 		// An initially connected process loses its stream and never reconnects.
 		time.Sleep(10 * time.Second)
 		stop()
-		u.connection.disconnected(false)
+		proof.disconnected(false)
 		time.Sleep(3 * time.Minute)
 		select {
 		case <-confirmed:
@@ -43,10 +43,10 @@ func TestHelperTrialNeedsContinuousLiveProof(t *testing.T) {
 		stream2, stop2 := context.WithCancel(ctx)
 		defer stop2()
 		for i := 0; i < 8; i++ {
-			u.connection.observe(stream2, time.Now())
+			proof.observe(stream2, time.Now())
 			time.Sleep(15 * time.Second)
 		}
-		u.connection.observe(stream2, time.Now())
+		proof.observe(stream2, time.Now())
 		time.Sleep(2 * time.Second)
 		select {
 		case <-confirmed:
@@ -96,29 +96,28 @@ func TestWakeConnectionPlannedRotationAndStaleProof(t *testing.T) {
 	}
 }
 
-type disconnectAfterObservation struct{ fakeHostWake }
-
-func (s *disconnectAfterObservation) StreamHostWakeObserved(_ context.Context, _, _ string, _ func(client.HostWakeAttentionPage) error, observed func()) error {
-	observed()
-	return &client.Error{Code: "connection_failed"}
-}
-
-func TestFollowDropsConnectionProofBeforeRetryWait(t *testing.T) {
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	var c wakeConnection
-	state := wakeState{Cursor: "cursor"}
-	timer := func() (<-chan time.Time, func()) {
-		c.mu.Lock()
-		if c.stream != nil || !c.last.IsZero() || !c.since.IsZero() {
-			t.Error("failed stream still retained settlement credit during retry")
+func TestWakeTrialDoesNotCombineListeners(t *testing.T) {
+	now := time.Now()
+	var first, second wakeConnection
+	listeners := wakeListeners{active: map[*wakeConnection]struct{}{&first: {}, &second: {}}}
+	for i := 0; i < 8; i++ {
+		proof := &first
+		if i >= 4 {
+			proof = &second
 		}
-		c.mu.Unlock()
+		proof.observe(t.Context(), now.Add(time.Duration(i-8)*15*time.Second))
+	}
+	if _, cancel, ok := listeners.settlement(now, selfUpdateSettle); ok {
 		cancel()
-		return make(chan time.Time), func() {}
+		t.Fatal("combined two short listeners")
 	}
-	err := followWithConnection(ctx, &disconnectAfterObservation{}, "local-host", filepath.Join(t.TempDir(), "journal"), &state, func(context.Context, string) error { return nil }, timer, &c)
-	if err != context.Canceled {
-		t.Fatalf("unexpected follow result: %v", err)
+	first.disconnected(false)
+	for i := 0; i < 8; i++ {
+		second.observe(t.Context(), now.Add(time.Duration(i)*15*time.Second))
 	}
+	_, cancel, ok := listeners.settlement(now.Add(105*time.Second), selfUpdateSettle)
+	if !ok {
+		t.Fatal("an unrelated failure reset the healthy listener")
+	}
+	cancel()
 }

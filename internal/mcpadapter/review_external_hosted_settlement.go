@@ -35,3 +35,33 @@ func externalHostedSettlementArguments(data json.RawMessage) (arguments, error) 
 	}
 	return arguments{pullNumber: in.PullNumber, key: in.Key, externalHostedSettlement: value}, nil
 }
+
+func externalHostedSettlementDefinition() definition {
+	object := func(properties map[string]any, required ...string) map[string]any {
+		return map[string]any{"type": "object", "properties": properties, "required": required, "additionalProperties": false}
+	}
+	boundedText := func(maximum int) map[string]any {
+		return map[string]any{"type": "string", "minLength": 1, "maxLength": maximum}
+	}
+	finding := object(map[string]any{
+		"finding_id":  boundedText(256),
+		"disposition": map[string]any{"type": "string", "enum": []string{"accepted", "rejected", "deferred"}},
+		"reason":      boundedText(2048),
+		"fix_sha":     map[string]any{"type": "string", "pattern": "^[a-f0-9]{40}$"},
+		"proof_note":  boundedText(2048),
+	}, "finding_id", "disposition", "reason")
+	run := object(map[string]any{
+		"run_id":   prefixedID("review_run_"),
+		"findings": map[string]any{"type": "array", "maxItems": 100, "items": finding},
+	}, "run_id", "findings")
+	return definition{
+		externalHostedSettlementTool,
+		"Settle retained CodeRabbit Hosted results started directly on GitHub for one PR. Read review_runs and review_run for stable run_id and source_finding_id values. Submit 1–10 unique runs with every finding explicitly decided, at most 100 total, and [] for a zero-finding run. Reasons and proof are nonblank, at most 2048 UTF-8 bytes. Accepted findings require the full lowercase fix_sha and proof_note. Omit both fields for rejected findings. Set count_round:true to count the batch as one Hosted round or false to settle without round credit. Use the same key, inputs and bound connection after an unknown outcome.",
+		object(map[string]any{
+			"pull_number":     map[string]any{"type": "integer", "minimum": 1, "maximum": 2147483647},
+			"idempotency_key": boundedText(128),
+			"count_round":     map[string]any{"type": "boolean"},
+			"runs":            map[string]any{"type": "array", "minItems": 1, "maxItems": 10, "items": run},
+		}, "pull_number", "idempotency_key", "count_round", "runs"),
+	}
+}

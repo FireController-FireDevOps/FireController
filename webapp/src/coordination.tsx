@@ -1,10 +1,13 @@
-import { historyPages, records, useHistoryPage, useRecord } from './project-reads';
+import { readDraft } from './browser-drafts';
 import { useState } from 'react';
+import { historyPages, useHistoryPage, records, useRecord } from './project-reads';
 import { retainedJobID, retainedPrimaryID } from './api';
-import type { FormEvent } from 'react';
+import type { FormEvent, ReactNode } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router';
 import { useQuery } from '@tanstack/react-query';
 import { Pager, ReadState, signalFor, usePaging, useWorkspace } from './workspace';
+import { WorkerRoleBriefPanel } from './worker-role-brief';
+import { ProjectRolesPanel } from './project-roles';
 import type {
   Note,
   NoteHistorySummary,
@@ -15,14 +18,20 @@ import type {
   WorkerPrimary,
 } from './types';
 import { useProjectHeading } from './presentation-context';
-import { WorkerDeliveryConsole } from './worker-delivery-console';
-import { WorkerManagement } from './worker-management';
-import { ApiError } from './api';
-import { terminalBrowserSession, workerIdentity } from './browser-session';
+import { ContextualNotes } from './contextual-notes';
+import { EditorialMarkdown } from './editorial-markdown';
+import { MessageComposer } from './browser-actions';
+import { DetailGap } from './detail-separator';
+import { JobTitle, WorkerName } from './record-names';
+import { RelativeTime } from './relative-time';
 import './coordination.css';
+import { WorkerRetirementPanel } from './worker-retirement';
+import { WorkerNameEditor } from './worker-name-editor';
+import { WorkerWake } from './worker-wake';
+import { ApiError } from './api';
+import { sessionIdentity, terminalBrowserSession } from './browser-session';
 
 const pageSize = 20;
-const date = (value: string) => new Date(value).toLocaleString();
 const workerPath = (home: string, id: string) => `${home}/workers/${encodeURIComponent(id)}`;
 const jobPath = (home: string, id: string) => `${home}/jobs/${encodeURIComponent(id)}`;
 const notePath = (home: string, id: string) => `${home}/notes/${encodeURIComponent(id)}`;
@@ -36,102 +45,177 @@ export function notesPath(home: string, filters: { worker_id?: string; job_id?: 
 export function PauseContent({ value }: { value: WorkerPause }) {
   return (
     <>
-      <h3>Explicit pause</h3>
-      <p>
-        <strong>{value.paused ? 'Paused' : 'Not paused'}</strong> · Pause revision {value.revision}
-      </p>
-      <p className="full-text">{value.reason || 'No pause reason recorded.'}</p>
-      <p className="item-meta">A coordination choice, not agent presence or an execution control.</p>
+      <p>{value.paused ? 'Paused' : 'Not paused'}</p>
+      {value.reason && <EditorialMarkdown>{value.reason}</EditorialMarkdown>}
     </>
   );
 }
-export function PrimaryContent({ value, home }: { value: WorkerPrimary; home: string }) {
+/** The primary job, or None. A recorded change also says when the job was taken away, not cleared. */
+export function PrimaryContent({ value, home }: { value: WorkerPrimary & { reason?: string }; home: string }) {
   return (
-    <>
-      <h3>Primary job</h3>
+    <p>
       {value.job_id ? (
-        <p>
-          <Link to={jobPath(home, value.job_id)}>Open primary job {value.job_id}</Link>
-        </p>
+        <Link to={jobPath(home, value.job_id)}>
+          <JobTitle id={value.job_id} />
+        </Link>
+      ) : value.reason === 'job_reassigned' ? (
+        'None, because the job was given to someone else or left with nobody'
       ) : (
-        <p>No primary job selected.</p>
+        'None'
       )}
-      <p className="item-meta">
-        Focus revision {value.revision}. Focus is independent of job status and other assignments.
-      </p>
-    </>
+    </p>
   );
 }
-export function WorkerCoordinationView() {
-  const { projectId = '', workerId = '' } = useParams();
-  const { key } = useWorkspace();
-  return <WorkerDetails key={JSON.stringify([key, projectId, workerId])} projectId={projectId} workerId={workerId} />;
+/** One line until it is opened. What it holds is read then, and stays, so a draft in it is kept. */
+function Fold({ title, open = false, children }: { title: string; open?: boolean; children: ReactNode }) {
+  // Only how it starts: a later change must not close it over an answer.
+  const [starts] = useState(open);
+  const [shown, setShown] = useState(open);
+  return (
+    <details
+      className="panel worker-fold"
+      open={starts || undefined}
+      onToggle={(event) => event.currentTarget.open && setShown(true)}
+    >
+      <summary>{title}</summary>
+      {shown && <div>{children}</div>}
+    </details>
+  );
 }
-function WorkerDetails({ projectId, workerId }: { projectId: string; workerId: string }) {
+/** Who a worker is: what it was told, its notes and roles, its settings, then what is rarely needed, folded. */
+export function WorkerDetails({ workerId }: { workerId: string }) {
   const { session, home } = useWorkspace();
-  const [pauseHistory, setPauseHistory] = useState(false);
-  const [primaryHistory, setPrimaryHistory] = useState(false);
   const worker = useRecord(records.worker, workerId);
   const pause = useRecord(records.pause, workerId);
   const primary = useRecord(records.primary, workerId);
-  // A retained same-scope worker survives a transient invalidation so local
-  // editor drafts do not unmount. It is not fresh authority for any write.
+  // A same-scope retained record can keep unsaved editors mounted while
+  // its current read is invalidated, but is never authority for a write.
   const unavailable =
     worker.error instanceof ApiError &&
     (terminalBrowserSession(worker.error) || worker.error.status === 404 || worker.error.status === 410);
-  const retainedWorker =
-    projectId === session.project.id &&
+  const retained =
     !session.controller.signal.aborted &&
     !session.projectController.signal.aborted &&
     !unavailable &&
     !worker.isPlaceholderData &&
     worker.data?.id === workerId &&
-    worker.data.project_id === projectId &&
-    !worker.data.retired
+    worker.data.project_id === session.project.id
       ? worker.data
       : undefined;
-  // Delivery retains its stricter current read gate.
-  const exactWorker = worker.isSuccess && !worker.isStale ? retainedWorker : undefined;
-  const canManage = Boolean(exactWorker && !worker.isFetching);
+  const current = Boolean(retained && worker.isSuccess && !worker.isStale && !worker.isFetching);
+  const editable = Boolean(
+    current && !retained?.retired && session.api.browserCapabilities.allow_writes && !session.worker?.retired,
+  );
+  // A change whose result is unknown stays in sight, so it can be tried again.
+  const unresolved = (...slot: string[]) => Boolean(session.actions.get(JSON.stringify(slot)));
   return (
     <div className="coordination">
-      <section className="panel">
-        <ReadState error={worker.error} loading={worker.isPending} empty={false}>
-          {worker.data && (
-            <>
-              <p className="eyebrow">Worker details</p>
-              <h2>{worker.data.name}</h2>
-              <p className="item-meta">{worker.data.id}</p>
-              <Link to={notesPath(home, { worker_id: workerId })}>Notes for this worker</Link>
-            </>
-          )}
+      {!worker.data && (
+        <ReadState read={worker} error={worker.error} loading={worker.isPending} empty={false}>
+          {null}
         </ReadState>
-      </section>
-      {exactWorker && (
-        <div className="panel">
-          <WorkerDeliveryConsole workerId={exactWorker.id} />
-        </div>
       )}
-      {retainedWorker && <WorkerManagement worker={retainedWorker} current={canManage} />}
-      <section className="panel">
-        <ReadState error={pause.error} loading={pause.isPending} empty={false}>
-          {pause.data && <PauseContent value={pause.data} />}
-        </ReadState>
-        <button type="button" aria-expanded={pauseHistory} onClick={() => setPauseHistory((value) => !value)}>
-          {pauseHistory ? 'Hide pause history' : 'Show pause history'}
-        </button>
-        {pauseHistory && <PauseHistory workerId={workerId} />}
-      </section>
-      <section className="panel">
-        <ReadState error={primary.error} loading={primary.isPending} empty={false}>
-          {primary.data && <PrimaryContent value={primary.data} home={home} />}
-        </ReadState>
-        <button type="button" aria-expanded={primaryHistory} onClick={() => setPrimaryHistory((value) => !value)}>
-          {primaryHistory ? 'Hide focus history' : 'Show focus history'}
-        </button>
-        {primaryHistory && <PrimaryHistory workerId={workerId} />}
-      </section>
+      {retained && !current && (
+        <p className="notice">
+          Worker details are being refreshed. Saving is unavailable until the current details are verified.
+        </p>
+      )}
+      {retained && (
+        <WorkerRoleBriefPanel
+          key={retained.retired ? 'brief-retired' : 'brief'}
+          workerId={workerId}
+          editable={editable}
+        />
+      )}
+      {retained && worker.isSuccess && <ContextualNotes workerId={workerId} />}
+      {retained && (
+        <ProjectRolesPanel
+          key={retained.retired ? 'roles-retired' : 'roles'}
+          workerId={workerId}
+          name={retained.name}
+          editable={editable}
+        />
+      )}
+      {retained && (
+        <section className="panel" aria-label="Settings">
+          <h3>Settings</h3>
+          <dl className="worker-settings">
+            <div>
+              <dt>Name</dt>
+              <dd>
+                <p>{retained.name}</p>
+                {!retained.retired && (
+                  <WorkerNameEditor
+                    worker={retained}
+                    editable={editable && session.api.browserCapabilities.can_edit_presentation}
+                  />
+                )}
+              </dd>
+            </div>
+            <div>
+              <dt>Primary job</dt>
+              <dd>
+                <ReadState read={primary} error={primary.error} loading={false} empty={false}>
+                  {primary.data && <PrimaryContent value={primary.data} home={home} />}
+                </ReadState>
+              </dd>
+            </div>
+            <div>
+              <dt>Pause</dt>
+              <dd>
+                <ReadState read={pause} error={pause.error} loading={false} empty={false}>
+                  {pause.data && <PauseContent value={pause.data} />}
+                </ReadState>
+                <WorkerWake workerId={workerId} />
+              </dd>
+            </div>
+          </dl>
+        </section>
+      )}
+      {retained && (
+        <>
+          <Fold title="History and ID">
+            <p className="item-meta">{retained.id}</p>
+            <p>
+              <Link to={`${notesPath(home, { worker_id: workerId })}&status=all`}>All notes</Link>
+            </p>
+            <PauseHistory workerId={workerId} />
+            <PrimaryHistory workerId={workerId} />
+          </Fold>
+          {!retained.retired && session.api.browserCapabilities.allow_writes && (
+            <Fold
+              title={`Send as ${retained.name}`}
+              open={
+                unresolved(workerId, 'send', 'new') ||
+                Boolean(readDraft(session.binding, JSON.stringify([workerId, 'send', 'new'])))
+              }
+            >
+              <MessageComposer
+                expanded
+                worker={{ worker_id: workerId, name: retained.name, retired: retained.retired }}
+              />
+            </Fold>
+          )}
+          <Fold
+            key={retained.retired ? 'retire-retired' : 'retire'}
+            title={retained.retired ? 'Retired' : `Retire ${retained.name}`}
+            open={retained.retired || unresolved('retire', workerId)}
+          >
+            <WorkerRetirementPanel worker={retained} current={current} />
+          </Fold>
+        </>
+      )}
     </div>
+  );
+}
+/** Who made a recorded change and when. */
+function RecordedBy({ row }: { row: { actor_id: string; actor_worker_id: string; created_at: string } }) {
+  return (
+    <p className="item-meta">
+      By {row.actor_worker_id ? <WorkerName id={row.actor_worker_id} /> : row.actor_id}
+      <DetailGap />
+      <RelativeTime value={row.created_at} />
+    </p>
   );
 }
 function PauseHistory({ workerId }: { workerId: string }) {
@@ -139,23 +223,21 @@ function PauseHistory({ workerId }: { workerId: string }) {
   return (
     <div className="coordination-history">
       <h4>Pause history</h4>
-      <ReadState error={query.error} loading={query.isPending} empty={!query.data?.items.length}>
+      <ReadState read={query} error={query.error} loading={query.isPending} empty={false}>
+        {!query.data?.items.length && <p className="empty-line">None</p>}
         <ol>
           {query.data?.items.map((row) => (
             <li key={row.revision}>
-              <strong>
-                Revision {row.revision} · {row.paused ? 'Paused' : 'Not paused'}
-              </strong>
-              <p className="full-text">{row.reason || 'No reason recorded.'}</p>
-              <p className="item-meta">
-                Recorded by {row.actor_id} · Worker {row.actor_worker_id || 'not bound'} ·{' '}
-                <time dateTime={row.created_at}>{date(row.created_at)}</time>
-              </p>
+              <strong>{row.paused ? 'Paused' : 'Not paused'}</strong>
+              {row.reason && <EditorialMarkdown>{row.reason}</EditorialMarkdown>}
+              <RecordedBy row={row} />
             </li>
           ))}
         </ol>
       </ReadState>
-      <Pager paging={paging} page={query.data} label="pause history" busy={query.isFetching} />
+      {(paging.number > 1 || query.data?.has_more) && (
+        <Pager paging={paging} page={query.data} label="pause history" busy={query.isFetching} />
+      )}
     </div>
   );
 }
@@ -163,25 +245,21 @@ function PrimaryHistory({ workerId }: { workerId: string }) {
   const { query, paging, home } = useHistoryPage(historyPages.primary, workerId);
   return (
     <div className="coordination-history">
-      <h4>Focus history</h4>
-      <ReadState error={query.error} loading={query.isPending} empty={!query.data?.items.length}>
+      <h4>Primary job history</h4>
+      <ReadState read={query} error={query.error} loading={query.isPending} empty={false}>
+        {!query.data?.items.length && <p className="empty-line">None</p>}
         <ol>
           {query.data?.items.map((row) => (
             <li key={row.revision}>
-              <strong>Revision {row.revision}</strong>
-              <p>
-                {row.job_id ? <Link to={jobPath(home, row.job_id)}>Job {row.job_id}</Link> : 'No primary job selected.'}
-              </p>
-              <p className="full-text">{row.reason}</p>
-              <p className="item-meta">
-                Recorded by {row.actor_id} · Worker {row.actor_worker_id || 'not bound'} ·{' '}
-                <time dateTime={row.created_at}>{date(row.created_at)}</time>
-              </p>
+              <PrimaryContent value={row} home={home} />
+              <RecordedBy row={row} />
             </li>
           ))}
         </ol>
       </ReadState>
-      <Pager paging={paging} page={query.data} label="focus history" busy={query.isFetching} />
+      {(paging.number > 1 || query.data?.has_more) && (
+        <Pager paging={paging} page={query.data} label="primary job history" busy={query.isFetching} />
+      )}
     </div>
   );
 }
@@ -231,6 +309,13 @@ type FilterValues = {
   status: string;
   include_assigned_jobs: boolean;
 };
+export function noteFilterDraftChanged(applied: FilterValues, draft: FilterValues): boolean {
+  return (
+    noteFilterFields.some((field) => draft[field] !== applied[field]) ||
+    draft.include_assigned_jobs !== applied.include_assigned_jobs
+  );
+}
+
 export function NotesView() {
   const [params, setParams] = useSearchParams();
   return <NotesBrowser key={params.toString()} params={params} change={setParams} />;
@@ -245,10 +330,7 @@ function NotesBrowser({ params, change }: { params: URLSearchParams; change: (va
     status: params.get('status') ?? 'pending',
     include_assigned_jobs: params.get('include_assigned_jobs') === 'true',
   };
-  const [values, setValues] = useState<FilterValues>(applied);
-  const dirty =
-    noteFilterFields.some((field) => values[field] !== applied[field]) ||
-    values.include_assigned_jobs !== applied.include_assigned_jobs;
+  const [values, setValues] = useState(applied);
   const [formError, setFormError] = useState('');
   const options = parseNoteFilters(params);
   const update = (field: keyof FilterValues, value: string | boolean) =>
@@ -273,7 +355,7 @@ function NotesBrowser({ params, change }: { params: URLSearchParams; change: (va
   }
   return (
     <div className="coordination">
-      <div className="page-heading">
+      <div className="page-heading tab-heading">
         <p className="eyebrow">Project coordination</p>
         <h2>{label}</h2>
         <p>Project reminders and source notes. Reading leaves their status unchanged.</p>
@@ -282,9 +364,10 @@ function NotesBrowser({ params, change }: { params: URLSearchParams; change: (va
         className="coordination-filters"
         onSubmit={apply}
         aria-label="Note filters"
-        data-browser-readonly-filter
-        data-browser-dirty={dirty}
+        data-browser-draft
+        data-browser-dirty={noteFilterDraftChanged(applied, values)}
       >
+        <p>Job ID selects all notes attached to that job. Worker and assignment filters apply when Job ID is empty.</p>
         <label>
           Worker ID
           <input value={values.worker_id} onChange={(event) => update('worker_id', event.target.value)} />
@@ -352,8 +435,8 @@ function NotesList({ options }: { options: NoteOptions }) {
     staleTime: Infinity,
   });
   return (
-    <section className="panel" data-browser-window-unsafe={Boolean(paging.cursor)}>
-      <ReadState error={query.error} loading={query.isPending} empty={!query.data?.items.length}>
+    <section className="panel">
+      <ReadState read={query} error={query.error} loading={query.isPending} empty={!query.data?.items.length}>
         <NoteSummaryRows rows={query.data?.items ?? []} home={home} />
       </ReadState>
       <Pager paging={paging} page={query.data} label="notes" busy={query.isFetching} />
@@ -361,26 +444,39 @@ function NotesList({ options }: { options: NoteOptions }) {
   );
 }
 function NoteScope({ value, home }: { value: Pick<NoteSummary, 'worker_id' | 'job_id' | 'phase'>; home: string }) {
+  if (!value.worker_id && !value.job_id && !value.phase) return null;
   return (
     <dl className="coordination-scope">
-      <div>
-        <dt>Worker selector</dt>
-        <dd>
-          {workerIdentity(value.worker_id) ? (
-            <Link to={workerPath(home, value.worker_id)}>{value.worker_id}</Link>
-          ) : (
-            value.worker_id || 'No worker selector'
-          )}
-        </dd>
-      </div>
-      <div>
-        <dt>Job selector</dt>
-        <dd>{value.job_id ? <Link to={jobPath(home, value.job_id)}>{value.job_id}</Link> : 'No job selector'}</dd>
-      </div>
-      <div>
-        <dt>Phase selector</dt>
-        <dd className="full-text">{value.phase || 'No phase selector'}</dd>
-      </div>
+      {value.worker_id && (
+        <div>
+          <dt>Worker</dt>
+          <dd>
+            {sessionIdentity(value.worker_id) ? (
+              <Link to={workerPath(home, value.worker_id)}>
+                <WorkerName id={value.worker_id} />
+              </Link>
+            ) : (
+              value.worker_id
+            )}
+          </dd>
+        </div>
+      )}
+      {value.job_id && (
+        <div>
+          <dt>Job</dt>
+          <dd>
+            <Link to={jobPath(home, value.job_id)}>
+              <JobTitle id={value.job_id} />
+            </Link>
+          </dd>
+        </div>
+      )}
+      {value.phase && (
+        <div>
+          <dt>Phase</dt>
+          <dd className="full-text">{value.phase}</dd>
+        </div>
+      )}
     </dl>
   );
 }
@@ -391,16 +487,20 @@ export function NoteSummaryRows({ rows, home }: { rows: NoteSummary[]; home: str
         <li key={note.id}>
           <p>
             <span className="badge neutral">
-              {note.kind} · {note.status}
+              {note.kind}
+              <DetailGap />
+              {note.status}
             </span>{' '}
-            · Revision {note.revision}
+            Revision {note.revision}
           </p>
           <NoteScope value={note} home={home} />
           <p className="full-text">{note.body_preview}</p>
           <p className="item-meta">
             {note.body_truncated ? 'Truncated preview.' : 'Preview.'} Open the note to read its full body.
           </p>
-          <Link to={notePath(home, note.id)}>Read note {note.id}</Link>
+          <Link to={notePath(home, note.id)} aria-label={`Read note ${note.id}`}>
+            Read note
+          </Link>
         </li>
       ))}
     </ul>
@@ -412,15 +512,17 @@ export function NoteContent({ value, home }: { value: Note; home: string }) {
       <h2>Note</h2>
       <p>
         <span className="badge neutral">
-          {value.kind} · {value.status}
+          {value.kind}
+          <DetailGap />
+          {value.status}
         </span>{' '}
-        · Revision {value.revision}
+        Revision {value.revision}
       </p>
       <NoteScope value={value} home={home} />
       <h3>Full body</h3>
-      <p className="full-text">{value.body}</p>
+      <EditorialMarkdown>{value.body}</EditorialMarkdown>
       <h3>{value.status === 'dismissed' ? 'Dismissal reason' : 'Status reason'}</h3>
-      <p className="full-text">{value.status_reason || 'No status reason recorded.'}</p>
+      <EditorialMarkdown>{value.status_reason || 'No status reason recorded.'}</EditorialMarkdown>
       <dl className="metadata">
         <div>
           <dt>Note ID</dt>
@@ -429,13 +531,13 @@ export function NoteContent({ value, home }: { value: Note; home: string }) {
         <div>
           <dt>Created</dt>
           <dd>
-            <time dateTime={value.created_at}>{date(value.created_at)}</time>
+            <RelativeTime value={value.created_at} />
           </dd>
         </div>
         <div>
           <dt>Updated</dt>
           <dd>
-            <time dateTime={value.updated_at}>{date(value.updated_at)}</time>
+            <RelativeTime value={value.updated_at} />
           </dd>
         </div>
       </dl>
@@ -452,7 +554,7 @@ function CurrentNote({ noteId }: { noteId: string }) {
   const query = useRecord(records.note, noteId);
   return (
     <div className="coordination">
-      <ReadState error={query.error} loading={query.isPending} empty={false}>
+      <ReadState read={query} error={query.error} loading={query.isPending} empty={false}>
         {query.data && <NoteContent value={query.data} home={home} />}
       </ReadState>
       <section className="panel">
@@ -470,8 +572,11 @@ export function NoteHistoryRows({ rows, home, noteId }: { rows: NoteHistorySumma
       {rows.map((row) => (
         <li key={row.revision}>
           <p>
-            <Link to={`${notePath(home, noteId)}/history/${row.revision}`}>Read revision {row.revision}</Link> ·{' '}
-            {row.kind} · {row.status}
+            <Link to={`${notePath(home, noteId)}/history/${row.revision}`}>Read revision {row.revision}</Link>
+            <DetailGap />
+            {row.kind}
+            <DetailGap />
+            {row.status}
           </p>
           <NoteScope value={row} home={home} />
           <p className="full-text">{row.body_preview}</p>
@@ -479,8 +584,11 @@ export function NoteHistoryRows({ rows, home, noteId }: { rows: NoteHistorySumma
             {row.body_truncated ? 'Truncated preview.' : 'Preview.'} Open the captured revision to read its full body.
           </p>
           <p className="item-meta">
-            Recorded by {row.actor_id} · Worker {row.actor_worker_id || 'not bound'} ·{' '}
-            <time dateTime={row.recorded_at}>{date(row.recorded_at)}</time>
+            Recorded by {row.actor_id}
+            <DetailGap />
+            Worker {row.actor_worker_id ? <WorkerName id={row.actor_worker_id} /> : 'not bound'}
+            <DetailGap />
+            <RelativeTime value={row.recorded_at} />
           </p>
         </li>
       ))}
@@ -492,7 +600,7 @@ function NoteHistory({ noteId }: { noteId: string }) {
   return (
     <div className="coordination-history">
       <h3>Note history</h3>
-      <ReadState error={query.error} loading={query.isPending} empty={!query.data?.items.length}>
+      <ReadState read={query} error={query.error} loading={query.isPending} empty={!query.data?.items.length}>
         <NoteHistoryRows rows={query.data?.items ?? []} home={home} noteId={noteId} />
       </ReadState>
       <Pager paging={paging} page={query.data} label="note history" busy={query.isFetching} />
@@ -506,8 +614,11 @@ export function NoteRevisionContent({ value, home }: { value: NoteRevision; home
         <h2>Captured note revision {value.revision}</h2>
         <p>This immutable snapshot does not describe current state.</p>
         <p className="item-meta">
-          Recorded by {value.actor_id} · Worker {value.actor_worker_id || 'not bound'} ·{' '}
-          <time dateTime={value.recorded_at}>{date(value.recorded_at)}</time>
+          Recorded by {value.actor_id}
+          <DetailGap />
+          Worker {value.actor_worker_id ? <WorkerName id={value.actor_worker_id} /> : 'not bound'}
+          <DetailGap />
+          <RelativeTime value={value.recorded_at} />
         </p>
         <Link to={notePath(home, value.id)}>Read current note</Link>
       </section>
@@ -528,7 +639,7 @@ export function NoteRevisionView() {
   });
   return (
     <div className="coordination">
-      <ReadState error={query.error} loading={query.isPending} empty={false}>
+      <ReadState read={query} error={query.error} loading={query.isPending} empty={false}>
         {query.data && <NoteRevisionContent value={query.data} home={home} />}
       </ReadState>
     </div>

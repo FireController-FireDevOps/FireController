@@ -103,6 +103,10 @@ func reviewSchedulingArguments(name string, raw json.RawMessage) (arguments, err
 	return args, nil
 }
 
+const reviewDecisionHistoryDescription = "Read bounded actual scheduler decisions for this project/channel, including candidate heads/outcomes/reasons and selected PR, with condensed repeat counts. Newest first (limit: default 50, maximum 100). Retention: 7 days and at most 256 entries per lane. Missing history is not proof no decisions occurred. Provider-free read; does not affect live diagnostics or admission."
+const reviewDecisionHistoryBeforeDescription = "Exclusive sequence cursor for older retained entries; omit for the newest page."
+const reviewDecisionHistoryLimitDescription = "Maximum entries to return (default 50, maximum 100)."
+
 func reviewSchedulingDefinitions() []definition {
 	object := func(properties map[string]any, required ...string) map[string]any {
 		if required == nil {

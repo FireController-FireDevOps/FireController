@@ -114,7 +114,7 @@ func (c *Client) HostWakeBacklog(ctx context.Context, host, after string) (HostW
 	}
 	last := after
 	for _, item := range page.Items {
-		if !c.validHostWakeClaim(host, HostWakeClaim{WorkerID: item.WorkerID, Kind: item.Kind, Target: item.Target, ClaimGeneration: item.ClaimGeneration}) ||
+		if !validHostWakeClaim(HostWakeClaim{WorkerID: item.WorkerID, Kind: item.Kind, Target: item.Target, ClaimGeneration: item.ClaimGeneration}) ||
 			!validWakeTime(item.OldestAt) || !validReminderSeconds(item.ReminderFirstSeconds) ||
 			!validReminderSeconds(item.ReminderEverySeconds) || item.WorkerID <= last {
 			return HostWakeBacklogPage{}, invalidResponse()

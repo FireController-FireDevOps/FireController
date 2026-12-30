@@ -26,7 +26,13 @@ func TestDeployCancelsManagedCreationAndKeepsPreviousSuccess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	manager.phaseLease = managedTestLeasePath(t)
+
+	dir := t.TempDir()
+	// The lease needs a private directory; TempDir's mode follows the umask.
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	manager.phaseLease = filepath.Join(dir, "phase.lock")
 	lease, err := os.OpenFile(manager.phaseLease, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
 	if err != nil {
 		t.Fatal(err)
@@ -104,7 +110,7 @@ func TestDeployCancelsManagedCreationAndKeepsPreviousSuccess(t *testing.T) {
 	if err := lease.Close(); err != nil {
 		t.Fatal(err)
 	}
-	manager.create = createManaged
+	manager.create = manager.createRecorded
 	if err := manager.attempt(t.Context()); err != nil {
 		t.Fatal(err)
 	}

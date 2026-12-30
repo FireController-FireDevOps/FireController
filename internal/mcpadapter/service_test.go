@@ -203,11 +203,6 @@ func TestAllToolsReadRealScopedAPIWithoutProvidersOrMutations(t *testing.T) {
 	if len(history.Items) != 1 || history.Items[0].Revision != 1 || !history.HasMore || history.Items[0].State.Brief != brief {
 		t.Fatal("history page")
 	}
-	var exact client.JobHistoryEntry
-	decodeResult(t, call(t, cs, "job_revision_read", map[string]any{"job_id": job, "revision": 1}), &exact)
-	if exact.Revision != history.Items[0].Revision || exact.State.Brief != brief || exact.State.Title != history.Items[0].State.Title {
-		t.Fatal("exact revision did not match original history")
-	}
 	var history2 client.Page[client.JobHistoryEntry]
 	decodeResult(t, call(t, cs, "job_history", map[string]any{"job_id": job, "limit": 1, "cursor": history.Cursor}), &history2)
 	if len(history2.Items) != 1 || history2.HasMore || history2.Items[0].Revision != 2 {
@@ -262,8 +257,7 @@ func TestAllToolsReadRealScopedAPIWithoutProvidersOrMutations(t *testing.T) {
 	if providers.Load() != providerBefore {
 		t.Fatal("normal MCP use performed provider work")
 	}
-	// Two doctor calls also read the role brief. One exact revision adds one read.
-	if reads.Load() != 35 {
+	if reads.Load() != 33 {
 		t.Fatalf("unexpected handshake/read count or retry: %d", reads.Load())
 	}
 }

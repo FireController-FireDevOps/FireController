@@ -8,7 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
-	"slices"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -41,6 +41,10 @@ type Configuration struct {
 	Enabled      bool      `json:"enabled"`
 	Manifest     *Manifest `json:"manifest"`
 	RefreshError string    `json:"refresh_error"`
+	// ConfirmedAt is when someone last published or confirmed the text;
+	// automatic review and job refreshes leave it alone. Empty before the
+	// first publication.
+	ConfirmedAt string `json:"confirmed_at"`
 }
 
 type Preview struct {
@@ -66,9 +70,9 @@ type Snapshot struct {
 }
 
 type record struct {
-	project, slug, manifest, salt, generation, updated, refreshError string
-	revision, publicRevision                                         int64
-	enabled                                                          bool
+	project, slug, manifest, salt, generation, updated, refreshError, confirmed string
+	revision, publicRevision                                                    int64
+	enabled                                                                     bool
 }
 
 func invalid() error {
@@ -87,7 +91,7 @@ func conflict(rev int64) error {
 
 func readRecord(ctx context.Context, tx *sql.Tx, project string) (record, bool, error) {
 	r := record{project: project}
-	err := tx.QueryRowContext(ctx, `SELECT revision,slug,enabled,CASE WHEN length(CAST(manifest_json AS BLOB))<=262144 THEN manifest_json ELSE NULL END,round_salt,generation,public_revision,public_updated_at,refresh_error FROM project_publications WHERE project_id=?`, project).Scan(&r.revision, &r.slug, &r.enabled, &r.manifest, &r.salt, &r.generation, &r.publicRevision, &r.updated, &r.refreshError)
+	err := tx.QueryRowContext(ctx, `SELECT revision,slug,enabled,CASE WHEN length(CAST(manifest_json AS BLOB))<=262144 THEN manifest_json ELSE NULL END,round_salt,generation,public_revision,public_updated_at,refresh_error,text_confirmed_at FROM project_publications WHERE project_id=?`, project).Scan(&r.revision, &r.slug, &r.enabled, &r.manifest, &r.salt, &r.generation, &r.publicRevision, &r.updated, &r.refreshError, &r.confirmed)
 	if errors.Is(err, sql.ErrNoRows) {
 		return r, false, nil
 	}
@@ -250,7 +254,7 @@ func (s *Service) Configuration(ctx context.Context, scope core.Scope) (Configur
 		if err != nil {
 			return unavailable()
 		}
-		out = Configuration{r.revision, r.enabled, &m, r.refreshError}
+		out = Configuration{r.revision, r.enabled, &m, r.refreshError, r.confirmed}
 		return nil
 	})
 	return out, err
@@ -298,11 +302,21 @@ func (s *Service) Apply(ctx context.Context, scope core.Scope, key string, input
 			return nil, conflict(r.revision)
 		}
 		data, _ := json.Marshal(input.Manifest)
+		// Changing only what visitors can look at says nothing about the text.
+		if input.Enabled && !(r.enabled && r.confirmed != "" && onlyVisitorsChanged(r.manifest, input.Manifest)) {
+			r.confirmed = time.Now().UTC().Format(time.RFC3339Nano)
+		}
 		if found && r.manifest == string(data) && r.enabled == input.Enabled {
+			// Publishing the same text again confirms that it is still right.
+			if input.Enabled {
+				if _, err = tx.ExecContext(ctx, `UPDATE project_publications SET text_confirmed_at=? WHERE project_id=?`, r.confirmed, scope.ProjectID); err != nil {
+					return nil, unavailable()
+				}
+			}
 			return Receipt{r.revision, "unchanged"}, nil
 		}
 		var owner string
-		err = tx.QueryRowContext(ctx, `SELECT project_id FROM project_publications WHERE slug=?1 AND project_id<>?2 UNION ALL SELECT project_id FROM project_handles WHERE handle=?1 AND project_id<>?2 UNION ALL SELECT id FROM projects WHERE id=?1 AND id<>?2 LIMIT 1`, input.Manifest.Slug, scope.ProjectID).Scan(&owner)
+		err = tx.QueryRowContext(ctx, `SELECT project_id FROM project_publications WHERE slug=? AND project_id<>? UNION ALL SELECT project_id FROM project_handles WHERE handle=? AND project_id<>? LIMIT 1`, input.Manifest.Slug, scope.ProjectID, input.Manifest.Slug, scope.ProjectID).Scan(&owner)
 		if err == nil {
 			return nil, core.Fail("publication_slug_conflict", "The public slug is unavailable.", 409)
 		}
@@ -329,7 +343,7 @@ func (s *Service) Apply(ctx context.Context, scope core.Scope, key string, input
 		r.slug = input.Manifest.Slug
 		r.manifest = string(data)
 		r.enabled = input.Enabled
-		_, err = tx.ExecContext(ctx, `INSERT INTO project_publications(project_id,revision,slug,enabled,manifest_json,round_salt,generation,public_revision,public_updated_at,refresh_error) VALUES(?,?,?,?,?,?,?,?,?,'') ON CONFLICT(project_id) DO UPDATE SET revision=excluded.revision,slug=excluded.slug,enabled=excluded.enabled,manifest_json=excluded.manifest_json,generation=excluded.generation,public_revision=excluded.public_revision,public_updated_at=excluded.public_updated_at,refresh_error=''`, scope.ProjectID, r.revision, r.slug, r.enabled, r.manifest, r.salt, r.generation, r.publicRevision, r.updated)
+		_, err = tx.ExecContext(ctx, `INSERT INTO project_publications(project_id,revision,slug,enabled,manifest_json,round_salt,generation,public_revision,public_updated_at,refresh_error,text_confirmed_at) VALUES(?,?,?,?,?,?,?,?,?,'',?) ON CONFLICT(project_id) DO UPDATE SET revision=excluded.revision,slug=excluded.slug,enabled=excluded.enabled,manifest_json=excluded.manifest_json,generation=excluded.generation,public_revision=excluded.public_revision,public_updated_at=excluded.public_updated_at,refresh_error='',text_confirmed_at=excluded.text_confirmed_at`, scope.ProjectID, r.revision, r.slug, r.enabled, r.manifest, r.salt, r.generation, r.publicRevision, r.updated, r.confirmed)
 		if err != nil {
 			return nil, unavailable()
 		}
@@ -344,6 +358,17 @@ func (s *Service) Apply(ctx context.Context, scope core.Scope, key string, input
 		}
 		return Receipt{r.revision, "updated"}, nil
 	})
+}
+
+func onlyVisitorsChanged(stored string, next Manifest) bool {
+	before, err := publicsitemodel.DecodeRetainedManifest([]byte(stored))
+	if err != nil || reflect.DeepEqual(before.Visitors, next.Visitors) {
+		return false
+	}
+	before.Visitors, next.Visitors = nil, nil
+	old, _ := json.Marshal(before)
+	now, _ := json.Marshal(next)
+	return string(old) == string(now)
 }
 
 func (s *Service) Unpublish(ctx context.Context, scope core.Scope, key string, revision int64) (json.RawMessage, error) {
@@ -415,10 +440,10 @@ func publishContent(ctx context.Context, tx *sql.Tx, r record, content string) e
 	return nil
 }
 
-// RefreshForJobs runs once for all assignment/status changes in one job
-// transaction. Unselected changes do not rebuild the publication, and a
-// failed final projection keeps the pre-mutation public snapshot.
-func RefreshForJobs(ctx context.Context, tx *sql.Tx, project string, jobs []string, reader SourceReader) error {
+// RefreshForJob avoids rebuilding a publication for an unselected job. It runs
+// inside the assignment/status transaction and retains Refresh's optional
+// projection failure boundary. Private prose edits do not invoke this hook.
+func RefreshForJob(ctx context.Context, tx *sql.Tx, project, job string, reader SourceReader) error {
 	r, found, err := readRecord(ctx, tx, project)
 	if err != nil {
 		return Refresh(ctx, tx, project, reader)
@@ -431,8 +456,9 @@ func RefreshForJobs(ctx context.Context, tx *sql.Tx, project string, jobs []stri
 		return Refresh(ctx, tx, project, reader)
 	}
 	for _, selected := range m.JobRefs {
-		if slices.Contains(jobs, selected.JobID) {
-			return Refresh(ctx, tx, project, reader)
+		if selected.JobID == job {
+			// This revision and manifest were read in the same transaction.
+			return refreshReadRecord(ctx, tx, project, r, &m, reader)
 		}
 	}
 	return nil
@@ -442,14 +468,6 @@ func RefreshForJobs(ctx context.Context, tx *sql.Tx, project string, jobs []stri
 // failed projection is contained and reported privately, preserving both the
 // authoritative review write and the last successfully published snapshot.
 func Refresh(ctx context.Context, tx *sql.Tx, project string, reader SourceReader) error {
-	var version string
-	err := tx.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key='schema:public_site'`).Scan(&version)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil
-	}
-	if err != nil || version != "1" {
-		return unavailable()
-	}
 	r, found, err := readRecord(ctx, tx, project)
 	if err != nil {
 		// A malformed optional projection has made no writes yet. Contain that
@@ -462,11 +480,17 @@ func Refresh(ctx context.Context, tx *sql.Tx, project string, reader SourceReade
 	if !found || !r.enabled {
 		return nil
 	}
-	if _, err = tx.ExecContext(ctx, `SAVEPOINT public_projection_refresh`); err != nil {
+	return refreshReadRecord(ctx, tx, project, r, nil, reader)
+}
+
+func refreshReadRecord(ctx context.Context, tx *sql.Tx, project string, r record, selected *Manifest, reader SourceReader) error {
+	if _, err := tx.ExecContext(ctx, `SAVEPOINT public_projection_refresh`); err != nil {
 		return unavailable()
 	}
-	m, decodeErr := publicsitemodel.DecodeRetainedManifest([]byte(r.manifest))
-	if decodeErr == nil {
+	var err error
+	if selected != nil {
+		err = refresh(ctx, tx, r, *selected, reader)
+	} else if m, decodeErr := publicsitemodel.DecodeRetainedManifest([]byte(r.manifest)); decodeErr == nil {
 		err = refresh(ctx, tx, r, m, reader)
 	} else {
 		err = unavailable()

@@ -30,12 +30,6 @@ func reviewBatchArguments(name string, data json.RawMessage) (arguments, error) 
 	var err error
 	if name == "review_findings_decide" {
 		args.reviewDecisionBatch, err = client.DecodeReviewDecisionBatchRequest(body)
-		// This adapter still describes the original service contract.
-		for _, item := range args.reviewDecisionBatch.Items {
-			if item.Severity != "" || item.SeverityReason != "" {
-				return arguments{}, invalidArguments()
-			}
-		}
 	} else {
 		args.reviewFixBatch, err = client.DecodeReviewFixBatchRequest(body)
 	}
@@ -46,8 +40,11 @@ func reviewBatchArguments(name string, data json.RawMessage) (arguments, error) 
 	return args, nil
 }
 
+var correctedSeverity = map[string]any{"type": "string", "enum": []string{"high", "medium", "low", "info"}, "description": "Optional corrected severity. Omit to retain the current value."}
+var severityReason = map[string]any{"type": "string", "maxLength": 2048, "description": "When lowering a major, explain separately why it is not major."}
+
 // decisionDisposition is shared by every finding and route decision tool.
-var decisionDisposition = map[string]any{"type": "string", "enum": []string{"accepted", "rejected"}, "description": "accepted: fix it. rejected: we won't fix it, because it's wrong, already handled, far-fetched or not worth it; the reason says which. Never reject a major (high) finding as not worth it. A finding that needs fixing elsewhere is routed (review_finding_route, unassigned is fine)."}
+var decisionDisposition = map[string]any{"type": "string", "enum": []string{"accepted", "rejected", "deferred"}, "description": "accepted: fix it. rejected: we won't fix it, because it's wrong, already handled, far-fetched or not worth it; the reason says which. deferred: real, but for later; it waits on its own list and blocks nothing. A major (high) finding is never deferred, and never rejected as not worth it. A finding that needs fixing elsewhere is routed (review_finding_route, unassigned is fine)."}
 
 const proofNoteDescription = "What the fix changes, and any test you ran."
 
@@ -66,7 +63,7 @@ func reviewBatchDefinitions() []definition {
 	const textBounds = " Nonblank. Schema maxLength counts characters; the decoder enforces at most 2048 UTF-8 bytes and rejects control characters other than newline, carriage return and tab."
 	text := map[string]any{"type": "string", "minLength": 1, "maxLength": 2048, "pattern": nonblank, "description": "Explicit text." + textBounds}
 	proofNote := map[string]any{"type": "string", "minLength": 1, "maxLength": 2048, "pattern": nonblank, "description": proofNoteDescription + textBounds}
-	decision := object(map[string]any{"finding": finding, "disposition": decisionDisposition, "reason": text, "expected_route_revision": revision}, "finding", "disposition", "reason")
+	decision := object(map[string]any{"finding": finding, "disposition": decisionDisposition, "severity": correctedSeverity, "severity_reason": severityReason, "reason": text, "expected_route_revision": revision}, "finding", "disposition", "reason")
 	fix := object(map[string]any{"finding": finding, "expected_sha": map[string]any{"type": "string", "pattern": "^(|[a-f0-9]{40})$", "maxLength": 40, "description": expectedFixSHADescription}, "fix_sha": map[string]any{"type": "string", "pattern": "^[a-f0-9]{40}$", "minLength": 40, "maxLength": 40, "description": "Full 40-character lowercase hexadecimal fix commit SHA; abbreviations are rejected."}, "proof_note": proofNote}, "finding", "expected_sha", "fix_sha", "proof_note")
 	fields := func(item map[string]any) map[string]any {
 		return object(map[string]any{"evidence_id": prefixedID("review_evidence_"), "idempotency_key": id, "expected_revision": revision, "items": map[string]any{"type": "array", "minItems": 1, "maxItems": 100, "items": item}}, "evidence_id", "idempotency_key", "expected_revision", "items")

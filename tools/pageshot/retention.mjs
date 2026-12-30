@@ -2,27 +2,22 @@ import { readdir, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 
 const KEEP = 100;
-// Other commands may still be reporting a fresh pair. Use a bounded grace
-// rather than a lock that can survive a crash. If the PC clock is set back by
-// more than ten minutes, another fresh scratch capture may be pruned before
-// reporting; its caller can take another picture.
+// Another command, or whoever asked for the picture, may not have read a new
+// file yet. Several commands can prune at once, so its age decides, not its
+// place in the order; there is no lock to be left behind by a crash.
 const FRESH = 10 * 60 * 1000;
 const SHOT = /^\d{8}T\d{6}-[a-z0-9-]+-[0-9a-f]{6}\.(?:png|txt)$/u;
 
-export async function prune(directory, currentBase, readDirectory = readdir) {
-  const current = currentBase === undefined ? [] : [`${currentBase}.png`, `${currentBase}.txt`];
-  if (!current.every((name) => SHOT.test(name))) throw new Error('Invalid picture basename');
+// Keeps the newest 100 pictures, and more only while the extra ones are fresh.
+export async function prune(directory, readDirectory = readdir) {
   const shots = (await readDirectory(directory)).filter((name) => SHOT.test(name)).sort();
-  // A clock adjustment must not make this invocation delete the files it will report.
-  // The current pair counts towards the target of 200 files. Fresh overflow
-  // is retained until a later pruning pass, subject to the clock bound above.
-  const overflow = Math.max(0, shots.length - KEEP * 2);
-  const older = shots.filter((name) => !current.includes(name));
-  for (const name of older.slice(0, overflow)) {
+  for (const name of shots.slice(0, Math.max(0, shots.length - KEEP * 2))) {
     const file = path.join(directory, name);
     const info = await stat(file).catch((error) => {
       if (error.code !== 'ENOENT') throw error; // another command removed it
     });
+    // Grace uses absolute wall-clock distance. A clock correction exceeding
+    // FRESH can expose even a newly written file, including another command's.
     if (info && Math.abs(Date.now() - info.mtimeMs) > FRESH) await rm(file, { force: true });
   }
 }

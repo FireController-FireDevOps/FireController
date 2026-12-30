@@ -148,7 +148,7 @@ export function WorkerChooser({
   const query = useWorkerInboxes();
   return (
     <section className={`worker-chooser ${className}`.trim()} aria-label="Workers">
-      <ReadState error={query.error} loading={query.isPending} empty={!query.data?.items.length}>
+      <ReadState read={query} error={query.error} loading={query.isPending} empty={!query.data?.items.length}>
         {query.data && <Choices workers={query.data.items} search={search} selected={selected} onPick={onPick} />}
       </ReadState>
     </section>

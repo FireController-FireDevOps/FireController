@@ -12,7 +12,7 @@ import (
 )
 
 func TestReviewControlValidationCancellationIsUnavailableAndReadOnly(t *testing.T) {
-	for _, phase := range []string{"ValidateRoundSnapshot", "ValidateSelectionSnapshot", "ValidateFrontSnapshot"} {
+	for _, phase := range []string{"ValidateRoundSnapshot", "ValidateSelectionSnapshot", "ValidateStoredNextReviews"} {
 		t.Run(phase, func(t *testing.T) {
 			var f *restoreFixture
 			if phase == "ValidateRoundSnapshot" {

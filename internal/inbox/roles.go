@@ -2,7 +2,6 @@ package inbox
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -14,10 +13,34 @@ import (
 	"strings"
 	"time"
 
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
-const maxRoles = 64
+// RolesDomain owns per-project roles: named responsibilities that each point
+// at one worker. See docs/project-roles.md.
+const RolesDomain = "project_roles"
+
+const (
+	// RoleCoordinator runs the project for its user. It receives messages sent
+	// to "coordinator" and notices nobody owns.
+	RoleCoordinator = "coordinator"
+	// RoleReviewQueueOwner receives every review notice of its project.
+	RoleReviewQueueOwner = "review-queue-owner"
+	// CoordinatorRecipient is the short address for the coordinator role.
+	CoordinatorRecipient = RoleCoordinator
+	maxRoles             = 64
+)
+
+// The coordinator role was called "contact" and addressed as "project". An
+// agent that still has the old wording is told the new name: setting "contact"
+// would otherwise create a role nothing reads. Remove both refusals once the
+// rename has been live for a week.
+const oldRoleName, oldCoordinatorRecipient = "contact", "project"
+
+func renamedRole(message string) error {
+	return core.Fail("validation_failed", message, http.StatusBadRequest)
+}
 
 var roleName = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
 
@@ -37,6 +60,12 @@ type Role struct {
 type roleQuerier interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}
+
+func rolesInstalled(ctx context.Context, q roleQuerier) (bool, error) {
+	var installed bool
+	err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='project_roles')`).Scan(&installed)
+	return installed, err
 }
 
 const roleColumns = `r.role,coalesce(r.worker_id,''),r.revision,r.updated_at,EXISTS(SELECT 1 FROM worker_retirements x WHERE x.project_id=r.project_id AND x.worker_id=r.worker_id)`
@@ -70,7 +99,7 @@ func readRole(ctx context.Context, q roleQuerier, project, role string) (Role, e
 // vacant or held by a retired worker. A paused holder still counts: pause
 // stops new work, not messages.
 func RoleHolder(ctx context.Context, tx *sql.Tx, project, role string) (string, error) {
-	if err := ValidateRolesSchema(ctx, tx); err != nil {
+	if ok, err := rolesInstalled(ctx, tx); err != nil || !ok {
 		return "", err
 	}
 	value, err := readRole(ctx, tx, project, role)
@@ -81,23 +110,17 @@ func RoleHolder(ctx context.Context, tx *sql.Tx, project, role string) (string, 
 }
 
 // resolveRecipient turns a message address into a worker: a worker ID, a
-// role ("role:NAME") or a job ("job:JOB_ID",
+// role ("role:NAME", or "coordinator" for that role) or a job ("job:JOB_ID",
 // its current assignee). It reports whether the address was indirect.
 func resolveRecipient(ctx context.Context, tx *sql.Tx, project, address string) (string, bool, error) {
-	if strings.HasPrefix(address, "role:") || strings.HasPrefix(address, "job:") {
-		// Earlier stores may retain opaque worker IDs. Never reinterpret an exact
-		// worker identity as a different person's indirect address.
-		var ambiguous bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM workers WHERE project_id=? AND id=?)`, project, address).Scan(&ambiguous); err != nil {
-			return "", true, err
-		}
-		if ambiguous {
-			return "", true, core.Fail("ambiguous_recipient", "This address collides with a retained worker identity; use an unambiguous address.", 409)
-		}
-	}
 	switch {
-	case strings.HasPrefix(address, "role:"):
-		role := strings.TrimPrefix(address, "role:")
+	case address == oldCoordinatorRecipient || address == "role:"+oldRoleName:
+		return "", true, renamedRole(`Nothing was sent. The project contact is now called the coordinator; send to "coordinator" instead.`)
+	case address == CoordinatorRecipient || strings.HasPrefix(address, "role:"):
+		role := RoleCoordinator
+		if address != CoordinatorRecipient {
+			role = strings.TrimPrefix(address, "role:")
+		}
 		if !ValidRoleName(role) {
 			return "", true, core.Fail("validation_failed", "Address a role as role:NAME with a lowercase role name.", http.StatusBadRequest)
 		}
@@ -126,20 +149,84 @@ func resolveRecipient(ctx context.Context, tx *sql.Tx, project, address string) 
 	return address, false, nil
 }
 
-type RolesPage struct {
-	ProjectID string `json:"project_id"`
-	Items     []Role `json:"items"`
+// NotifyRolesVacated tells the coordinator which roles a newly retired worker
+// held, so they do not go silently dead. With no active coordinator, such as when
+// the coordinator itself retired, it tells the instance's operators instead.
+func NotifyRolesVacated(ctx context.Context, tx *sql.Tx, scope core.Scope, worker string) error {
+	if ok, err := rolesInstalled(ctx, tx); err != nil || !ok {
+		return err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT role FROM project_roles WHERE project_id=? AND worker_id=? ORDER BY role`, scope.ProjectID, worker)
+	if err != nil {
+		return err
+	}
+	var roles []string
+	for rows.Next() {
+		var role string
+		if err = rows.Scan(&role); err != nil {
+			break
+		}
+		roles = append(roles, role)
+	}
+	if err == nil {
+		err = rows.Err()
+	}
+	rows.Close()
+	if err != nil || len(roles) == 0 {
+		return err
+	}
+	coordinator, err := RoleHolder(ctx, tx, scope.ProjectID, RoleCoordinator)
+	if err != nil {
+		return err
+	}
+	if coordinator == "" {
+		return notifyOperatorsRolesVacated(ctx, tx, scope, worker, roles)
+	}
+	body := fmt.Sprintf("Worker %s was retired, so these roles are now vacant: %s. Move each to an active worker with project_role_set (CLI: fc roles set ROLE WORKER).", worker, strings.Join(roles, ", "))
+	_, err = PublishControllerMessage(ctx, tx, core.Scope{ProjectID: scope.ProjectID, PrincipalID: scope.PrincipalID}, "roles-vacated:"+worker, coordinator, body)
+	return err
 }
 
-type RoleHistoryPage struct {
-	Role    string       `json:"role"`
-	Items   []RoleChange `json:"items"`
-	Cursor  string       `json:"cursor"`
-	HasMore bool         `json:"has_more"`
+func notifyOperatorsRolesVacated(ctx context.Context, tx *sql.Tx, scope core.Scope, worker string, roles []string) error {
+	var project string
+	if err := tx.QueryRowContext(ctx, `SELECT name FROM projects WHERE id=?`, scope.ProjectID).Scan(&project); err != nil {
+		return err
+	}
+	body := fmt.Sprintf("Worker %s of project %s (%s) was retired and the project has no coordinator, so nobody there was told. These roles are now vacant: %s. Ask a manager of that project to set a coordinator (project_role_set, CLI: fc roles set coordinator WORKER) and then the other roles.", worker, project, scope.ProjectID, strings.Join(roles, ", "))
+	return NotifyOperators(ctx, tx, scope.PrincipalID, "roles-vacated:"+worker, body)
+}
+
+// NotifyOperators sends a controller message to each instance operator in the
+// operations home project. It is the fallback for an alert whose project role
+// is empty, so the alert never disappears because nobody holds that role.
+// With no operations home or operators set it sends nothing.
+func NotifyOperators(ctx context.Context, tx *sql.Tx, principal, key, body string) error {
+	rows, err := tx.QueryContext(ctx, `SELECT o.project_id,o.worker_id FROM instance_operators o JOIN instance_health_settings s ON s.id=1 AND s.operations_home_project_id=o.project_id ORDER BY o.worker_id LIMIT 16`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var operators [][2]string
+	for rows.Next() {
+		var o [2]string
+		if err := rows.Scan(&o[0], &o[1]); err != nil {
+			return err
+		}
+		operators = append(operators, o)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return err
+	}
+	for _, o := range operators {
+		if _, err := PublishControllerMessage(ctx, tx, core.Scope{ProjectID: o[0], PrincipalID: principal}, key, o[1], body); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (h *handler) listRolesHTTP(w http.ResponseWriter, r *http.Request) {
-	scope, err := h.store.Scope(r, "read")
+	scope, err := apiroutes.Authorize(h.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -150,10 +237,7 @@ func (h *handler) listRolesHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	items := []Role{}
 	err = h.store.Read(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
-		if err := ValidateRolesSchema(ctx, tx); err != nil {
-			return err
-		}
-		rows, err := tx.QueryContext(ctx, `SELECT `+roleColumns+` FROM project_roles r WHERE r.project_id=? ORDER BY r.role LIMIT ?`, scope.ProjectID, maxRoles+1)
+		rows, err := tx.QueryContext(ctx, `SELECT `+roleColumns+` FROM project_roles r WHERE r.project_id=? ORDER BY r.role LIMIT ?`, scope.ProjectID, maxRoles)
 		if err != nil {
 			return err
 		}
@@ -165,20 +249,17 @@ func (h *handler) listRolesHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			items = append(items, value)
 		}
-		if len(items) > maxRoles {
-			return core.Fail("storage_unavailable", "Stored role roster exceeds the supported bound.", 500)
-		}
 		return rows.Err()
 	})
 	if err != nil {
 		core.WriteError(w, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, RolesPage{ProjectID: scope.ProjectID, Items: items})
+	core.WriteJSON(w, http.StatusOK, map[string]any{"project_id": scope.ProjectID, "items": items})
 }
 
 func (h *handler) setRoleHTTP(w http.ResponseWriter, r *http.Request) {
-	scope, err := h.store.Scope(r, "write")
+	scope, err := apiroutes.Authorize(h.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -190,6 +271,10 @@ func (h *handler) setRoleHTTP(w http.ResponseWriter, r *http.Request) {
 	role := r.PathValue("role")
 	if !ValidRoleName(role) {
 		core.WriteError(w, core.Fail("validation_failed", "Role names are lowercase slugs: a letter, then letters, digits or hyphens, at most 63.", http.StatusBadRequest))
+		return
+	}
+	if role == oldRoleName {
+		core.WriteError(w, renamedRole("The contact role is now called coordinator; set that role instead."))
 		return
 	}
 	var raw struct {
@@ -218,18 +303,12 @@ func (h *handler) setRoleHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result, err := h.store.Mutate(r.Context(), scope, core.Mutation{Operation: "projects.role", Target: role, Key: key, Request: request}, func(ctx context.Context, tx *sql.Tx) (any, error) {
-		if err := ValidateRolesSchema(ctx, tx); err != nil {
-			return nil, err
-		}
 		current, err := readRole(ctx, tx, scope.ProjectID, role)
 		if err != nil {
 			return nil, err
 		}
 		if current.Revision != request.ExpectedRevision {
 			return nil, &core.Error{Code: "role_revision_conflict", Message: "Reload the role before changing it.", Status: http.StatusConflict, Details: map[string]int64{"current_revision": current.Revision}}
-		}
-		if current.WorkerID == request.WorkerID && current.Revision > 0 && current.State == "vacant_holder_retired" {
-			return nil, core.Fail("worker_retired", "The selected worker is retired.", 409)
 		}
 		if current.WorkerID == request.WorkerID && current.Revision > 0 {
 			return current, nil
@@ -240,9 +319,6 @@ func (h *handler) setRoleHTTP(w http.ResponseWriter, r *http.Request) {
 		if request.WorkerID != "" {
 			if err = core.CheckActiveWorker(ctx, tx, scope.ProjectID, request.WorkerID); err != nil {
 				return nil, err
-			}
-			if (role == "contact" || role == "review-queue-owner") && !core.ValidMessageReplayID(request.WorkerID) {
-				return nil, core.Fail("validation_failed", "This built-in notice role requires a worker identity compatible with Controller message replay.", http.StatusBadRequest)
 			}
 		}
 		if current.Revision == 0 {
@@ -266,9 +342,6 @@ func (h *handler) setRoleHTTP(w http.ResponseWriter, r *http.Request) {
 		if _, err = tx.ExecContext(ctx, `INSERT INTO project_role_history(project_id,role,revision,worker_id,actor_id,actor_worker_id,created_at) VALUES(?,?,?,?,?,?,?)`, scope.ProjectID, role, next, holder, scope.PrincipalID, scope.WorkerID, at); err != nil {
 			return nil, err
 		}
-		if err := core.AppendEvent(ctx, tx, scope, "project.role_changed", role, next, map[string]string{"role": role}); err != nil {
-			return nil, err
-		}
 		return readRole(ctx, tx, scope.ProjectID, role)
 	})
 	if err != nil {
@@ -288,7 +361,7 @@ type RoleChange struct {
 }
 
 func (h *handler) roleHistoryHTTP(w http.ResponseWriter, r *http.Request) {
-	scope, err := h.store.Scope(r, "read")
+	scope, err := apiroutes.Authorize(h.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -307,47 +380,16 @@ func (h *handler) roleHistoryHTTP(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, err)
 		return
 	}
-	filter := "project.role.history:" + role
-	cursorScope, cursorFilter := scope, filter
-	// Retained projects may resolve from short handles to long exact IDs.
-	// Compact only the cursor binding, never authorization or SQL selectors.
-	// Separate the filter domain so an actual project ID resembling a digest
-	// cannot accept a different project's compact cursor.
-	if len(scope.ProjectID) > 128 {
-		cursorScope.ProjectID = fmt.Sprintf("inbox-role-project-sha256:%x", sha256.Sum256([]byte(scope.ProjectID)))
-		cursorFilter = "project.role.history.compact:" + role
-	}
-	token := r.URL.Query().Get("cursor")
-	anchor, err := h.store.ParseCursor(cursorScope, cursorFilter, token)
-	if err != nil && cursorFilter != filter {
-		// Previously issued raw cursors that still fit the parser bound retain
-		// their exact original project, principal and role binding.
-		anchor, err = h.store.ParseCursor(scope, filter, token)
-	}
-	if err != nil {
-		core.WriteError(w, err)
-		return
-	}
-	var before int64
-	if anchor != "" {
-		if before, err = strconv.ParseInt(anchor, 10, 64); err != nil || before < 2 {
-			core.WriteError(w, core.CursorMismatch())
+	before := int64(math.MaxInt64)
+	if cursor := r.URL.Query().Get("cursor"); cursor != "" {
+		if before, err = strconv.ParseInt(cursor, 10, 64); err != nil || before < 2 {
+			core.WriteError(w, core.Fail("validation_failed", "Use a cursor from this history.", http.StatusBadRequest))
 			return
 		}
 	}
 	items := []RoleChange{}
 	err = h.store.Read(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
-		if err := ValidateRolesSchema(ctx, tx); err != nil {
-			return err
-		}
-		query := `SELECT revision,coalesce(worker_id,''),actor_id,actor_worker_id,created_at FROM project_role_history WHERE project_id=? AND role=?`
-		args := []any{scope.ProjectID, role}
-		if anchor != "" {
-			query += " AND revision<?"
-			args = append(args, before)
-		}
-		query += " ORDER BY revision DESC LIMIT ?"
-		rows, err := tx.QueryContext(ctx, query, append(args, limit+1)...)
+		rows, err := tx.QueryContext(ctx, `SELECT revision,coalesce(worker_id,''),actor_id,actor_worker_id,created_at FROM project_role_history WHERE project_id=? AND role=? AND revision<? ORDER BY revision DESC LIMIT ?`, scope.ProjectID, role, before, limit+1)
 		if err != nil {
 			return err
 		}
@@ -368,7 +410,7 @@ func (h *handler) roleHistoryHTTP(w http.ResponseWriter, r *http.Request) {
 	cursor, more := "", len(items) > limit
 	if more {
 		items = items[:limit]
-		cursor = h.store.Cursor(cursorScope, cursorFilter, strconv.FormatInt(items[len(items)-1].Revision, 10))
+		cursor = strconv.FormatInt(items[len(items)-1].Revision, 10)
 	}
-	core.WriteJSON(w, http.StatusOK, RoleHistoryPage{Role: role, Items: items, Cursor: cursor, HasMore: more})
+	core.WriteJSON(w, http.StatusOK, map[string]any{"role": role, "items": items, "cursor": cursor, "has_more": more})
 }

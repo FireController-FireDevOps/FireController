@@ -38,7 +38,7 @@ type selfUpdate struct {
 	trialID      string
 	look         time.Duration
 	settle       time.Duration
-	connection   wakeConnection
+	listeners    wakeListeners
 }
 
 func newSelfUpdate() *selfUpdate {
@@ -151,7 +151,7 @@ func (u *selfUpdate) run(ctx context.Context) {
 		case <-time.After(u.look):
 		}
 		if !confirmed && u.trialID != "" {
-			if live, cancel, ok := u.connection.settlement(time.Now(), u.settle); ok {
+			if live, cancel, ok := u.listeners.settlement(time.Now(), u.settle); ok {
 				err := u.confirm(live, u.revision, u.trialID)
 				cancel()
 				if err != nil {

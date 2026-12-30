@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 )
 
 // The words of a job are its title and brief plus every retained progress
@@ -15,7 +17,7 @@ import (
 // count whoever they are addressed to, as every project reader can list them.
 // Inbox messages, credentials, settings and raw review captures are left out.
 
-const findingRow = `SELECT f.position,f.source_finding_id,t.title,t.detail,t.severity,f.disposition,f.decision_reason,f.proof_note,f.fix_sha,v.pull_number,v.channel,v.head_sha,CASE WHEN v.finished_at<>'' THEN v.finished_at ELSE v.started_at END,m.version_revision
+const findingRow = `SELECT f.position,f.source_finding_id,t.title,t.detail,coalesce(nullif(f.corrected_severity,''),t.severity),f.disposition,f.decision_reason,f.proof_note,f.fix_sha,v.pull_number,v.channel,v.head_sha,CASE WHEN v.finished_at<>'' THEN v.finished_at ELSE v.started_at END,m.version_revision
 FROM review_current_runs c
 JOIN review_run_memberships m ON m.project_id=c.project_id AND m.id=c.id AND m.start_revision=c.start_revision
 JOIN review_run_versions v ON v.project_id=m.project_id AND v.id=m.id AND v.version_revision=m.version_revision
@@ -24,8 +26,8 @@ JOIN review_finding_texts t ON t.project_id=f.project_id AND t.run_id=f.run_id A
 WHERE c.project_id=? AND c.id=?`
 
 type finding struct {
-	sourceFindingID                                                         string
 	position                                                                int64
+	sourceFindingID                                                         string
 	title, detail, severity, disposition, reason, proof, fix, channel, head string
 	pull                                                                    int64
 	at                                                                      string
@@ -247,7 +249,7 @@ func (h hit) read(ctx context.Context, tx *sql.Tx, project string, terms []term,
 		err = tx.QueryRowContext(ctx, findingRow+` AND f.position=?`, project, h.owner, h.part).Scan(f.fields()...)
 		revision = f.revision
 		currentDoc = f.document(h.owner)
-		item.Finding, item.Title, item.Status, item.Severity = &f.position, f.title, f.disposition, f.severity
+		item.Finding, item.Title, item.Status, item.Severity = &f.position, f.title, f.disposition, reviewprovider.ShownSeverity(f.severity)
 		item.SourceFindingID = f.sourceFindingID
 		item.PullNumber, item.Channel, item.At = f.pull, f.channel, f.at
 		parts = append(parts, part{"finding", f.detail, ""}, part{"decision", f.reason, ""}, part{"fix", f.proof, ""})

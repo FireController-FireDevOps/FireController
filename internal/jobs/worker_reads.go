@@ -5,11 +5,12 @@ import (
 	"database/sql"
 	"net/http"
 
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
-func workerTarget(w http.ResponseWriter, r *http.Request, queryCode string, allowed ...string) (string, bool) {
-	if _, err := core.QueryKeys(r, queryCode, allowed...); err != nil {
+func workerTarget(w http.ResponseWriter, r *http.Request, allowed ...string) (string, bool) {
+	if _, err := core.QueryKeys(r, "invalid_query", allowed...); err != nil {
 		core.WriteError(w, err)
 		return "", false
 	}
@@ -22,17 +23,13 @@ func workerTarget(w http.ResponseWriter, r *http.Request, queryCode string, allo
 }
 
 func workerRead[T any](store *core.Store, read func(context.Context, *sql.Tx, string, string) (T, error)) http.HandlerFunc {
-	return currentWorkerRead(store, "invalid_query", read)
-}
-
-func currentWorkerRead[T any](store *core.Store, queryCode string, read func(context.Context, *sql.Tx, string, string) (T, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, err := store.Scope(r, "read")
+		scope, err := apiroutes.Authorize(store, r)
 		if err != nil {
 			core.WriteError(w, err)
 			return
 		}
-		worker, ok := workerTarget(w, r, queryCode)
+		worker, ok := workerTarget(w, r)
 		if !ok {
 			return
 		}
@@ -54,12 +51,12 @@ func currentWorkerRead[T any](store *core.Store, queryCode string, read func(con
 
 func workerHistory[T any](store *core.Store, name, query string, scan func(*sql.Rows, *T) (int64, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, err := store.Scope(r, "read")
+		scope, err := apiroutes.Authorize(store, r)
 		if err != nil {
 			core.WriteError(w, err)
 			return
 		}
-		worker, ok := workerTarget(w, r, "invalid_query", "limit", "cursor")
+		worker, ok := workerTarget(w, r, "limit", "cursor")
 		if !ok {
 			return
 		}

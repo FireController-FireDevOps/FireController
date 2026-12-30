@@ -200,7 +200,7 @@ func TestWriteOutLeavesAGrowingFileUnchanged(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer file.Close()
-	stop := writeOut(file)
+	stop := writeOut(t.Context(), file)
 	want := make([]byte, 20<<20)
 	for i := range want {
 		want[i] = byte(i >> 12)
@@ -232,7 +232,7 @@ func TestSnapshotRejectsObservedWritebackFailure(t *testing.T) {
 	}
 	destination := filepath.Join(parent, "failed.sqlite")
 	stopCalled := false
-	err = snapshotDatabase(t.Context(), store.db, destination, func(file *os.File) func() error {
+	err = snapshotDatabase(t.Context(), store.db, destination, func(_ context.Context, file *os.File) func() error {
 		return func() error {
 			stopCalled = true
 			if info, err := file.Stat(); err != nil || info.Size() == 0 {

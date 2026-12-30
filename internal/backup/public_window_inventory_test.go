@@ -106,7 +106,7 @@ func publicWindowInspectInactiveRestore(t *testing.T, f *restoreFixture, bundle 
 	}
 	actual := restoreRows(t, db, `SELECT * FROM public_project_snapshots ORDER BY project_id,generation,revision`)
 	var version string
-	if err := db.QueryRow(`SELECT value FROM metadata WHERE key='schema:public_site'`).Scan(&version); err != nil || version != "1" {
+	if err := db.QueryRow(`SELECT value FROM metadata WHERE key='schema:public_site'`).Scan(&version); err != nil || version != "2" {
 		db.Close()
 		t.Fatal("window changed physical public schema", err)
 	}

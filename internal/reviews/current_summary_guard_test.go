@@ -25,7 +25,7 @@ func recentSummaryGuardFixture(t *testing.T) (*apiFixture, string, string) {
 
 func replaceCurrentRecentSummary(t *testing.T, f *apiFixture, stored string) {
 	t.Helper()
-	if _, err := f.store.DB().Exec(`UPDATE review_pull_versions SET recent_runs_json=? WHERE (project_id,number,version_revision) IN (SELECT m.project_id,m.number,m.version_revision FROM review_current_pulls c JOIN review_pull_memberships m ON m.project_id=c.project_id AND m.number=c.number AND m.start_revision=c.start_revision WHERE c.project_id=? AND c.number=1)`, stored, f.project); err != nil {
+	if _, err := f.store.DB().Exec(`UPDATE review_pull_versions SET recent_runs_text=NULL,recent_runs_json=? WHERE (project_id,number,version_revision) IN (SELECT m.project_id,m.number,m.version_revision FROM review_current_pulls c JOIN review_pull_memberships m ON m.project_id=c.project_id AND m.number=c.number AND m.start_revision=c.start_revision WHERE c.project_id=? AND c.number=1)`, stored, f.project); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -317,7 +317,7 @@ func TestCurrentSummaryFrontMalformedPreviousSummaryRefusesPublication(t *testin
 				items[0].SourceAttemptID = strings.Repeat("x", 32<<10)
 				stored = mustJSON(items)
 			}
-			if _, err := f.store.DB().Exec(`UPDATE review_pull_versions SET latest_attempts_json=? WHERE (project_id,number,version_revision) IN (SELECT m.project_id,m.number,m.version_revision FROM review_current_pulls c JOIN review_pull_memberships m ON m.project_id=c.project_id AND m.number=c.number AND m.start_revision=c.start_revision WHERE c.project_id=? AND c.number=1)`, stored, f.project); err != nil {
+			if _, err := f.store.DB().Exec(`UPDATE review_pull_versions SET latest_attempts_text=NULL,latest_attempts_json=? WHERE (project_id,number,version_revision) IN (SELECT m.project_id,m.number,m.version_revision FROM review_current_pulls c JOIN review_pull_memberships m ON m.project_id=c.project_id AND m.number=c.number AND m.start_revision=c.start_revision WHERE c.project_id=? AND c.number=1)`, stored, f.project); err != nil {
 				t.Fatal(err)
 			}
 			digest := historyMigrationDatabaseDigest(t, f)

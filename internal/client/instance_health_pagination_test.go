@@ -24,12 +24,12 @@ func TestHealthIssuesPageTypedAdapter(t *testing.T) {
 		if query.Get("limit") != "3" || query.Get("state") != "all" || r.Header.Get("X-FC-Worker") != "worker-one" {
 			t.Fatal("lost existing list options or worker scope")
 		}
-		body := `{"visible":true,"operators_configured":false,"open_count":0,"open_critical_count":0,"issues":[]}`
+		body := `{"visible":true,"operators_configured":false,"issues":[]}`
 		if calls == 1 {
 			if query.Get("pagination") != "cursor-v1" || query.Get("cursor") != cursor {
 				t.Fatal("lost pagination request")
 			}
-			body = `{"visible":true,"operators_configured":false,"open_count":0,"open_critical_count":0,"issues":[],"page":{"has_more":false}}`
+			body = `{"visible":true,"operators_configured":false,"issues":[],"page":{"has_more":false}}`
 		} else if query.Has("pagination") || query.Has("cursor") {
 			t.Fatal("legacy reader opted into pagination")
 		}

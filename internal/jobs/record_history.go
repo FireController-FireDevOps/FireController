@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strconv"
 
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
@@ -19,8 +20,7 @@ type recordPage[T any] struct {
 // Only the handler supplies the column (revision or sequence).
 type historyWindow struct {
 	store              *core.Store
-	cursorScope        core.Scope
-	project            string
+	scope              core.Scope
 	id, column, filter string
 	limit              int
 	before             int64
@@ -31,20 +31,14 @@ func historyBounds(store *core.Store, scope core.Scope, r *http.Request, id, nam
 	if err != nil {
 		return historyWindow{}, err
 	}
-	// Summary cursors have always bounded long project IDs. SQL still
-	// needs the original project ID, including for those summaries.
-	cursorScope := scope
-	if name == "job-summary" {
-		cursorScope = boundedJobsCursorScope(scope)
-	}
-	filter := name + ":" + cursorScope.ProjectID + ":" + id + ":" + column + "-desc"
-	before, err := progressCursor(store, cursorScope, filter, r)
-	return historyWindow{store: store, cursorScope: cursorScope, project: scope.ProjectID, id: id, column: column, filter: filter, limit: limit, before: before}, err
+	filter := name + ":" + scope.ProjectID + ":" + id + ":" + column + "-desc"
+	before, err := progressCursor(store, scope, filter, r)
+	return historyWindow{store: store, scope: scope, id: id, column: column, filter: filter, limit: limit, before: before}, err
 }
 
 func readRecordPage[T any](ctx context.Context, tx *sql.Tx, window historyWindow, query string, scan func(*sql.Rows, *T) (int64, error)) (recordPage[T], error) {
 	var page recordPage[T]
-	args := []any{window.project, window.id}
+	args := []any{window.scope.ProjectID, window.id}
 	if window.before > 0 {
 		query += " AND " + window.column + "<?"
 		args = append(args, window.before)
@@ -74,14 +68,14 @@ func readRecordPage[T any](ctx context.Context, tx *sql.Tx, window historyWindow
 		return recordPage[T]{}, err
 	}
 	if page.HasMore {
-		page.Cursor = window.store.Cursor(window.cursorScope, window.filter, strconv.FormatInt(last, 10))
+		page.Cursor = window.store.Cursor(window.scope, window.filter, strconv.FormatInt(last, 10))
 	}
 	return page, nil
 }
 
 func jobRecordHistory[T any](store *core.Store, name, column, query string, scan func(*sql.Rows, *T, int64) (int64, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, err := store.Scope(r, "read")
+		scope, err := apiroutes.Authorize(store, r)
 		if err != nil {
 			core.WriteError(w, err)
 			return

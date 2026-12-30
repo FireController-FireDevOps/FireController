@@ -98,7 +98,12 @@ func (i Installation) loadState() (State, error) {
 
 func (i Installation) readStateLocked() (State, error) {
 	if err := i.recoverHelperRollback(); err != nil {
-		return State{}, err
+		// A damaged journal with an intact previous binary still permits
+		// recording update failures. The journal itself remains untouched
+		// until a verified manual repair; unknown rollback failures do not.
+		if !i.repairableHelperDamage(err) {
+			return State{}, fmt.Errorf("%w. See helper recovery in docs/client-updates.md", err)
+		}
 	}
 	return i.loadState()
 }
@@ -490,7 +495,9 @@ func (i Installation) move(ctx context.Context, revision string, binding *Bindin
 		if err == nil && unchanged {
 			trial, found, trialErr := i.activeHelperTrial()
 			if trialErr != nil {
-				err = trialErr
+				// The verified manual repair path must still perform its
+				// full trial on a damaged journal, not shortcut as unchanged.
+				unchanged = false
 			} else if found && trial.Rollback {
 				err = errPendingHelperRollback
 			}
@@ -553,7 +560,7 @@ func (i Installation) move(ctx context.Context, revision string, binding *Bindin
 		}
 	}
 	result := Result{State: "updated", SourceRevision: revision, PreviousRevision: previous}
-	installed, err := i.installHelperForUpdate(ctx, release, revision, automatic, working)
+	installed, err := i.installHelperTransition(ctx, release, revision, automatic, !automatic, working)
 	if err != nil {
 		return result, fmt.Errorf("fc and fcmcp moved, fc-wake did not: %w", err)
 	}

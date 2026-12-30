@@ -182,8 +182,8 @@ func TestCoordinatorChats(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		role := func(project, id, state string) client.ProjectRoles {
 			return client.ProjectRoles{ProjectID: project, Items: []client.ProjectRole{
-				{Role: "integrator", WorkerID: worker("f"), State: "held", Revision: 1, UpdatedAt: "2026-12-21T00:00:00Z"},
-				{Role: "coordinator", WorkerID: id, State: state, Revision: 1, UpdatedAt: "2026-12-21T00:00:00Z"},
+				{Role: "integrator", WorkerID: worker("f"), State: "held", Revision: 1},
+				{Role: "coordinator", WorkerID: id, State: state, Revision: 1},
 			}}
 		}
 		auth := r.Header.Get("Authorization")
@@ -221,9 +221,9 @@ func TestCoordinatorChats(t *testing.T) {
 		case "projects/p3/workers/" + worker("c") + "/pause":
 			result = client.WorkerPause{WorkerID: worker("c"), Paused: true, Reason: "rest", Revision: 1}
 		case "projects/p1/workers/" + worker("a") + "/wake-location", "projects/p2/workers/" + worker("b") + "/wake-location":
-			result = client.WakeLocation{WorkerID: strings.Split(r.URL.Path, "/")[6], Revision: 1, WakeLocationClaim: client.WakeLocationClaim{Kind: "routine", Target: "trig_shared"}}
+			result = client.WakeLocation{WorkerID: strings.Split(r.URL.Path, "/")[6], Revision: 1, Kind: "routine", Target: "trig_shared"}
 		case "projects/p5/workers/" + worker("e") + "/wake-location":
-			result = client.WakeLocation{WorkerID: worker("e"), Revision: 1, WakeLocationClaim: client.WakeLocationClaim{Kind: "codex", Host: "pc", Target: "01a1f77b-0000-7000-8000-000000000000"}}
+			result = client.WakeLocation{WorkerID: worker("e"), Revision: 1, Kind: "codex", Host: "pc", Target: "01a1f77b-0000-7000-8000-000000000000"}
 		default:
 			t.Errorf("unexpected request: %s", r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)

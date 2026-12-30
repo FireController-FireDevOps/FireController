@@ -14,7 +14,7 @@ func TestHostedActivityDiagnosticsKeepRetainedFactsAndTerminalBoundary(t *testin
 				original := ReviewOperation{ID: "original-operation", ProjectID: "original-project", Channel: "hosted", State: state, Reason: reason, Revision: 3, AttemptID: "original-attempt", HeadSHA: "original-head"}
 				full := AgentReviewOperation(original)
 				compact := AgentReviewOperationStatus(ReviewOperationStatus{ID: original.ID, Channel: "hosted", State: state, Reason: reason, Revision: 3, AttemptID: original.AttemptID, NextAction: "contact_controller_owner"})
-				if !reflect.DeepEqual(full.ReviewOperation, original) || full.Diagnostic == nil || !reflect.DeepEqual(full.Diagnostic, compact.Diagnostic) || compact.ID != original.ID || compact.Revision != original.Revision || compact.Reason != original.Reason {
+				if !reflect.DeepEqual(full.ReviewOperation, original) || full.Diagnostic == nil || !reflect.DeepEqual(full.Diagnostic, compact.Diagnostic) || compact.NextAction != "inspect_provider_activity" || compact.ID != original.ID || compact.Revision != original.Revision || compact.Reason != original.Reason {
 					t.Fatal("activity diagnostic changed retained facts or needs a maintainer", full, compact)
 				}
 				if !strings.Contains(full.Diagnostic.Explanation, "No review trigger was posted") || strings.Contains(full.Diagnostic.NextAction, "contact_controller_owner") {

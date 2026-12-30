@@ -3,7 +3,7 @@ package reviews
 import (
 	"context"
 	"database/sql"
-	"strings"
+	"encoding/json"
 )
 
 // ChannelRunCounts counts completed review outcomes in the selected snapshot,
@@ -47,80 +47,15 @@ func (c *ChannelRunCounts) add(channel string, delta int64) error {
 
 const channelRunCountColumns = "hosted_run_count,cli_run_count,subagent_run_count,manual_run_count"
 
-var channelRunCountNames = []string{"hosted_run_count", "cli_run_count", "subagent_run_count", "manual_run_count"}
-
-// CurrentSummarySchemaSQL defines schema nine. Older bundles retain their exact
-// canonical declarations through CurrentSummarySchemaSQLV8.
-func CurrentSummarySchemaSQL() []string {
-	out := CurrentSummarySchemaSQLV8()
-	var fields []string
-	for _, name := range channelRunCountNames {
-		fields = append(fields, name+" INTEGER NOT NULL DEFAULT 0 CHECK("+name+">=0)")
-	}
-	out[0] = strings.Replace(out[0], ",\n PRIMARY KEY(project_id,pull_number)", ", "+strings.Join(fields, ", ")+",\n PRIMARY KEY(project_id,pull_number)", 1)
-	return out
-}
-
-const legacyChannelRunCountAggregate = `SELECT coalesce(sum(v.channel='hosted'),0),coalesce(sum(v.channel='cli'),0),coalesce(sum(v.channel='subagent'),0),coalesce(sum(v.channel='manual'),0)
+const channelRunCountAggregate = `SELECT coalesce(sum(v.channel='hosted'),0),coalesce(sum(v.channel='cli'),0),coalesce(sum(v.channel='subagent'),0),coalesce(sum(v.channel='manual'),0)
  FROM review_current_runs r
  CROSS JOIN review_run_memberships m ON m.project_id=r.project_id AND m.id=r.id AND m.start_revision=r.start_revision AND m.pull_number=r.pull_number AND m.run_order=r.run_order
  CROSS JOIN review_run_versions v ON v.project_id=m.project_id AND v.id=m.id AND v.version_revision=m.version_revision AND v.pull_number=m.pull_number
- WHERE r.project_id=t.project_id AND r.pull_number=t.pull_number`
+ WHERE r.project_id=t.project_id AND r.pull_number=t.pull_number AND v.outcome='completed'`
 
-// Schema twelve changes only derived cache meaning, not retained run records.
-const channelRunCountAggregate = legacyChannelRunCountAggregate + " AND v.outcome='completed'"
-
-// Versions ten and eleven overlap across two released migration lineages.
-// The discovery frontier distinguished integrated v10 from main v10; the
-// Delivery-aware pull view distinguished integrated v11 from review-slice v11.
-// Never infer counter semantics from the cached values being validated.
-func completedChannelCountsForSchema(ctx context.Context, q HistoryQuery, version int) (bool, error) {
-	switch version {
-	case 10:
-		var table, index string
-		if err := q.QueryRowContext(ctx, `SELECT
-			coalesce((SELECT sql FROM sqlite_schema WHERE name='review_hosted_discovery_state' AND type='table'),''),
-			coalesce((SELECT sql FROM sqlite_schema WHERE name='review_run_versions_external_source' AND type='index'),'')`).Scan(&table, &index); err != nil {
-			return false, err
-		}
-		if table == "" && index == "" {
-			return true, nil
-		}
-		definitions := ExternalHostedSchemaSQL()
-		if reviewSchemaDefinition(table) != reviewSchemaDefinition(definitions[0]) ||
-			reviewSchemaDefinition(index) != reviewSchemaDefinition(definitions[1]) {
-			return false, historyInconsistent()
-		}
-		return false, nil
-	case 11:
-		var view string
-		if err := q.QueryRowContext(ctx, `SELECT coalesce((SELECT sql FROM sqlite_schema WHERE name='review_pulls' AND type='view'),'')`).Scan(&view); err != nil {
-			return false, err
-		}
-		switch reviewSchemaDefinition(view) {
-		case reviewSchemaDefinition(HistoryReadViewSQLV10()["review_pulls"]):
-			return true, nil
-		case reviewSchemaDefinition(HistoryReadViewSQLV12()["review_pulls"]):
-			return false, nil
-		default:
-			return false, historyInconsistent()
-		}
-	default:
-		return version >= 12, nil
-	}
-}
-
-func validateChannelRunCounts(ctx context.Context, q HistoryQuery, version int) error {
-	completedOnly, err := completedChannelCountsForSchema(ctx, q, version)
-	if err != nil {
-		return err
-	}
-	aggregate, comparison := legacyChannelRunCountAggregate, "!="
-	if completedOnly {
-		aggregate, comparison = channelRunCountAggregate, "<"
-	}
+func validateChannelRunCounts(ctx context.Context, q HistoryQuery) error {
 	var bad bool
-	err = q.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM review_current_totals t WHERE typeof(hosted_run_count)!='integer' OR typeof(cli_run_count)!='integer' OR typeof(subagent_run_count)!='integer' OR typeof(manual_run_count)!='integer' OR hosted_run_count<0 OR cli_run_count<0 OR subagent_run_count<0 OR manual_run_count<0 OR run_count"+comparison+"hosted_run_count+cli_run_count+subagent_run_count+manual_run_count OR ("+channelRunCountColumns+")!=("+aggregate+"))").Scan(&bad)
+	err := q.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM review_current_totals t WHERE typeof(hosted_run_count)!='integer' OR typeof(cli_run_count)!='integer' OR typeof(subagent_run_count)!='integer' OR typeof(manual_run_count)!='integer' OR hosted_run_count<0 OR cli_run_count<0 OR subagent_run_count<0 OR manual_run_count<0 OR run_count<hosted_run_count+cli_run_count+subagent_run_count+manual_run_count OR ("+channelRunCountColumns+")!=("+channelRunCountAggregate+"))").Scan(&bad)
 	if err != nil {
 		return err
 	}
@@ -132,35 +67,80 @@ func validateChannelRunCounts(ctx context.Context, q HistoryQuery, version int) 
 
 // The workspace check and both branches run inside the caller's captured read
 // transaction. Mutable current caches never label a pinned historical response.
-func fillChannelRunCounts(ctx context.Context, tx *sql.Tx, project string, meta snapshotMeta, pull *PullSummary) error {
+func fillChannelRunCounts(ctx context.Context, tx *sql.Tx, project string, meta snapshotMeta, pulls []PullSummary) error {
+	if len(pulls) == 0 {
+		return nil
+	}
 	var current bool
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_workspace WHERE project_id=? AND snapshot_id=? AND revision=?)`, project, meta.SnapshotID, meta.Revision).Scan(&current); err != nil {
 		return err
 	}
+	if !current {
+		for i := range pulls {
+			if err := fillHistoricalChannelRunCounts(ctx, tx, project, meta.Revision, &pulls[i]); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	numbers := make([]int64, len(pulls))
+	for i := range pulls {
+		numbers[i] = pulls[i].Number
+	}
+	page, err := json.Marshal(numbers)
+	if err != nil {
+		return err
+	}
+	// Drive one indexed lookup per requested PR in page order. A missing
+	// totals row must fail the read, even if its expected run count is zero.
+	rows, err := tx.QueryContext(ctx, `SELECT p.key,`+channelRunCountColumns+`
+        FROM json_each(?) p CROSS JOIN review_current_totals t
+        ON t.project_id=? AND t.pull_number=p.value ORDER BY p.key`, string(page), project)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	seen := 0
+	for rows.Next() {
+		var i int
+		var c ChannelRunCounts
+		if err := rows.Scan(&i, &c.Hosted, &c.CLI, &c.Subagent, &c.Manual); err != nil {
+			return err
+		}
+		if i != seen || i >= len(pulls) || !c.Valid(pulls[i].RunCount) {
+			return historyInconsistent()
+		}
+		pulls[i].RunCounts = c
+		seen++
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if seen != len(pulls) {
+		return historyInconsistent()
+	}
+	return nil
+}
+
+func fillHistoricalChannelRunCounts(ctx context.Context, tx *sql.Tx, project string, revision int64, pull *PullSummary) error {
 	var counts ChannelRunCounts
-	if current {
-		if err := tx.QueryRowContext(ctx, `SELECT `+channelRunCountColumns+` FROM review_current_totals WHERE project_id=? AND pull_number=?`, project, pull.Number).Scan(&counts.Hosted, &counts.CLI, &counts.Subagent, &counts.Manual); err != nil {
+	rows, err := tx.QueryContext(ctx, historicalChannelRunCountsSQL, project, pull.Number, revision, revision)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var channel string
+		var count int64
+		if err = rows.Scan(&channel, &count); err != nil {
 			return err
 		}
-	} else {
-		rows, err := tx.QueryContext(ctx, historicalChannelRunCountsSQL, project, pull.Number, meta.Revision, meta.Revision)
-		if err != nil {
+		if err = counts.add(channel, count); err != nil {
 			return err
 		}
-		defer rows.Close()
-		for rows.Next() {
-			var channel string
-			var count int64
-			if err = rows.Scan(&channel, &count); err != nil {
-				return err
-			}
-			if err = counts.add(channel, count); err != nil {
-				return err
-			}
-		}
-		if err = rows.Err(); err != nil {
-			return err
-		}
+	}
+	if err = rows.Err(); err != nil {
+		return err
 	}
 	if !counts.Valid(pull.RunCount) {
 		return historyInconsistent()

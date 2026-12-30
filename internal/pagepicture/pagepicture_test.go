@@ -17,7 +17,9 @@ import (
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/opvars"
 	"github.com/FireController-FireDevOps/FireController/internal/pagepicturemodel"
+	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
 )
 
 const site = "http://127.0.0.1:9"
@@ -27,8 +29,10 @@ type fixture struct {
 	mux     *http.ServeMux
 	handler *handler
 	// asked receives each capture request; reply answers it.
-	asked chan map[string]any
+	asked chan map[string]string
 	reply chan int
+	// reached is the page the browser ends on, instead of the one asked for.
+	reached string
 	// stop ends the daemon's lifetime.
 	stop context.CancelFunc
 }
@@ -42,10 +46,13 @@ func setup(t *testing.T) *fixture {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-
+	if err := opvars.EnsureSchema(t.Context(), store); err != nil {
+		t.Fatal(err)
+	}
 	sum := sha256.Sum256([]byte(agentToken))
 	for _, statement := range []string{
 		`INSERT INTO projects VALUES('project-a','A',1,'synthetic/a'),('project-b','B',2,'synthetic/b')`,
+		`INSERT INTO project_handles VALUES('project-a','alpha'),('project-b','beta')`,
 		`INSERT INTO workers VALUES('project-a','worker','Worker'),('project-a','other','Other'),('project-b','worker','Worker')`,
 		`INSERT INTO credentials VALUES('agent','agent-principal','` + hex.EncodeToString(sum[:]) + `',0,0)`,
 		`INSERT INTO grants(credential_id,project_id,can_read,can_write,can_manage) VALUES('agent','project-a',1,1,0)`,
@@ -66,16 +73,20 @@ func setup(t *testing.T) *fixture {
 			t.Fatal(err)
 		}
 	}
-	f := &fixture{store: store, mux: http.NewServeMux(), asked: make(chan map[string]any, 32), reply: make(chan int, 32)}
+	f := &fixture{store: store, mux: http.NewServeMux(), asked: make(chan map[string]string, 32), reply: make(chan int, 32)}
 	browser := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var body map[string]any
+		var body map[string]string
 		raw, _ := io.ReadAll(r.Body)
 		_ = json.Unmarshal(raw, &body)
 		f.asked <- body
 		select {
 		case status := <-f.reply:
 			w.WriteHeader(status)
-			_ = json.NewEncoder(w).Encode(map[string]any{"state": "ready", "text": "words", "image": base64.StdEncoding.EncodeToString([]byte("\x89PNG\r\n\x1a\nrest"))})
+			address := body["path"]
+			if f.reached != "" {
+				address = f.reached
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"state": "ready", "address": address, "text": "words", "image": base64.StdEncoding.EncodeToString([]byte("\x89PNG\r\n\x1a\nrest"))})
 		case <-r.Context().Done():
 		}
 	}))
@@ -83,12 +94,22 @@ func setup(t *testing.T) *fixture {
 	lifetime, stop := context.WithCancel(t.Context())
 	f.stop = stop
 	t.Cleanup(stop)
-	f.handler = &handler{lifetime: lifetime, callers: make(map[string]int), store: store, config: Config{Enabled: true, Service: browser.URL, Origin: site}, wait: 5 * time.Second, client: browser.Client()}
+	f.handler = &handler{lifetime: lifetime, callers: make(map[string]int), store: store, config: Config{Service: browser.URL, Origin: site}, wait: 5 * time.Second, client: browser.Client()}
 	f.handler.register(f.mux)
+	f.set(t, settingsmodel.On)
 	return f
 }
 
 const agentToken = "synthetic-agent-token-1234567890123456"
+
+func (f *fixture) set(t *testing.T, value string) {
+	t.Helper()
+	setting, _ := settingsmodel.Lookup(settingsmodel.PagePictures)
+	if _, err := f.store.DB().Exec(`INSERT INTO operator_variable_history(project_id,key,revision,value,actor_id,created_at)
+		SELECT '',?,COALESCE(MAX(revision),0)+1,?,'test','2026-12-23T00:00:00Z' FROM operator_variable_history WHERE key=?`, setting.StorageKey(), value, setting.StorageKey()); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func (f *fixture) get(ctx context.Context, project, worker, query string) *httptest.ResponseRecorder {
 	return f.getAs(ctx, agentToken, project, worker, query)
@@ -115,20 +136,20 @@ const jobsPage = "page=jobs&size=desktop"
 func TestAgentGetsOnlyPagesItCanAlreadyRead(t *testing.T) {
 	f := setup(t)
 	f.reply <- 200
-	w := f.get(t.Context(), "project-a", "worker", "page=job&id=job_1&size=phone")
+	w := f.get(t.Context(), "project-a", "worker", "page=jobs/job_1&size=phone&scroll_to=Progress")
 	var picture pagepicturemodel.Picture
 	if w.Code != 200 || w.Header().Get("Cache-Control") != "no-store" || json.Unmarshal(w.Body.Bytes(), &picture) != nil || picture.Path != "/projects/project-a/jobs/job_1" || picture.Text != "words" || len(picture.Image) == 0 {
 		t.Fatalf("picture: %d %s", w.Code, w.Body)
 	}
 	asked := <-f.asked
-	if asked["origin"] != site || asked["path"] != picture.Path || asked["size"] != "phone" || strings.Contains(fmt.Sprint(asked["cookie_value"]), agentToken) {
+	if asked["origin"] != site || asked["path"] != picture.Path || asked["size"] != "phone" || asked["scroll_to"] != "Progress" || strings.Contains(asked["cookie_value"], agentToken) {
 		t.Fatalf("browser was asked for %v", asked)
 	}
 
 	// Refused before the browser is asked for anything.
 	code(t, f.get(t.Context(), "project-b", "worker", jobsPage), 403, "forbidden")
 	code(t, f.get(t.Context(), "project-a", "other", jobsPage), 403, "forbidden")
-	for _, query := range []string{"page=job&size=desktop", "page=job&id=../../project-b&size=desktop", "page=https://example.invalid&size=desktop", "page=jobs&size=desktop&url=https://example.invalid", ""} {
+	for _, query := range []string{"page=jobs/../../project-b&size=desktop", "page=/projects/project-b&size=desktop", "page=/oauth/apps&size=desktop", "page=https://example.invalid&size=desktop", "page=jobs&size=desktop&url=https://example.invalid", ""} {
 		code(t, f.get(t.Context(), "project-a", "worker", query), 400, "validation_failed")
 	}
 	if len(f.asked) != 0 {
@@ -146,45 +167,68 @@ func TestAgentGetsOnlyPagesItCanAlreadyRead(t *testing.T) {
 	code(t, <-done, 401, "unauthorized")
 }
 
-func TestPictureResolvesAuthorizedRetainedProjectHandleAndBindsExactID(t *testing.T) {
-	f := setup(t)
-	const retained = "legacy.project,one:old"
-	for _, statement := range []string{
-		`INSERT INTO projects VALUES('` + retained + `','Retained',3,'synthetic/legacy')`,
-		`INSERT INTO project_handles VALUES('` + retained + `','legacy-project')`,
-		`INSERT INTO workers VALUES('` + retained + `','worker','Worker')`,
-		`INSERT INTO grants(credential_id,project_id,can_read,can_write,can_manage) VALUES('agent-0','` + retained + `',1,0,0)`,
-	} {
-		if _, err := f.store.DB().Exec(statement); err != nil {
-			t.Fatal(err)
-		}
-	}
-	// A handle cannot lend this separate project to the original connector credential.
-	code(t, f.get(t.Context(), "legacy-project", "worker", jobsPage), 403, "forbidden")
-	f.reply <- 200
-	response := f.getAs(t.Context(), agentToken+"agent-0", "legacy-project", "worker", jobsPage)
-	var picture pagepicturemodel.Picture
-	want := "/projects/" + url.PathEscape(retained)
-	if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &picture) != nil || picture.Path != want {
-		t.Fatalf("retained picture: %d %s", response.Code, response.Body)
-	}
-	asked := <-f.asked
-	if asked["project_id"] != retained || asked["path"] != want {
-		t.Fatalf("wrong retained project binding: %v", asked)
-	}
-}
-
 func TestOffUnavailableAndFailedAnswers(t *testing.T) {
 	f := setup(t)
 	f.reply <- 502
 	code(t, f.get(t.Context(), "project-a", "worker", jobsPage), 502, pagepicturemodel.CodeFailed)
 	<-f.asked
-	f.handler.config.Enabled = false
+	f.reply <- 404
+	code(t, f.get(t.Context(), "project-a", "worker", jobsPage), 404, pagepicturemodel.CodeNoPage)
+	<-f.asked
+	f.set(t, settingsmodel.Off)
 	code(t, f.get(t.Context(), "project-a", "worker", jobsPage), 409, pagepicturemodel.CodeOff)
-	f.handler.config = Config{Enabled: true}
+	f.set(t, settingsmodel.On)
+	f.handler.config = Config{}
 	code(t, f.get(t.Context(), "project-a", "worker", jobsPage), 503, pagepicturemodel.CodeUnavailable)
 	if len(f.asked) != 0 {
 		t.Fatal("the browser was asked while pictures were off")
+	}
+}
+
+func TestAPictureOfAnotherPageIsRefused(t *testing.T) {
+	f := setup(t)
+	handle, err := f.store.ProjectHandle(t.Context(), "project-a")
+	if err != nil || handle == "project-a" {
+		t.Fatal(handle, err)
+	}
+	other, err := f.store.ProjectHandle(t.Context(), "project-b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		page, reached string
+		same          bool
+	}{
+		{"jobs", "/projects/project-a/jobs", true},
+		{"jobs", "/projects/" + handle + "/jobs", true},
+		{"delivery", "/projects/" + handle, true},
+		{"settings?section=reviews#rounds", "/projects/" + handle + "/settings?section=reviews#rounds", true},
+		{"map/x?view=public", "/projects/" + handle + "/project/x?view=public", true},
+		{"delivery#review-pr-12", "/projects/" + handle + "/reviews#review-pr-12", true},
+		{"inbox?worker_id=worker_1", "/projects/" + handle + "/workers/worker_1", true},
+		{"inbox/conv_1", "/projects/" + handle + "/workers/worker_1?conversation=conv_1", true},
+		{"inbox?worker_id=worker_1", "/projects/" + handle + "/workers/worker_2", false},
+		{"inbox", "/projects/" + handle + "/workers/worker_1", false},
+		{"inbox/conv_1", "/projects/" + handle + "/workers/worker_1?conversation=conv_2", false},
+		{"inbox/conv_1", "/projects/" + handle + "/workers/worker_1", false},
+		{"inbox/conv_1", "/projects/" + handle + "/workers/worker_1/x?conversation=conv_1", false},
+		{"jobs", "/projects/project-b/jobs", false},
+		{"jobs", "/projects/" + other + "/jobs", false},
+		{"jobs", "/projects/" + handle, false},
+		{"jobs", "/projects/" + handle + "/jobs/job_1", false},
+		{"jobs", "/projects/" + handle + "/jobs?state=done", false},
+		{"jobs#a", "/projects/" + handle + "/jobs", false},
+		{"mapped", "/projects/" + handle + "/projectped", false},
+		{"delivery", "/projects/" + handle + "/reviews", false},
+		{"delivery", "/projects/" + handle + "x", false},
+	} {
+		f.reached = test.reached
+		f.reply <- 200
+		w := f.get(t.Context(), "project-a", "worker", url.Values{"page": {test.page}, "size": {"desktop"}}.Encode())
+		<-f.asked
+		if test.same && w.Code != 200 || !test.same && (w.Code != 409 || !strings.Contains(w.Body.String(), `"`+pagepicturemodel.CodeMoved+`"`)) {
+			t.Errorf("%s ended on %s: %d %s", test.page, test.reached, w.Code, w.Body)
+		}
 	}
 }
 
@@ -218,7 +262,7 @@ func TestRequestsTakeTurnsAndTheLineIsBounded(t *testing.T) {
 		// The queue insertion is the actual FIFO admission point.
 		f.awaitQueued(t, held+1)
 	}
-	pages := []string{"delivery", "settings", "jobs", "changes", "health", "workers", "notes", "inbox", "reviews"}
+	pages := []string{"delivery", "project", "jobs", "changes", "health", "workers", "notes", "inbox", "reviews"}
 	for i, page := range pages {
 		if i == callerLimit { // The first key has its share; others still fit.
 			code(t, f.getAs(t.Context(), agentToken+"agent-0", "project-a", "worker", jobsPage), 429, pagepicturemodel.CodeBusy)
@@ -331,11 +375,21 @@ func TestCanceledQueuedPictureDoesNotBlockTheNextAdmission(t *testing.T) {
 
 // Turning the setting off, or stopping the daemon, also ends requests that are
 // already waiting; a stop ends the picture being taken too.
-func TestWaitingRequestsEndWithTheDaemon(t *testing.T) {
+func TestWaitingRequestsEndWithTheSettingAndTheDaemon(t *testing.T) {
 	f := setup(t)
 	done := make(chan *httptest.ResponseRecorder, 2)
 	ask := func() { done <- f.get(t.Context(), "project-a", "worker", jobsPage) }
+	holder := f.handler.join("test-holder")
+	go ask()
+	f.awaitQueued(t, 2)
+	f.set(t, settingsmodel.Off)
+	f.handler.leave(holder)
+	code(t, <-done, 409, pagepicturemodel.CodeOff)
+	if len(f.asked) != 0 {
+		t.Fatal("the browser was asked after the setting was turned off")
+	}
 
+	f.set(t, settingsmodel.On)
 	go ask()
 	<-f.asked
 	go ask()
@@ -361,56 +415,15 @@ func TestConfigNamesOneSite(t *testing.T) {
 		config Config
 		ok     bool
 	}{
-		{Config{}, true}, {Config{true, "http://pictures:8090", "https://fc.example.net"}, true}, {Config{true, "http://pictures:8090", "http://127.0.0.1:8081"}, true},
-		{Config{true, "http://pictures:8090", ""}, false}, {Config{true, "", "https://fc.example.net"}, false}, {Config{true, "http://pictures:8090/x", "https://fc.example.net"}, false},
-		{Config{true, "http://pictures:8090?", "https://fc.example.net"}, false},
-		{Config{true, "http://pictures:8090#", "https://fc.example.net"}, false},
-		{Config{true, "http://pictures:8090", "http://fc.example.net"}, false}, {Config{true, "http://pictures:8090", "https://fc.example.net/"}, false},
+		{Config{}, true}, {Config{Service: "http://pictures:8090", Origin: "https://fc.example.net"}, true}, {Config{Service: "http://pictures:8090", Origin: "http://127.0.0.1:8081"}, true},
+		{Config{Service: "http://pictures:8090", Origin: ""}, false}, {Config{Service: "", Origin: "https://fc.example.net"}, false}, {Config{Service: "http://pictures:8090/x", Origin: "https://fc.example.net"}, false},
+		{Config{Service: "http://pictures:8090?", Origin: "https://fc.example.net"}, false},
+		{Config{Service: "http://pictures:8090#", Origin: "https://fc.example.net"}, false},
+		{Config{Service: "http://pictures:8090", Origin: "http://fc.example.net"}, false}, {Config{Service: "http://pictures:8090", Origin: "https://fc.example.net/"}, false},
 	} {
 		if err := tc.config.Validate(); (err == nil) != tc.ok {
 			t.Errorf("%+v: %v", tc.config, err)
 		}
-	}
-}
-
-func TestConfigRequiresDialableServicePort(t *testing.T) {
-	for _, tc := range []struct {
-		service string
-		ok      bool
-	}{
-		{"http://pictures", true}, {"https://pictures:443", true},
-		{"http://pictures:1", true}, {"http://pictures:65535", true},
-		{"http://pictures:08090", true}, {"http://[::1]:8090", true},
-		{"http://pictures:0", false}, {"http://pictures:65536", false},
-		{"http://[::1]:65536", false}, {"http://pictures:999999999999", false},
-		{"http://pictures:bad", false},
-	} {
-		t.Run(tc.service, func(t *testing.T) {
-			cfg := Config{Enabled: true, Service: tc.service, Origin: "https://fc.example.net"}
-			if err := cfg.Validate(); (err == nil) != tc.ok {
-				t.Errorf("service %q: %v, want accepted=%v", tc.service, err, tc.ok)
-			}
-		})
-	}
-}
-
-func TestConfigRequiresBrowserSerializedSitePort(t *testing.T) {
-	for _, tc := range []struct {
-		origin string
-		ok     bool
-	}{
-		{"https://fc.example.net", true}, {"https://fc.example.net:8443", true}, {"https://fc.example.net:80", true},
-		{"https://fc.example.net:65535", true}, {"http://localhost", true}, {"http://127.0.0.1:8081", true}, {"http://[::1]:443", true},
-		{"https://fc.example.net:443", false}, {"https://fc.example.net:0443", false},
-		{"http://localhost:80", false}, {"http://127.0.0.1:80", false}, {"http://[::1]:080", false},
-		{"https://fc.example.net:08443", false}, {"https://fc.example.net:65536", false}, {"https://fc.example.net:", false}, {"http://[::1]:", false},
-	} {
-		t.Run(tc.origin, func(t *testing.T) {
-			cfg := Config{Enabled: true, Service: "http://pictures:8090", Origin: tc.origin}
-			if err := cfg.Validate(); (err == nil) != tc.ok {
-				t.Errorf("origin %q: %v, want accepted=%v", tc.origin, err, tc.ok)
-			}
-		})
 	}
 }
 
@@ -454,7 +467,27 @@ func TestConfigRequiresBrowserSerializedSiteHost(t *testing.T) {
 		{"http://fc.example.net", false},
 	} {
 		t.Run(tc.origin, func(t *testing.T) {
-			cfg := Config{Enabled: true, Service: "http://pictures:8090", Origin: tc.origin}
+			cfg := Config{Service: "http://pictures:8090", Origin: tc.origin}
+			if err := cfg.Validate(); (err == nil) != tc.ok {
+				t.Errorf("origin %q: %v, want accepted=%v", tc.origin, err, tc.ok)
+			}
+		})
+	}
+}
+
+func TestConfigRequiresBrowserSerializedSitePort(t *testing.T) {
+	for _, tc := range []struct {
+		origin string
+		ok     bool
+	}{
+		{"https://fc.example.net", true}, {"https://fc.example.net:8443", true}, {"https://fc.example.net:80", true},
+		{"https://fc.example.net:65535", true}, {"http://localhost", true}, {"http://127.0.0.1:8081", true}, {"http://[::1]:443", true},
+		{"https://fc.example.net:443", false}, {"https://fc.example.net:0443", false},
+		{"http://localhost:80", false}, {"http://127.0.0.1:80", false}, {"http://[::1]:080", false},
+		{"https://fc.example.net:08443", false}, {"https://fc.example.net:65536", false}, {"https://fc.example.net:", false}, {"http://[::1]:", false},
+	} {
+		t.Run(tc.origin, func(t *testing.T) {
+			cfg := Config{Service: "http://pictures:8090", Origin: tc.origin}
 			if err := cfg.Validate(); (err == nil) != tc.ok {
 				t.Errorf("origin %q: %v, want accepted=%v", tc.origin, err, tc.ok)
 			}

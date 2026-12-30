@@ -150,7 +150,7 @@ func TestGitHubTargetReportHasStrictPayloadBudget(t *testing.T) {
 	slog.SetDefault(slog.New(slog.NewJSONHandler(&output, nil)))
 	t.Cleanup(func() { slog.SetDefault(old) })
 	var window githubTargetWindow
-	callers := []string{"review_selection", "cli_preparation", "hosted_preparation", "hosted_recovery", "lifecycle_metadata", "lifecycle_enrichment", "lifecycle_enrichment_hint", "lifecycle_enrichment_comparison", "lifecycle_enrichment_periodic", "ci_watch", "source_refresh", "history_import"}
+	callers := []string{"review_selection", "cli_preparation", "hosted_preparation", "hosted_recovery", "lifecycle_metadata", "lifecycle_enrichment", "lifecycle_enrichment_hint", "lifecycle_enrichment_comparison", "lifecycle_enrichment_periodic", "ci_watch", "source_refresh"}
 	for target := int64(1); target <= githubTargetCapacity; target++ {
 		for _, caller := range callers {
 			window.observe(WithGitHubTarget(t.Context(), 42, target), caller, true, false, 304)

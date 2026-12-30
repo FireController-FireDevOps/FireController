@@ -6,13 +6,16 @@
     "node": ">=22.22.0"
   },
   "scripts": {
-    "check": "tsc --noEmit && vitest run",
-    "format": "prettier --write --no-error-on-unmatched-pattern \"src/**/*.{ts,tsx,css}\"",
-    "build": "vite build && node scripts/finish-embed.mjs",
-    "dev": "vite"
+    "dev": "vite",
+    "demo": "vite build --config vite.demo.config.ts && vite preview --config vite.demo.config.ts",
+    "demo:build": "vite build --config vite.demo.config.ts",
+    "demo:edit": "vite --config vite.demo.config.ts",
+    "check": "prettier --check \"{src,demo}/**/*.{ts,tsx,css}\" && tsc --noEmit && vitest run",
+    "format": "prettier --write \"{src,demo}/**/*.{ts,tsx,css}\"",
+    "build": "vite build && node scripts/finish-embed.mjs"
   },
   "dependencies": {
-    "@tanstack/react-query": "5.108.11",
+    "@tanstack/react-query": "5.109.0",
     "mdast-util-from-markdown": "2.1.0",
     "react": "19.3.1",
     "react-dom": "19.3.1",

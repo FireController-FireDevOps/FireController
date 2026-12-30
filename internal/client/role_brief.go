@@ -2,7 +2,6 @@ package client
 
 import (
 	"context"
-	"math"
 	"net/http"
 	"strings"
 	"unicode"
@@ -32,7 +31,7 @@ func validRoleBrief(body string) bool {
 
 // ValidateRoleBriefRequest is local only.
 func ValidateRoleBriefRequest(request ReplaceRoleBriefRequest) error {
-	if request.ExpectedRevision < 0 || request.ExpectedRevision == math.MaxInt64 || !validRoleBrief(request.Body) {
+	if request.ExpectedRevision < 0 || !validRoleBrief(request.Body) {
 		return mutationValidation()
 	}
 	return nil
@@ -52,7 +51,7 @@ func (c *Client) RoleBrief(ctx context.Context, selectedWorker ...string) (RoleB
 	if err := c.requestBounded(ctx, http.MethodGet, c.roleBriefPath(worker), nil, true, "", nil, http.StatusOK, false, &value, 64<<10, decodeResponse); err != nil {
 		return RoleBrief{}, err
 	}
-	if value.WorkerID != worker || value.Revision < 0 || !validRoleBrief(value.Body) || value.Revision == 0 && (value.Body != "" || value.UpdatedAt != "") || value.Revision > 0 && !validJobProgressTime(value.UpdatedAt) {
+	if value.WorkerID != worker || value.Revision < 0 || !validRoleBrief(value.Body) {
 		return RoleBrief{}, invalidResponse()
 	}
 	return value, nil

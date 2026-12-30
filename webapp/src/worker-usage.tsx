@@ -12,7 +12,13 @@ export default function WorkerUsage() {
     .filter(({ computer, claude }) => computer.codex || claude);
   useMinuteRefresh(!!items?.some(({ claude }) => claude));
   return (
-    <ReadState error={query.error} loading={query.isPending} empty={!items?.length} emptyText="No usage readings yet.">
+    <ReadState
+      error={query.error}
+      loading={query.isPending}
+      empty={!items?.length}
+      emptyText="No usage readings yet."
+      retained
+    >
       {items?.map(({ computer, claude }) => (
         <div key={computer.host}>
           <strong>{computer.name || computer.host}</strong>

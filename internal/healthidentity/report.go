@@ -7,6 +7,9 @@ import (
 	"encoding/json"
 )
 
+// ReportIdentityHeader opts a guarded caller into the exact report receipt identity.
+const ReportIdentityHeader = "X-FC-Health-Report-Identity"
+
 // Report returns the bounded project partition and report key. The version,
 // fixed-width digests and explicitly framed tuple never depend on display text.
 func Report(project, worker, kind, reference string) (string, string) {

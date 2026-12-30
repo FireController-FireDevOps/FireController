@@ -28,4 +28,6 @@ Earlier source proof recorded the browser opt-in `X-FC-Review-Fix-Status: v1` an
 
 ### Source retry timing diagnostics
 
+This opt-in was removed on 24 December 2026 because no client asked for it. The service still keeps the state for its own scheduling.
+
 At the 20 December 2026 source checkpoint `ca23599f`, the stage progress read accepted `include_source_retry=true&include_source_retry_timing=true` to expose the validated retained source retry's `timing_state`. `proven` means the scheduling floor has provider-backed timing evidence; `conservative` means the configured local fifteen-minute fallback, not a known provider reset. The separate timing opt-in required `view=stages` and `include_source_retry=true`. Without it, the existing response shapes were unchanged. This read neither dispatched provider work nor changed retry state and did not expose credential groups or provider response content. Absence of a retained retry is not evidence that a historical operation hit, or did not hit, a provider limit.

@@ -36,8 +36,10 @@ func TestAgentCooldownStatusExplainsOnlyKnownHostedHold(t *testing.T) {
 			if !reflect.DeepEqual(out.Diagnostic, &expected) {
 				t.Fatal("unproven allowance must retain the generic explanation and compact readback guidance", out)
 			}
-		} else if out.Diagnostic != nil {
-			t.Fatal("invented a proven cooldown", out)
+		} else if v.State != "held" || v.Channel != "hosted" {
+			if out.Diagnostic != nil {
+				t.Fatal("invented a proven cooldown", out)
+			}
 		}
 		if out.ReviewOperationStatus != want || v != before {
 			t.Fatal("retry hint changed retained facts or input", out)

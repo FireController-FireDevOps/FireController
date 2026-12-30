@@ -1,8 +1,6 @@
 package cli
 
 import (
-	"bytes"
-	"io"
 	"strings"
 	"testing"
 )
@@ -17,8 +15,7 @@ func TestActionsJobLogCLIExactDecimalInvocation(t *testing.T) {
 			t.Fatalf("invalid flags accepted: %v", flags)
 		}
 	}
-	var out bytes.Buffer
-	if emitOperationHelp("actions-job-log", &out, io.Discard) != ExitSuccess || !strings.Contains(out.String(), "reviews actions-job-log") {
+	if help, ok := operationHelp("reviews actions-job-log"); !ok || !strings.Contains(help.Usage, "reviews actions-job-log") {
 		t.Fatal("read-only command absent from discovery")
 	}
 }

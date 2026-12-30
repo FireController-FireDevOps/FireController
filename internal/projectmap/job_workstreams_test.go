@@ -212,6 +212,13 @@ func TestMapSnapshotRejectsDamagedLogicalHistory(t *testing.T) {
 				t.Fatal(err)
 			}
 		},
+		"earlier target is not a workstream": func(f *fixture, id, job string) {
+			f.set(job, "clear", 1, "")
+			other := f.create("return", projectmap.Editable{Kind: "return_point", Title: "Deferred", Trigger: "Later"})
+			if _, err := f.store.DB().Exec(`UPDATE job_workstream_history SET workstream_id=? WHERE job_id=? AND revision=1`, other.ID, job); err != nil {
+				t.Fatal(err)
+			}
+		},
 		"associationtitle": func(f *fixture, id, job string) {
 			if _, err := f.store.DB().Exec(`UPDATE job_workstream_history SET workstream_title='changed' WHERE job_id=?`, job); err != nil {
 				t.Fatal(err)

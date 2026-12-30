@@ -2,6 +2,7 @@ package client_test
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -10,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/FireController-FireDevOps/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/projectmap"
 	"github.com/FireController-FireDevOps/FireController/internal/publicsitemodel"
 )
 
@@ -152,5 +154,65 @@ func TestPublicationClientLinkedPreviewChecksEditorialPrefixAndReferenceTails(t 
 				t.Fatal("preview performed additional source reads")
 			}
 		})
+	}
+}
+
+func TestPublicationClientActualLinkedPreviewApplyAndAnonymousProjection(t *testing.T) {
+	f := publicationClientFixture(t)
+	if err := projectmap.EnsureSchema(t.Context(), f.store); err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	mux.Handle("/", f.handler)
+	projectmap.Register(mux, f.store, nil)
+	f.handler = mux
+	base := "/api/v1/projects/" + f.project
+	job := f.call(t, "POST", base+"/jobs", f.admin, f.sender, map[string]any{"title": "PRIVATE_TITLE", "brief": "PRIVATE_BRIEF", "worker_id": f.sender})["id"].(string)
+	f.call(t, "PUT", base+"/jobs/"+job+"/summary", f.admin, f.sender, map[string]any{"expected_job_revision": 1, "expected_revision": 0, "title": "Selected job 雪", "body": "Selected **summary**"})
+	entry := f.call(t, "POST", base+"/map/entries", f.admin, f.sender, map[string]any{"kind": "workstream", "title": "Selected map", "description": "Selected map narrative", "state": "in progress", "where": "PRIVATE_WHERE", "next": "PRIVATE_NEXT", "links": []map[string]string{{"label": "Private", "url": "https://private.invalid"}}})["id"].(string)
+	input := linkedPublicationInput(t)
+	input.Manifest.JobRefs = input.Manifest.JobRefs[:1]
+	input.Manifest.JobRefs[0].JobID = job
+	input.Manifest.MapRefs = input.Manifest.MapRefs[:1]
+	input.Manifest.MapRefs[0].EntryID = entry
+	input.Manifest.WorkerRefs = input.Manifest.WorkerRefs[:1]
+	input.Manifest.WorkerRefs[0].WorkerID = f.sender
+	before := publicationClientCounts(t, f)
+	providers := f.providerCalls.Load()
+	srv := httptest.NewServer(f.handler)
+	defer srv.Close()
+	c := f.newClient(t, f.admin, f.sender, srv.URL)
+	defer c.Close()
+	preview, err := c.PreviewPublication(t.Context(), input)
+	if err != nil {
+		t.Fatal("actual linked preview refused", err)
+	}
+	if !reflect.DeepEqual(before, publicationClientCounts(t, f)) || !reflect.DeepEqual(preview.Manifest, input.Manifest) || preview.Content.Progress[1].Title != "Selected job 雪" || preview.Content.ProjectMap[1].Description != "Selected map narrative" || preview.Content.WorkerLanes[1].Headline != "Selected job 雪" {
+		t.Fatal("linked projection changed selection or preview wrote state")
+	}
+	receipt, err := c.ApplyPublication(t.Context(), "linked-apply", preview.SHA256, input)
+	if err != nil || receipt.Revision != 1 {
+		t.Fatal(receipt, err)
+	}
+	before = publicationClientCounts(t, f)
+	if replay, err := c.ApplyPublication(t.Context(), "linked-apply", preview.SHA256, input); err != nil || replay != receipt || !reflect.DeepEqual(before, publicationClientCounts(t, f)) {
+		t.Fatal("linked replay changed state", err)
+	}
+	response, err := http.Get(srv.URL + "/api/v1/public/projects/" + input.Manifest.Slug)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	body, _ := io.ReadAll(response.Body)
+	if response.StatusCode != 200 {
+		t.Fatal(response.StatusCode, string(body))
+	}
+	for _, secret := range []string{job, entry, f.sender, "job_refs", "map_refs", "worker_refs", "PRIVATE_", "private.invalid"} {
+		if strings.Contains(string(body), secret) {
+			t.Fatal("anonymous linked projection leaked source", secret)
+		}
+	}
+	if f.providerCalls.Load() != providers {
+		t.Fatal("publication performed provider work")
 	}
 }

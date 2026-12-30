@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/workermodel"
 )
@@ -21,7 +22,7 @@ type fleetWakeReport = workermodel.FleetWakeReport
 
 func getFleetWakeReport(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, err := store.Scope(r, "read")
+		scope, err := apiroutes.Authorize(store, r)
 		if err != nil {
 			core.WriteError(w, err)
 			return
@@ -67,7 +68,7 @@ func readFleetWakeReport(ctx context.Context, store *core.Store, scope core.Scop
 	}}
 	err := store.Read(ctx, scope, func(ctx context.Context, tx *sql.Tx) error {
 		manager := true
-		if err := store.RequireScopedProjectManagementTx(ctx, tx, scope, true); err != nil {
+		if err := store.AuthorizeProjectManager(ctx, tx, scope); err != nil {
 			var denied *core.Error
 			if !errors.As(err, &denied) || denied.Code != "forbidden" {
 				return err
@@ -116,7 +117,7 @@ func readFleetWakeReport(ctx context.Context, store *core.Store, scope core.Scop
  CASE WHEN event_type='job.ready' OR (?3 AND event_type='message.sent') THEN resource_id END AS resource_id,
  CASE WHEN event_type='job.ready' OR (?3 AND event_type='message.sent') THEN created_at END AS created_at,
  CASE WHEN event_type='job.ready' OR (?3 AND event_type='message.sent') THEN revision END AS revision,
- CASE WHEN (event_type='job.ready' OR (?3 AND event_type='message.sent')) AND typeof(payload_json)='text' AND octet_length(payload_json)<=4096 THEN payload_json END AS payload
+ CASE WHEN (event_type='job.ready' OR (?3 AND event_type='message.sent')) AND typeof(payload_json)='text' AND octet_length(payload_json)<=4096*octet_length('a') THEN payload_json END AS payload
  FROM events WHERE project_id=?1 ORDER BY sequence DESC LIMIT ?2),
  grouped_raw AS MATERIALIZED (
  SELECT max(sequence) AS sequence,event_type,resource_id,created_at,revision,payload,count(*) AS occurrences
@@ -134,7 +135,7 @@ func readFleetWakeReport(ctx context.Context, store *core.Store, scope core.Scop
  CASE WHEN ? THEN EXISTS(SELECT 1 FROM inbox_messages pending WHERE pending.project_id=w.project_id AND pending.recipient_worker_id=w.id AND pending.outbox_state IN (1,2)) ELSE 0 END,
  coalesce(j.status,''),coalesce(j.worker_id,''),
  coalesce(m.origin_kind,''),coalesce(a.kind,''),coalesce(a.operation_id,''),coalesce(a.evidence_id,''),coalesce(a.pull_number,0),coalesce(cf.kind,''),coalesce(cf.branch,''),coalesce(cf.pull_number,0),
- (e.event_type<>'message.sent' OR e.revision>1 OR NOT EXISTS(SELECT 1 FROM inbox_contact_notices c WHERE c.project_id=? AND c.message_id=e.resource_id AND (c.quiet=1 OR c.inactive=1)))
+ (e.event_type<>'message.sent' OR e.revision>1 OR NOT EXISTS(SELECT 1 FROM inbox_branch_notices c WHERE c.project_id=? AND c.message_id=e.resource_id AND (c.quiet=1 OR c.inactive=1)))
  FROM grouped_attention e
  LEFT JOIN workers w ON w.project_id=? AND w.id=e.recipient
  LEFT JOIN workers sw ON sw.project_id=w.project_id AND sw.id=e.sender
@@ -144,7 +145,7 @@ func readFleetWakeReport(ctx context.Context, store *core.Store, scope core.Scop
  LEFT JOIN jobs j ON j.project_id=w.project_id AND j.id=e.resource_id AND e.event_type='job.ready'
  LEFT JOIN inbox_messages m ON m.project_id=w.project_id AND m.id=e.resource_id AND m.recipient_worker_id=w.id AND e.event_type='message.sent'
  LEFT JOIN inbox_attention a ON a.project_id=m.project_id AND a.message_id=m.id
- LEFT JOIN inbox_contact_notices cf ON cf.project_id=m.project_id AND cf.message_id=m.id
+ LEFT JOIN inbox_branch_notices cf ON cf.project_id=m.project_id AND cf.message_id=m.id
  ORDER BY e.sequence DESC`, scope.ProjectID, fleetWakeScanLimit, manager, manager, scope.ProjectID, scope.ProjectID)
 		if err != nil {
 			return err

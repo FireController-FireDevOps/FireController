@@ -21,7 +21,7 @@ func TestWaitTransportCacheExclusiveBoundedAndExactSettings(t *testing.T) {
 	defer cache.close()
 	a, releaseA := cache.lease(base, 35*time.Second)
 	b, releaseB := cache.lease(base, 35*time.Second)
-	if a == b || a == base || a.ResponseHeaderTimeout != 35*time.Second || base.ResponseHeaderTimeout != bootstrapTimeout || a.TLSHandshakeTimeout != base.TLSHandshakeTimeout || a.MaxConnsPerHost != base.MaxConnsPerHost || a.IdleConnTimeout != base.IdleConnTimeout || a.DisableCompression != base.DisableCompression || a.Proxy == nil || reflect.ValueOf(a.Proxy).Pointer() != reflect.ValueOf(base.Proxy).Pointer() || a.TLSClientConfig.MinVersion != base.TLSClientConfig.MinVersion || a.TLSClientConfig.ServerName != base.TLSClientConfig.ServerName || a.TLSClientConfig.InsecureSkipVerify {
+	if a == b || a == base || a.ResponseHeaderTimeout != 35*time.Second || base.ResponseHeaderTimeout != requestTimeout || a.TLSHandshakeTimeout != base.TLSHandshakeTimeout || a.MaxConnsPerHost != base.MaxConnsPerHost || a.IdleConnTimeout != base.IdleConnTimeout || a.DisableCompression != base.DisableCompression || a.Proxy == nil || reflect.ValueOf(a.Proxy).Pointer() != reflect.ValueOf(base.Proxy).Pointer() || a.TLSClientConfig.MinVersion != base.TLSClientConfig.MinVersion || a.TLSClientConfig.ServerName != base.TLSClientConfig.ServerName || a.TLSClientConfig.InsecureSkipVerify {
 		t.Fatal("lease changed settings or shared active transport")
 	}
 	releaseA()

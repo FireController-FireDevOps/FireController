@@ -70,7 +70,7 @@ func TestHostedAllowanceFinalGuardAndReadReplayAfterSettlement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	admissionPolicy(t, f, 1, "hosted")
+	admissionPolicy(t, f, 1)
 	f.configure(t, attemptProject, "other-account", 1, true)
 	admissionSQL(t, f, `UPDATE credentials SET revoked=1 WHERE id='exec-writer-cred'`)
 	before = hostedAllowanceState(t, f, a)
@@ -147,17 +147,24 @@ func TestHostedAllowanceFinalGuardRejectsInvalidCurrentBinding(t *testing.T) {
 			admissionSQL(t, f, `DELETE FROM review_execution_reservations WHERE attempt_id=?`, a.ID)
 		}, "review_conflict"},
 		"policy changed": {func(t *testing.T, f *attemptFixture, _ *Attempt) { admissionPolicy(t, f, 1) }, "review_conflict"},
-		"policy paused":  {func(t *testing.T, f *attemptFixture, _ *Attempt) { admissionPolicy(t, f, 1, "hosted") }, "review_conflict"},
+		"project paused": {func(t *testing.T, f *attemptFixture, _ *Attempt) {
+			f.configure(t, attemptProject, "test-capability", 1, true)
+		}, "review_conflict"},
 		"authorization": {func(t *testing.T, f *attemptFixture, _ *Attempt) {
 			admissionSQL(t, f, `UPDATE credentials SET revoked=1 WHERE id='exec-writer-cred'`)
 		}, "forbidden"},
-		"pending completed evidence": {func(t *testing.T, f *attemptFixture, a *Attempt) { coverageSeedOperations(t, f, *a, 1, "completed") }, "review_evidence_pending"},
+		"missing completed evidence": {func(t *testing.T, f *attemptFixture, a *Attempt) { coverageSeedOperations(t, f, *a, 1, "completed") }, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f, a, _ := hostedActionFixture(t)
 			test.change(t, f, &a)
 			before := hostedAllowanceState(t, f, a)
-			attemptCode(t, f.e.VerifyHostedAction(t.Context(), attemptProject, a.ID, a.Revision, hostedActionSource(a)), test.code)
+			err := f.e.VerifyHostedAction(t.Context(), attemptProject, a.ID, a.Revision, hostedActionSource(a))
+			if test.code != "" {
+				attemptCode(t, err, test.code)
+			} else if err != nil {
+				t.Fatal("a result that was never saved held another review", err)
+			}
 			if hostedAllowanceState(t, f, a) != before {
 				t.Fatal("failed final guard changed state")
 			}

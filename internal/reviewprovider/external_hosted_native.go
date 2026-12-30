@@ -30,7 +30,7 @@ func externalHostedNativeWindows(comments []IssueComment, provider Author) exter
 			w.edits = append(w.edits, comment)
 			continue
 		}
-		if !HasVisibleHostedReviewCommand(comment.Body) {
+		if !publicationHasReviewCommand(comment.Body) {
 			continue
 		}
 		c := externalNativeCommand{at: comment.CreatedAt}

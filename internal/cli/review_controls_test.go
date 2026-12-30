@@ -52,7 +52,7 @@ func TestReviewControlCommandsExplicitReadsAndCompactMutationOutput(t *testing.T
 		state := "finalized"
 		if strings.HasSuffix(r.URL.Path, "/decisions") {
 			state = "adjudicated"
-			if request["finding"] != float64(0) || request["reason"] != "  exact private reason\n" {
+			if request["finding"] != float64(0) || request["severity"] != "low" || request["severity_reason"] != "Cosmetic only" || request["reason"] != "  exact private reason\n" {
 				t.Error("decision index/text changed")
 			}
 		}
@@ -77,7 +77,7 @@ func TestReviewControlCommandsExplicitReadsAndCompactMutationOutput(t *testing.T
 			t.Fatalf("explicit read: %d %s %s", code, out, stderr)
 		}
 	}
-	decide := []string{"reviews", "decide", cliEvidenceID, "--key", "explicit-key", "--expect-revision", "0", "--finding", "0", "--disposition", "accepted", "--reason", "  exact private reason\n"}
+	decide := []string{"reviews", "decide", cliEvidenceID, "--key", "explicit-key", "--expect-revision", "0", "--finding", "0", "--disposition", "accepted", "--severity", "low", "--severity-reason", "Cosmetic only", "--reason", "  exact private reason\n"}
 	fix := []string{"reviews", "fix", cliEvidenceID, "--key", "explicit-key", "--expect-revision=0", "--finding=0", "--expect-sha=", "--fix-sha", strings.Repeat("a", 40), "--proof", "private proof"}
 	final := []string{"reviews", "finalize", cliEvidenceID, "--key", "explicit-key", "--expect-revision", "0"}
 	for _, args := range [][]string{decide, fix, final} {

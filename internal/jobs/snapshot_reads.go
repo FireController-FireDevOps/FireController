@@ -5,36 +5,33 @@ import (
 	"database/sql"
 	"net/http"
 
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
-// These current job reads accept no query fields. Preserve the endpoint's
-// response limit and read every field inside one authorized snapshot.
-func snapshotRead[T any](store *core.Store, limit int, read func(context.Context, *sql.Tx, string, string) (T, error)) http.HandlerFunc {
+// snapshotRead serves project JSON reads with no query fields or preflight
+// beyond authorization. The reader uses the transaction's bounded context.
+func snapshotRead[T any](store *core.Store, read func(context.Context, *sql.Tx, string, *http.Request) (T, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, err := store.Scope(r, "read")
+		scope, err := apiroutes.Authorize(store, r)
 		if err != nil {
 			core.WriteError(w, err)
 			return
 		}
-		if _, err = core.QueryKeys(r, "invalid_query"); err != nil {
+		if _, err := core.QueryKeys(r, "invalid_query"); err != nil {
 			core.WriteError(w, err)
 			return
 		}
-		var out T
+		var result T
 		err = store.Read(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
 			var err error
-			out, err = read(ctx, tx, scope.ProjectID, r.PathValue("job_id"))
+			result, err = read(ctx, tx, scope.ProjectID, r)
 			return err
 		})
 		if err != nil {
 			core.WriteError(w, err)
 			return
 		}
-		if limit > 0 {
-			writeProgressJSON(w, out, limit)
-			return
-		}
-		core.WriteJSON(w, http.StatusOK, out)
+		core.WriteJSON(w, http.StatusOK, result)
 	}
 }

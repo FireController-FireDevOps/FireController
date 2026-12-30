@@ -7,6 +7,7 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/client"
 )
 
+// parseSearch reads `search all|jobs|notes|findings QUERY [--limit N] [--cursor C]`.
 func searchOperation(operation string) bool {
 	switch operation {
 	case "all", "jobs", "notes", "findings":
@@ -15,7 +16,6 @@ func searchOperation(operation string) bool {
 	return false
 }
 
-// parseSearch reads `search all|jobs|notes|findings QUERY [--limit N] [--cursor C]`.
 func parseSearch(operation string, args []string) (*client.SearchOptions, bool) {
 	out := &client.SearchOptions{}
 	switch operation {

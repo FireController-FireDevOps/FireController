@@ -3,7 +3,6 @@ package jobs_test
 import (
 	"fmt"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -12,7 +11,6 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/jobs"
 	"github.com/FireController-FireDevOps/FireController/internal/retention"
-	"github.com/FireController-FireDevOps/FireController/internal/reviews"
 	"github.com/FireController-FireDevOps/FireController/internal/server"
 )
 
@@ -51,21 +49,7 @@ func TestChangesRetentionDurableDateAndWithdrawal(t *testing.T) {
 			if _, err := a.store.DB().Exec("UPDATE job_change_entries SET original_at=? WHERE project_id=? AND job_id=?", old, project, job); err != nil {
 				t.Fatal(err)
 			}
-			dir, err := filepath.EvalSymlinks(t.TempDir())
-			if err != nil {
-				t.Fatal(err)
-			}
-			lease := filepath.Join(dir, "phase.lock")
-			if err := os.WriteFile(lease, nil, 0600); err != nil {
-				t.Fatal(err)
-			}
-			if err := reviews.EnsureSchema(t.Context(), a.store); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := a.store.DB().Exec("CREATE TABLE review_selection_decision_history(sequence INTEGER PRIMARY KEY,last_seen_at TEXT NOT NULL)"); err != nil {
-				t.Fatal(err)
-			}
-			cfg := retention.Config{PhaseLease: lease, ReviewHistory: 365 * 24 * time.Hour, JobHistory: 24 * time.Hour, Diagnostics: 365 * 24 * time.Hour}
+			cfg := retention.Config{ReviewHistory: 365 * 24 * time.Hour, JobHistory: 24 * time.Hour, Receipts: 365 * 24 * time.Hour, Diagnostics: 365 * 24 * time.Hour}
 			report, skip, err := retention.RunPass(t.Context(), a.store, cfg, now)
 			if skip || err != nil || report.Deleted["job_summary_history"] < 1 {
 				t.Fatalf("actual retention: %+v skip=%v err=%v", report, skip, err)

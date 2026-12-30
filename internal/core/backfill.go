@@ -17,7 +17,7 @@ import (
 // step, after the daemon starts serving, in short batches that share the one
 // writer with live traffic. The schema step stays small (DDL plus a pending
 // marker), so a large retained history cannot push startup past its
-// per-domain deadline or block a deploy.
+// per-domain deadline or block a deploy. See docs/hosting.md#online-backfills.
 //
 // Contract for one backfill:
 //   - The schema step that creates the need appends BackfillPendingSQL(name)
@@ -267,6 +267,11 @@ func (s *Store) runBackfill(ctx context.Context, b Backfill, report func(Backfil
 				report(BackfillEvent{Name: b.Name, State: "retrying", Elapsed: time.Since(started), Limit: limit, Failures: failures, Err: err})
 			}
 			backoff := min(time.Minute, 100*time.Millisecond<<min(failures, 10))
+			if !background {
+				// Shrinking a foreground batch is already a different attempt.
+				// Only repeated failures at one key need increasing delays.
+				backoff = 100 * time.Millisecond << oneKeyFailures
+			}
 			if !sleepContext(ctx, backoff) {
 				return ctx.Err()
 			}

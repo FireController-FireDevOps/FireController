@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -24,7 +25,9 @@ import (
 
 	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/opvars"
 	"github.com/FireController-FireDevOps/FireController/internal/pagepicturemodel"
+	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
 )
 
 const (
@@ -38,24 +41,20 @@ const (
 // Config names the browser service and the site it opens. The zero value
 // leaves page pictures unavailable whatever the setting says.
 type Config struct {
-	Enabled bool
+	// Service is SocketService, or an http or https origin.
 	Service string
 	Origin  string
+	// sockets is the private folder Listen prepared for SocketService.
+	sockets string
 }
 
 func (c Config) Validate() error {
-	if !c.Enabled && c.Service == "" && c.Origin == "" {
+	if c == (Config{}) {
 		return nil
 	}
 	service, err := url.Parse(c.Service)
-	if err != nil || service.Scheme != "http" && service.Scheme != "https" || service.Host == "" || c.Service != service.Scheme+"://"+service.Host || service.User != nil || service.Path != "" || service.RawQuery != "" || service.Fragment != "" {
-		return errors.New("The page picture service must be an http or https origin without a path.")
-	}
-	if port := service.Port(); port != "" {
-		value, err := strconv.ParseUint(port, 10, 16)
-		if err != nil || value == 0 {
-			return errors.New("The page picture service port must be between 1 and 65535.")
-		}
+	if c.Service != SocketService && (err != nil || service.Scheme != "http" && service.Scheme != "https" || service.Host == "" || c.Service != service.Scheme+"://"+service.Host || service.User != nil || service.Path != "" || service.RawQuery != "" || service.Fragment != "") {
+		return errors.New("The page picture service must be \"socket\", or an http or https origin without a path.")
 	}
 	site, err := url.Parse(c.Origin)
 	if err != nil || site.Host == "" || c.Origin != site.Scheme+"://"+site.Host || site.Scheme != "https" && !(site.Scheme == "http" && (site.Hostname() == "localhost" || site.Hostname() == "127.0.0.1" || site.Hostname() == "::1")) {
@@ -142,7 +141,7 @@ type handler struct {
 
 func Register(mux apiroutes.Registrar, store *core.Store, config Config, lifetime context.Context) {
 	h := &handler{lifetime: lifetime, callers: make(map[string]int), store: store, config: config, wait: pagepicturemodel.WaitBudget,
-		client: &http.Client{Transport: &http.Transport{Proxy: nil, MaxIdleConns: 1}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+		client: &http.Client{Transport: config.transport(), CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 	h.register(mux)
 }
 
@@ -150,29 +149,38 @@ func (h *handler) register(mux apiroutes.Registrar) {
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/page-picture", h.read)
 }
 
+// Enabled reports the instance setting; it is off unless an operator turned it on.
+func Enabled(ctx context.Context, store *core.Store) bool {
+	return opvars.On(ctx, store, "", settingsmodel.PagePictures)
+}
+
 func (h *handler) read(w http.ResponseWriter, r *http.Request) {
-	scope, err := h.store.Scope(r, "read")
+	scope, err := apiroutes.Authorize(h.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return
 	}
-	query, err := core.QueryKeys(r, "validation_failed", "page", "id", "size")
+	query, err := core.QueryKeys(r, "validation_failed", "page", "size", "scroll_to")
 	if err != nil {
 		core.WriteError(w, err)
 		return
 	}
-	request := pagepicturemodel.Request{Page: query.Get("page"), ID: query.Get("id"), Size: query.Get("size")}
+	request := pagepicturemodel.Request{Page: query.Get("page"), Size: query.Get("size"), ScrollTo: query.Get("scroll_to")}
 	path, ok := request.Path(scope.ProjectID)
 	if !ok {
-		core.WriteError(w, core.Fail("validation_failed", "Name one supported page, its ID when it shows one item, and a size of desktop or phone.", 400))
+		core.WriteError(w, core.Fail("validation_failed", "Give a page address below the project, such as jobs/JOB_ID or settings?section=reviews, and a size of desktop or phone.", 400))
 		return
 	}
-	if !h.config.Enabled {
+	if !Enabled(r.Context(), h.store) {
 		core.WriteError(w, turnedOff())
 		return
 	}
 	if h.config.Service == "" {
 		core.WriteError(w, core.Fail(pagepicturemodel.CodeUnavailable, "Page pictures are turned on, but no page picture service is set up.", 503))
+		return
+	}
+	if h.config.refused() != "" {
+		core.WriteError(w, core.Fail(pagepicturemodel.CodeUnprotected, h.config.refused(), 503))
 		return
 	}
 	// The daemon's ordinary response deadline is shorter than one picture.
@@ -191,7 +199,7 @@ func (h *handler) read(w http.ResponseWriter, r *http.Request) {
 }
 
 func turnedOff() error {
-	return core.Fail(pagepicturemodel.CodeOff, "Page pictures are disabled in the daemon configuration.", 409)
+	return core.Fail(pagepicturemodel.CodeOff, "Page pictures are turned off on this instance.", 409)
 }
 
 func (h *handler) join(caller string) *pictureTurn {
@@ -254,6 +262,9 @@ func (h *handler) take(ctx context.Context, scope core.Scope, request pagepictur
 		return pagepicturemodel.Picture{}, busy
 	}
 
+	if !Enabled(ctx, h.store) {
+		return pagepicturemodel.Picture{}, turnedOff()
+	}
 	ctx, cancel = context.WithTimeout(ctx, pagepicturemodel.CaptureBudget)
 	defer cancel()
 	return h.capture(ctx, scope, request, path)
@@ -269,8 +280,8 @@ func (h *handler) capture(ctx context.Context, scope core.Scope, request pagepic
 	if err != nil {
 		return pagepicturemodel.Picture{}, err
 	}
-	body, _ := json.Marshal(map[string]string{"origin": h.config.Origin, "path": path, "size": request.Size, "cookie_name": session.CookieName, "cookie_value": session.CookieValue, "project_id": session.ProjectID, "instance_id": session.InstanceID, "session_id": session.SessionID, "expires_at": session.ExpiresAt, "worker_id": session.WorkerID})
-	call, err := http.NewRequestWithContext(ctx, http.MethodPost, h.config.Service+"/capture", bytes.NewReader(body))
+	body, _ := json.Marshal(map[string]string{"origin": h.config.Origin, "path": path, "size": request.Size, "scroll_to": request.ScrollTo, "cookie_name": session.CookieName, "cookie_value": session.CookieValue})
+	call, err := http.NewRequestWithContext(ctx, http.MethodPost, h.config.captureURL(), bytes.NewReader(body))
 	if err != nil {
 		return pagepicturemodel.Picture{}, failed
 	}
@@ -280,8 +291,15 @@ func (h *handler) capture(ctx context.Context, scope core.Scope, request pagepic
 		return pagepicturemodel.Picture{}, failed
 	}
 	defer response.Body.Close()
+	if response.StatusCode == http.StatusNotFound {
+		return pagepicturemodel.Picture{}, core.Fail(pagepicturemodel.CodeNoPage, "There is no page at that address.", 404)
+	}
 	data, err := io.ReadAll(io.LimitReader(response.Body, pagepicturemodel.MaxResponseBytes+1))
-	var picture pagepicturemodel.Picture
+	var picture struct {
+		pagepicturemodel.Picture
+		// Address is where the browser was when it took the picture.
+		Address string `json:"address"`
+	}
 	if err != nil || response.StatusCode != http.StatusOK || len(data) > pagepicturemodel.MaxResponseBytes || json.Unmarshal(data, &picture) != nil ||
 		len(picture.Text) > pagepicturemodel.MaxTextBytes {
 		return pagepicturemodel.Picture{}, failed
@@ -289,9 +307,55 @@ func (h *handler) capture(ctx context.Context, scope core.Scope, request pagepic
 	if image, err := base64.StdEncoding.DecodeString(picture.Image); err != nil || len(image) > pagepicturemodel.MaxImageBytes || !bytes.HasPrefix(image, []byte("\x89PNG\r\n\x1a\n")) {
 		return pagepicturemodel.Picture{}, failed
 	}
+	// The website puts the project's handle in its address, so read that here.
+	handle, err := h.store.ProjectHandle(ctx, scope.ProjectID)
+	if err != nil {
+		return pagepicturemodel.Picture{}, err
+	}
+	if !samePage(path, picture.Address, scope.ProjectID, handle) {
+		return pagepicturemodel.Picture{}, core.Fail(pagepicturemodel.CodeMoved, "The website opened a different page than the one asked for.", 409)
+	}
 	picture.Path, picture.Size = path, request.Size
 	if picture.FailedRequests == nil {
 		picture.FailedRequests = []string{}
 	}
-	return picture, nil
+	return picture.Picture, nil
+}
+
+// samePage reports whether the browser is still on the page it was sent to. The
+// website may write the project's handle for its ID, and it forwards former
+// addresses: the project map, the review queue on the project's first page, a
+// worker's inbox, and a conversation, which opens on the page of a worker in it.
+func samePage(asked, reached, project, handle string) bool {
+	page := strings.TrimPrefix(asked, "/projects/"+project)
+	pages := []string{page}
+	if below, ok := strings.CutPrefix(page, "/map"); ok && (below == "" || strings.ContainsRune("/?#", rune(below[0]))) {
+		pages = append(pages, "/project"+below)
+	}
+	if !strings.HasPrefix(page, "/") && strings.Contains(page, "#review-") {
+		pages = append(pages, "/reviews"+page)
+	}
+	inbox, _, _ := strings.Cut(page, "#")
+	if search, ok := strings.CutPrefix(inbox, "/inbox?"); ok {
+		if query, err := url.ParseQuery(search); err == nil && len(query["worker_id"]) == 1 {
+			pages = append(pages, "/workers/"+query.Get("worker_id"))
+		}
+	}
+	inbox, _, _ = strings.Cut(inbox, "?")
+	conversation, isConversation := strings.CutPrefix(inbox, "/inbox/")
+	for _, home := range []string{"/projects/" + project, "/projects/" + handle} {
+		below, ok := strings.CutPrefix(reached, home)
+		if !ok {
+			continue
+		}
+		if slices.Contains(pages, below) {
+			return true
+		}
+		if below, ok = strings.CutPrefix(below, "/workers/"); ok && isConversation {
+			if worker, search, _ := strings.Cut(below, "?"); worker != "" && !strings.ContainsAny(worker, "/#") && search == "conversation="+conversation {
+				return true
+			}
+		}
+	}
+	return false
 }

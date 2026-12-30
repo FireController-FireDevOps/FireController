@@ -74,16 +74,13 @@ func TestCIWatchClientBoundReadAndStrictProjection(t *testing.T) {
 		t.Fatal("fresh result or actionable check lost", got, err)
 	}
 	for name, corrupt := range map[string]func(*client.CIWatchResult){
-		"passed_prior_failure": func(v *client.CIWatchResult) { v.Targets[1].FailedWithoutCodeChange = true },
-		"negative_routes":      func(v *client.CIWatchResult) { v.Targets[0].IncomingRoutesPending = -1 },
-		"negative_undecided":   func(v *client.CIWatchResult) { v.Targets[0].OwnUndecidedFindings = -1 },
-		"project":              func(v *client.CIWatchResult) { v.ProjectID = "foreign" },
-		"pin":                  func(v *client.CIWatchResult) { v.Targets[0].HeadSHA = strings.Repeat("d", 40) },
-		"base pin":             func(v *client.CIWatchResult) { v.Targets[0].BaseSHA = "" },
-		"order":                func(v *client.CIWatchResult) { v.Targets[0], v.Targets[1] = v.Targets[1], v.Targets[0] },
-		"top state":            func(v *client.CIWatchResult) { v.State = "pending" },
-		"timeout credit":       func(v *client.CIWatchResult) { v.TimedOut = true },
-		"counts":               func(v *client.CIWatchResult) { v.Targets[1].Satisfied = 0 },
+		"project":        func(v *client.CIWatchResult) { v.ProjectID = "foreign" },
+		"pin":            func(v *client.CIWatchResult) { v.Targets[0].HeadSHA = strings.Repeat("d", 40) },
+		"base pin":       func(v *client.CIWatchResult) { v.Targets[0].BaseSHA = "" },
+		"order":          func(v *client.CIWatchResult) { v.Targets[0], v.Targets[1] = v.Targets[1], v.Targets[0] },
+		"top state":      func(v *client.CIWatchResult) { v.State = "pending" },
+		"timeout credit": func(v *client.CIWatchResult) { v.TimedOut = true },
+		"counts":         func(v *client.CIWatchResult) { v.Targets[1].Satisfied = 0 },
 		"mismatch without facts": func(v *client.CIWatchResult) {
 			v.Targets[1].Reason = "ci_merge_base_mismatch"
 		},
@@ -116,7 +113,7 @@ func TestCIWatchClientBoundReadAndStrictProjection(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if posts != 18 {
+	if posts != 15 {
 		t.Fatal("read retried", posts)
 	}
 }
@@ -238,5 +235,36 @@ func TestCIWatchCapabilityRefusalPrecedesStrictSuccessDecode(t *testing.T) {
 				t.Fatal("capability refusal retried", posts.Load())
 			}
 		})
+	}
+}
+func TestCIWatchPRNumberRequestsFreshPin(t *testing.T) {
+	result := ciWatchSample()
+	result.Targets = result.Targets[1:]
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/instance" {
+			handshake(w)
+			return
+		}
+		w.Header().Set("X-FC-CI-Watch", "change-v3")
+		var input struct{ Targets []map[string]json.RawMessage }
+		if err := json.NewDecoder(r.Body).Decode(&input); err != nil || len(input.Targets) != 1 {
+			t.Error("invalid request", err)
+			return
+		}
+		target := input.Targets[0]
+		if string(target["pull_number"]) != "4" || string(target["resolve_head"]) != "true" || len(target["head_sha"]) != 0 || len(target["base_sha"]) != 0 {
+			t.Error("unexpected PR-only fields", target)
+		}
+		write(w, 200, result)
+	}))
+	defer s.Close()
+	c := newClient(t, s)
+	targets := []client.CIWatchTarget{{PullNumber: 4}}
+	if client.ValidateCIWatchTargets(targets) == nil {
+		t.Fatal("implicit head accepted by the legacy validator")
+	}
+	got, err := c.WatchCIWithFailedTests(t.Context(), targets, 2)
+	if err != nil || got.State != "passed" || got.Targets[0].HeadSHA != ciWatchPins()[1].HeadSHA {
+		t.Fatal(got, err)
 	}
 }

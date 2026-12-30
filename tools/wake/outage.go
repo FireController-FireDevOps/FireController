@@ -262,7 +262,7 @@ func (o *outageWatch) tell(ctx context.Context, chat outageChat, text string) bo
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
-	err := o.send(ctx, o.config, client.WakeLocation{WakeLocationClaim: client.WakeLocationClaim{Kind: chat.Kind, Host: chat.Host, Target: chat.Target}}, text)
+	err := o.send(ctx, o.config, client.WakeLocation{Kind: chat.Kind, Host: chat.Host, Target: chat.Target}, text)
 	if err != nil {
 		if permanent(err) || errors.Is(err, errNoChat) || errors.Is(err, errElsewhere) {
 			o.gaveUp[chat] = true

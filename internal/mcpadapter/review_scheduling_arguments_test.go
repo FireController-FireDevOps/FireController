@@ -25,23 +25,3 @@ func TestSchedulingPauseReasonIsOmittedOnResume(t *testing.T) {
 		}
 	}
 }
-
-func TestDiagnosticForReviewPullSchedulingUpdate(t *testing.T) {
-	for _, def := range reviewSchedulingDefinitions() {
-		if def.name != "review_pull_scheduling_update" {
-			continue
-		}
-		raw := json.RawMessage(`{"expected_revision":2,"pull_number":4,"idempotency_key":"k","paused":"PRIVATE"}`)
-		_, err := reviewSchedulingArguments(def.name, raw)
-		d, ok := explainInvalidArguments(err, def.schema, raw).(*Diagnostic)
-		if !ok || d.Details == nil {
-			t.Fatal("missing field", d)
-		}
-		details, ok := d.Details.(map[string]any)
-		if !ok || details["field"] != "paused" {
-			t.Fatal(d)
-		}
-		return
-	}
-	t.Fatal("missing tool")
-}

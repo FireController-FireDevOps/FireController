@@ -4,11 +4,13 @@ import (
 	"context"
 	"sync"
 	"time"
+
+	"github.com/FireController-FireDevOps/FireController/internal/client"
 )
 
 // The service authenticates its stream heartbeat every 15s. Stop crediting
 // continuity after two missed heartbeats, even if a dead transport is still
-// blocked in a read. The client deliberately rotates a stream every 2m.
+// blocked in a read.
 const wakeProofGap = 30 * time.Second
 
 type wakeConnection struct {
@@ -51,4 +53,44 @@ func (c *wakeConnection) settlement(now time.Time, duration time.Duration) (cont
 	// authenticated stream can retry the same trial without losing credit.
 	live, cancel := context.WithDeadline(c.stream, c.last.Add(wakeProofGap))
 	return live, cancel, true
+}
+
+func (c *wakeConnection) WakeObserved(ctx context.Context) { c.observe(ctx, time.Now()) }
+func (c *wakeConnection) WakeDisconnected(planned bool)    { c.disconnected(planned) }
+
+// One healthy listener proves the helper works. Never combine short-lived
+// connections to different projects or workers into one continuous trial.
+type wakeListeners struct {
+	mu     sync.Mutex
+	active map[*wakeConnection]struct{}
+}
+
+func (u *selfUpdate) watch(c *client.Client) (*client.Client, func()) {
+	if u == nil || u.trialID == "" {
+		return c, func() {}
+	}
+	proof := &wakeConnection{}
+	l := &u.listeners
+	l.mu.Lock()
+	if l.active == nil {
+		l.active = make(map[*wakeConnection]struct{})
+	}
+	l.active[proof] = struct{}{}
+	l.mu.Unlock()
+	return c.WithWakeStreamObserver(proof), func() {
+		l.mu.Lock()
+		delete(l.active, proof)
+		l.mu.Unlock()
+	}
+}
+
+func (l *wakeListeners) settlement(now time.Time, duration time.Duration) (context.Context, context.CancelFunc, bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for proof := range l.active {
+		if live, cancel, ok := proof.settlement(now, duration); ok {
+			return live, cancel, true
+		}
+	}
+	return nil, nil, false
 }

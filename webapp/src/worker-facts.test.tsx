@@ -35,12 +35,8 @@ it('says whether messages can wake a worker', () => {
   const wake = (value: Partial<WorkerWakeLocation>) =>
     text(renderToStaticMarkup(<WorkerWakeContent value={{ worker_id: 'worker_one', revision: 1, ...value }} />));
   expect(wake({ revision: 0 })).toContain('No chat to wake.');
-  const saved = { kind: 'codex', host: 'workstation', target: 'chat', claimed_at: '2026-12-22T01:00:00Z' } as const;
-  for (const claim of [saved, { ...saved, host_wake: false }]) {
-    expect(wake(claim)).not.toContain('Messages wake');
-    expect(wake(claim)).toContain('Messages wait until this worker looks.');
-    expect(wake(claim)).toMatch(/Codex chat on workstation.*Set/u);
-  }
-  expect(wake({ ...saved, host_wake: true })).toMatch(/Messages wake its Codex chat on workstation.*Set/u);
+  expect(wake({ kind: 'codex', host: 'workstation', target: 'chat', claimed_at: '2026-12-22T01:00:00Z' })).toMatch(
+    /Messages wake its Codex chat on workstation.*Set/u,
+  );
   expect(wake({ kind: 'routine', target: 'trig_one' })).toContain('Messages wake its Claude.ai routine');
 });

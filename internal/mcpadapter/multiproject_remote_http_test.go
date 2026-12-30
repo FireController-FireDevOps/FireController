@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/client"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/profile"
+	"github.com/FireController-FireDevOps/FireController/internal/workerspawn"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -85,18 +87,37 @@ func TestRemoteMultiProjectConnectorSDKScopesDiscoveryAndReplay(t *testing.T) {
 		t.Fatal("discovery did not return exactly the allowed project identities", err)
 	}
 
-	for _, input := range []any{map[string]any{}, map[string]any{"project": third}, map[string]any{"project": nil}} {
+	foreignProject, err := multi.CallTool(t.Context(), &mcp.CallToolParams{
+		Name: "context", Arguments: map[string]any{"project": third},
+	})
+	if err != nil || foreignProject == nil {
+		t.Fatalf("well-formed project selection did not return a tool result: %v", err)
+	}
+	errorResult(t, foreignProject, "invalid_arguments")
+
+	for _, input := range []any{map[string]any{}, map[string]any{"project": nil}} {
 		out, err := multi.CallTool(t.Context(), &mcp.CallToolParams{Name: "context", Arguments: input})
 		if err == nil && (out == nil || !out.IsError) {
-			t.Fatal("accepted missing, malformed or foreign project selector")
+			t.Fatal("accepted missing or malformed project selector")
 		}
 	}
 	targets := []struct{ selector, projectID, workerID string }{
 		{f.project, f.project, f.sender},
 		{"second-project", second, secondWorker},
 	}
-	jobArgs := func(project, worker string) map[string]any {
-		return map[string]any{"project": project, "as_worker": worker, "title": "Synthetic selected project", "status": "completed", "idempotency_key": "same-key-for-two-projects"}
+	connectorNative(t, f, "POST", "/api/v1/projects/"+f.project+"/messages", f.admin, f.recipient, "scoped-inbox-summary",
+		map[string]string{"recipient_worker_id": f.sender, "body": "Pending in the first project"}, 201)
+	var inbox client.InboxListPage
+	decodeResult(t, call(t, multi, "inbox_list", map[string]any{"project": f.project, "as_worker": f.sender}), &inbox)
+	if inbox.Summary != `1 pending, 0 over 1h, oldest 0m from Recipient: "Pending in the first project"` || len(inbox.Items) != 1 {
+		t.Fatalf("bound connector inbox lost its summary: %+v", inbox)
+	}
+	decodeResult(t, call(t, multi, "inbox_list", map[string]any{"project": "second-project", "as_worker": secondWorker}), &inbox)
+	if inbox.Summary != "0 pending, 0 over 1h" || len(inbox.Items) != 0 {
+		t.Fatalf("connector inbox summary crossed project bindings: %+v", inbox)
+	}
+	jobArgs := func(project string) map[string]any {
+		return map[string]any{"project": project, "title": "Synthetic selected project", "status": "parked", "idempotency_key": "same-key-for-two-projects"}
 	}
 	var results [2]client.JobReceipt
 	for _, target := range targets {
@@ -114,7 +135,7 @@ func TestRemoteMultiProjectConnectorSDKScopesDiscoveryAndReplay(t *testing.T) {
 	created := make(chan creation, len(targets))
 	for i, target := range targets {
 		go func() {
-			out, err := multi.CallTool(t.Context(), &mcp.CallToolParams{Name: "jobs_create", Arguments: jobArgs(target.selector, target.workerID)})
+			out, err := multi.CallTool(t.Context(), &mcp.CallToolParams{Name: "jobs_create", Arguments: jobArgs(target.selector)})
 			created <- creation{i, out, err}
 		}()
 	}
@@ -130,7 +151,7 @@ func TestRemoteMultiProjectConnectorSDKScopesDiscoveryAndReplay(t *testing.T) {
 	}
 	for i, target := range targets {
 		var replay client.JobReceipt
-		decodeResult(t, call(t, multi, "jobs_create", jobArgs(target.selector, target.workerID)), &replay)
+		decodeResult(t, call(t, multi, "jobs_create", jobArgs(target.selector)), &replay)
 		if !reflect.DeepEqual(replay, results[i]) {
 			t.Fatal("exact same-project replay changed receipt")
 		}
@@ -200,6 +221,103 @@ func containsProjectSelector(values []any) bool {
 		}
 	}
 	return false
+}
+
+// The two job selections are mutually exclusive, so cover the advertised
+// property set across both successful calls through the real loopback daemon.
+func TestRemoteWorkerSpawnAdvertisedFields(t *testing.T) {
+	f, service, _, _, _ := connectorFixture(t)
+	base := "/api/v1/projects/" + f.project
+	second := connectorNative(t, f, "POST", "/api/v1/projects", f.admin, "", "spawn-second-project",
+		map[string]string{"name": "Other project", "repository": "example/spawn-other", "handle": "spawn-other"}, 200)["id"].(string)
+	worker := connectorNative(t, f, "POST", "/api/v1/projects/"+second+"/workers", f.admin, "", "spawn-second-worker",
+		map[string]string{"name": "Other worker"}, 200)["id"].(string)
+	token := core.NewID("synthetic")
+	sum := sha256.Sum256([]byte(token))
+	connectorNative(t, f, "POST", "/api/v1/operator/connector-credentials", f.admin, "", "spawn-multi-grant",
+		map[string]any{"token_sha256": hex.EncodeToString(sum[:]), "projects": []map[string]any{
+			{"project_id": f.project, "worker_id": "*", "permissions": []string{"read", "write"}},
+			{"project_id": second, "worker_id": worker, "permissions": []string{"read"}},
+		}}, 200)
+	session := connectorSDK(t, service, token, "2025-11-25")
+	var advertised []string
+	for _, tool := range remoteToolCatalog(t, session) {
+		if tool.Name == "worker_spawn" {
+			advertised = slices.Sorted(maps.Keys(tool.InputSchema.(map[string]any)["properties"].(map[string]any)))
+			break
+		}
+	}
+
+	job := connectorNative(t, f, "POST", base+"/jobs", f.admin, f.sender, "prepare-spawn-job",
+		map[string]string{"title": "Existing synthetic job", "brief": "Keep these instructions."}, 201)
+	existing := map[string]any{
+		"project": f.project, "as_worker": f.sender, "idempotency_key": "spawn-existing-job",
+		"name": "Claude launch", "role_brief": "Follow the assigned job.", "host": "fixture-host", "kind": "claude",
+		"job_id": job["id"], "expected_revision": job["revision"],
+		"model": "sonnet[1m]", "effort": "high", "permission_mode": "acceptEdits", "extra_instructions": "Use a separate worktree.",
+	}
+	created := map[string]any{
+		"project": f.project, "as_worker": f.sender, "idempotency_key": "spawn-new-job",
+		"name": "Codex launch", "role_brief": "Work on the new job.", "host": "fixture-host", "kind": "codex",
+		"model": "fixture-model", "effort": "not_applicable", "title": "New synthetic job", "brief": "Keep this new brief.", "show_visitors": true,
+	}
+	covered := maps.Clone(existing)
+	maps.Copy(covered, created)
+	if fields := slices.Sorted(maps.Keys(covered)); !slices.Equal(fields, advertised) {
+		t.Fatalf("worker_spawn fixture fields %v differ from the advertised properties %v", fields, advertised)
+	}
+
+	stale := maps.Clone(existing)
+	stale["cwd"] = "/synthetic/checkout"
+	refusal := call(t, session, "worker_spawn", stale)
+	errorResult(t, refusal, "invalid_arguments")
+	errorBody := refusal.StructuredContent.(map[string]any)["error"].(map[string]any)
+	if details, ok := errorBody["details"].(map[string]any); !ok || details["reason"] != "undeclared_field" || details["field"] != "cwd" ||
+		!strings.Contains(errorBody["action"].(string), "Remove cwd") {
+		t.Fatalf("stale checkout argument produced an unexpected diagnostic: %v", errorBody)
+	}
+	for _, args := range []map[string]any{existing, created} {
+		for field, want := range map[string]string{"model": workerspawn.ModelRequired, "effort": workerspawn.EffortRequired} {
+			incomplete := maps.Clone(args)
+			delete(incomplete, field)
+			refusal := call(t, session, "worker_spawn", incomplete)
+			errorResult(t, refusal, "invalid_arguments")
+			if refusal.StructuredContent.(map[string]any)["error"].(map[string]any)["message"] != want {
+				t.Fatalf("missing-%s refusal does not ask for it", field)
+			}
+		}
+		var receipt workerspawn.Receipt
+		decodeResult(t, call(t, session, "worker_spawn", args), &receipt)
+		if receipt.State != "pending" || receipt.Kind != args["kind"] || receipt.Host != args["host"] ||
+			args["job_id"] != nil && receipt.JobID != args["job_id"] {
+			t.Fatalf("unexpected spawn receipt %+v", receipt)
+		}
+		var role client.RoleBrief
+		decodeResult(t, call(t, session, "worker_role_read", map[string]any{
+			"project": f.project, "as_worker": f.sender, "worker_id": receipt.WorkerID,
+		}), &role)
+		if role.Body != args["role_brief"] {
+			t.Fatal("worker_spawn did not retain the supplied role")
+		}
+		var assigned client.Job
+		decodeResult(t, call(t, session, "job_read", map[string]any{
+			"project": f.project, "as_worker": f.sender, "job_id": receipt.JobID,
+		}), &assigned)
+		if assigned.WorkerID != receipt.WorkerID || args["job_id"] != nil && assigned.Brief != "Keep these instructions." ||
+			args["title"] != nil && (assigned.Title != args["title"] || assigned.Brief != args["brief"]) {
+			t.Fatal("worker_spawn did not assign or create the selected job")
+		}
+		if assigned.ShowVisitors == nil || *assigned.ShowVisitors != (args["show_visitors"] == true) {
+			t.Fatal("worker_spawn lost whether visitors see the job")
+		}
+		claimed := connectorNative(t, f, "POST", base+"/wake/launches/"+receipt.LaunchID+"/claim", f.admin, "", "claim-"+receipt.LaunchID,
+			map[string]string{"host": "fixture-host"}, 200)["launch"].(map[string]any)
+		if claimed["name"] != args["name"] || claimed["model"] != args["model"] || claimed["effort"] != args["effort"] ||
+			claimed["permission_mode"] != args["permission_mode"] ||
+			args["extra_instructions"] != nil && !strings.Contains(claimed["message"].(string), args["extra_instructions"].(string)) {
+			t.Fatal("worker_spawn lost advertised launch options")
+		}
+	}
 }
 
 func TestRemoteConnectorSDKSelectsEitherBoundWorker(t *testing.T) {

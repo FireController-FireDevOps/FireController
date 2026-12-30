@@ -1,14 +1,16 @@
 package reviewruntime
 
 import (
+	"context"
+	"database/sql"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
-	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 )
 
 func TestPruneHostedCapturesKeepsEvidenceLatestAndUnfinished(t *testing.T) {
@@ -63,8 +65,14 @@ func TestPruneHostedCapturesKeepsEvidenceLatestAndUnfinished(t *testing.T) {
 	if n, err := PruneHostedCaptures(t.Context(), f.store, captures, later); err != nil || n != 1 || exists(held.Capture) {
 		t.Fatal("leftover released file not swept", n, err)
 	}
-	if n, err := PruneHostedCaptures(t.Context(), f.store, captures, later); err != nil || n != 0 {
-		t.Fatal("repeat pass not idempotent", n, err)
+	// With nothing to release, a pass never needs the single writer.
+	if err := f.store.BackgroundWrite(t.Context(), func(context.Context, *sql.Tx) error {
+		if n, err := PruneHostedCaptures(t.Context(), f.store, captures, later); err != nil || n != 0 {
+			t.Error("repeat pass not idempotent, or it searched on the writer", n, err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 	// Past the retention period the evidence capture goes too; rows stay.
 	if n, err := PruneHostedCaptures(t.Context(), f.store, captures, aged); err != nil || n != 1 || exists(final.Capture) {
@@ -165,46 +173,43 @@ func TestPruneHostedCapturesKeepsUndecidedUnreadReview(t *testing.T) {
 	}
 }
 
-func TestHostedUnreadCommentsChronologicalWithStableTies(t *testing.T) {
-	whole := time.Date(2026, 12, 13, 14, 30, 0, 0, time.UTC)
-	fraction := whole.Add(100 * time.Millisecond)
-	actor := reviewprovider.Author{ID: 123, Kind: "Bot"}
-	record := HostedCaptureRecord{
-		ProviderActor: actor, EarliestPosting: whole.Add(-time.Second),
-		Snapshot: reviewprovider.HostedPublicationSnapshot{
-			IssueComments: []reviewprovider.IssueComment{
-				{ID: 11, Author: actor, CreatedAt: fraction, UpdatedAt: fraction, Body: "Later detail"},
-				{ID: 12, Author: actor, CreatedAt: whole, UpdatedAt: whole, Body: "Earlier summary"},
-			},
-			Reviews: []reviewprovider.HostedReview{
-				{ID: 13, Author: actor, SubmittedAt: whole.In(time.FixedZone("fixture", 13*60*60)), Body: "Review at same instant"},
-			},
-		},
+func TestReleaseHostedCaptureBatchesRewindsBehindCursor(t *testing.T) {
+	row := func(attemptID, capture string) reviewexec.ReleasedHostedCapture {
+		return reviewexec.ReleasedHostedCapture{AttemptID: attemptID, CaptureSHA256: capture}
 	}
-	got := HostedUnreadComments(record)
-	if len(got) != 3 || got[0].CommentID != 12 || got[1].CommentID != 13 || got[2].CommentID != 11 {
-		t.Fatalf("retained comments out of order: %+v", got)
-	}
-	if got[0].CreatedAt != whole.Format(time.RFC3339Nano) || got[1].CreatedAt != got[0].CreatedAt || got[2].CreatedAt != fraction.Format(time.RFC3339Nano) {
-		t.Fatalf("retained timestamp wire format changed: %+v", got)
+	first := row("same", "0001")
+	tie := row("same", "0002")
+	next := row("same", "0003")
+	behind := row("earlier", "0001")
+	pages := [][]reviewexec.ReleasedHostedCapture{{first, tie}, {next}, {behind}}
+	want := []*reviewexec.ReleasedHostedCapture{nil, &tie, nil}
+	var got []*reviewexec.ReleasedHostedCapture
+	if err := releaseHostedCaptureBatches(t.Context(), 2, 10, func(_ context.Context, after *reviewexec.ReleasedHostedCapture) ([]reviewexec.ReleasedHostedCapture, error) {
+		got = append(got, after)
+		if len(got) > len(pages) {
+			t.Fatal("kept looping after a short head page")
+		}
+		return pages[len(got)-1], nil
+	}); err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("cursor calls = %v, want %v; error %v", got, want, err)
 	}
 }
 
-func TestHostedUnreadCommentsUseOriginalCoordinatesAsPair(t *testing.T) {
-	actor := reviewprovider.Author{ID: 123, Kind: "Bot"}
-	originalStart, originalLine, currentStart, currentLine := int64(18), int64(21), int64(12), int64(15)
-	record := HostedCaptureRecord{
-		ProviderActor: actor,
-		Snapshot: reviewprovider.HostedPublicationSnapshot{
-			ReviewComments: []reviewprovider.ReviewComment{
-				{ID: 1, Author: actor, Path: "source.go", OriginalStartLine: &originalStart, OriginalLine: &originalLine, StartLine: &currentStart, Line: &currentLine},
-				{ID: 2, Author: actor, Path: "source.go", StartLine: &currentStart, Line: &currentLine},
-				{ID: 3, Author: actor, Path: "source.go", OriginalLine: &originalLine, StartLine: &currentStart, Line: &currentLine},
-			},
-		},
-	}
-	got := HostedUnreadComments(record)
-	if len(got) != 3 || got[0].StartLine != 18 || got[0].Line != 21 || got[1].StartLine != 12 || got[1].Line != 15 || got[2].StartLine != 0 || got[2].Line != 21 {
-		t.Fatalf("retained coordinates were not selected from one revision: %+v", got)
+func TestReleaseHostedCaptureBatchesKeepsTheBatchCap(t *testing.T) {
+	for _, limit := range []int{1, 2, 3} {
+		var batches int
+		err := releaseHostedCaptureBatches(t.Context(), 1, limit, func(_ context.Context, after *reviewexec.ReleasedHostedCapture) ([]reviewexec.ReleasedHostedCapture, error) {
+			batches++
+			if batches%2 == 0 {
+				return nil, nil // a short seek triggers a bounded rewind
+			}
+			if after != nil {
+				t.Fatal("expected a fresh head after the rewind")
+			}
+			return []reviewexec.ReleasedHostedCapture{{AttemptID: "synthetic", CaptureSHA256: "capture"}}, nil
+		})
+		if err != nil || batches != limit {
+			t.Fatalf("batch count = %d, want %d; error %v", batches, limit, err)
+		}
 	}
 }

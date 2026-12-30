@@ -1,6 +1,7 @@
 package jobs
 
 import (
+	"cmp"
 	"container/heap"
 	"context"
 	"database/sql"
@@ -9,6 +10,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
@@ -25,6 +27,8 @@ type Change struct {
 	Body                    string `json:"body"`
 	At                      string `json:"at"`
 	AtIsLatestPossibleStart bool   `json:"at_is_latest_possible_start,omitempty"`
+	// Size is small for a one-liner under Smaller changes. Sent only on request.
+	Size string `json:"size,omitempty"`
 }
 
 // Changes lists the newest first. Truncated is set when older ones were left out.
@@ -36,7 +40,7 @@ type Changes struct {
 }
 
 // Store the active projection in the same transaction as the authored summary.
-func storeChange(ctx context.Context, tx *sql.Tx, project, job string, revision int64, title, body, at string) error {
+func storeChange(ctx context.Context, tx *sql.Tx, project, job string, revision int64, title, body, size, at string) error {
 	if title == "" {
 		_, err := tx.ExecContext(ctx, `DELETE FROM job_change_entries WHERE project_id=? AND job_id=?`, project, job)
 		return err
@@ -48,36 +52,35 @@ func storeChange(ctx context.Context, tx *sql.Tx, project, job string, revision 
 	// backup validation), so read one PK-prefix row instead of scanning every
 	// known-date entry to prove absence of an uncertain date.
 	_, err := tx.ExecContext(ctx, `INSERT INTO job_change_entries
-(project_id,job_id,title,body,first_revision,last_revision,original_at,at_is_latest_possible_start)
-VALUES(?1,?2,?3,?4,?5,?5,?6,COALESCE((SELECT at_is_latest_possible_start FROM job_change_entries WHERE project_id=?1 AND job_id=?2 LIMIT 1),0))
-ON CONFLICT(project_id,job_id,title) DO UPDATE SET body=excluded.body,last_revision=excluded.last_revision`,
-		project, job, title, body, revision, at)
+(project_id,job_id,title,body,first_revision,last_revision,original_at,at_is_latest_possible_start,size)
+VALUES(?1,?2,?3,?4,?5,?5,?6,COALESCE((SELECT at_is_latest_possible_start FROM job_change_entries WHERE project_id=?1 AND job_id=?2 LIMIT 1),0),coalesce(nullif(?7,''),'big'))
+ON CONFLICT(project_id,job_id,title) DO UPDATE SET body=excluded.body,last_revision=excluded.last_revision,size=coalesce(nullif(?7,''),size)`,
+		project, job, title, body, revision, at, size)
 	return err
 }
 
-const changesSQL = `SELECT job_id,title,body,original_at,at_is_latest_possible_start FROM job_change_entries
-WHERE project_id=?1 AND (unixepoch(original_at) IS NULL OR unixepoch(original_at)>=unixepoch(?2)-1)
-ORDER BY job_id,first_revision`
+// The two parts let SQLite seek job_change_entries_recent for each. Unreadable
+// dates come too, so that the reader refuses them.
+const changesSQL = `SELECT job_id,title,body,original_at,at_is_latest_possible_start,size,first_revision FROM job_change_entries WHERE project_id=?1 AND unixepoch(original_at) IS NULL
+UNION ALL
+SELECT job_id,title,body,original_at,at_is_latest_possible_start,size,first_revision FROM job_change_entries WHERE project_id=?1 AND unixepoch(original_at)>=unixepoch(?2)-1`
 
-// datedChange retains the original row order to break exact-time ties the
-// same way as the former stable sort of job_id,first_revision.
+// Keep the job and revision tie breakers in the heap. Sorting full bodies
+// in SQLite would buffer every candidate before the bounded read.
 type datedChange struct {
 	Change
-	at      time.Time
-	ordinal int64
+	at            time.Time
+	firstRevision int64
 }
 
 func changeOrder(a, b datedChange) int {
 	if c := b.at.Compare(a.at); c != 0 {
 		return c
 	}
-	if a.ordinal < b.ordinal {
-		return -1
+	if c := cmp.Compare(a.JobID, b.JobID); c != 0 {
+		return c
 	}
-	if a.ordinal > b.ordinal {
-		return 1
-	}
-	return 0
+	return cmp.Compare(a.firstRevision, b.firstRevision)
 }
 
 // changeHeap has the least desirable retained row at its root.
@@ -126,20 +129,18 @@ func readChanges(ctx context.Context, tx *sql.Tx, project string, since time.Tim
 	}
 	defer rows.Close()
 	var found changeHeap
-	var ordinal int64
 	if limit > 0 {
 		found = make(changeHeap, 0, limit)
 	}
 	for rows.Next() {
-		ordinal++
-		item := datedChange{ordinal: ordinal}
+		var item datedChange
 		var uncertain int
-		if err = rows.Scan(&item.JobID, &item.Title, &item.Body, &item.At, &uncertain); err != nil {
+		if err = rows.Scan(&item.JobID, &item.Title, &item.Body, &item.At, &uncertain, &item.Size, &item.firstRevision); err != nil {
 			return nil, err
 		}
 		if item.at, err = time.Parse(time.RFC3339Nano, item.At); err != nil || item.at.IsZero() ||
 			!validPrimaryID(item.JobID) || item.Title == "" || !validSummary(item.Title, item.Body) ||
-			(uncertain != 0 && uncertain != 1) {
+			(uncertain != 0 && uncertain != 1) || item.Size != changeBig && item.Size != changeSmall {
 			return nil, summaryUnavailable()
 		}
 		item.AtIsLatestPossibleStart = uncertain == 1
@@ -160,14 +161,18 @@ func readChanges(ctx context.Context, tx *sql.Tx, project string, since time.Tim
 
 func listChanges(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, err := store.Scope(r, "read")
+		scope, err := apiroutes.Authorize(store, r)
 		if err != nil {
 			core.WriteError(w, err)
 			return
 		}
-		query, err := core.QueryKeys(r, "invalid_query", "days")
+		query, err := core.QueryKeys(r, "invalid_query", "days", "view")
 		if err != nil {
 			core.WriteError(w, err)
+			return
+		}
+		if query.Has("view") && query.Get("view") != "headlines" {
+			core.WriteError(w, core.Fail("invalid_query", "Use view=headlines for the Project page.", http.StatusBadRequest))
 			return
 		}
 		out := Changes{ProjectID: scope.ProjectID, Days: defaultChangeDays}
@@ -189,6 +194,27 @@ func listChanges(store *core.Store) http.HandlerFunc {
 		if len(out.Items) > maxChanges {
 			out.Items, out.Truncated = out.Items[:maxChanges], true
 		}
-		core.WriteJSON(w, http.StatusOK, out)
+		if query.Get("view") == "headlines" {
+			// Match the page exactly. Filter only after applying the ordinary
+			// digest cap, or old changes could appear on Project alone.
+			titles := out.Items[:0]
+			for _, item := range out.Items {
+				if item.Size == changeSmall {
+					continue
+				}
+				item.Body = ""
+				titles = append(titles, item)
+				if len(titles) == 3 {
+					break
+				}
+			}
+			out.Items, out.Truncated = titles, false
+		}
+		if !wantsJobClosing(r) {
+			for i := range out.Items {
+				out.Items[i].Size = ""
+			}
+		}
+		core.WriteViewJSON(w, r, out)
 	}
 }

@@ -25,24 +25,45 @@ func TestReviewRouteChronology(t *testing.T) {
 	}
 }
 
-func TestDeferredRouteReadOnly(t *testing.T) {
+func TestReviewRouteEntryRejectsSelfAndStaleDecision(t *testing.T) {
+	e := ReviewRouteEntry{
+		ID: "review_route_0123456789abcdef0123456789abcdef", ProjectID: "project-one", Revision: 2,
+		Title: "Follow up", RoutingReason: "Separate change", RoutingActorID: "worker-one",
+		OriginPullNumber: 2, TargetPullNumber: 3, Disposition: "deferred", ActorID: "worker-one", Reason: "Later",
+		CreatedAt: "2026-12-10T00:00:00Z", UpdatedAt: "2026-12-11T00:00:00Z", DecidedAt: "2026-12-11T00:00:00Z",
+	}
+	if !validRouteEntry(e, e.ID, e.ProjectID) {
+		t.Fatal("valid deferred entry rejected")
+	}
+	e.TargetPullNumber = 2
+	if validRouteEntry(e, e.ID, e.ProjectID) {
+		t.Fatal("self route accepted")
+	}
+	e.TargetPullNumber = 3
+	e.DecidedAt = "2026-12-09T00:00:00Z"
+	if validRouteEntry(e, e.ID, e.ProjectID) {
+		t.Fatal("decision before entry creation accepted")
+	}
+}
+
+func TestDeferredRouteReadAndDecision(t *testing.T) {
 	r := ReviewFindingRoute{
 		ID: "review_route_0123456789abcdef0123456789abcdef", Revision: 2, State: "active",
 		TargetPullNumber: 3, Disposition: "deferred", Actor: "worker-one",
 		Reason: "Later", DecidedAt: "2026-12-11T00:00:00Z",
 	}
-	if !validCompactFindingRoute(r) {
+	if !validFindingRoute(r) {
 		t.Fatal("deferred route rejected")
 	}
 	r.Reason = ""
-	if validCompactFindingRoute(r) {
+	if validFindingRoute(r) {
 		t.Fatal("deferred without reason")
 	}
 	r.Reason, r.FixSHA, r.FixedAt, r.ProofNote = "Later", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", r.DecidedAt, "test"
-	if validCompactFindingRoute(r) {
+	if validFindingRoute(r) {
 		t.Fatal("deferred with fix")
 	}
-	if ValidateReviewRouteDecisionRequest(ReviewRouteDecisionRequest{ExpectedRevision: 1, Disposition: "deferred", Reason: "Later"}) == nil {
-		t.Fatal("write contract changed")
+	if ValidateReviewRouteDecisionRequest(ReviewRouteDecisionRequest{ExpectedRevision: 1, Disposition: "deferred", Reason: "Later"}) != nil {
+		t.Fatal("deferred decision rejected")
 	}
 }

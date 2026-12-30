@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"strings"
 	"testing"
 )
@@ -12,8 +13,8 @@ func TestReviewSchedulingCLIExplicitControlsBeforeProfile(t *testing.T) {
 		{"resume", "--pr", "7", "--expect-revision", "1", "--key", "resume"},
 		{"pause", "--pr=7", "--expect-revision=0", "--key=--reason=maintenance"},
 	} {
-		call, ok := parseReviewScheduling(args)
-		if !ok || call == nil {
+		call, ok := parseInvocation(append([]string{"reviews", "scheduling"}, args...))
+		if !ok || call.reviewScheduling == nil || call.command != "reviews" {
 			t.Fatal("supported scheduling syntax refused", args, call, ok)
 		}
 	}
@@ -31,8 +32,14 @@ func TestReviewSchedulingCLIExplicitControlsBeforeProfile(t *testing.T) {
 		{"resume", "--pr", "7", "--expect-revision", "1", "--key", "unexpected-reason", "--reason", "hidden"},
 		{"configure", "--automatic-hosted", "true", "--expect-revision", "0", "--key", "foreign", "--worker", "other"},
 	} {
-		if _, ok := parseReviewScheduling(args); ok {
-			t.Fatal("accepted invalid input", args)
+		var out, diag bytes.Buffer
+		code := RunContext(t.Context(), append([]string{"--profiles-file", "/missing", "reviews", "scheduling"}, args...), nil, &out, &diag)
+		if code != ExitUsage || out.Len() != 0 || !strings.Contains(diag.String(), "invalid_arguments") {
+			t.Fatal("invalid scheduling input reached profile/transport", args, code, out.String(), diag.String())
 		}
+	}
+	var out, diag bytes.Buffer
+	if code := RunContext(t.Context(), []string{"--profiles-file", "/missing", "reviews", "scheduling", "--help"}, nil, &out, &diag); code != 0 || diag.Len() != 0 || !strings.Contains(out.String(), "docs/review-scheduling.md") || !strings.Contains(out.String(), "authorizes future") {
+		t.Fatal("scheduling help not usable offline", code, out.String(), diag.String())
 	}
 }

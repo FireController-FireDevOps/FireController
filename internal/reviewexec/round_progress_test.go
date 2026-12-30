@@ -99,7 +99,7 @@ func TestRoundProgressStoredFactsAndCompactHTTPWithoutCapabilities(t *testing.T)
 	}
 }
 
-func TestRoundProgressClosedCurrentEpochCountsAllLiveStates(t *testing.T) {
+func TestRoundProgressClosedCurrentEpochCountsStartedWork(t *testing.T) {
 	for _, state := range []string{"queued", "preparing", "posting", "active", "uncertain"} {
 		t.Run(state, func(t *testing.T) {
 			f := roundFixture(t)
@@ -132,12 +132,16 @@ func TestRoundProgressClosedCurrentEpochCountsAllLiveStates(t *testing.T) {
 			if _, err := f.e.ConfigureRoundControl(t.Context(), f.scope(t, attemptProject, f.admin, true), "close-live", 2, channel, RoundControlRequest{ExpectedRevision: &revision, Action: "close"}); err != nil {
 				t.Fatal(err)
 			}
+			var pending int64 = 1
+			if state == "queued" {
+				pending = 0
+			}
 			before := roundTables(t, f) + policyState(t, f)
 			result := readProgress(t, f, 2)
 			for _, actual := range result.Items[0].Channels {
 				if actual.Channel == channel {
-					if !actual.Closed || actual.Pending != 1 || actual.Epoch != 1 || actual.Revision != 2 || actual.Used != 0 {
-						t.Fatal("closure hid live capacity or counted consumed credit", actual)
+					if !actual.Closed || actual.Pending != pending || actual.Epoch != 1 || actual.Revision != 2 || actual.Used != 0 {
+						t.Fatal("closure did not distinguish queued work from started work", actual)
 					}
 				} else if actual.Configured || actual.Pending != 0 {
 					t.Fatal("pending work crossed channels", actual)
@@ -363,9 +367,6 @@ func TestRoundProgressLedgerOnlyTerminalTransitionInvalidatesWithoutProjection(t
 		}
 		t.Run(name, func(t *testing.T) {
 			f := attemptProjectionFixture(t, false)
-			if err := EnsureRoundSchema(t.Context(), f.store); err != nil {
-				t.Fatal(err)
-			}
 			roundGrant(t, f, 2, "cli", 0, 0, 3, "ledger-grant")
 			receipt := f.enqueue(t, attemptProject, "ledger-only-pending", "cli", 2, 1)
 			a := f.start(t, attemptProject, receipt)
@@ -407,9 +408,6 @@ func TestRoundProgressLedgerOnlyTerminalTransitionInvalidatesWithoutProjection(t
 
 func TestRoundProgressLedgerOnlyHostedSettlementInvalidatesAtomically(t *testing.T) {
 	f := attemptProjectionFixture(t, false)
-	if err := EnsureRoundSchema(t.Context(), f.store); err != nil {
-		t.Fatal(err)
-	}
 	// Bind to the current grant through normal acceptance, before any attempt
 	// exists. Settlement must release pending capacity without final credit.
 	roundGrant(t, f, 2, "hosted", 0, 0, 2, "settlement-grant")
@@ -481,9 +479,6 @@ func TestRoundProgressLedgerOnlyHostedSettlementInvalidatesAtomically(t *testing
 
 func TestRoundProgressLedgerOnlyStartupRecoveryInvalidatesAtomically(t *testing.T) {
 	f := attemptProjectionFixture(t, false)
-	if err := EnsureRoundSchema(t.Context(), f.store); err != nil {
-		t.Fatal(err)
-	}
 	roundGrant(t, f, 2, "cli", 0, 0, 3, "recovery-cli-grant")
 	roundGrant(t, f, 2, "hosted", 0, 0, 2, "recovery-hosted-grant")
 	preparingReceipt := f.enqueue(t, attemptProject, "recovery-preparing", "cli", 2, 1)
@@ -495,6 +490,7 @@ func TestRoundProgressLedgerOnlyStartupRecoveryInvalidatesAtomically(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
+	markLaunched(t, f.e, posting)
 	for _, channel := range readProgress(t, f, 2).Items[0].Channels {
 		if channel.Epoch != 1 || channel.Pending != 1 || channel.Used != 0 {
 			t.Fatal("startup fixture lacks current-epoch pending work", channel)
@@ -505,8 +501,8 @@ func TestRoundProgressLedgerOnlyStartupRecoveryInvalidatesAtomically(t *testing.
 	}
 	admissionSQL(t, f, `CREATE TRIGGER progress_recovery_event_failure BEFORE INSERT ON events WHEN NEW.event_type='review.operation_updated' BEGIN SELECT RAISE(ABORT,'fixture event failure'); END`)
 	before := roundTables(t, f) + policyState(t, f) + attemptState(t, f, preparing) + attemptState(t, f, posting)
-	if err := f.e.RecoverInterrupted(t.Context()); err == nil {
-		t.Fatal("failed invalidation allowed startup cancellation")
+	if err := f.e.RecoverInterrupted(t.Context()); err != nil {
+		t.Fatal("one review that can't be settled stopped the start", err)
 	}
 	if before != roundTables(t, f)+policyState(t, f)+attemptState(t, f, preparing)+attemptState(t, f, posting) {
 		t.Fatal("failed startup invalidation partially changed attempts or capacity")
@@ -517,18 +513,18 @@ func TestRoundProgressLedgerOnlyStartupRecoveryInvalidatesAtomically(t *testing.
 	}
 	cancelled := roundOperation(t, f, preparingReceipt.ID)
 	uncertain := roundOperation(t, f, postingReceipt.ID)
-	if cancelled.State != "cancelled" || cancelled.Reason != "supervisor_interrupted" || uncertain.State != "uncertain" || uncertain.Reason != "supervisor_interrupted" {
+	if cancelled.State != "queued" || cancelled.AttemptID != "" || uncertain.State != "uncertain" || uncertain.Reason != "supervisor_interrupted" {
 		t.Fatal("startup recovery changed the wrong lifecycle states", cancelled, uncertain)
 	}
 	progress := readProgress(t, f, 2)
-	if c := progress.Items[0].Channels[1]; c.Pending != 0 || c.Used != 0 || c.Dry != 0 || c.Epoch != 1 {
-		t.Fatal("preparing cancellation kept pending capacity or gained credit", c)
+	if c := progress.Items[0].Channels[1]; c.Pending != 1 || c.Used != 0 || c.Dry != 0 || c.Epoch != 1 {
+		t.Fatal("interrupted preparation lost its pending round or gained credit", c)
 	}
 	if c := progress.Items[0].Channels[0]; c.Pending != 1 || c.Used != 0 || c.Dry != 0 || c.Epoch != 1 {
 		t.Fatal("ambiguous hosted dispatch incorrectly released capacity or gained credit", c)
 	}
 	if count := attemptCount(t, f.store, `SELECT count(*) FROM events WHERE event_type='review.operation_updated' AND project_id=? AND resource_id=? AND revision=? AND payload_json='{}'`, attemptProject, preparingReceipt.ID, cancelled.Revision); count != 1 {
-		t.Fatal("startup cancellation lacks one compact matching invalidation", count)
+		t.Fatal("startup requeue lacks one compact matching invalidation", count)
 	}
 	if attemptCount(t, f.store, `SELECT count(*) FROM review_execution_reservations WHERE attempt_id=?`, preparing.ID) != 0 || attemptCount(t, f.store, `SELECT count(*) FROM review_execution_reservations WHERE attempt_id=?`, posting.ID) != 1 {
 		t.Fatal("startup recovery released the wrong reservations")

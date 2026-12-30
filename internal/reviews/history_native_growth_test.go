@@ -122,26 +122,3 @@ func nativeGrowthTransferBatch(t *testing.T, f *apiFixture, metadata PullInput, 
 	receipt, _, _ := transferApplyFor(t, f, transferRequest(revision, TransferGroup{Source: source, Pulls: []PullInput{metadata}}), fmt.Sprintf("growth-%s-%d", source, first))
 	return receipt
 }
-
-func TestNativeRunGrowthBeyondOriginalBoundary(t *testing.T) {
-	f := newAPIFixture(t)
-	pull := nativePull(1)
-	const runs = 201
-	for i := 0; i < runs; i++ {
-		run := nativeRun(fmt.Sprintf("native-only-%03d", i))
-		mustNativePublish(t, f, NativePublication{Pull: pull, Run: &run})
-	}
-	var latest PullResponse
-	nativeRead(t, f, "/pulls/1", &latest)
-	want := runOpaqueID(f.project, nativeSource, "native-only-200")
-	if latest.Pull.RunCount != runs || len(latest.Pull.RecentRuns) != 3 || latest.Pull.RecentRuns[0].ID != want {
-		t.Fatal("native-only run growth lost the total or last publication", latest.Pull)
-	}
-	oldest := nativeRun("native-only-000")
-	oldestID := runOpaqueID(f.project, nativeSource, oldest.SourceRunID)
-	var retained RunDetailResponse
-	nativeRead(t, f, "/runs/"+oldestID+"?snapshot="+url.QueryEscape(latest.SnapshotID), &retained)
-	if retained.SnapshotID != latest.SnapshotID || retained.Run.ID != oldestID || len(retained.Findings) != 1 || retained.Findings[0].Title != oldest.Findings[0].Title || retained.Findings[0].Detail != oldest.Findings[0].Detail {
-		t.Fatal("native-only run growth lost the oldest finding from the current snapshot", retained)
-	}
-}

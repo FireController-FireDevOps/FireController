@@ -3,16 +3,11 @@ package server_test
 import (
 	"strings"
 	"testing"
-
-	"github.com/FireController-FireDevOps/FireController/internal/inbox"
 )
 
 // The worker page's role controls send these writes with the sign-in's cookie.
 func TestBrowserSessionChangesRolesWithProjectWrite(t *testing.T) {
 	f, project, actor, worker := retirementFixture(t)
-	if err := inbox.EnsureRolesSchema(t.Context(), f.store); err != nil {
-		t.Fatal(err)
-	}
 	reader, writer, revoked := "synthetic-role-browser-read-token-12345678", "synthetic-role-browser-write-token-1234567", "synthetic-role-browser-lost-token-12345678"
 	f.grant(t, project, reader, false)
 	f.grant(t, project, writer, true)

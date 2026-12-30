@@ -26,7 +26,7 @@ func replyConnection(t *testing.T, handler http.HandlerFunc) net.Conn {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := newHandoverServer(context.Background(), handler)
+	srv := newHTTPServer(context.Background(), handler)
 	go func() { _ = srv.Serve(listener) }()
 	t.Cleanup(func() { _ = srv.Close() })
 	conn, err := net.Dial("tcp", listener.Addr().String())

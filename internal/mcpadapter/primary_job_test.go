@@ -1,6 +1,7 @@
 package mcpadapter_test
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -8,9 +9,11 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/client"
 	"github.com/FireController-FireDevOps/FireController/internal/profile"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 func TestPrimaryJobToolsSDKStdioBoundReplayAndPages(t *testing.T) {
@@ -135,31 +138,53 @@ func TestPrimaryJobToolsStrictArgumentsBeforeCredentialAndHTTP(t *testing.T) {
 	}
 }
 
-func TestPrimaryJobAndPauseToolsKeepTheActingWorker(t *testing.T) {
-	f := mutationFixture(t)
-	service := httptest.NewServer(f.handler)
-	defer service.Close()
-	identity := profile.Context{Profile: "chosen", ServerURL: service.URL, InstanceID: f.store.InstanceID(), ProjectID: f.project, WorkerID: f.sender}
-	session := reviewControlsStdio(t, profiles(t, map[string]profile.Context{"chosen": identity}, f.credential), "chosen")
-	var job client.JobReceipt
-	decodeResult(t, call(t, session, "jobs_create", map[string]any{"idempotency_key": "target-job", "title": "Review", "worker_id": f.recipient}), &job)
-	var set client.PrimaryJobReceipt
-	var stopped client.WorkerPauseReceipt
-	decodeResult(t, call(t, session, "job_primary_replace", map[string]any{"idempotency_key": "target-focus", "worker_id": f.recipient, "expected_revision": 0, "job_id": job.ID}), &set)
-	decodeResult(t, call(t, session, "worker_pause_replace", map[string]any{"idempotency_key": "target-pause", "worker_id": f.recipient, "paused": true, "reason": "review", "expected_revision": 0}), &stopped)
-	target := map[string]any{"worker_id": f.recipient}
-	var focus client.PrimaryJob
-	var pause client.WorkerPause
-	decodeResult(t, call(t, session, "job_primary_read", target), &focus)
-	decodeResult(t, call(t, session, "worker_pause_read", target), &pause)
-	if set.ID != f.recipient || stopped.ID != f.recipient || focus.JobID != job.ID || !pause.Paused {
-		t.Fatal(set, stopped, focus, pause)
-	}
-	var jobs client.Page[client.PrimaryJobHistoryEntry]
-	var pauses client.Page[client.WorkerPauseHistoryEntry]
-	decodeResult(t, call(t, session, "job_primary_history", target), &jobs)
-	decodeResult(t, call(t, session, "worker_pause_history", target), &pauses)
-	if len(jobs.Items) != 1 || jobs.Items[0].WorkerID != f.recipient || jobs.Items[0].ActorWorkerID != f.sender || len(pauses.Items) != 1 || pauses.Items[0].WorkerID != f.recipient || pauses.Items[0].ActorWorkerID != f.sender {
-		t.Fatal(jobs, pauses)
+// testReadToolSharedDeadlineAndCancellation proves a single-read MCP tool
+// spends one five-second budget, honors owned cancellation and never fans out.
+func testReadToolSharedDeadlineAndCancellation(t *testing.T, tool, pathSuffix string) {
+	for _, mode := range []string{"five-second-budget", "canceled-context"} {
+		t.Run(mode, func(t *testing.T) {
+			f := mutationFixture(t)
+			var reads atomic.Int64
+			service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/v1/instance" {
+					if mode == "five-second-budget" {
+						select {
+						case <-time.After(150 * time.Millisecond):
+						case <-r.Context().Done():
+							return
+						}
+					}
+					f.handler.ServeHTTP(w, r)
+					return
+				}
+				if strings.HasSuffix(r.URL.Path, pathSuffix) {
+					reads.Add(1)
+					<-r.Context().Done()
+					return
+				}
+				t.Error("unexpected fanout")
+			}))
+			defer service.Close()
+			a := f.adapter(t, service.URL, f.sender)
+			if mode == "canceled-context" {
+				a.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
+					return func(ctx context.Context, method string, request mcp.Request) (mcp.Result, error) {
+						if method == "tools/call" {
+							ctx, cancel := context.WithTimeout(ctx, 40*time.Millisecond)
+							defer cancel()
+							return next(ctx, method, request)
+						}
+						return next(ctx, method, request)
+					}
+				})
+			}
+			session := connect(t, a, "")
+			start := time.Now()
+			diagnosticResult(t, call(t, session, tool, map[string]any{}), "deadline_exceeded", false)
+			elapsed := time.Since(start)
+			if reads.Load() != 1 || mode == "five-second-budget" && (elapsed < 4500*time.Millisecond || elapsed > 6*time.Second) || mode == "canceled-context" && elapsed > time.Second {
+				t.Fatal("shared deadline/cancellation failed", elapsed, reads.Load())
+			}
+		})
 	}
 }

@@ -344,53 +344,6 @@ func TestConditionalGETByteBudgetAndMutationsAreNotCached(t *testing.T) {
 	}
 }
 
-// Uncached history and branch reads must neither use an older cached response
-// nor replace the cache with the uncached observation.
-func TestConditionalGETExplicitBypassSkipsLookupAndRetention(t *testing.T) {
-	var calls atomic.Int64
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		n := calls.Add(1)
-		wantHeader := ""
-		if n == 4 {
-			wantHeader = `"cached"`
-		}
-		if got := r.Header.Get("If-None-Match"); got != wantHeader {
-			t.Errorf("read %d ETag = %q, want %q", n, got, wantHeader)
-		}
-		switch n {
-		case 1:
-			w.Header().Set("ETag", `"first-uncached"`)
-			_, _ = w.Write([]byte(`{"value":1}`))
-		case 2:
-			w.Header().Set("ETag", `"cached"`)
-			_, _ = w.Write([]byte(`{"value":2}`))
-		case 3:
-			w.Header().Set("ETag", `"second-uncached"`)
-			_, _ = w.Write([]byte(`{"value":3}`))
-		case 4:
-			w.WriteHeader(http.StatusNotModified)
-		default:
-			t.Error("unexpected request", n)
-		}
-	}))
-	defer server.Close()
-	g := testGitHub(server, "secret")
-	for _, tc := range []struct {
-		cache bool
-		want  string
-	}{
-		{false, `{"value":1}`}, {true, `{"value":2}`}, {false, `{"value":3}`}, {true, `{"value":2}`},
-	} {
-		data, _, status, err := g.requestBytesWithConditional(t.Context(), http.MethodGet, "/fixture", nil, nil, tc.cache)
-		if err != nil || status != http.StatusOK || string(data) != tc.want {
-			t.Fatalf("cache=%t: response=%s status=%d err=%v", tc.cache, data, status, err)
-		}
-	}
-	if calls.Load() != 4 {
-		t.Fatal("unexpected request count", calls.Load())
-	}
-}
-
 // A 304 may add Date or replace a multi-valued Date header, changing the
 // actual retained size even when the body and ETag are unchanged.
 func TestConditionalRevalidationTracksDateByteDelta(t *testing.T) {

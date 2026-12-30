@@ -41,6 +41,24 @@ func ValidateFleetWakeReportOptions(o FleetWakeReportOptions) error {
 	return nil
 }
 
+// matchesProjectReceipt preserves connector/exact identity; only saved local
+// profiles may resolve a stable handle through an independently authorized read.
+func (c *Client) matchesProjectReceipt(ctx context.Context, id string) (bool, error) {
+	expected := c.identity.ProjectID
+	if id == expected {
+		return true, nil
+	}
+	if c.credentialFile == "" || !handlePattern.MatchString(expected) || !cleanText(id, 128) ||
+		id == "." || id == ".." || strings.ContainsAny(id, `\%?#`) || strings.IndexFunc(id, unicode.IsControl) >= 0 {
+		return false, nil
+	}
+	var project ProjectSummary
+	if err := c.requestBounded(ctx, http.MethodGet, c.projectPath(), nil, true, "", nil, http.StatusOK, false, &project, 8<<10, decodeResponse); err != nil {
+		return false, err
+	}
+	return project.ID == id && project.Handle == expected, nil
+}
+
 // FleetWakeReport reads retained project evidence once. Attention event counts
 // do not establish that a host or connector attempted or delivered a wake.
 func (c *Client) FleetWakeReport(ctx context.Context, options FleetWakeReportOptions) (FleetWakeReport, error) {

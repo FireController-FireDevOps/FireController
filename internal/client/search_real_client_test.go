@@ -13,6 +13,8 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/search"
 )
 
+// From #230: the real client finds a job through the running index and reads
+// What changed after an exact job-update replay and withdrawal.
 func TestSearchAndJobChangesRealClient(t *testing.T) {
 	f := newMutationFixture(t, reviews.EnsureSchema)
 	index := search.New(f.store, filepath.Dir(f.tokenFile))
@@ -24,9 +26,8 @@ func TestSearchAndJobChangesRealClient(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	title, body := "What changed", "Exact authored body"
-	zero, one := int64(0), int64(1)
-	patch := client.UpdateJobRequest{ExpectedRevision: 1, WhatChanged: &client.WhatChanged{Title: &title, Body: &body, ExpectedRevision: &zero}}
+	body := "Exact authored body"
+	patch := client.UpdateJobRequest{ExpectedRevision: 1, WhatChanged: &client.WhatChanged{Title: "What changed", Body: body, Size: "big"}}
 	first, err := c.UpdateJob(t.Context(), "publish-note", job.ID, patch)
 	if err != nil || first.Revision != 2 {
 		t.Fatal(first, err)
@@ -53,16 +54,11 @@ func TestSearchAndJobChangesRealClient(t *testing.T) {
 		}
 		time.Sleep(30 * time.Millisecond)
 	}
-	empty := ""
-	_, err = c.UpdateJob(t.Context(), "clear-note", job.ID, client.UpdateJobRequest{ExpectedRevision: 2, WhatChanged: &client.WhatChanged{Title: &empty, Body: &empty, ExpectedRevision: &one}})
-	if err != nil {
+	if _, err = c.UpdateJob(t.Context(), "clear-note", job.ID, client.UpdateJobRequest{ExpectedRevision: 2, WhatChanged: &client.WhatChanged{}}); err != nil {
 		t.Fatal(err)
 	}
 	changes, err = c.JobChanges(t.Context(), 1)
 	if err != nil || len(changes.Items) != 0 {
 		t.Fatal(changes, err)
-	}
-	if f.providerCalls.Load() != 1 {
-		t.Fatal("unexpected provider operation")
 	}
 }

@@ -14,7 +14,7 @@ func TestStoredSettingsRemainCompatible(t *testing.T) {
 		}
 		seen[d.Key] = true
 	}
-	for _, key := range []string{AutoRestack, HostedDispatch, CLIDispatch, JobQuietTimeout, WorkerLaunchDeadline, ContactFeed, RoutineWakeIntervalPrefix + "worker_" + strings.Repeat("a", 32)} {
+	for _, key := range []string{AutoRestack, HostedDispatch, CLIDispatch, JobQuietTimeout, WorkerLaunchDeadline, CoordinatorFeed, RoutineWakeIntervalPrefix + "worker_" + strings.Repeat("a", 32)} {
 		d, ok := Lookup(key)
 		if !ok || !d.ValidValue(d.Default) {
 			t.Fatal(key, d)
@@ -23,20 +23,23 @@ func TestStoredSettingsRemainCompatible(t *testing.T) {
 		if !ok || got.Key != key || !got.ValidValue(d.Default) {
 			t.Fatal(got)
 		}
-		if got.ValidScope("instance") && got.WriteAuthority["instance"] != "instance_admin" {
+		if got.ValidScope("instance") && got.WriteAuthority["instance"] != "operations_manager" {
 			t.Fatal(got)
 		}
 	}
 	d, _ := Lookup(JobQuietTimeout)
-	if d.Default != "7200" || d.ValidValue("0") || d.ValidValue("01") || !d.ValidValue("2592000") || d.ValidValue("2592001") {
+	if d.Default != "14400" || d.ValidValue("0") || d.ValidValue("01") || !d.ValidValue("2592000") || d.ValidValue("2592001") {
 		t.Fatal(d)
 	}
-	feed, _ := Lookup(ContactFeed)
+	feed, _ := Lookup(CoordinatorFeed)
 	if !feed.ValidValue(Quiet) || feed.ValidScope("instance") {
 		t.Fatal(feed)
 	}
 	newKey, _ := Lookup(IntegrationBranch)
-	if _, ok := StoredDescriptor(newKey.StorageKey()); ok {
+	if got, ok := StoredDescriptor(newKey.StorageKey()); !ok || got.Key != IntegrationBranch {
+		t.Fatal("missing integration branch descriptor")
+	}
+	if _, ok := StoredDescriptor(newKey.StorageKey() + ".unknown"); ok {
 		t.Fatal("uninstalled storage key accepted")
 	}
 }
@@ -83,7 +86,7 @@ func TestSettingsListsRequireOneJSONValue(t *testing.T) {
 func TestReviewPolicyWriteAuthority(t *testing.T) {
 	for _, key := range []string{RequiredChannels, MaxReviewFiles, BlockOnIncoming, RoundDefaults, RoundSizeTiers} {
 		d, ok := Lookup(key)
-		if !ok || d.Store != StorePolicy || d.WriteAuthority["project"] != "project_admin" {
+		if !ok || d.Store != StorePolicy || d.WriteAuthority["project"] != "project_write" {
 			t.Errorf("policy setting %s has write authority %v", key, d.WriteAuthority)
 		}
 	}

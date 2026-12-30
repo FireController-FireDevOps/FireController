@@ -26,9 +26,6 @@ func TestReviewOperationStatusCLIWaitsForScheduledObservation(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]string{"instance_id": f.store.InstanceID()})
 			return
 		}
-		if r.Header.Get("X-FC-Review-Blockers") != "true" || r.Header.Get("X-FC-Hosted-Observer") != "1" {
-			t.Error("missing original operation diagnostics")
-		}
 		if r.Method != "GET" || r.URL.Path != "/api/v1/projects/"+project+"/reviews/operations/"+id+"/status" || r.Header.Get("Prefer") != "wait=0" || r.Header.Get("Idempotency-Key") != "" || r.Header.Get("X-FC-Worker") != worker {
 			t.Error("status guidance changed read semantics")
 		}
@@ -97,10 +94,14 @@ func TestReviewOperationHeldGuidanceCLICompactAndDiagnostics(t *testing.T) {
 						t.Error("compact read did not negotiate source-refusal v4")
 					}
 					compactReads.Add(1)
-					_ = json.NewEncoder(w).Encode(status)
+					fields := map[string]any{}
+					data, _ := json.Marshal(status)
+					_ = json.Unmarshal(data, &fields)
+					fields["future_metadata"] = map[string]any{"private": "PRIVATE_IGNORED_METADATA"}
+					_ = json.NewEncoder(w).Encode(fields)
 				case base:
-					if r.Header.Get("X-FC-Source-Refusal") != "v4" {
-						t.Error("full read lost source-refusal v4 negotiation")
+					if r.Header.Get("X-FC-Source-Refusal") != "v4" || r.Header.Get("X-FC-Operation-Evidence") != "true" {
+						t.Error("full read lost source-refusal v4 negotiation or original evidence opt-in")
 					}
 					fullReads.Add(1)
 					_ = json.NewEncoder(w).Encode(full)

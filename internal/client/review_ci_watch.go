@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"regexp"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
@@ -19,7 +18,7 @@ const CIWatchDefaultSeconds = 300
 
 type CIWatchTarget struct {
 	PullNumber          int64             `json:"pull_number"`
-	HeadSHA             string            `json:"head_sha"`
+	HeadSHA             string            `json:"head_sha,omitempty"`
 	BaseSHA             string            `json:"base_sha,omitempty"`
 	AfterObservationKey string            `json:"after_observation_key,omitempty"`
 	FailureWorkflowIDs  []int64           `json:"failure_workflow_ids,omitempty"`
@@ -116,16 +115,25 @@ type CIWatchResult struct {
 }
 
 func ValidateCIWatchTargets(targets []CIWatchTarget) error {
+	return validateCIWatchTargets(targets, false)
+}
+
+// ValidateCIWatchCLITargets additionally accepts headless PR targets.
+func ValidateCIWatchCLITargets(targets []CIWatchTarget) error {
+	return validateCIWatchTargets(targets, true)
+}
+
+func validateCIWatchTargets(targets []CIWatchTarget, allowResolve bool) error {
 	if len(targets) < 1 || len(targets) > CIWatchMaxTargets {
 		return validation()
 	}
 	seen := map[int64]bool{}
 	for _, target := range targets {
-		if !validPullNumber(target.PullNumber) || seen[target.PullNumber] || !controlHex(target.HeadSHA, 40) || target.BaseSHA != "" && !controlHex(target.BaseSHA, 40) || target.AfterObservationKey != "" && (target.BaseSHA == "" || !controlHex(target.AfterObservationKey, 64)) {
+		if !validPullNumber(target.PullNumber) || seen[target.PullNumber] || target.HeadSHA == "" && (!allowResolve || target.BaseSHA != "" || target.AfterObservationKey != "") || target.HeadSHA != "" && !controlHex(target.HeadSHA, 40) || target.BaseSHA != "" && !controlHex(target.BaseSHA, 40) || target.AfterObservationKey != "" && (target.BaseSHA == "" || !controlHex(target.AfterObservationKey, 64)) {
 			return validation()
 		}
 		seen[target.PullNumber] = true
-		if request := target.MainJob; request != nil && (request.WorkflowID <= 0 || strings.TrimSpace(request.Name) == "" || !controlText(request.Name, 255, true)) {
+		if target.MainJob != nil && (target.MainJob.WorkflowID <= 0 || !controlText(target.MainJob.Name, 255, true)) {
 			return validation()
 		}
 		if target.FailureWorkflowIDs != nil && len(target.FailureWorkflowIDs) == 0 || len(target.FailureWorkflowIDs) > 16 {
@@ -145,18 +153,23 @@ func ValidateCIWatchTargets(targets []CIWatchTarget) error {
 // WatchCI collects fresh CI facts for exact commit pins. This POST is a read:
 // it has no idempotency key, enrollment, mutation retry or unknown-write result.
 func (c *Client) WatchCI(ctx context.Context, targets []CIWatchTarget, seconds int) (CIWatchResult, error) {
-	return c.watchCI(ctx, targets, seconds, false, false)
+	return c.watchCI(ctx, targets, seconds, false, false, false)
 }
 
 // WatchCIWithFailedJobs is the agent read: a failed target names up to three
 // failed Actions jobs with GitHub links, and a single-target wait also asks
 // for bounded failed test names. Optional details never change the verdict.
 func (c *Client) WatchCIWithFailedJobs(ctx context.Context, targets []CIWatchTarget, seconds int) (CIWatchResult, error) {
-	return c.watchCI(ctx, targets, seconds, len(targets) == 1, true)
+	return c.watchCI(ctx, targets, seconds, false, len(targets) == 1, true)
 }
 
-func (c *Client) watchCI(ctx context.Context, targets []CIWatchTarget, seconds int, failedTests, failedJobs bool) (CIWatchResult, error) {
-	if ValidateCIWatchTargets(targets) != nil || ValidateReviewOperationWait(seconds) != nil {
+// WatchCIWithFailedTests opts a single-target agent CLI call into bounded diagnostics.
+func (c *Client) WatchCIWithFailedTests(ctx context.Context, targets []CIWatchTarget, seconds int) (CIWatchResult, error) {
+	return c.watchCI(ctx, targets, seconds, true, len(targets) == 1, true)
+}
+
+func (c *Client) watchCI(ctx context.Context, targets []CIWatchTarget, seconds int, allowResolve, failedTests, failedJobs bool) (CIWatchResult, error) {
+	if validateCIWatchTargets(targets, allowResolve) != nil || ValidateReviewOperationWait(seconds) != nil {
 		return CIWatchResult{}, validation()
 	}
 	targets = append([]CIWatchTarget(nil), targets...)
@@ -167,9 +180,17 @@ func (c *Client) watchCI(ctx context.Context, targets []CIWatchTarget, seconds i
 			targets[i].MainJob = &copy
 		}
 	}
+	type wireTarget struct {
+		CIWatchTarget
+		ResolveHead bool `json:"resolve_head,omitempty"`
+	}
+	var wire []wireTarget
+	for _, target := range targets {
+		wire = append(wire, wireTarget{target, target.HeadSHA == ""})
+	}
 	body, err := json.Marshal(struct {
-		Targets []CIWatchTarget `json:"targets"`
-	}{targets})
+		Targets []wireTarget `json:"targets"`
+	}{wire})
 	if err != nil {
 		return CIWatchResult{}, validation()
 	}
@@ -211,7 +232,7 @@ func (c *Client) watchCI(ctx context.Context, targets []CIWatchTarget, seconds i
 				err = &copy
 			}
 		}
-		return CIWatchResult{}, ciWatchTargetError(err, "", targets)
+		return CIWatchResult{}, reviewWaitTargetError(err, "", targets)
 	}
 	if value.ProjectID != c.identity.ProjectID || !validCIWatchResult(value, targets) {
 		return CIWatchResult{}, invalidResponse()
@@ -363,6 +384,12 @@ func validCIWatchResult(value CIWatchResult, targets []CIWatchTarget) bool {
 	var started bool
 	for i, item := range value.Targets {
 		pin := targets[i]
+		if pin.HeadSHA == "" {
+			if item.HeadSHA != "" && !controlHex(item.HeadSHA, 40) {
+				return false
+			}
+			pin.HeadSHA = item.HeadSHA
+		}
 		if item.Reason == "ci_merge_base_mismatch" && (item.State != "pending" || item.Selection != "") {
 			return false
 		}

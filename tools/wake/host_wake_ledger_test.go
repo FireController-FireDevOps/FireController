@@ -150,7 +150,7 @@ func TestHostWakeBusyRecipientRetainsOnlyItsOwnPendingDelivery(t *testing.T) {
 	dispatch := func(work hostWakeWork, sendError error) bool {
 		n := newNotifier(&Config{}, &Worker{Name: work.Claim.WorkerID}, nil)
 		n.hostLookup = func(context.Context) (client.WakeLocation, error) {
-			return client.WakeLocation{WakeLocationClaim: client.WakeLocationClaim{Kind: "codex", Target: work.Claim.Target}}, nil
+			return client.WakeLocation{Kind: "codex", Target: work.Claim.Target}, nil
 		}
 		n.inboxLookup = func(context.Context) (client.WakeInboxDigest, error) { return client.WakeInboxDigest{Pending: 1}, nil }
 		n.hostDone = func(b wakeBatch) {

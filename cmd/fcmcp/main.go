@@ -7,6 +7,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/FireController-FireDevOps/FireController/internal/clientupdate"
 	"github.com/FireController-FireDevOps/FireController/internal/mcpadapter"
 )
 
@@ -22,5 +23,6 @@ func run() int {
 		name, value, _ := strings.Cut(entry, "=")
 		env[name] = value
 	}
+	go clientupdate.Watch(ctx)
 	return mcpadapter.Run(ctx, os.Args[1:], env, os.Stdin, os.Stdout, os.Stderr)
 }

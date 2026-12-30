@@ -70,8 +70,11 @@ func TestMessageWaitToolsSDKDiscoveryQuietConcurrentDeliveryAndCancel(t *testing
 			Additional bool `json:"additionalProperties"`
 		}
 		raw, _ := json.Marshal(tool.InputSchema)
-		if json.Unmarshal(raw, &schema) != nil || len(schema.Properties) != 4 || schema.Properties["include_assignments"] == nil || len(schema.Required) != 1 || schema.Required[0] != "cursor" || schema.Additional || !tool.Annotations.ReadOnlyHint || !tool.Annotations.IdempotentHint || tool.Annotations.OpenWorldHint == nil || *tool.Annotations.OpenWorldHint || tool.Annotations.DestructiveHint == nil || *tool.Annotations.DestructiveHint {
+		if json.Unmarshal(raw, &schema) != nil || len(schema.Properties) != 3 || len(schema.Required) != 1 || schema.Required[0] != "cursor" || schema.Additional || !tool.Annotations.ReadOnlyHint || !tool.Annotations.IdempotentHint || tool.Annotations.OpenWorldHint == nil || *tool.Annotations.OpenWorldHint || tool.Annotations.DestructiveHint == nil || *tool.Annotations.DestructiveHint {
 			t.Fatal("schema/annotations")
+		}
+		if !strings.Contains(string(raw), "inbox_snapshot.event_cursor") {
+			t.Fatal("cursor discovery omitted its source")
 		}
 	}
 	if !found || reads != 1 || writesCount != 0 {
@@ -134,7 +137,7 @@ func TestMessageWaitToolsSDKDiscoveryQuietConcurrentDeliveryAndCancel(t *testing
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	done = start(ctx, map[string]any{"cursor": page.Cursor, "wait_seconds": 50, "limit": 100})
+	done = start(ctx, map[string]any{"cursor": page.Cursor, "wait_seconds": 900, "limit": 100})
 	select {
 	case <-entered:
 	case <-time.After(time.Second):
@@ -170,37 +173,27 @@ func TestMessageWaitToolsSDKDiscoveryQuietConcurrentDeliveryAndCancel(t *testing
 		t.Fatal("hidden retry/write/provider", streams.Load(), writes.Load(), f.providers.Load())
 	}
 
-	// New optional native mode uses the same actual session, without activating it
-	// for legacy callers. Recovery preserves the old assignment position.
+	// Check both SDK results before decoding can discard unexpected fields.
 	var assignmentStart client.InboxSnapshot
 	decodeResult(t, call(t, session, "inbox_snapshot", nil), &assignmentStart)
-	job := apiRequest(t, f.handler, http.MethodPost, "/api/v1/projects/"+f.project+"/jobs", f.admin, "mcp-assignment", f.sender, `{"title":"PRIVATE JOB BRIEF","worker_id":"`+f.recipient+`"}`, 201)
-	var selected client.MessageEventPage
-	selectedResult := call(t, session, "wait_for_messages", map[string]any{"cursor": assignmentStart.EventCursor, "include_assignments": true, "wait_seconds": 2})
-	if raw, err := json.Marshal(selectedResult); err != nil || strings.Contains(string(raw), "PRIVATE JOB BRIEF") {
-		t.Fatal("assignment result could not be encoded or exposed the private title", err)
+	job := apiRequest(t, f.handler, http.MethodPost, "/api/v1/projects/"+f.project+"/jobs", f.admin, "mcp-assignment", f.sender, `{"title":"PRIVATE JOB BRIEF","worker_id":"`+f.recipient+`"}`, http.StatusCreated)
+	assignment := func(tool string, args map[string]any) int64 {
+		t.Helper()
+		result := call(t, session, tool, args)
+		if raw, err := json.Marshal(result); err != nil || strings.Contains(string(raw), "PRIVATE JOB BRIEF") {
+			t.Fatal(tool, "could not encode the assignment or exposed its private title", err)
+		}
+		var events client.MessageEventPage
+		decodeResult(t, result, &events)
+		if len(events.Items) != 1 || events.Items[0].Type != "job.assigned" || events.Items[0].ResourceID != job["id"] || events.Items[0].Payload.ConversationID != "" {
+			t.Fatal(tool, events)
+		}
+		return events.Items[0].Sequence
 	}
-	decodeResult(t, selectedResult, &selected)
-	<-entered
-	<-released
-	if len(selected.Items) != 1 || selected.Items[0].Type != "job.assigned" || selected.Items[0].ResourceID != job["id"] || selected.Items[0].Payload.ConversationID != "" {
-		t.Fatal(selected)
-	}
-	var defaultReplay client.MessageEventPage
-	decodeResult(t, call(t, session, "inbox_events", map[string]any{"cursor": assignmentStart.EventCursor}), &defaultReplay)
-	if len(defaultReplay.Items) != 0 {
-		t.Fatal("default event selection changed", defaultReplay)
-	}
-	var recovery client.InboxSnapshot
-	decodeResult(t, call(t, session, "inbox_snapshot", map[string]any{"assignment_after": assignmentStart.EventCursor}), &recovery)
-	var recovered client.MessageEventPage
-	recoveredResult := call(t, session, "inbox_events", map[string]any{"cursor": recovery.EventCursor, "include_assignments": true})
-	if raw, err := json.Marshal(recoveredResult); err != nil || strings.Contains(string(raw), "PRIVATE JOB BRIEF") {
-		t.Fatal("assignment result could not be encoded or exposed the private title", err)
-	}
-	decodeResult(t, recoveredResult, &recovered)
-	if len(recovered.Items) != 1 || recovered.Items[0].Sequence != selected.Items[0].Sequence || writes.Load() != 0 {
-		t.Fatal("recovery or read custody", recovered, writes.Load())
+	delivered := assignment("wait_for_messages", map[string]any{"cursor": assignmentStart.EventCursor, "wait_seconds": 2})
+	replayed := assignment("inbox_events", map[string]any{"cursor": assignmentStart.EventCursor})
+	if replayed != delivered || writes.Load() != 0 {
+		t.Fatal("assignment replay or unexpected write", delivered, replayed, writes.Load())
 	}
 }
 
@@ -211,13 +204,25 @@ func TestMessageWaitToolsInvalidBeforeCredentialsOrHTTP(t *testing.T) {
 	identity := localContext()
 	identity.ServerURL = service.URL
 	session := connect(t, adapter(t, profiles(t, map[string]profile.Context{"alpha": identity}, "missing-credential"), "alpha"), "")
-	for _, bad := range []int{0, client.MessageWaitMaxSeconds + 1} {
-		d := diagnosticResult(t, call(t, session, "wait_for_messages", map[string]any{"cursor": "PRIVATE", "wait_seconds": bad}), "invalid_arguments", false)
-		if !strings.Contains(d.Message, "wait_seconds") || !strings.Contains(d.Message, "1 through 60") || strings.Contains(d.Message, "PRIVATE") {
-			t.Fatal(d)
+	missing, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "wait_for_messages"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := diagnosticResult(t, missing, "invalid_arguments", false); !strings.Contains(d.Message, "cursor is required") {
+		t.Fatal("omitted arguments lost the required-field diagnostic", d)
+	}
+	for _, raw := range []string{`{}`, `{"limit":6,"wait_seconds":2}`, `{"cursor":null}`, `{"cursor":""}`, `{"cursor":17}`, `{"cursor":{"private":"NOT_A_CURSOR"}}`} {
+		d := diagnosticResult(t, call(t, session, "wait_for_messages", json.RawMessage(raw)), "invalid_arguments", false)
+		fields, ok := d.Details.(map[string]any)
+		if !ok || fields["field"] != "cursor" || !strings.Contains(d.Message, "cursor is required") || !strings.Contains(d.Action, "inbox_snapshot.event_cursor") || !strings.Contains(d.Action, "No request was sent") || strings.Contains(d.Action, "binding") {
+			t.Fatal("missing cursor received unrelated recovery", d)
+		}
+		body, _ := json.Marshal(d)
+		if strings.Contains(string(body), "NOT_A_CURSOR") {
+			t.Fatal("diagnostic echoed private input")
 		}
 	}
-	for _, raw := range []string{`{}`, `null`, `{"cursor":null}`, `{"cursor":""}`, `{"cursor":" x"}`, `{"cursor":"x\n"}`, `{"cursor":"\ud800"}`, `{"cursor":"x","cursor":"y"}`, `{"Cursor":"x"}`, `{"cursor":"` + strings.Repeat("é", 2048) + `x"}`, `{"cursor":"x","limit":0}`, `{"cursor":"x","limit":101}`, `{"cursor":"x","limit":null}`, `{"cursor":"x","limit":1.0}`, `{"cursor":"x","wait_seconds":0}`, `{"cursor":"x","wait_seconds":61}`, `{"cursor":"x","wait_seconds":null}`, `{"cursor":"x","wait_seconds":"1"}`, `{"cursor":"x","wait_seconds":1e0}`, `{"cursor":"x","wait_seconds":1,"wait_seconds":2}`, `{"cursor":"x","worker_id":"other"}`, `{"cursor":"x","unread":true}`} {
+	for _, raw := range []string{`{}`, `null`, `{"cursor":null}`, `{"cursor":""}`, `{"cursor":" x"}`, `{"cursor":"x\n"}`, `{"cursor":"\ud800"}`, `{"cursor":"x","cursor":"y"}`, `{"Cursor":"x"}`, `{"cursor":"` + strings.Repeat("é", 2048) + `x"}`, `{"cursor":"x","limit":0}`, `{"cursor":"x","limit":101}`, `{"cursor":"x","limit":null}`, `{"cursor":"x","limit":1.0}`, `{"cursor":"x","wait_seconds":0}`, `{"cursor":"x","wait_seconds":901}`, `{"cursor":"x","wait_seconds":null}`, `{"cursor":"x","wait_seconds":"1"}`, `{"cursor":"x","wait_seconds":1e0}`, `{"cursor":"x","wait_seconds":1,"wait_seconds":2}`, `{"cursor":"x","worker_id":"other"}`, `{"cursor":"x","unread":true}`} {
 		diagnosticResult(t, call(t, session, "wait_for_messages", json.RawMessage(raw)), "invalid_arguments", false)
 	}
 	if calls.Load() != 0 {

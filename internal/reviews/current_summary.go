@@ -8,42 +8,9 @@ import (
 	"strings"
 )
 
-// CurrentSummarySchemaSQLV8 retains the canonical schema-five-through-eight
-// derived indexes for migration and read-only predecessor backup inspection.
-func CurrentSummarySchemaSQLV8() []string {
-	return []string{
-		`CREATE TABLE review_current_totals (
- project_id TEXT NOT NULL,
- pull_number INTEGER NOT NULL,
- run_count INTEGER NOT NULL CHECK(run_count>=0),
- attempt_count INTEGER NOT NULL CHECK(attempt_count>=0),
- incomplete_run_count INTEGER NOT NULL CHECK(incomplete_run_count>=0 AND incomplete_run_count<=run_count),
- PRIMARY KEY(project_id,pull_number),
- FOREIGN KEY(project_id,pull_number) REFERENCES review_current_pulls(project_id,number) ON DELETE CASCADE
-);`,
-		`CREATE TABLE review_current_attempt_order (
- project_id TEXT NOT NULL,
- source TEXT NOT NULL,
- source_attempt_id TEXT NOT NULL,
- pull_number INTEGER NOT NULL,
- channel TEXT NOT NULL,
- sort_key TEXT NOT NULL,
- position INTEGER NOT NULL CHECK(position>=0),
- PRIMARY KEY(project_id,source,source_attempt_id),
- FOREIGN KEY(project_id,source,source_attempt_id) REFERENCES review_current_attempts(project_id,source,source_attempt_id) ON DELETE CASCADE
-);`,
-		`CREATE INDEX review_current_attempt_order_latest ON review_current_attempt_order(project_id,pull_number,channel,sort_key DESC,position DESC);`,
-	}
-}
-
 type summaryTotals struct {
 	runs, attempts, incomplete int64
 	channels                   ChannelRunCounts
-}
-
-type currentSummarySQL interface {
-	HistoryQuery
-	ExecContext(context.Context, string, ...any) (sql.Result, error)
 }
 
 // Raw RFC3339 strings do not sort by instant across offsets or fractional
@@ -67,15 +34,6 @@ const currentAttemptRows = `SELECT c.project_id,c.source,c.source_attempt_id,c.p
  JOIN review_attempt_versions v ON v.project_id=m.project_id AND v.source=m.source AND v.source_attempt_id=m.source_attempt_id AND v.version_revision=m.version_revision`
 
 const insertAttemptOrderSQL = `INSERT INTO review_current_attempt_order(project_id,source,source_attempt_id,pull_number,channel,sort_key,position) VALUES(?,?,?,?,?,?,?)`
-
-func insertAttemptOrder(ctx context.Context, q currentSummarySQL, project, source string, number, position int64, attempt Attempt) error {
-	key, err := attemptSortKey(attempt)
-	if err != nil {
-		return err
-	}
-	_, err = q.ExecContext(ctx, insertAttemptOrderSQL, project, source, attempt.SourceAttemptID, number, attempt.Channel, key, position)
-	return err
-}
 
 func readSummaryTotals(ctx context.Context, q HistoryQuery, project string, number int64) (summaryTotals, error) {
 	var totals summaryTotals
@@ -117,18 +75,9 @@ func validSummaryTotals(totals summaryTotals) bool {
 // verifies derived values against exact current versions, never grants native
 // execution authority, and is deliberately a full maintenance scan.
 func ValidateCurrentSummaries(ctx context.Context, q HistoryQuery) error {
-	var version int
-	if err := q.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key='schema:reviews'`).Scan(&version); err != nil {
-		return err
-	}
 	columns := summaryAttemptColumns
-	if version < 8 {
-		columns = summaryAttemptColumnsV7 + `,''`
-	}
-	if version >= 9 {
-		if err := validateChannelRunCounts(ctx, q, version); err != nil {
-			return err
-		}
+	if err := validateChannelRunCounts(ctx, q); err != nil {
+		return err
 	}
 	queries := []string{
 		`SELECT 1 FROM review_current_pulls p LEFT JOIN review_current_totals t ON t.project_id=p.project_id AND t.pull_number=p.number WHERE t.project_id IS NULL LIMIT 1`,
@@ -430,30 +379,6 @@ func (w *historySnapshotWrite) latestCurrentAttempts(ctx context.Context, tx His
 }
 
 const currentRunOrderPageSize = 256
-
-// CurrentRunOrderSchemaSQL defines a derived index of every current run's
-// channel and eligibility metadata. It does not grant review authority.
-func CurrentRunOrderSchemaSQL() []string {
-	return []string{
-		`CREATE TABLE review_current_run_order (
- project_id TEXT NOT NULL,
- id TEXT NOT NULL,
- pull_number INTEGER NOT NULL,
- channel TEXT NOT NULL,
- outcome TEXT NOT NULL,
- finalized INTEGER NOT NULL CHECK(finalized IN(0,1)),
- run_order INTEGER NOT NULL CHECK(run_order>=0),
- PRIMARY KEY(project_id,id),
- FOREIGN KEY(project_id,id) REFERENCES review_current_runs(project_id,id) ON DELETE CASCADE
-);`,
-		`CREATE INDEX review_current_run_order_eligible ON review_current_run_order(project_id,pull_number,channel,run_order DESC) WHERE outcome='completed' AND finalized=1;`,
-	}
-}
-
-const currentRunOrderSourceSQL = `SELECT c.project_id,c.id,c.pull_number,c.run_order,v.channel,v.outcome,v.finalized
- FROM review_current_runs c
- LEFT JOIN review_run_memberships m ON m.project_id=c.project_id AND m.id=c.id AND m.start_revision=c.start_revision
- LEFT JOIN review_run_versions v ON v.project_id=m.project_id AND v.id=m.id AND v.version_revision=m.version_revision`
 
 const insertCurrentRunOrderSQL = `INSERT INTO review_current_run_order(project_id,id,pull_number,channel,outcome,finalized,run_order)
  SELECT c.project_id,c.id,c.pull_number,v.channel,v.outcome,v.finalized,c.run_order

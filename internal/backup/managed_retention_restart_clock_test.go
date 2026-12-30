@@ -81,8 +81,8 @@ func TestManagedRetentionRestartAfterBetweenPassClockRollback(t *testing.T) {
 	if err = f.store.DB().QueryRowContext(t.Context(), `SELECT state FROM managed_backup_bundles WHERE id=?`, pending.LastSuccess.ID).Scan(&newState); err != nil {
 		t.Fatal(err)
 	}
-	if oldState != "cleanup_failed" || newState != "retained" {
-		t.Fatal("interrupted deletion lost ownership or its hold", oldState, newState)
+	if oldState != "deleting" || newState != "retained" {
+		t.Fatal("interrupted deletion lost its record", oldState, newState)
 	}
 	if !reflect.DeepEqual(firstBytes, restoreTree(t, first.LastSuccess.Path)) || !reflect.DeepEqual(newestBytes, restoreTree(t, pending.LastSuccess.Path)) {
 		t.Fatal("stop/restart changed either verified bundle")

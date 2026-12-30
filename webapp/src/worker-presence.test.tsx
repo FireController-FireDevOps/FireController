@@ -58,7 +58,7 @@ describe('worker client contact', () => {
     for (const ids of [
       [],
       [worker, worker],
-      ['worker,bad'],
+      ['worker_bad'],
       [worker + ' '],
       Array.from({ length: 101 }, (_, n) => 'worker_' + n.toString(16).padStart(32, '0')),
     ])

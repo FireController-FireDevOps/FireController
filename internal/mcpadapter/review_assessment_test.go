@@ -42,7 +42,7 @@ func TestReviewPolicyAssessmentMCPDiscoveryAndInvalidArgumentsAreLocal(t *testin
 			t.Fatal("assessment schema permits missing identity or selectors")
 		}
 		a := tool.Annotations
-		if a == nil || !a.ReadOnlyHint || !a.IdempotentHint || a.DestructiveHint == nil || *a.DestructiveHint || a.OpenWorldHint == nil || *a.OpenWorldHint || !strings.Contains(tool.Description, "captured comparison") || !strings.Contains(tool.Description, "No provider refresh") {
+		if a == nil || !a.ReadOnlyHint || !a.IdempotentHint || a.DestructiveHint == nil || *a.DestructiveHint || a.OpenWorldHint == nil || *a.OpenWorldHint || !strings.Contains(tool.Description, "completed PR/channel review progress") || !strings.Contains(tool.Description, "later Git changes preserve progress") || !strings.Contains(tool.Description, "No provider refresh") {
 			t.Fatal("assessment effects/scope description incorrect")
 		}
 	}
@@ -132,11 +132,8 @@ func TestReviewPolicyAssessmentMCPExactIncomingCount(t *testing.T) {
 	defer service.Close()
 	binding.ServerURL = service.URL
 	session := reviewControlsStdio(t, profiles(t, map[string]profile.Context{"chosen": binding}, credential(t)), "chosen")
-	var got client.ReviewPolicyAssessmentOutput
+	var got client.ReviewPolicyAssessment
 	decodeResult(t, call(t, session, "review_policy_assess", map[string]any{"evidence_id": evidenceID}), &got)
-	if len(got.Channels) != 1 || got.Channels[0].Reason != "" || got.Channels[0].NextAction != "" || got.Channels[0].RoundsComplete {
-		t.Fatal("incoming routes added spurious channel guidance", got)
-	}
 	if got.IncomingRoutesPending != 103 || got.IncomingRoutesCapacity || !got.Channels[0].Covered || got.State != "held" || requests.Load() != 2 {
 		t.Fatal("MCP lost exact hold or independent completion", got)
 	}

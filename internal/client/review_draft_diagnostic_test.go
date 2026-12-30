@@ -76,7 +76,12 @@ func TestAgentDraftDiagnosticNeverInfersMissingSourceFacts(t *testing.T) {
 	if old.Diagnostic == nil || strings.Contains(old.Diagnostic.Explanation, "Draft") || !strings.Contains(old.Diagnostic.Explanation, "did not retain its exact failure cause") {
 		t.Fatal("historical cause was invented")
 	}
-
+	pending := &ReviewPendingEvidence{Items: []ReviewPendingEvidenceItem{{OperationID: "original_operation", Reason: "source_unfinalized"}}}
+	value := ReviewOperationStatus{Channel: "hosted", State: "held", Reason: "review_evidence_pending", NextAction: "read_diagnostics", PendingEvidence: pending}
+	result := AgentReviewOperationStatus(value)
+	if !reflect.DeepEqual(result.Diagnostic, pendingEvidenceDiagnostic(pending)) || result.NextAction != "resolve_pending_evidence" {
+		t.Fatal("existing evidence priority changed")
+	}
 }
 
 func TestQueuedCLIDraftDiagnosticKeepsOriginalRequest(t *testing.T) {

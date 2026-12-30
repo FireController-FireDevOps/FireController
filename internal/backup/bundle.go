@@ -161,7 +161,7 @@ func hashPrivateBuffer(ctx context.Context, path string, limit int64, buffer []b
 		return Artifact{}, invalid()
 	}
 	h := sha256.New()
-	n, err := io.CopyBuffer(h, contextReader{ctx, io.LimitReader(f, before.Size())}, buffer)
+	n, err := io.CopyBuffer(h, contextReader{ctx, io.LimitReader(&core.UncachedReader{File: f}, before.Size())}, buffer)
 	if err != nil {
 		return Artifact{}, retentionReadError(ctx, err)
 	}
@@ -346,7 +346,7 @@ func inspectManifest(ctx context.Context, bundleDir string) (Manifest, error) {
 		return m, err
 	}
 	absolute, _ := filepath.Abs(bundleDir)
-	if err = validateArchivedSnapshot(ctx, absolute, m, false); err != nil {
+	if err = validateSnapshot(ctx, absolute, m); err != nil {
 		return m, err
 	}
 	return m, nil
@@ -411,8 +411,12 @@ func inspectBundleIntegrity(ctx context.Context, bundleDir string) (Manifest, er
 	return m, nil
 }
 func Inspect(ctx context.Context, bundleDir string) (Summary, error) {
-	source, err := InspectSource(ctx, bundleDir)
-	return source.Summary, err
+	m, err := inspectManifest(ctx, bundleDir)
+	if err != nil {
+		return Summary{}, err
+	}
+	absolute, _ := filepath.Abs(bundleDir)
+	return checkedSummary(ctx, m, absolute, absolute, "verified")
 }
 
 // InspectedSource binds a local transfer to the canonical manifest inspected
@@ -422,18 +426,38 @@ type InspectedSource struct {
 	ManifestSHA256 string `json:"-"`
 }
 
-func InspectSource(ctx context.Context, bundleDir string) (InspectedSource, error) {
-	m, err := inspectManifest(ctx, bundleDir)
+// InspectTransferSource gives the offsite batch a no-new-source outcome when
+// a sealed bundle from the expected instance has different schema versions.
+// A bundle eligible for transfer must pass the ordinary snapshot validator.
+func InspectTransferSource(ctx context.Context, bundleDir, instance string) (s InspectedSource, schemaMismatch bool, err error) {
+	m, err := inspectBundleIntegrity(ctx, bundleDir)
 	if err != nil {
-		return InspectedSource{}, err
+		return s, false, err
+	}
+	if m.SourceInstanceID != instance {
+		return s, false, invalid()
 	}
 	absolute, _ := filepath.Abs(bundleDir)
-	s, err := summary(m, absolute, "verified")
+	db, err := openSnapshot(ctx, filepath.Join(absolute, m.Database.Path))
 	if err != nil {
-		return InspectedSource{}, err
+		return s, false, err
 	}
-	hash, err := manifestHash(m)
-	return InspectedSource{Summary: s, ManifestSHA256: hash}, err
+	matches, err := schemaVersionsMatch(ctx, db)
+	if err == nil && !matches {
+		err = validateSnapshotIdentity(ctx, db, m)
+	}
+	db.Close()
+	if err != nil || !matches {
+		return s, err == nil, err
+	}
+	if err = validateSnapshot(ctx, absolute, m); err != nil {
+		return s, false, err
+	}
+	s.Summary, err = checkedSummary(ctx, m, absolute, absolute, "verified")
+	if err == nil {
+		s.ManifestSHA256, err = manifestHash(m)
+	}
+	return s, false, err
 }
 
 func within(path, parent string) bool {
@@ -509,16 +533,14 @@ type createdBundle struct {
 	owned    os.FileInfo
 }
 
-type managedDestinationWitnessKey struct{}
-
-func createManaged(ctx context.Context, store *core.Store, dataDir, destinationRoot string) (createdBundle, error) {
+func createManaged(ctx context.Context, store *core.Store, id, dataDir, destinationRoot string, base *linkBase) (createdBundle, error) {
 	if store == nil {
 		return createdBundle{}, unavailable()
 	}
 	if err := checkContext(ctx); err != nil {
 		return createdBundle{}, err
 	}
-	return createBundleWithClock(ctx, store.DB(), store.InstanceID(), dataDir, destinationRoot, time.Now, time.Since)
+	return createBundleWithID(ctx, store.DB(), store.InstanceID(), id, dataDir, destinationRoot, base, time.Now, time.Since)
 }
 
 // CreateFromDirectory opens an existing installation read-only, without Store
@@ -549,7 +571,15 @@ func createWithClock(ctx context.Context, sourceDB *sql.DB, identity, dataDir, d
 	return created.Summary, err
 }
 
-func createBundleWithClock(ctx context.Context, sourceDB *sql.DB, identity, dataDir, destinationRoot string, now func() time.Time, since func(time.Time) time.Duration) (out createdBundle, err error) {
+func createBundleWithClock(ctx context.Context, sourceDB *sql.DB, identity, dataDir, destinationRoot string, now func() time.Time, since func(time.Time) time.Duration) (createdBundle, error) {
+	return createBundleWithID(ctx, sourceDB, identity, core.NewID("backup"), dataDir, destinationRoot, nil, now, since)
+}
+
+func bundleStagingPath(destination, id string) string {
+	return filepath.Join(destination, "."+id+".pending")
+}
+
+func createBundleWithID(ctx context.Context, sourceDB *sql.DB, identity, id, dataDir, destinationRoot string, base *linkBase, now func() time.Time, since func(time.Time) time.Duration) (out createdBundle, err error) {
 	diagnostics := beginCreateDiagnostics(ctx, "preflight")
 	defer func() { diagnostics.finish(err) }()
 	if sourceDB == nil {
@@ -572,8 +602,7 @@ func createBundleWithClock(ctx context.Context, sourceDB *sql.DB, identity, data
 	if err = validateBundleDestination(destination); err != nil {
 		return out, err
 	}
-	witness, _ := ctx.Value(managedDestinationWitnessKey{}).(os.FileInfo)
-	if err = privateDirectory(destination, witness == nil); err != nil {
+	if err = privateDirectory(destination, true); err != nil {
 		return out, err
 	}
 	var livePath string
@@ -610,44 +639,14 @@ func createBundleWithClock(ctx context.Context, sourceDB *sql.DB, identity, data
 		return out, err
 	}
 	diagnostics.next("staging")
-	id := core.NewID("backup")
 	final := filepath.Join(destination, id)
-	stage := filepath.Join(destination, "."+id+".pending")
+	stage := bundleStagingPath(destination, id)
 	if _, statErr := os.Lstat(final); statErr == nil {
 		return out, exists()
 	} else if !errors.Is(statErr, os.ErrNotExist) {
 		return out, unavailable()
 	}
-	mkdirStage := func() error { return os.Mkdir(stage, 0700) }
-	if witness != nil {
-		// Bind staging to the directory verified by managed admission, not
-		// merely to its path. Recheck the named stage before using path-based
-		// snapshot operations; a replaced mount is unavailable, not empty.
-		root, rootErr := os.OpenRoot(destination)
-		if rootErr != nil {
-			return out, unavailable()
-		}
-		defer root.Close()
-		rootInfo, rootErr := root.Stat(".")
-		named, namedErr := os.Lstat(destination)
-		if rootErr != nil || namedErr != nil || !os.SameFile(witness, rootInfo) || !os.SameFile(witness, named) {
-			return out, unavailable()
-		}
-		mkdirStage = func() error {
-			child := filepath.Base(stage)
-			if err := root.Mkdir(child, 0700); err != nil {
-				return err
-			}
-			anchored, anchorErr := root.Lstat(child)
-			current, currentErr := os.Lstat(stage)
-			if anchorErr != nil || currentErr != nil || !os.SameFile(anchored, current) {
-				_ = root.Remove(child) // The new staging directory is still empty.
-				return unavailable()
-			}
-			return nil
-		}
-	}
-	if err = mkdirStage(); errors.Is(err, os.ErrExist) {
+	if err = os.Mkdir(stage, 0700); errors.Is(err, os.ErrExist) {
 		return out, exists()
 	} else if err != nil {
 		return out, unavailable()
@@ -685,7 +684,7 @@ func createBundleWithClock(ctx context.Context, sourceDB *sql.DB, identity, data
 	}
 	diagnostics.databaseBytes = m.Database.Bytes
 	diagnostics.next("capture_copy")
-	m.Artifacts, err = copyInventory(ctx, source, stage)
+	m.Artifacts, err = copyInventory(ctx, source, stage, id, base)
 	if err != nil {
 		return out, err
 	}
@@ -742,7 +741,7 @@ func createBundleWithClock(ctx context.Context, sourceDB *sql.DB, identity, data
 	if err := checkContext(ctx); err != nil {
 		return out, err
 	}
-	completed, err := summary(m, final, "complete")
+	completed, err := checkedSummary(ctx, m, stage, final, "complete")
 	if err != nil {
 		return out, err
 	}

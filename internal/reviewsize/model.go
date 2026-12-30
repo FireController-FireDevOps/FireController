@@ -85,12 +85,8 @@ func Message(a Assessment) string {
 			text += " " + countLabel(*a.CompletedReviews, "completed review") + " (historical)."
 		}
 	}
-	if a.AboveSuggested {
-		if a.CompletedReviews != nil && *a.CompletedReviews == 0 && a.RetainedReviews == 0 {
-			text += " Consider splitting before starting review."
-		} else {
-			text += " Leave space for further fixes."
-		}
+	if a.AboveSuggested && a.CompletedReviews != nil && *a.CompletedReviews == 0 && a.RetainedReviews == 0 {
+		text += " Consider splitting before starting review."
 	}
 	return text
 }
@@ -102,12 +98,14 @@ func countLabel(count int64, noun string) string {
 	return fmt.Sprintf("%d %s", count, noun)
 }
 
+// Valid checks the facts, not the message wording, so a client keeps working
+// with a server or stored receipt whose wording differs.
 func Valid(a Assessment, number int64) bool {
 	if a.PullNumber != number || number < 1 || number > 2147483647 {
 		return false
 	}
 	if a.Unavailable {
-		return a.SuggestedMaxPRFiles == 0 && a.MaxReviewFiles == 0 && a.Files == nil && a.RemainingFiles == nil && a.ExcessFiles == nil && a.CompletedReviews == nil && a.RetainedReviews == 0 && !a.AboveSuggested && a.Message == Message(a)
+		return a.SuggestedMaxPRFiles == 0 && a.MaxReviewFiles == 0 && a.Files == nil && a.RemainingFiles == nil && a.ExcessFiles == nil && a.CompletedReviews == nil && a.RetainedReviews == 0 && !a.AboveSuggested && a.Message != ""
 	}
 	limits := Limits{a.SuggestedMaxPRFiles, a.MaxReviewFiles}
 	if !limits.valid() || limits == (Limits{}) || a.RetainedReviews < 0 || a.Files != nil && (*a.Files < 0 || *a.Files > 2147483647) || a.CompletedReviews != nil && (*a.CompletedReviews < 0 || *a.CompletedReviews > a.RetainedReviews) {
@@ -115,5 +113,5 @@ func Valid(a Assessment, number int64) bool {
 	}
 	expected := Assess(number, limits, a.Files, a.CompletedReviews, a.RetainedReviews)
 	equal := func(a, b *int64) bool { return a == nil && b == nil || a != nil && b != nil && *a == *b }
-	return a.AboveSuggested == expected.AboveSuggested && equal(a.RemainingFiles, expected.RemainingFiles) && equal(a.ExcessFiles, expected.ExcessFiles) && a.Message == expected.Message
+	return a.AboveSuggested == expected.AboveSuggested && equal(a.RemainingFiles, expected.RemainingFiles) && equal(a.ExcessFiles, expected.ExcessFiles) && a.Message != ""
 }

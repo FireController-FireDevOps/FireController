@@ -34,7 +34,9 @@ func ValidateAttemptReasonsHistory(ctx context.Context, q HistoryQuery) error {
 		return err
 	}
 	rows.Close()
-	rows, err = q.QueryContext(ctx, `SELECT CASE WHEN length(CAST(latest_attempts_json AS BLOB))<=32768 THEN latest_attempts_json END FROM review_pull_versions`)
+	rows, err = q.QueryContext(ctx, `SELECT CASE WHEN length(CAST(body AS BLOB))<=32768 THEN body END FROM (
+ SELECT latest_attempts_json AS body FROM review_pull_versions WHERE latest_attempts_text IS NULL
+ UNION ALL SELECT t.body FROM review_pull_texts t WHERE EXISTS(SELECT 1 FROM review_pull_versions v WHERE v.latest_attempts_text=t.id))`)
 	if err != nil {
 		return err
 	}

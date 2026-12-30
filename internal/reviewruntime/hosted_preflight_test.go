@@ -126,6 +126,15 @@ func TestRetainHostedAllowanceActualCaptureThroughFinalActionGuard(t *testing.T)
 	}
 }
 
+func TestRetainHostedCooldownNamesMissingProof(t *testing.T) {
+	f, got, _ := hostedBridgeObserved(t)
+	err := RetainHostedCooldown(t.Context(), f.captures, f.f.engine, f.a, f.anchor, 2, got.Capture)
+	assertCoreErrorCode(t, err, "review_held")
+	if !strings.Contains(err.Error(), "cooldown") {
+		t.Fatalf("wrong missing proof: %v", err)
+	}
+}
+
 func TestRetainHostedAllowanceRejectsMismatchedAndUnprovenSources(t *testing.T) {
 	for name, change := range map[string]func(*HostedCaptureRecord){
 		"repository identity": func(r *HostedCaptureRecord) { r.RepositoryID++ },
@@ -216,7 +225,7 @@ func TestRetainHostedAllowanceCurrentEligibilityStillRequired(t *testing.T) {
 			}
 		},
 		"file ceiling": func(t *testing.T, f *runtimeAllowanceFixture, _ *reviewexec.Anchor) {
-			if _, err := f.f.store.DB().Exec(`UPDATE review_policy_config SET body_json='{"required_channels":["cli","hosted"],"paused_channels":[],"max_review_files":1}' WHERE project_id=? AND revision=1`, f.f.project); err != nil {
+			if _, err := f.f.store.DB().Exec(`UPDATE review_policy_config SET body_json='{"required_channels":["cli","hosted"],"max_review_files":1}' WHERE project_id=? AND revision=1`, f.f.project); err != nil {
 				t.Fatal(err)
 			}
 		},

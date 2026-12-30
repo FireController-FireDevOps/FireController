@@ -1,52 +1,53 @@
-package cli
+package cli_test
 
 import (
-	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
+	"encoding/json"
+	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/FireController-FireDevOps/FireController/internal/cli"
+	"github.com/FireController-FireDevOps/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
 )
 
-func TestSettingWriteNeedsRevisionAndKey(t *testing.T) {
-	for _, args := range [][]string{{"--key", "k"}, {"--expect-revision", "0"}, {"--key", "k", "--expect-revision", "-1"}, {"--key", "k", "--expect-revision", "0"}} {
-		in, ok := parseSettings("set", append([]string{settingsmodel.AutoRestack, "off"}, args...))
-		if want := len(args) == 4 && args[3] == "0"; ok != want || ok && (*in.expected != 0 || in.scope != "instance") {
-			t.Fatal(args, in, ok)
+func TestSettingsCLIRequiresRevisionAndKey(t *testing.T) {
+	f := setupServiceFixture(t)
+	project := f.project(t, "settings-cli")
+	worker := f.worker(t, project, "Operator")
+	service := httptest.NewServer(f.handler)
+	defer service.Close()
+	path := mutationProfiles(t, f, service.URL, map[string][2]string{"chosen": {project, worker}})
+	key := settingsmodel.AutoRestack
+	for _, args := range [][]string{
+		{"settings", "set", key, "off", "--key", "off"},
+		{"settings", "set", key, "off", "--expect-revision", "0"},
+	} {
+		if code, _, _ := mutationInvoke(t, path, "chosen", args...); code != cli.ExitUsage {
+			t.Fatal("accepted incomplete setting write", args, code)
 		}
 	}
-}
-
-func TestSettingLiteralAndDescriptorValue(t *testing.T) {
-	longRules := `[{"author_id":1,"login":"` + strings.Repeat("a", 80) + `","rounds":{"cli":{"closed":true}}},{"author_id":2,"login":"` + strings.Repeat("b", 80) + `","rounds":{"hosted":{"closed":true}}}]`
-	if len(longRules) <= 240 {
-		t.Fatal("fixture must exceed ordinary variable limit")
+	code, out, stderr := mutationInvoke(t, path, "chosen", "settings", "set", key, "off", "--expect-revision", "0", "--key", "off")
+	var receipt client.SettingReceipt
+	if code != cli.ExitSuccess || json.Unmarshal([]byte(out), &receipt) != nil || receipt.Scope != "instance" || receipt.Revision != 1 {
+		t.Fatal(code, out, stderr)
 	}
-	for _, tc := range []struct {
-		name, key, value string
-		args             []string
-		valid            bool
-		scope            string
-	}{
-		{"literal-project", settingsmodel.FullCILabel, "--project", []string{"--project", "--expect-revision", "7", "--key=k", "--", settingsmodel.FullCILabel, "--project"}, true, "project"},
-		{"literal-key", settingsmodel.FullCILabel, "--key=fake", []string{settingsmodel.FullCILabel, "--project", "--expect-revision=7", "--key=k", "--", "--key=fake"}, true, "project"},
-		{"empty", settingsmodel.FullCILabel, "", []string{settingsmodel.FullCILabel, "", "--project", "--key=k", "--expect-revision=7"}, true, "project"},
-		{"long-rules", settingsmodel.AutoEnroll, longRules, []string{settingsmodel.AutoEnroll, longRules, "--project", "--key=k", "--expect-revision=7"}, true, "project"},
-		{"normal-instance", settingsmodel.AutoRestack, "off", []string{settingsmodel.AutoRestack, "off", "--key=k", "--expect-revision=7"}, true, "instance"},
-		{"missing-project", settingsmodel.FullCILabel, "--project", []string{"--key=k", "--expect-revision=7", "--", settingsmodel.FullCILabel, "--project"}, false, ""},
-		{"duplicate-project", settingsmodel.FullCILabel, "label", []string{settingsmodel.FullCILabel, "label", "--project", "--project", "--key=k", "--expect-revision=7"}, false, ""},
-		{"duplicate-key", settingsmodel.FullCILabel, "label", []string{settingsmodel.FullCILabel, "label", "--project", "--key=k", "--key=k2", "--expect-revision=7"}, false, ""},
-		{"flags-after-marker", settingsmodel.FullCILabel, "label", []string{"--project", "--expect-revision=7", "--", settingsmodel.FullCILabel, "label", "--key=k"}, false, ""},
-		{"invalid-enum", settingsmodel.AutoRestack, "", []string{settingsmodel.AutoRestack, "", "--key=k", "--expect-revision=7"}, false, ""},
-		{"invalid-text", settingsmodel.FullCILabel, "bad\nlabel", []string{settingsmodel.FullCILabel, "bad\nlabel", "--project", "--key=k", "--expect-revision=7"}, false, ""},
-		{"overlong-text", settingsmodel.WatchedBranches, strings.Repeat("a", settingsmodel.MaxTextBytes+1), []string{settingsmodel.WatchedBranches, strings.Repeat("a", settingsmodel.MaxTextBytes+1), "--project", "--key=k", "--expect-revision=7"}, false, ""},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			in, ok := parseSettings("set", tc.args)
-			if ok != tc.valid {
-				t.Fatalf("validity got %v, want %v", ok, tc.valid)
-			}
-			if ok && (in.name != tc.key || in.value != tc.value || in.scope != tc.scope || in.key != "k" || in.expected == nil || *in.expected != 7) {
-				t.Fatalf("wrong invocation: %+v", in)
-			}
-		})
+	code, out, stderr = mutationInvoke(t, path, "chosen", "settings", "get", key)
+	var detail settingsmodel.Detail
+	if code != cli.ExitSuccess || json.Unmarshal([]byte(out), &detail) != nil || detail.Value != "off" || detail.Instance.Revision != 1 {
+		t.Fatal(code, out, stderr)
+	}
+	code, out, stderr = mutationInvoke(t, path, "chosen", "settings", "reset", key, "--expect-revision", "1", "--key", "reset")
+	if code != cli.ExitSuccess || json.Unmarshal([]byte(out), &receipt) != nil || receipt.Revision != 2 {
+		t.Fatal(code, out, stderr)
+	}
+	code, out, stderr = mutationInvoke(t, path, "chosen", "settings", "history", key)
+	var history client.Page[client.SettingRevision]
+	if code != cli.ExitSuccess || json.Unmarshal([]byte(out), &history) != nil || len(history.Items) != 2 || history.Items[0].Set {
+		t.Fatal(code, out, stderr)
+	}
+	code, out, stderr = mutationInvoke(t, path, "chosen", "doctor")
+	if code != cli.ExitSuccess || strings.Contains(out, key) {
+		t.Fatal(code, stderr, "doctor returned typed setting")
 	}
 }

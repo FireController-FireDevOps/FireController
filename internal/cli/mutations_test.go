@@ -14,7 +14,7 @@ import (
 	"testing"
 
 	"github.com/FireController-FireDevOps/FireController/internal/cli"
-	"github.com/FireController-FireDevOps/FireController/internal/inbox"
+	"github.com/FireController-FireDevOps/FireController/internal/client"
 )
 
 func mutationProfiles(t *testing.T, f *serviceFixture, address string, identities map[string][2]string) string {
@@ -44,8 +44,33 @@ func mutationSuccess(t *testing.T, path, profile string, args ...string) map[str
 		t.Fatalf("mutation code=%d stdout=%s stderr=%s", code, stdout, stderr)
 	}
 	var receipt map[string]any
-	if err := json.Unmarshal([]byte(stdout), &receipt); err != nil || len(receipt) != 3 {
+	if err := json.Unmarshal([]byte(stdout), &receipt); err != nil {
 		t.Fatalf("compact receipt: %v %s", err, stdout)
+	}
+	if _, decorated := receipt["diagnostic"]; decorated {
+		var queued struct {
+			ID         string                            `json:"id"`
+			State      string                            `json:"state"`
+			Revision   int64                             `json:"revision"`
+			Diagnostic *client.ReviewOperationDiagnostic `json:"diagnostic"`
+		}
+		decoder := json.NewDecoder(strings.NewReader(stdout))
+		decoder.DisallowUnknownFields()
+		if len(args) < 2 || args[0] != "reviews" || args[1] != "request" || len(receipt) != 4 || decoder.Decode(&queued) != nil || client.ValidateReviewOperationID(queued.ID) != nil || queued.State != "queued" || queued.Revision != 1 || queued.Diagnostic == nil || strings.TrimSpace(queued.Diagnostic.Explanation) == "" || strings.TrimSpace(queued.Diagnostic.NextAction) == "" {
+			t.Fatalf("invalid queued receipt diagnostic: %s", stdout)
+		}
+		return receipt
+	}
+	fields := 3
+	if notice, ok := receipt["worker_notice"].(map[string]any); ok {
+		// These fixture workers have no wake location, so senders are told.
+		if notice["state"] != "no_wake_location" || notice["worker_id"] == "" || notice["message"] == "" {
+			t.Fatalf("invalid worker notice: %s", stdout)
+		}
+		fields++
+	}
+	if len(receipt) != fields {
+		t.Fatalf("compact receipt has unexpected fields: %s", stdout)
 	}
 	return receipt
 }
@@ -103,6 +128,14 @@ func TestMutationCommandsRecoverReceiptsAndPreserveBoundIdentity(t *testing.T) {
 	if reply["conversation_id"] != sent["conversation_id"] {
 		t.Fatal("reply split conversation")
 	}
+	question := mutationSuccess(t, path, "sender", "inbox", "send", "--kind", "question", "--key", "question-once", "--to", recipient, "--body", "Do you still need this?")
+	questionID := question["id"].(string)
+	closed := mutationSuccess(t, path, "recipient", "inbox", "ack", questionID, "--key", "close-once", "--close-reason", "-- superseded")
+	code, stdout, stderr = mutationInvoke(t, path, "sender", "inbox", "delivery", questionID)
+	var questionDelivery client.MessageDelivery
+	if code != cli.ExitSuccess || stderr != "" || json.Unmarshal([]byte(stdout), &questionDelivery) != nil || closed["outcome"] != "closed" || questionDelivery.Kind != "question" || questionDelivery.QuestionState != "closed" || questionDelivery.CloseReason != "-- superseded" {
+		t.Fatalf("CLI question lifecycle did not round-trip: %+v %d %s %s", closed, code, stdout, stderr)
+	}
 	code, stdout, stderr = mutationInvoke(t, path, "other", "jobs", "update", id, "--key", "foreign-edit", "--expect-revision", "2", "--status", "active")
 	if code != cli.ExitService || stdout != "" || !strings.Contains(stderr, "not_found") || strings.Contains(stderr, brief) || strings.Contains(stderr, body) {
 		t.Fatal("cross-project edit or privacy failed")
@@ -133,43 +166,13 @@ func TestMutationArgumentsFailBeforeProfileCredentialsOrNetwork(t *testing.T) {
 		{"inbox", "send", "--key", "same", "--to", "worker-1", "--body", " "},
 		{"inbox", "send", "--key", "same", "--to", "../worker", "--body", "Hello"},
 		{"inbox", "send", "--key", "same", "--to", "worker-1", "--body", string([]byte{0xff})},
+		{"inbox", "send", "--key", "same", "--to", "worker-1", "--body", "Hello", "--kind", "notice"},
 		{"inbox", "seen", "msg-1", "--key", "same", "--unread"},
 		{"inbox", "ack", "msg-1", "--key", "same", "--body", "irrelevant"},
+		{"inbox", "ack", "msg-1", "--key", "same", "--close-reason", "  "},
+		{"inbox", "ack", "--through", "msg-1", "--key", "same", "--close-reason", "irrelevant"},
 	} {
 		failure(t, append([]string{"--profiles-file", "/missing/private-profile.json"}, args...), nil, cli.ExitUsage, "invalid_arguments")
-	}
-}
-
-func TestJobUpdateCommitsOneCombinedEditAndRejectsInvalidInputLocally(t *testing.T) {
-	f := setupServiceFixture(t)
-	project := f.project(t, "combined-progress")
-	worker := f.worker(t, project, "Builder")
-	service := httptest.NewServer(f.handler)
-	defer service.Close()
-	profiles := mutationProfiles(t, f, service.URL, map[string][2]string{"owner": {project, worker}})
-	created := mutationSuccess(t, profiles, "owner", "jobs", "create", "--key", "create", "--title", "Task")
-	job := created["id"].(string)
-	brief, summary, next := strings.Repeat("b", 24<<10), strings.Repeat("s", 6<<10), strings.Repeat("n", 6<<10)
-	args := []string{"jobs", "update", job, "--key", "combined", "--expect-revision", "1", "--brief", brief, "--progress", summary, "--next", next}
-	for range 2 {
-		if receipt := mutationSuccess(t, profiles, "owner", args...); receipt["revision"] != float64(2) || receipt["outcome"] != "updated" {
-			t.Fatal("combined edit did not retain one finished revision")
-		}
-	}
-	state := f.call(t, "GET", "/api/v1/projects/"+project+"/jobs/"+job, f.admin, "", nil)
-	got, ok := state["progress"].(map[string]any)
-	if !ok || got["summary"] != summary || got["next"] != next || state["brief"] != brief {
-		t.Fatal("combined edit changed the submitted brief or progress")
-	}
-
-	usage := func(args ...string) {
-		t.Helper()
-		failure(t, append([]string{"--profiles-file", "/missing/private-profile.json"}, args...), nil, cli.ExitUsage, "invalid_arguments")
-	}
-	usage(append(append([]string(nil), args...), "--progress", "duplicate")...)
-	base := []string{"jobs", "update", job, "--key", "invalid", "--expect-revision", "2"}
-	for _, invalid := range []string{"bad\x00", strings.Repeat("s", (8<<10)+1)} {
-		usage(append(append([]string(nil), base...), "--progress", invalid)...)
 	}
 }
 
@@ -324,82 +327,5 @@ func TestDashLikeMalformedOptionsRejectBeforeCredentialsAndHTTP(t *testing.T) {
 	}
 	if requests.Load() != 0 {
 		t.Fatal("malformed option interpretation contacted HTTP")
-	}
-}
-
-func TestRoleExplicitHolderNativeAssignmentAndReplay(t *testing.T) {
-	f := setupServiceFixture(t)
-	if err := inbox.EnsureRolesSchema(t.Context(), f.store); err != nil {
-		t.Fatal(err)
-	}
-	project := f.project(t, "literal-role-holder")
-	sender := f.worker(t, project, "Sender")
-	for _, holder := range []string{"--vacate", "--profile"} {
-		if _, err := f.store.DB().Exec("INSERT INTO workers(project_id,id,name) VALUES(?,?,?)", project, holder, holder); err != nil {
-			t.Fatal(err)
-		}
-	}
-	service := httptest.NewServer(f.handler)
-	defer service.Close()
-	path := mutationProfiles(t, f, service.URL, map[string][2]string{"sender": {project, sender}})
-	assign := func(args ...string) map[string]any {
-		t.Helper()
-		code, stdout, stderr := mutationInvoke(t, path, "sender", args...)
-		var receipt map[string]any
-		if code != cli.ExitSuccess || stderr != "" || json.Unmarshal([]byte(stdout), &receipt) != nil {
-			t.Fatalf("native role assignment failed: %d %s %s", code, stdout, stderr)
-		}
-		return receipt
-	}
-	first := []string{"roles", "set", "coordinator", "--holder=--vacate", "--expect-revision", "0", "--key", "first"}
-	got := assign(first...)
-	if got["worker_id"] != "--vacate" || got["revision"] != float64(1) {
-		t.Fatal(got)
-	}
-	replayed := assign(first...)
-	if replayed["worker_id"] != "--vacate" || replayed["revision"] != float64(1) {
-		t.Fatal(replayed)
-	}
-	got = assign("roles", "set", "coordinator", "--holder", "--profile", "--expect-revision", "1", "--key", "second")
-	if got["worker_id"] != "--profile" || got["revision"] != float64(2) {
-		t.Fatal(got)
-	}
-	got = assign("roles", "set", "coordinator", "--vacate", "--expect-revision", "2", "--key", "third")
-	if got["worker_id"] != "" || got["state"] != "vacant" || got["revision"] != float64(3) {
-		t.Fatal(got)
-	}
-	var historyRows int
-	if err := f.store.DB().QueryRow("SELECT count(*) FROM project_role_history WHERE project_id=? AND role='coordinator'", project).Scan(&historyRows); err != nil || historyRows != 3 {
-		t.Fatal(historyRows, err)
-	}
-}
-
-func TestWorkerRoleReadNativeOptionLookingWorker(t *testing.T) {
-	f := setupServiceFixture(t)
-	project := f.project(t, "literal-role-read")
-	sender := f.worker(t, project, "Sender")
-	service := httptest.NewServer(f.handler)
-	defer service.Close()
-	path := mutationProfiles(t, f, service.URL, map[string][2]string{"sender": {project, sender}})
-	for _, worker := range []string{"--profile", "--profiles-file"} {
-		t.Run(worker, func(t *testing.T) {
-			if _, err := f.store.DB().Exec("INSERT INTO workers(project_id,id,name) VALUES(?,?,?)", project, worker, worker); err != nil {
-				t.Fatal(err)
-			}
-			body := "Exact role for " + worker
-			result := mutationSuccess(t, path, "sender", "workers", "role-set", "--worker", worker, "--body", body, "--expect-revision", "0", "--key", "set-"+worker)
-			if result["id"] != worker || result["revision"] != float64(1) {
-				t.Fatal(result)
-			}
-			code, out, stderr := mutationInvoke(t, path, "sender", "workers", "role", "--worker", worker, "--profile", "sender")
-			var value struct {
-				WorkerID string `json:"worker_id"`
-				Body     string
-				Revision int64
-			}
-			if code != cli.ExitSuccess || stderr != "" || json.Unmarshal([]byte(out), &value) != nil || value.WorkerID != worker || value.Body != body || value.Revision != 1 {
-				t.Fatalf("incorrect role read: %d %s %s", code, out, stderr)
-			}
-		})
 	}
 }

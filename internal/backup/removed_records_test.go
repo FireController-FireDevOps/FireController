@@ -23,13 +23,13 @@ import (
 //go:embed testdata/removed-records.sql
 var removedRecords string
 
-// Real databases may hold these historical records independent of the writers.
+// Nothing can write these records any more, but real databases hold them.
 // Backups must keep carrying them unchanged and keep refusing damaged ones.
 func removedRecordsFixture(t *testing.T) *restoreFixture {
 	t.Helper()
 	f := newRestoreFixture(t)
 	for _, ensure := range []func(context.Context, *core.Store) error{projectmap.EnsureSchema, coordimport.EnsureSchema,
-		historycollect.EnsureSchema} {
+		func(ctx context.Context, s *core.Store) error { return s.EnsureSchema(ctx, "history_collection") }} {
 		if err := ensure(t.Context(), f.store); err != nil {
 			t.Fatal(err)
 		}
@@ -45,8 +45,8 @@ func removedRecordsFixture(t *testing.T) *restoreFixture {
 	if err = tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
-	// Diagnose fixture errors against the real read-only domain validators before
-	// a bundle-level generic backup_invalid can hide which fixture domain failed.
+	// Diagnose fixture errors against the retained read-only validators rather
+	// than reintroducing obsolete producers or a generic backup error.
 	check, err := f.store.DB().BeginTx(t.Context(), &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		t.Fatal(err)
@@ -70,9 +70,6 @@ func removedRecordsFixture(t *testing.T) *restoreFixture {
 
 func TestRemovedFeatureRecordsSurviveBackupAndRestore(t *testing.T) {
 	f := removedRecordsFixture(t)
-	if _, err := f.store.DB().Exec(`CREATE INDEX retained_message_source_lookup ON coordination_import_messages(source)`); err != nil {
-		t.Fatal(err)
-	}
 	bundle := restoreBundle(t, f)
 	if _, err := Inspect(t.Context(), bundle.Path); err != nil {
 		t.Fatal(err)
@@ -95,8 +92,8 @@ func TestRemovedFeatureRecordsSurviveBackupAndRestore(t *testing.T) {
 		"coordination_import_state", "coordination_import_batches", "coordination_import_records", "coordination_import_messages",
 		"project_map_import_sources", "project_map_import_history", "project_map_import_items", "project_map_import_identities",
 		"project_map_import_approvals", "project_map_import_membership", "project_map_import_approval_history",
-		"project_map_import_source_proofs", "project_map_import_initial_captures", "project_map_import_first_captures", "project_map_import_latest_occurrences",
-		"jobs", "job_history", "job_checkpoints", "job_progress", "job_progress_history", "inbox_messages", "inbox_conversations", "inbox_recipient_state", "inbox_worker_creation", "events", "projects", "workers", "project_handles", "project_map_entries", "project_map_entry_history",
+		"jobs", "job_history", "job_checkpoints", "job_progress", "job_progress_history", "inbox_messages", "inbox_conversations", "inbox_recipient_state",
+		"projects", "workers", "project_handles", "project_map_entries", "project_map_entry_history",
 	} {
 		query := `SELECT * FROM ` + table
 		kept := restoreRows(t, restored, query)
@@ -187,6 +184,7 @@ func TestRemovedFeatureRecordsRefuseDamage(t *testing.T) {
 	refused("messages/seen-lost", `UPDATE inbox_recipient_state SET seen=0,acknowledged=0 WHERE message_id=`+reply)
 	refused("messages/acknowledged-lost", `UPDATE inbox_recipient_state SET acknowledged=0 WHERE message_id=`+reply)
 	refused("messages/state-revision", `UPDATE inbox_recipient_state SET revision=2 WHERE message_id=`+reply)
+	refused("messages/index", `CREATE INDEX arbitrary_message_provenance ON coordination_import_messages(source)`)
 	refused("messages/partial-index", `CREATE INDEX arbitrary_message_provenance ON coordination_import_messages(source) WHERE source<>''`)
 
 	latest := `; UPDATE project_map_import_history SET record_json=(SELECT record_json FROM project_map_import_sources) WHERE revision=2`
@@ -195,10 +193,6 @@ func TestRemovedFeatureRecordsRefuseDamage(t *testing.T) {
 	refused("map/worker", `UPDATE project_map_import_history SET worker_id='different-worker' WHERE revision=1`)
 	refused("map/missing-history", `DELETE FROM project_map_import_history WHERE revision=1`)
 	refused("map/missing-approval", `DELETE FROM project_map_import_approval_history WHERE source_revision=1 AND item_key='track-b'`)
-	refused("map/missing-source-proof", `DELETE FROM project_map_import_source_proofs WHERE revision=1`)
-	refused("map/missing-initial-capture", `DELETE FROM project_map_import_initial_captures WHERE item_key='track-b'`)
-	refused("map/missing-first-capture", `DELETE FROM project_map_import_first_captures WHERE item_key='track-a'`)
-	refused("map/missing-latest-occurrence", `DELETE FROM project_map_import_latest_occurrences WHERE item_key='track-b'`)
 	refused("map/item-key", `UPDATE project_map_import_items SET item_key='unknown-item' WHERE item_key='track-b'`)
 	refused("map/schema", schema("project_map_import_sources", "ON DELETE CASCADE", "ON DELETE NO ACTION"))
 }

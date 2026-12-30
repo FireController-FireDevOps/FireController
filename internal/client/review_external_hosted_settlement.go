@@ -75,7 +75,7 @@ func validateExternalHostedSettlement(value ExternalHostedSettlementRequest) err
 				if !controlText(finding.ProofNote, 2048, true) {
 					return mutationValidation()
 				}
-			case "rejected":
+			case "rejected", "deferred":
 				if finding.FixSHA != "" || finding.ProofNote != "" {
 					return mutationValidation()
 				}
@@ -111,4 +111,36 @@ func (c *Client) SettleExternalHosted(ctx context.Context, key string, pullNumbe
 		return ExternalHostedSettlementReceipt{}, unknownMutation("invalid_response", "The service returned an invalid Hosted settlement receipt; its outcome is unknown.", http.StatusOK)
 	}
 	return receipt, nil
+}
+
+func externalHostedPendingDiagnostic() *ReviewOperationDiagnostic {
+	return &ReviewOperationDiagnostic{
+		Explanation: "Manual Hosted results on this PR still need settlement.",
+		NextAction:  "Read reviews runs PR and reviews run RUN_ID (MCP review_runs and review_run) for the retained results. Decide the findings, verify accepted fixes, then use reviews settle-hosted (MCP review_external_hosted_settle) before requesting another Hosted review.",
+	}
+}
+
+func safeExternalHostedPendingDetails(value any) any {
+	object, ok := value.(map[string]any)
+	if !ok || len(object) != 3 {
+		return nil
+	}
+	pull, pullOK := object["pull_number"].(float64)
+	ids, idsOK := object["run_ids"].([]any)
+	more, moreOK := object["has_more"].(bool)
+	if !pullOK || pull < 1 || pull > 2147483647 || pull != float64(int64(pull)) ||
+		!idsOK || len(ids) < 1 || len(ids) > 10 || !moreOK {
+		return nil
+	}
+	runIDs := make([]string, 0, len(ids))
+	seen := make(map[string]bool, len(ids))
+	for _, raw := range ids {
+		id, ok := raw.(string)
+		if !ok || !validReviewRunID(id) || seen[id] {
+			return nil
+		}
+		seen[id] = true
+		runIDs = append(runIDs, id)
+	}
+	return map[string]any{"pull_number": int64(pull), "run_ids": runIDs, "has_more": more}
 }

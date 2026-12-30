@@ -2,8 +2,8 @@ name: Develop contains head
 
 # A PR into main or a stack branch may only carry commits develop already
 # has: its head must be an ancestor of develop. Being behind develop is fine.
-# The result is a commit status on the PR head, posted for every open PR
-# whenever develop moves, so a PR turns green as soon as develop takes its
+# When develop moves, check every open PR and update changed commit
+# statuses, so a PR turns green as soon as develop takes its
 # head. A pull_request event runs this only when the PR's merge commit has
 # this file, which a PR into main or a stack branch lacks until main gets it,
 # so FireController also dispatches it on develop for each new queued PR head

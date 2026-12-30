@@ -13,7 +13,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func TestDeployRechecksStarvationAfterInterveningBatch(t *testing.T) {
+func TestDeployStarvationDecisionKeepsBatchLock(t *testing.T) {
 	_, b, configs, providers := batchFixture(t)
 	b.PhaseLease = batchTestLeasePath(t)
 	lease, err := os.OpenFile(b.PhaseLease, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
@@ -30,9 +30,8 @@ func TestDeployRechecksStarvationAfterInterveningBatch(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// The initial decision reads an old marker and an empty destination
-	// ledger after releasing the batch mutation lock. Pause that decision
-	// while another real batch (with synthetic transports) settles the work.
+	// This implementation keeps the batch lock across phase admission.
+	// No competing batch can settle the marker under a pending decision.
 	entered, resume := make(chan struct{}), make(chan struct{})
 	unblock := sync.OnceFunc(func() { close(resume) })
 	var paused atomic.Bool
@@ -65,18 +64,10 @@ func TestDeployRechecksStarvationAfterInterveningBatch(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("initial batch did not reach starvation decision")
 	}
-	if result, err := pushBatch(t.Context(), b, configs, providers); err != nil || len(result.Destinations) != len(configs) {
-		t.Fatalf("intervening batch did not settle: %+v %v", result, err)
-	}
-	if stopped, err := interruptedBatch(marker); err != nil || !stopped.IsZero() {
-		t.Fatal("intervening batch did not clear interruption", stopped, err)
-	}
-	before := make([]Status, len(configs))
-	for i, c := range configs {
-		before[i] = state(t, c)
-		if before[i].LastSuccess == nil || before[i].LastAttempt == nil || before[i].LastAttempt.State != "complete" {
-			t.Fatal("intervening batch did not save successful transfer", before[i])
-		}
+	_, err = pushBatch(t.Context(), b, configs, providers)
+	wantCode(t, err, "offsite_busy")
+	if stopped, err := interruptedBatch(marker); err != nil || stopped.IsZero() {
+		t.Fatal("intervening attempt changed interruption", stopped, err)
 	}
 	request := unix.Flock_t{Type: unix.F_WRLCK, Len: 1}
 	if err := unix.FcntlFlock(lease.Fd(), unix.F_OFD_SETLK, &request); err != nil {
@@ -85,26 +76,26 @@ func TestDeployRechecksStarvationAfterInterveningBatch(t *testing.T) {
 	unblock()
 	select {
 	case result := <-got:
-		if result.err != nil || result.result.State != backupphase.CancelledByDeploy || len(result.result.Destinations) != 0 {
-			t.Fatalf("stale starvation exemption ignored deploy: %+v %v", result.result, result.err)
+		if result.err != nil || len(result.result.Destinations) != len(configs) {
+			t.Fatalf("starved batch did not finish: %+v %v", result.result, result.err)
 		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("rechecked batch did not yield to deploy")
+	case <-time.After(10 * time.Second):
+		t.Fatal("starved batch timed out")
 	}
-	for i, c := range configs {
+	for _, c := range configs {
 		after := state(t, c)
-		if after.LastSuccess == nil || after.LastAttempt == nil || *after.LastSuccess != *before[i].LastSuccess || *after.LastAttempt != *before[i].LastAttempt {
-			t.Fatal("stale batch changed settled ledger", after)
+		if after.LastSuccess == nil || after.LastAttempt == nil || after.LastAttempt.State != "complete" {
+			t.Fatal("starved batch did not settle", after)
 		}
 	}
-	if stopped, err := interruptedBatch(marker); err != nil || stopped.IsZero() {
-		t.Fatal("fresh cancellation did not record interruption", stopped, err)
+	if stopped, err := interruptedBatch(marker); err != nil || !stopped.IsZero() {
+		t.Fatal("settled batch kept interruption", stopped, err)
 	}
 	if unlock, err := backupphase.TryAcquire(t.Context(), b.PhaseLease); err != nil {
 		if !errors.Is(err, backupphase.ErrBusy) {
 			t.Fatal("lease invalid", err)
 		}
-		t.Fatal("cancelled batch retained phase lease")
+		t.Fatal("settled batch retained phase lease")
 	} else {
 		unlock()
 	}

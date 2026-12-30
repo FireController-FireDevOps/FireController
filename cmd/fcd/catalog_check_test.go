@@ -46,3 +46,20 @@ func TestCatalogCheckOutput(t *testing.T) {
 		})
 	}
 }
+
+func TestCatalogCheckMatchesDaemonValidation(t *testing.T) {
+	path, _ := privateTestCatalog(t, []string{"cli"})
+	var stdout, stderr bytes.Buffer
+	if code := run(t.Context(), []string{"catalog-check", "--review-catalog", path}, &stdout, &stderr); code != 0 || stdout.String() != "{\"catalog\":\"valid\"}\n" {
+		t.Fatalf("valid catalog: code %d stdout %q diagnostics %q", code, stdout.String(), stderr.String())
+	}
+	invalid := filepath.Join(t.TempDir(), "broken.json")
+	if err := os.WriteFile(invalid, []byte(`{"PRIVATE_FIXTURE_SECRET":"unusable"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if code := run(t.Context(), []string{"catalog-check", "--review-catalog", invalid}, &stdout, &stderr); code != 1 || stdout.Len() != 0 || strings.Contains(stderr.String(), "PRIVATE_FIXTURE_SECRET") {
+		t.Fatalf("invalid catalog: code %d stdout %q diagnostics %q", code, stdout.String(), stderr.String())
+	}
+}

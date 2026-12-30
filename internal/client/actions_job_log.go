@@ -3,9 +3,10 @@ package client
 import (
 	"context"
 	"encoding/json"
-	"github.com/FireController-FireDevOps/FireController/internal/cimodel"
 	"net/http"
 	"time"
+
+	"github.com/FireController-FireDevOps/FireController/internal/cimodel"
 )
 
 type ActionsJobLogOptions struct {

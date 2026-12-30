@@ -10,7 +10,7 @@ Type=oneshot
 User=firecontroller
 Group=firecontroller
 UMask=0077
-ExecStart=/usr/local/lib/firecontroller/fcd backup-push-batch --config /etc/firecontroller/batch.json
+ExecStart=/usr/local/lib/firecontroller/fcd backup-push-batch --config /etc/firecontroller/offsite-batch.json
 # Allow 15m for the optional phase lease, 3 x 15m for transfers and 1m to stop.
 TimeoutStartSec=61m
 NoNewPrivileges=yes
@@ -29,4 +29,4 @@ ReadOnlyPaths=/var/lib/firecontroller/managed-backups
 # For a custom location add only the dedicated private parent directory to
 # ReadWritePaths, not /etc/firecontroller or just the config file.
 # Never list a destination's rclone.conf in ReadOnlyPaths: rclone must be able to replace it.
-ReadWritePaths=/var/lib/firecontroller-offsite -/var/lib/firecontroller-health
+ReadWritePaths=/var/lib/firecontroller-offsite

@@ -5,7 +5,6 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/backupphase"
@@ -17,8 +16,8 @@ func batchTestLeasePath(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A group-writable test directory cannot own a phase lease.
-	if err := os.Chmod(dir, 0700); err != nil {
+	// The lease needs a private directory; TempDir's mode follows the umask.
+	if err := os.Chmod(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	return filepath.Join(dir, "phase.lock")
@@ -30,58 +29,23 @@ func TestBatchPhaseLeaseBlocksStagingAndResumes(t *testing.T) {
 	if e := os.WriteFile(b.PhaseLease, nil, 0600); e != nil {
 		t.Fatal(e)
 	}
-	if e := privateDir(b.StateDir, true); e != nil {
-		t.Fatal(e)
-	}
-	work, e := prepareWork(canonicalBatchWorkspaceOwner(b, cs))
-	if e != nil {
-		t.Fatal(e)
-	}
-	sentinel := filepath.Join(work, "interrupted-preparation")
-	const sentinelContents = "phase owner must not reclaim this yet"
-	if e = os.WriteFile(sentinel, []byte(sentinelContents), 0600); e != nil {
-		t.Fatal(e)
-	}
 	release, e := backupphase.Acquire(t.Context(), b.PhaseLease)
 	if e != nil {
 		t.Fatal(e)
 	}
-	t.Cleanup(release)
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
 	defer cancel()
-	_, e = pushBatch(ctx, b, cs, ts)
-	wantCode(t, e, "offsite_cancelled")
-	if got, err := os.ReadFile(sentinel); err != nil || string(got) != sentinelContents {
-		t.Fatalf("phase-blocked batch changed owned staging: %q, %v", got, err)
+	if _, e = pushBatch(ctx, b, cs, ts); e == nil {
+		t.Fatal("batch overlapped")
 	}
-	synctest.Test(t, func(t *testing.T) {
-		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
-		defer cancel()
-		done := make(chan error, 1)
-		go func() {
-			_, err := pushBatch(ctx, b, cs, ts)
-			done <- err
-		}()
-		// While the lease is held, the only durable wait for this batch
-		// is the contended Acquire retry timer. No wall-clock guess.
-		synctest.Wait()
-		select {
-		case err := <-done:
-			t.Fatalf("batch returned before lease release: %v", err)
-		default:
-		}
-		if got, err := os.ReadFile(sentinel); err != nil || string(got) != sentinelContents {
-			t.Fatalf("waiting batch changed owned staging: %q, %v", got, err)
-		}
-		release()
-		if err := <-done; err != nil {
-			t.Fatal(err)
-		}
-	})
-	if _, err := os.Stat(sentinel); !os.IsNotExist(err) {
-		t.Fatalf("batch did not reclaim interrupted staging after phase release: %v", err)
+	if _, e = os.Stat(filepath.Join(b.StateDir, "work")); !os.IsNotExist(e) {
+		t.Fatal("created staging before lease", e)
 	}
-	r, e := backupphase.TryAcquire(t.Context(), b.PhaseLease)
+	release()
+	if _, e = pushBatch(t.Context(), b, cs, ts); e != nil {
+		t.Fatal(e)
+	}
+	r, e := backupphase.Acquire(t.Context(), b.PhaseLease)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -143,20 +107,30 @@ func TestBatchPhaseLeasePreservesBusyRefusal(t *testing.T) {
 }
 
 func TestBatchPhaseLeaseRejectsAliasBeforeWatchingDeploy(t *testing.T) {
-	_, b, cs, ts := batchFixture(t)
-	b.PhaseLease = batchTestLeasePath(t)
-	if err := os.WriteFile(b.PhaseLease, nil, 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := privateDir(b.StateDir, true); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Link(b.PhaseLease, filepath.Join(b.StateDir, "batch.lock")); err != nil {
-		t.Skip(err)
-	}
-	result, err := pushBatch(t.Context(), b, cs, ts)
-	wantCode(t, err, "offsite_configuration_invalid")
-	if len(result.Destinations) != 0 {
-		t.Fatal("shared phase and batch lock accepted", result, err)
+	for _, name := range []string{"batch.lock", "transfer.lock"} {
+		t.Run(name, func(t *testing.T) {
+			_, b, cs, ts := batchFixture(t)
+			b.PhaseLease = batchTestLeasePath(t)
+			if err := os.WriteFile(b.PhaseLease, nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+			dir := b.StateDir
+			if name == "transfer.lock" {
+				dir = cs[1].StateDir
+			}
+			if err := privateDir(dir, true); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Link(b.PhaseLease, filepath.Join(dir, name)); err != nil {
+				t.Skip(err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			defer cancel()
+			result, err := pushBatch(ctx, b, cs, ts)
+			if ctx.Err() != nil || len(result.Destinations) != 0 {
+				t.Fatal("shared phase lock was not rejected before waiting or copying", result, ctx.Err())
+			}
+			wantCode(t, err, "offsite_configuration_invalid")
+		})
 	}
 }

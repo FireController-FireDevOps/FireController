@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
+
 	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
 
@@ -31,17 +32,20 @@ type ReviewAnchor struct {
 	ObservedAt       string `json:"observed_at"`
 }
 type ReviewHostedPublication struct {
-	SubmittedReview   *ReviewHostedSubmittedReview `json:"submitted_review,omitempty"`
 	PublicationID     string                       `json:"publication_id"`
 	ProviderAttemptID string                       `json:"provider_attempt_id"`
 	TriggerCommentID  int64                        `json:"trigger_comment_id"`
 	ReviewIDs         []int64                      `json:"review_ids"`
 	ObservedBaseSHA   string                       `json:"observed_base_sha"`
 	StandingSummary   *ReviewHostedStandingSummary `json:"standing_summary,omitempty"`
+	SubmittedReview   *ReviewHostedSubmittedReview `json:"submitted_review,omitempty"`
 }
 type ReviewHostedSubmittedReview struct {
 	ProviderRunID            string `json:"provider_run_id"`
 	AcknowledgementCommentID int64  `json:"acknowledgement_comment_id"`
+	// CheckRunID replaces the reply when CodeRabbit's own finished check run
+	// on the exact head proved the review finished; exactly one is set.
+	CheckRunID int64 `json:"check_run_id,omitempty"`
 }
 type ReviewHostedStandingSummary struct {
 	CommentID     int64  `json:"comment_id"`
@@ -101,6 +105,17 @@ type ReviewCounts struct {
 	Accepted int64 `json:"accepted"`
 	Routed   int64 `json:"routed"`
 }
+type ReviewOperationalProof struct {
+	Digest     string `json:"digest"`
+	Note       string `json:"note"`
+	ActorID    string `json:"actor_id"`
+	RecordedAt string `json:"recorded_at"`
+}
+
+func validReviewOperationalProof(p *ReviewOperationalProof) bool {
+	return p != nil && controlHex(p.Digest, 64) && controlText(p.Note, 2048, true) && validID(p.ActorID) && controlTime(p.RecordedAt)
+}
+
 type ReviewFindingDecision struct {
 	OriginalSeverity string                  `json:"original_severity,omitempty"`
 	Severity         string                  `json:"severity,omitempty"`
@@ -190,7 +205,7 @@ func validSeverityInput(severity, reason string) bool {
 }
 
 func ValidateReviewDecisionRequest(r ReviewDecisionRequest) error {
-	if !validControlRevision(r.ExpectedRevision) || !validControlRevision(r.ExpectedRouteRevision) || r.Finding < 0 || r.Finding >= 100 || !validSeverityInput(r.Severity, r.SeverityReason) || !oneReviewOf(r.Disposition, "accepted", "rejected") || !controlText(r.Reason, 2048, true) {
+	if !validControlRevision(r.ExpectedRevision) || !validControlRevision(r.ExpectedRouteRevision) || r.Finding < 0 || r.Finding >= 100 || !validSeverityInput(r.Severity, r.SeverityReason) || !oneReviewOf(r.Disposition, "accepted", "rejected", "deferred") || !controlText(r.Reason, 2048, true) {
 		return mutationValidation()
 	}
 	return nil
@@ -297,15 +312,11 @@ func (c *Client) ReviewEvidence(ctx context.Context, id string) (ReviewEvidence,
 		}
 		seen[path] = true
 	}
-	titleLimit := 500
-	if value.Channel == "cli" {
-		titleLimit = reviewprovider.MaxFindingTitleBytes
-	}
 	for i, f := range r.Findings {
 		if value.Channel == "cli" && f.Source != nil {
 			return ReviewEvidence{}, invalidResponse()
 		}
-		if f.Finding != int64(i) || !controlText(f.Title, titleLimit, true) || !controlText(f.Detail, 16<<10, false) || !oneReviewOf(f.Severity, "info", "low", "medium", "high", "critical", "unknown") || f.Path != "" && !controlPath(f.Path) || f.StartLine < 0 || f.EndLine < 0 || f.StartLine != 0 && f.EndLine != 0 && f.EndLine < f.StartLine {
+		if f.Finding != int64(i) || !controlText(f.Title, reviewprovider.MaxFindingTitleBytes, true) || !controlText(f.Detail, reviewprovider.MaxFindingDetailBytes, false) || !oneReviewOf(f.Severity, "info", "low", "medium", "high", "unknown") || f.Path != "" && !controlPath(f.Path) || f.StartLine < 0 || f.EndLine < 0 || f.StartLine != 0 && f.EndLine != 0 && f.EndLine < f.StartLine {
 			return ReviewEvidence{}, invalidResponse()
 		}
 	}
@@ -322,8 +333,16 @@ func validHostedControlCapture(capture ReviewEvidenceCapture, anchor ReviewAncho
 		return false
 	}
 	if summary := hosted.StandingSummary; summary != nil {
-		if hosted.SubmittedReview != nil || hosted.PublicationID != "" || hosted.ProviderAttemptID != "" || len(hosted.ReviewIDs) != 0 || len(capture.Findings) != 0 || capture.ReportedFindings != 0 || summary.CommentID <= 0 || summary.CommentID == hosted.TriggerCommentID || !controlUUID(summary.ProviderRunID) || !controlTime(summary.UpdatedAt) {
+		if hosted.SubmittedReview != nil || hosted.PublicationID != "" || hosted.ProviderAttemptID != "" || len(hosted.ReviewIDs) != 0 || summary.CommentID <= 0 || summary.CommentID == hosted.TriggerCommentID || !controlUUID(summary.ProviderRunID) || !controlTime(summary.UpdatedAt) {
 			return false
+		}
+		// Only PR-level architecture findings come from a standing summary.
+		fingerprints := map[string]bool{}
+		for _, finding := range capture.Findings {
+			source := finding.Source
+			if !controlArchitectureFinding(finding, fingerprints) || source.ReviewID != 0 || source.CommentID != summary.CommentID || source.SourceKey != "hosted-summary:"+strconv.FormatInt(summary.CommentID, 10)+":"+source.Fingerprint {
+				return false
+			}
 		}
 		updated, _ := time.Parse(time.RFC3339Nano, summary.UpdatedAt)
 		started, _ := time.Parse(time.RFC3339Nano, capture.StartedAt)
@@ -331,11 +350,13 @@ func validHostedControlCapture(capture ReviewEvidenceCapture, anchor ReviewAncho
 		return updated.After(started) && !updated.After(finished)
 	}
 	if submitted := hosted.SubmittedReview; submitted != nil {
-		if hosted.PublicationID != "" || hosted.ProviderAttemptID != "" || len(hosted.ReviewIDs) != 1 || len(capture.Findings) == 0 || !controlUUID(submitted.ProviderRunID) || submitted.AcknowledgementCommentID <= 0 || submitted.AcknowledgementCommentID == hosted.TriggerCommentID {
+		if hosted.PublicationID != "" || hosted.ProviderAttemptID != "" || len(hosted.ReviewIDs) < 1 || len(hosted.ReviewIDs) > 2 || len(capture.Findings) == 0 || !controlUUID(submitted.ProviderRunID) || (submitted.AcknowledgementCommentID > 0) == (submitted.CheckRunID > 0) || submitted.AcknowledgementCommentID < 0 || submitted.CheckRunID < 0 || submitted.AcknowledgementCommentID == hosted.TriggerCommentID {
 			return false
 		}
-	} else if !controlUUID(hosted.PublicationID) || !controlUUID(hosted.ProviderAttemptID) || len(hosted.ReviewIDs) < 1 || len(hosted.ReviewIDs) > 200 {
-		return false
+	} else {
+		if !controlUUID(hosted.PublicationID) || !controlUUID(hosted.ProviderAttemptID) || len(hosted.ReviewIDs) < 1 || len(hosted.ReviewIDs) > 200 {
+			return false
+		}
 	}
 	reviews := make(map[int64]bool, len(hosted.ReviewIDs))
 	for _, id := range hosted.ReviewIDs {
@@ -345,22 +366,43 @@ func validHostedControlCapture(capture ReviewEvidenceCapture, anchor ReviewAncho
 		reviews[id] = true
 	}
 	fingerprints := make(map[string]bool, len(capture.Findings))
-	// Provenance labels may grow. Review/comment identity and location shape
-	// remain required, independently of that bounded display label.
+	split := hosted.SubmittedReview != nil && len(hosted.ReviewIDs) == 2
+	var firstInline, firstOutside, latestOutside bool
+	// Provenance labels may grow. The review/comment-bound source identity
+	// and location shape remain required, independent of the display label.
 	for _, finding := range capture.Findings {
 		source := finding.Source
 		if source != nil && source.Kind == "architecture" {
-			if !controlHex(source.Fingerprint, 24) || fingerprints[source.Fingerprint] || !reviews[source.ReviewID] || source.CommentID != 0 || source.Side != "" || finding.Path != "" || finding.StartLine != 0 || finding.EndLine != 0 || source.SourceKey != "hosted-review:"+strconv.FormatInt(source.ReviewID, 10)+":architecture:"+source.Fingerprint {
+			if !controlArchitectureFinding(finding, fingerprints) || !reviews[source.ReviewID] || source.CommentID != 0 || source.SourceKey != "hosted-review:"+strconv.FormatInt(source.ReviewID, 10)+":architecture:"+source.Fingerprint {
 				return false
 			}
-			fingerprints[source.Fingerprint] = true
 			continue
 		}
-		if source == nil || !controlHex(source.Fingerprint, 24) || fingerprints[source.Fingerprint] || !reviews[source.ReviewID] || !validExecutionIdentifier(source.Kind) || !oneReviewOf(source.Side, "", "LEFT", "RIGHT") || finding.Path == "" {
+		if source == nil || !controlHex(source.Fingerprint, 24) || fingerprints[source.Fingerprint] || !reviews[source.ReviewID] || !validExecutionIdentifier(source.Kind) || !oneReviewOf(source.Side, "", "LEFT", "RIGHT") || finding.Path == "" && source.Kind != reviewprovider.HostedUnrecognisedKind {
 			return false
 		}
 		fingerprints[source.Fingerprint] = true
-		if source.Kind == "inline" {
+		if split {
+			switch {
+			case source.Kind == "inline" && source.ReviewID == hosted.ReviewIDs[0]:
+				firstInline = true
+			case source.Kind == "outside_diff" && source.ReviewID == hosted.ReviewIDs[0]:
+				firstOutside = true
+			case source.Kind == "outside_diff" && source.ReviewID == hosted.ReviewIDs[1]:
+				latestOutside = true
+			case source.Kind == reviewprovider.HostedUnrecognisedKind:
+				firstInline, firstOutside, latestOutside = true, true, true
+			default:
+				return false
+			}
+		}
+		if source.Kind == reviewprovider.HostedUnrecognisedKind && source.CommentID == 0 && finding.Path == "" {
+			if finding.StartLine != 0 || finding.EndLine != 0 || source.SourceKey != "hosted-review:"+strconv.FormatInt(source.ReviewID, 10)+":"+source.Kind+":"+source.Fingerprint {
+				return false
+			}
+			continue
+		}
+		if source.Kind == "inline" || source.Kind == reviewprovider.HostedUnrecognisedKind && source.CommentID != 0 {
 			if source.CommentID <= 0 || source.SourceKey != "hosted-comment:"+strconv.FormatInt(source.CommentID, 10)+":"+source.Fingerprint {
 				return false
 			}
@@ -368,7 +410,7 @@ func validHostedControlCapture(capture ReviewEvidenceCapture, anchor ReviewAncho
 			return false
 		}
 	}
-	return true
+	return !split || firstInline && firstOutside && latestOutside
 }
 
 func (c *Client) ReviewAdjudication(ctx context.Context, id string) (ReviewAdjudication, error) {
@@ -393,13 +435,13 @@ func (c *Client) ReviewAdjudication(ctx context.Context, id string) (ReviewAdjud
 			return ReviewAdjudication{}, invalidResponse()
 		}
 		if f.Disposition == "unadjudicated" {
-			if value.Finalized || f.Severity != "" || f.Reason != "" || f.ActorID != "" || f.DecidedAt != "" || f.FixSHA != "" || f.ProofNote != "" || f.FixedAt != "" {
+			if value.Finalized || f.Reason != "" || f.ActorID != "" || f.DecidedAt != "" || f.FixSHA != "" || f.ProofNote != "" || f.FixedAt != "" {
 				return ReviewAdjudication{}, invalidResponse()
 			}
 		} else if value.Revision == 0 || !controlText(f.Reason, 2048, true) || !validID(f.ActorID) || !controlTime(f.DecidedAt) {
 			return ReviewAdjudication{}, invalidResponse()
 		}
-		if f.OperationalProof != nil && (f.Disposition != "accepted" || f.FixSHA != "" || f.ProofNote != "" || f.FixedAt != "" || !validReviewOperationalProof(*f.OperationalProof)) {
+		if f.OperationalProof != nil && (f.Disposition != "accepted" || f.FixSHA != "" || f.ProofNote != "" || f.FixedAt != "" || !validReviewOperationalProof(f.OperationalProof)) {
 			return ReviewAdjudication{}, invalidResponse()
 		}
 		if f.FixSHA == "" {
@@ -483,8 +525,21 @@ func (c *Client) reviewControl(ctx context.Context, key, id, suffix, state strin
 	if err := c.mutate(ctx, http.MethodPost, c.projectPath("reviews", "evidence", id, suffix), key, request, http.StatusOK, &result); err != nil {
 		return ReviewControlReceipt{}, err
 	}
-	if result.ID != id || result.State != state || result.Revision != expected+1 {
+	validRevision := result.Revision == expected+1 ||
+		suffix == "finalization" && expected > 0 && result.Revision == expected
+	if result.ID != id || result.State != state || !validRevision {
 		return ReviewControlReceipt{}, unknownMutation("invalid_response", "The service returned an invalid review receipt; its outcome is unknown.", http.StatusOK)
 	}
 	return result, nil
+}
+
+// controlArchitectureFinding checks a PR-level CodeRabbit architecture
+// finding: no file, no lines, a 24-hex text fingerprint seen once.
+func controlArchitectureFinding(finding ReviewEvidenceFinding, fingerprints map[string]bool) bool {
+	source := finding.Source
+	if source == nil || source.Kind != "architecture" || !controlHex(source.Fingerprint, 24) || fingerprints[source.Fingerprint] || source.Side != "" || finding.Path != "" || finding.StartLine != 0 || finding.EndLine != 0 {
+		return false
+	}
+	fingerprints[source.Fingerprint] = true
+	return true
 }

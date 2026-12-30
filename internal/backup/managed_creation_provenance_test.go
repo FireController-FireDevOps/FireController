@@ -83,7 +83,7 @@ func TestManagedDeployCreationFailureProvenance(t *testing.T) {
 			m.create = func(ctx context.Context, store *core.Store, source, destination string) (createdBundle, error) {
 				cancel(backupphase.ErrCancelledByDeploy)
 				if tc.name == "actual cancelled preflight" {
-					return createManaged(ctx, store, source, destination)
+					return createManaged(ctx, store, core.NewID("backup"), source, destination, nil)
 				}
 				return createdBundle{}, tc.result(ctx)
 			}
@@ -110,7 +110,7 @@ func TestManagedRetentionWriteFailureSurvivesDeployCancellation(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancelCause(t.Context())
 	defer cancel(nil)
-	_, err := m.maintainWithRetention(ctx, m.config.Timeout, false, func(ctx context.Context, _ *managedRetentionOutcome) error {
+	err := m.maintainWithRetention(ctx, false, func(ctx context.Context) error {
 		return m.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
 			_, writeErr := tx.ExecContext(ctx, "INSERT INTO synthetic_missing_backup_table VALUES(1)")
 			if writeErr == nil {

@@ -1,6 +1,5 @@
 import defaults from '../../internal/presentationmodel/defaults.json';
 import { projectEventTypes } from './project-event-types';
-import { sessionProjectIdentity } from './browser-session';
 const projectEventTypeSet: ReadonlySet<string> = new Set(projectEventTypes);
 import type { Presentation, PresentationSnapshot, ProjectMetadataPage } from './types';
 
@@ -24,7 +23,7 @@ const name = (v: unknown, max: number): v is string =>
   !/[\p{Cc}\uD800-\uDFFF]/u.test(v);
 // Implicit snapshots preserve the retained project name without repairing it.
 const retainedName = (v: unknown): v is string =>
-  typeof v === 'string' && v.length > 0 && encoder.encode(v).length <= 4096 && !/[\uD800-\uDFFF]/u.test(v);
+  typeof v === 'string' && v.length > 0 && encoder.encode(v).length <= 200 && !/[\uD800-\uDFFF]/u.test(v);
 function stamp(v: unknown): boolean {
   if (
     typeof v !== 'string' ||
@@ -65,14 +64,13 @@ function validContrast(theme: Record<string, unknown>): boolean {
     const family = key.slice(0, -'_background'.length);
     const foreground = `${family}_text` as ThemeToken;
     if (!Object.hasOwn(defaults.theme, foreground)) continue;
-    if (!pair(foreground, key, 4.5)) return false;
     // Global focus does not outline either merged color; validate their text pairs.
-    if (family !== 'merged' && !pair('focus', key, 3)) return false;
+    if (!pair(foreground, key, 4.5) || (family !== 'merged' && !pair('focus', key, 3))) return false;
     const muted = `${family}_muted` as ThemeToken;
     if (Object.hasOwn(defaults.theme, muted) && !pair(muted, key, 4.5)) return false;
   }
-  if (Object.hasOwn(defaults.theme, 'merged_rail_text') && !pair('merged_rail_text', 'merged_rail', 4.5)) return false;
   return (
+    pair('merged_rail_text', 'merged_rail', 4.5) &&
     pair('accent_background', 'canvas_background', 4.5) &&
     pair('accent_background', 'surface_background', 4.5) &&
     pair('surface_text', 'accent_soft_background', 4.5) &&
@@ -144,7 +142,7 @@ function validConfig(v: unknown, implicit = false): v is PresentationConfig {
     Object.hasOwn(v, 'worker_order') &&
     (!Array.isArray(v.worker_order) ||
       v.worker_order.length > 100 ||
-      !v.worker_order.every((id) => typeof id === 'string' && /^[A-Za-z0-9_-]{1,128}$/u.test(id)) ||
+      !v.worker_order.every(identity) ||
       new Set(v.worker_order).size !== v.worker_order.length ||
       (implicit && v.worker_order.length > 0))
   )
@@ -160,8 +158,8 @@ function validConfig(v: unknown, implicit = false): v is PresentationConfig {
     if (!Object.hasOwn(defaults.theme, key) || typeof value !== 'string' || !/^#[0-9a-f]{6}$/u.test(value))
       return false;
   if (!validContrast(v.theme)) return false;
-  // Count the normalized Go Config representation, whose optional zero values
-  // use omitempty. Keep the same validation for any supplied wire fields.
+  // Match the Go Config size limit after omitempty; a clear can explicitly
+  // send an empty list or zero without adding bytes to the stored settings.
   const { review_groups, worker_order, suggested_max_pr_files, ...required } = v;
   const canonical = {
     ...required,
@@ -196,7 +194,7 @@ export function validPresentation(v: unknown, project: string): v is Presentatio
       ...(Object.hasOwn(v, 'suggested_max_pr_files') ? ['suggested_max_pr_files'] : []),
     ]) ||
     v.project_id !== project ||
-    !sessionProjectIdentity(v.project_id) ||
+    !identity(v.project_id) ||
     !Number.isSafeInteger(v.revision) ||
     Number(v.revision) < 0 ||
     !validConfig(
@@ -230,40 +228,20 @@ export function validPresentationSnapshot(v: unknown, project: string): v is Pre
     cursor(v.event_cursor)
   );
 }
-// The stable round-control resource key is a pull number and channel.
-const projectOwnedEvents: ReadonlySet<string> = new Set([
-  'coordination.imported',
-  'projects.repository_followed',
-  'project.presentation_changed',
-  'reviews.configured',
-  'reviews.policy_configured',
-  'reviews.adoption_obligations_imported',
-]);
-function metadataResource(eventType: string, value: unknown, project: string): boolean {
-  if (projectOwnedEvents.has(eventType)) return sessionProjectIdentity(value) && value === project;
-  // Changes to existing workers carry exact retained identities, not route
-  // selectors. New worker creation still uses generated identities.
-  if (
-    eventType === 'workers.retired' ||
-    eventType === 'workers.renamed' ||
-    eventType === 'worker.pause_changed' ||
-    eventType === 'worker.primary_job_changed' ||
-    eventType === 'worker.role_brief_changed'
-  )
-    return (
-      typeof value === 'string' &&
-      value !== '' &&
-      encoder.encode(value).length <= 4096 &&
-      !/[\x00-\x08\x0a-\x1f\x7f\uD800-\uDFFF]/u.test(value)
-    );
-  return (
-    identity(value) ||
-    (eventType === 'reviews.rounds_configured' &&
-      typeof value === 'string' &&
-      /^[1-9][0-9]{0,18}\/(?:cli|hosted)$/u.test(value))
-  );
+function metadataResource(event: string, value: unknown): boolean {
+  if (event === 'review.activity_observed')
+    return typeof value === 'string' && /^review_attempt_[a-f0-9]{32}$/u.test(value);
+  if (event === 'review.requested' || event === 'review.operation_updated') {
+    return typeof value === 'string' && value.length === 49 && /^review_operation_[a-f0-9]{32}$/u.test(value);
+  }
+  if (event === 'review.pull_scheduling_updated')
+    return typeof value === 'string' && /^[1-9][0-9]{0,9}$/u.test(value) && Number(value) <= 2147483647;
+  if (event !== 'reviews.rounds_configured') return identity(value);
+  if (typeof value !== 'string') return false;
+  const match = /^([1-9][0-9]{0,9})\/(hosted|cli)$/u.exec(value);
+  return match !== null && match[0] === value && Number(match[1]) <= 2147483647;
 }
-export function validMetadataPage(v: unknown, limit: number, project: string): v is ProjectMetadataPage {
+export function validMetadataPage(v: unknown, limit: number, project?: string): v is ProjectMetadataPage {
   if (
     !object(v) ||
     !exact(v, ['items', 'event_cursor', 'has_more']) ||
@@ -281,7 +259,8 @@ export function validMetadataPage(v: unknown, limit: number, project: string): v
       !exact(item, ['event_type', 'resource_id', 'revision', 'event_cursor']) ||
       typeof item.event_type !== 'string' ||
       !projectEventTypeSet.has(item.event_type) ||
-      !metadataResource(item.event_type, item.resource_id, project) ||
+      !metadataResource(item.event_type, item.resource_id) ||
+      (item.event_type === 'projects.repository_followed' && project !== undefined && item.resource_id !== project) ||
       !positive(item.revision) ||
       !cursor(item.event_cursor) ||
       seen.has(item.event_cursor)

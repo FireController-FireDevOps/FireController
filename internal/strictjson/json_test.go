@@ -62,3 +62,24 @@ func TestDecodeRawMessageDoesNotRelaxOtherSliceTypes(t *testing.T) {
 		}
 	}
 }
+
+type embeddedRequest struct {
+	Question string   `json:"question"`
+	Options  []string `json:"options"`
+	Key      string   `json:"key"`
+}
+
+func TestDecodeReadsEmbeddedFieldsAsStrictly(t *testing.T) {
+	var body struct {
+		embeddedRequest
+		Key int `json:"key"`
+	}
+	if err := Decode([]byte(`{"key":3,"question":"Which one?","options":["A","B"]}`), &body); err != nil || body.Key != 3 || body.Question != "Which one?" || len(body.Options) != 2 {
+		t.Fatalf("embedded fields: %+v, %v", body, err)
+	}
+	for _, raw := range []string{`{"Question":"a"}`, `{"embeddedRequest":{"question":"a"}}`, `{"key":"text"}`, `{"question":"a","extra":1}`} {
+		if Decode([]byte(raw), &body) == nil {
+			t.Fatalf("accepted %s", raw)
+		}
+	}
+}

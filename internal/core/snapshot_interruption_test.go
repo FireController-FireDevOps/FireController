@@ -27,7 +27,7 @@ func TestSnapshotInterruptionPreservesIndependentWritebackFailure(t *testing.T) 
 				t.Fatal(err)
 			}
 			destination := filepath.Join(parent, "snapshot.sqlite")
-			err := snapshotDatabase(ctx, store.db, destination, func(*os.File) func() error {
+			err := snapshotDatabase(ctx, store.db, destination, func(context.Context, *os.File) func() error {
 				return func() error {
 					cancel()
 					if hard {

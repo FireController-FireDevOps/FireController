@@ -3,6 +3,7 @@ package backup
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"path/filepath"
 	"reflect"
@@ -10,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
 	"github.com/FireController-FireDevOps/FireController/internal/reviews"
 )
@@ -59,7 +61,7 @@ func TestReviewAttemptReasonNativeJournalBackupRetainsPinnedProjection(t *testin
 	}
 }
 
-func TestReviewAttemptReasonBackupRoundTrip(t *testing.T) {
+func TestReviewAttemptReasonBackupPreservesNonwinningHistory(t *testing.T) {
 	f := historyInventoryAPIFixture(t)
 	revision := int64(0)
 	p := reviews.PullInput{Number: 1, Title: "Retained attempts", State: "open", CIState: "unknown", Mergeability: "unknown", Attempts: []reviews.Attempt{{SourceAttemptID: "older", Channel: "hosted", State: "uncertain", StartedAt: "2026-01-01T00:00:00Z"}, {SourceAttemptID: "latest", Channel: "hosted", State: "held", StartedAt: "2026-01-01T00:01:00Z"}}}
@@ -70,7 +72,7 @@ func TestReviewAttemptReasonBackupRoundTrip(t *testing.T) {
 	bundle := restoreBundle(t, f)
 	immutable := restoreTree(t, bundle.Path)
 	if _, err := Inspect(t.Context(), bundle.Path); err != nil {
-		t.Fatal("canonical predecessor/current inspect", err)
+		t.Fatal("canonical attempt reason inspection", err)
 	}
 	dest := filepath.Join(t.TempDir(), "inactive")
 	if _, err := Restore(t.Context(), bundle.Path, dest); err != nil {
@@ -98,7 +100,9 @@ func TestReviewAttemptReasonBackupRoundTrip(t *testing.T) {
 		t.Fatal("inspection changed source/bundle")
 	}
 	mutateBundleSQL(t, bundle.Path, `UPDATE review_attempt_versions SET reason=? WHERE source_attempt_id='older'`, strings.Repeat("unsafe/", 2))
-	if _, err := Inspect(t.Context(), bundle.Path); err == nil {
-		t.Fatal("rehashed nonwinning diagnostic corruption accepted")
+	_, err = Inspect(t.Context(), bundle.Path)
+	var failure *core.Error
+	if !errors.As(err, &failure) || failure.Code != "backup_invalid" || failure.Status != http.StatusBadRequest {
+		t.Fatalf("rehashed nonwinning diagnostic corruption classification: %v", err)
 	}
 }

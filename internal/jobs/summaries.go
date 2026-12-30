@@ -12,6 +12,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
@@ -105,8 +106,7 @@ func ReadSummaryRevision(ctx context.Context, tx *sql.Tx, project, id string, re
 	return out, nil
 }
 
-// ValidSummaryWorkerID validates opaque audit attribution, not a URL
-// selector. Authenticated retained identities need not use the route grammar.
+// ValidSummaryWorkerID validates stored attribution, not a route selector.
 func ValidSummaryWorkerID(value string) bool {
 	return len(value) <= 128 && utf8.ValidString(value) && strings.IndexFunc(value, func(r rune) bool {
 		return r < ' ' && r != '\t' || r == 0x7f
@@ -117,9 +117,56 @@ func validSummaryRevision(v SummaryRevision, currentJobRevision int64) bool {
 	return validPrimaryID(v.JobID) && v.JobRevision > 0 && v.JobRevision <= currentJobRevision && v.Revision > 0 && validSummary(v.Title, v.Body) && validPrimaryID(v.ActorID) && ValidSummaryWorkerID(v.WorkerID) && contextTime(v.CreatedAt)
 }
 
+// whatChanged writes the job's summary in the same request as a job edit, so an
+// agent can say what a finished job changed as it completes it.
+type whatChanged struct {
+	Title *string `json:"title"`
+	Body  *string `json:"body"`
+	// ExpectedRevision optionally guards the summary itself. Omitted keeps
+	// the job revision as the only guard, as before.
+	ExpectedRevision *int64 `json:"expected_revision,omitempty"`
+	// Size is where the entry shows: big, small, or none for nothing to see.
+	Size string `json:"size,omitempty"`
+}
+
+// storeSummary writes the summary and its What changed entry. An empty size
+// keeps the entry's own, or lists a new one in full.
+func storeSummary(ctx context.Context, tx *sql.Tx, scope core.Scope, revision, jobRevision int64, id, title, body, size, at string) error {
+	if title != "" {
+		var dropped bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM job_finish WHERE project_id=? AND job_id=? AND closed_as='dropped')`, scope.ProjectID, id).Scan(&dropped); err != nil {
+			return err
+		}
+		if dropped {
+			return core.Fail("job_dropped", "This job was dropped, so it isn't listed on What changed. Reopen it if it was done after all.", http.StatusConflict)
+		}
+	}
+	if !validPrimaryID(scope.PrincipalID) {
+		return core.Fail("validation_failed", "The authenticated principal identity cannot be recorded in job-summary history.", 400)
+	}
+	if !ValidSummaryWorkerID(scope.WorkerID) {
+		return core.Fail("validation_failed", "The selected worker identity cannot be recorded in job-summary history.", 400)
+	}
+	args := []any{scope.ProjectID, id, revision, jobRevision, title, body, scope.PrincipalID, scope.WorkerID, at}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO job_summaries(project_id,job_id,revision,job_revision,title,body,actor_id,worker_id,created_at) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(project_id,job_id) DO UPDATE SET revision=excluded.revision,job_revision=excluded.job_revision,title=excluded.title,body=excluded.body,actor_id=excluded.actor_id,worker_id=excluded.worker_id,created_at=excluded.created_at`, args...); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO job_summary_history(project_id,job_id,revision,job_revision,title,body,actor_id,worker_id,created_at) VALUES(?,?,?,?,?,?,?,?,?)`, args...); err != nil {
+		return err
+	}
+	if err := storeChange(ctx, tx, scope.ProjectID, id, revision, title, body, size, at); err != nil {
+		return err
+	}
+	return core.AppendEvent(ctx, tx, scope, "job.summary_replaced", id, revision, map[string]any{"job_id": id, "summary_revision": revision})
+}
+
+func getSummary(ctx context.Context, tx *sql.Tx, project string, r *http.Request) (Summary, error) {
+	return ReadSummary(ctx, tx, project, r.PathValue("job_id"))
+}
+
 func replaceSummary(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, err := store.Scope(r, "write")
+		scope, err := apiroutes.Authorize(store, r)
 		if err != nil {
 			core.WriteError(w, err)
 			return
@@ -163,8 +210,8 @@ func replaceSummary(store *core.Store) http.HandlerFunc {
 			if current.Title == req.Title && current.Body == req.Body {
 				return receipt, nil
 			}
-			revision, err := writeAuthoredSummary(ctx, tx, scope, current, current.JobRevision, req.Title, req.Body, timestamp())
-			if err != nil {
+			revision := current.Revision + 1
+			if err = storeSummary(ctx, tx, scope, revision, current.JobRevision, id, req.Title, req.Body, "", timestamp()); err != nil {
 				return nil, err
 			}
 			receipt.Revision = revision
@@ -177,36 +224,6 @@ func replaceSummary(store *core.Store) http.HandlerFunc {
 		}
 		core.WriteJSON(w, 200, json.RawMessage(result))
 	}
-}
-
-// writeAuthoredSummary persists the explicit note and history inside the caller's mutation.
-func writeAuthoredSummary(ctx context.Context, tx *sql.Tx, scope core.Scope, current Summary, jobRevision int64, title, body, at string) (int64, error) {
-	if current.Revision == math.MaxInt64 {
-		return 0, core.Fail("invalid_revision", "The current summary revision cannot advance.", 409)
-	}
-	if !validPrimaryID(scope.PrincipalID) {
-		return 0, core.Fail("validation_failed", "The authenticated principal identity cannot be recorded in job-summary history.", 400)
-	}
-	if !ValidSummaryWorkerID(scope.WorkerID) {
-		return 0, core.Fail("validation_failed", "The selected worker identity cannot be recorded in job-summary history.", 400)
-	}
-	revision := current.Revision + 1
-	args := []any{scope.ProjectID, current.JobID, revision, jobRevision, title, body, scope.PrincipalID, scope.WorkerID, at}
-	_, err := tx.ExecContext(ctx, `INSERT INTO job_summaries(project_id,job_id,revision,job_revision,title,body,actor_id,worker_id,created_at) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(project_id,job_id) DO UPDATE SET revision=excluded.revision,job_revision=excluded.job_revision,title=excluded.title,body=excluded.body,actor_id=excluded.actor_id,worker_id=excluded.worker_id,created_at=excluded.created_at`, args...)
-	if err != nil {
-		return 0, err
-	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO job_summary_history(project_id,job_id,revision,job_revision,title,body,actor_id,worker_id,created_at) VALUES(?,?,?,?,?,?,?,?,?)`, args...)
-	if err != nil {
-		return 0, err
-	}
-	if err = storeChange(ctx, tx, scope.ProjectID, current.JobID, revision, title, body, at); err != nil {
-		return 0, err
-	}
-	if err = core.AppendEvent(ctx, tx, scope, "job.summary_replaced", current.JobID, revision, map[string]any{"job_id": current.JobID, "summary_revision": revision}); err != nil {
-		return 0, err
-	}
-	return revision, nil
 }
 
 func summaryHistory(store *core.Store) http.HandlerFunc {
@@ -223,7 +240,7 @@ func summaryHistory(store *core.Store) http.HandlerFunc {
 }
 func getSummaryRevision(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, err := store.Scope(r, "read")
+		scope, err := apiroutes.Authorize(store, r)
 		if err != nil {
 			core.WriteError(w, err)
 			return

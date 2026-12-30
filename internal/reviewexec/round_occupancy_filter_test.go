@@ -20,7 +20,7 @@ func TestRoundOccupancyFilterAuthorityAndScope(t *testing.T) {
 			} else {
 				roundGrant(t, f, 2, "cli", 0, 0, 3, "first")
 			}
-			a, evidence := roundCapture(t, f, 0, false)
+			a, evidence := roundCapture(t, f, 0, true)
 			check := func(mutate func(*roundRecord), excluding string, want int64) {
 				t.Helper()
 				roundHook(t, f, func(ctx context.Context, tx *sql.Tx) error {
@@ -44,16 +44,14 @@ func TestRoundOccupancyFilterAuthorityAndScope(t *testing.T) {
 			check(func(c *roundRecord) { c.PullNumber = 4 }, "", 0)
 			check(func(c *roundRecord) { c.Channel = "hosted" }, "", 0)
 			check(func(c *roundRecord) { c.ProjectID = otherAttemptProject }, "", 0)
-			// Authority mutations invalidate the ledger even when JSON now looks non-occupying.
+			// A result that can no longer be read still counts as a used round.
 			if _, err := f.store.DB().Exec(`UPDATE review_execution_evidence SET body_json=json_set(body_json,'$.capture.review.Complete',0) WHERE id=?`, evidence); err != nil {
 				t.Fatal(err)
 			}
-			before := roundTables(t, f)
-			revision, minimum, maximum := int64(1), int64(0), int64(3)
-			_, err := f.e.ConfigureRoundControl(t.Context(), f.scope(t, attemptProject, f.writer, false), "dirty", 2, "cli", RoundControlRequest{ExpectedRevision: &revision, Action: "grant", Minimum: &minimum, Maximum: &maximum})
-			attemptCode(t, err, "storage_unavailable")
-			if before != roundTables(t, f) {
-				t.Fatal("dirty authority changed round state")
+			check(nil, "", 1)
+			roundGrant(t, f, 2, "cli", 1, 0, 3, "dirty")
+			if c := roundRead(t, f, 2, "cli"); c.Maximum != 4 {
+				t.Fatal("a grant of three more did not go beyond the unreadable round", c)
 			}
 		})
 	}
@@ -73,6 +71,8 @@ func checkRoundOccupancyFilterHistory(t *testing.T, count int) {
 	f := roundFixture(t)
 	roundGrant(t, f, 2, "cli", 0, 0, 1000, "first")
 	// Missing, incomplete, and failed captures must never reach full decoding.
+	// A missing one counts as a used round.
+	missing := int64((count + 2) / 3)
 	for i := 0; i < count; i++ {
 		a := f.start(t, attemptProject, f.enqueue(t, attemptProject, fmt.Sprintf("history-%d", i), "cli", 2, 1))
 		anchor := attemptAnchor(attemptProject, 2)
@@ -97,7 +97,7 @@ func checkRoundOccupancyFilterHistory(t *testing.T, count int) {
 			t.Fatal(err)
 		}
 	}
-	a, evidence := roundCapture(t, f, 1000, false)
+	a, evidence := roundCapture(t, f, 1000, true)
 	roundHook(t, f, func(ctx context.Context, tx *sql.Tx) error {
 		c, err := readRoundRecord(ctx, tx, attemptProject, 2, "cli")
 		if err != nil {
@@ -126,13 +126,13 @@ func checkRoundOccupancyFilterHistory(t *testing.T, count int) {
 			return fmt.Errorf("full-decode candidates=%v", ids)
 		}
 		got, err := roundUnfinalizedOccupancy(ctx, tx, c, "")
-		if got != 1 {
+		if got != 1+missing {
 			t.Errorf("occupancy=%d", got)
 		}
 		return err
 	})
-	roundFinalize(t, f, a, evidence, 1000, false)
-	if got := roundPendingCount(t, f, 2, "cli"); got != 0 {
+	roundRejectAndFinalize(t, f, a, evidence, 1000)
+	if got := roundPendingCount(t, f, 2, "cli"); int64(got) != missing {
 		t.Fatal("finalized occupancy", got)
 	}
 	roundSnapshotValid(t, f)
@@ -168,10 +168,10 @@ func TestRoundOccupancyFilterIndexedPlan(t *testing.T) {
 	}
 }
 
-func TestRoundOccupancyFilterStillValidatesCapture(t *testing.T) {
+func TestRoundOccupancyFilterCountsInvalidCapture(t *testing.T) {
 	f := roundFixture(t)
 	roundGrant(t, f, 2, "cli", 0, 0, 3, "first")
-	_, evidence := roundCapture(t, f, 0, false)
+	_, evidence := roundCapture(t, f, 0, true)
 	// Fault injection: preserve the cheap complete-result fields while corrupting
 	// original attribution, then bypass invalidation to challenge canonical proof.
 	if _, err := f.store.DB().Exec(`UPDATE review_execution_evidence SET body_json=json_set(body_json,'$.capture.capture_sha256','invalid') WHERE id=?`, evidence); err != nil {
@@ -185,17 +185,35 @@ func TestRoundOccupancyFilterStillValidatesCapture(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		_, err = roundUnfinalizedOccupancy(ctx, tx, c, "")
+		pending, lost, err := roundUnfinalizedResults(ctx, tx, c, "")
+		if err == nil && (pending != 0 || lost != 1) {
+			t.Errorf("pending=%d lost=%d", pending, lost)
+		}
 		return err
 	})
-	attemptCode(t, err, "storage_unavailable")
+	if err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestRoundOccupancyFilterPagesCompleteResults(t *testing.T) {
 	f := roundFixture(t)
 	roundGrant(t, f, 2, "cli", 0, 0, 100, "first")
 	for i := 0; i < 65; i++ {
-		roundCapture(t, f, i, false)
+		if !t.Run(fmt.Sprintf("capture_%02d", i), func(t *testing.T) {
+			phase := "setup"
+			phaseStarted := time.Now()
+			t.Cleanup(func() {
+				if t.Failed() {
+					t.Logf("native fixture capture=%d phase=%s phase_elapsed=%s", i, phase, time.Since(phaseStarted))
+				}
+			})
+			roundCaptureWithProgress(t, f, i, true, func(next string) {
+				phase, phaseStarted = next, time.Now()
+			})
+		}) {
+			return
+		}
 	}
 	if got := roundPendingCount(t, f, 2, "cli"); got != 65 {
 		t.Fatalf("paged occupancy=%d want 65", got)

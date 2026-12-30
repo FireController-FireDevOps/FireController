@@ -3,44 +3,16 @@ package reviewexec
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"net/http"
 
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewmodel"
 )
 
-// HostedUnreadComment is one raw provider comment of a finished Hosted review
-// the parser could not read. Body is verbatim provider text, never parsed.
-type HostedUnreadComment struct {
-	Kind      string `json:"kind"`
-	CommentID int64  `json:"comment_id"`
-	ReviewID  int64  `json:"review_id,omitempty"`
-	Path      string `json:"path,omitempty"`
-	Line      int64  `json:"line,omitempty"`
-	StartLine int64  `json:"start_line,omitempty"`
-	CreatedAt string `json:"created_at"`
-	UpdatedAt string `json:"updated_at,omitempty"`
-	Body      string `json:"body"`
-	Truncated bool   `json:"truncated,omitempty"`
-}
+type HostedUnreadComment = reviewmodel.HostedUnreadComment
 
-// HostedUnreadComments shows a finished Hosted review that FireController
-// could not read, with the provider's raw comments, so the review agent can
-// record its findings by hand. It is a read projection: no provider work.
-type HostedUnreadComments struct {
-	Status          string                `json:"status"`
-	AttemptID       string                `json:"attempt_id"`
-	AttemptRevision int64                 `json:"attempt_revision"`
-	OperationID     string                `json:"operation_id"`
-	PullNumber      int64                 `json:"pull_number"`
-	Round           int64                 `json:"round"`
-	HeadSHA         string                `json:"head_sha"`
-	Released        bool                  `json:"released"`
-	ReleaseReason   string                `json:"release_reason,omitempty"`
-	Comments        []HostedUnreadComment `json:"comments"`
-	CommentsOmitted int64                 `json:"comments_omitted,omitempty"`
-	NextAction      string                `json:"next_action"`
-}
+type HostedUnreadComments = reviewmodel.HostedUnreadComments
 
 // HostedUnreadReader returns the raw provider comments of one unread Hosted
 // attempt from its retained capture. It never contacts the provider.
@@ -50,21 +22,14 @@ func WithHostedUnreadReader(reader HostedUnreadReader) EngineOption {
 	return func(e *Engine) { e.hostedUnreadReader = reader }
 }
 
-const hostedUnreadNextAction = "Inspect the retained comments and record and adjudicate the findings for this head before releasing the hold. Include the retained evidence reference in the release reason."
-
-func hostedUnreadGuidance(released bool) string {
-	if released {
-		return "The capture hold was already released. No release action is needed."
-	}
-	return hostedUnreadNextAction
-}
+const hostedUnreadNextAction = "FireController could not read all of this CodeRabbit review. Read the comments below and compare them with the imported findings. One titled \"Layout not recognised\" is held already, as raw text: decide it like any other. Record each finding that is not held by hand with review_subagent_record (CLI reviews subagent-record) on this head_sha, reviewer \"CodeRabbit (recorded by hand)\", scope \"Hosted round N couldn't read\", and adjudicate them as usual. Then release the hold with review_hosted_release, naming the recorded run in the reason, and report health_issue_report kind controller_fault with this operation_id as reference so the parser is fixed."
 
 func hostedUnreadUnavailable() error {
-	return core.Fail("hosted_unread_unavailable", "Only a finished Hosted review that could not be read (failed / hosted_finished_incomplete) has unread comments.", 409)
+	return core.Fail("hosted_unread_unavailable", "Only a finished Hosted review that could not be read (failed / hosted_finished_incomplete), or was imported with a warning that findings may be missing, has unread comments.", 409)
 }
 
 func (e *Engine) readUnreadHostedHTTP(w http.ResponseWriter, r *http.Request) {
-	scope, err := e.store.Scope(r, "read")
+	scope, err := apiroutes.Authorize(e.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -98,7 +63,11 @@ func (e *Engine) ReadUnreadHosted(ctx context.Context, scope core.Scope, attempt
 		if err != nil {
 			return err
 		}
-		if o.Channel != "hosted" || o.State != "failed" || o.Reason != HostedFinishedIncompleteReason {
+		settleable, err := hostedSettleable(ctx, tx, o)
+		if err != nil {
+			return err
+		}
+		if !settleable {
 			return hostedUnreadUnavailable()
 		}
 		var reason sql.NullString
@@ -108,11 +77,15 @@ func (e *Engine) ReadUnreadHosted(ctx context.Context, scope core.Scope, attempt
 		// The round is this review's place among the PR's Hosted reviews
 		// that reached a result, counting this one.
 		var round int64
-		createdOrder, anchorOrder := hostedReplyCreatedOrder("created_at"), hostedReplyCreatedOrder("?3")
-		if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM review_operations WHERE project_id=?1 AND pull_number=?2 AND channel='hosted' AND state IN ('completed','failed') AND (`+createdOrder+`<`+anchorOrder+` OR (`+createdOrder+`=`+anchorOrder+` AND id<=?4))`, scope.ProjectID, o.PullNumber, o.CreatedAt, o.ID).Scan(&round); err != nil {
+		created, this := hostedReplyCreatedOrder("created_at"), hostedReplyCreatedOrder("?3")
+		if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM review_operations WHERE project_id=?1 AND pull_number=?2 AND channel='hosted' AND state IN ('completed','failed') AND (`+created+`<`+this+` OR `+created+`=`+this+` AND id<=?4)`, scope.ProjectID, o.PullNumber, o.CreatedAt, o.ID).Scan(&round); err != nil {
 			return err
 		}
-		result = HostedUnreadComments{Status: "couldnt_read", AttemptID: a.ID, AttemptRevision: a.Revision, OperationID: o.ID, PullNumber: o.PullNumber, Round: round, HeadSHA: o.HeadSHA, Released: reason.Valid, ReleaseReason: reason.String, Comments: []HostedUnreadComment{}, NextAction: hostedUnreadGuidance(reason.Valid)}
+		next := hostedUnreadNextAction
+		if reason.Valid {
+			next = "This review's hold was already released. No action is needed."
+		}
+		result = HostedUnreadComments{Status: "couldnt_read", AttemptID: a.ID, AttemptRevision: a.Revision, OperationID: o.ID, PullNumber: o.PullNumber, Round: round, HeadSHA: o.HeadSHA, Released: reason.Valid, ReleaseReason: reason.String, Comments: []HostedUnreadComment{}, NextAction: next}
 		return nil
 	})
 	if err != nil {
@@ -127,16 +100,9 @@ func (e *Engine) ReadUnreadHosted(ctx context.Context, scope core.Scope, attempt
 	}
 	// Keep one response well inside client limits; the rest stay counted.
 	const maxComments, maxBytes = 200, 2 << 20
-	if err := e.store.Read(ctx, scope, func(context.Context, *sql.Tx) error { return nil }); err != nil {
-		return HostedUnreadComments{}, err
-	}
 	total := 0
 	for i, c := range comments {
-		raw, err := json.Marshal(c)
-		if err != nil {
-			return HostedUnreadComments{}, err
-		}
-		total += len(raw) + 1
+		total += len(c.Body) + len(c.Path)
 		if i >= maxComments || total > maxBytes {
 			result.CommentsOmitted = int64(len(comments) - i)
 			break

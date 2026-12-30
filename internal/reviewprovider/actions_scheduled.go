@@ -213,17 +213,10 @@ func (g *GitHub) ScheduleSettled(ctx context.Context, repository string, reposit
 // A workflow-only 404 is removal evidence only while the same repository and
 // its Actions workflow collection are independently readable. GitHub may
 // conceal inaccessible resources with 404; metadata access alone is not an
-// Actions permission. Keep both witnesses fresh and bounded.
+// Actions permission.
 func (g *GitHub) confirmMissingWorkflow(ctx context.Context, repository string, repositoryID int64, file string) (bool, error) {
 	if err := g.confirmScheduleRepository(ctx, repository, repositoryID); err != nil {
 		return false, err
-	}
-	data, headers, status, err := g.requestBytesWithConditional(ctx, http.MethodGet, "/repos/"+repository+"/actions/workflows", url.Values{"per_page": {"1"}}, nil, false)
-	if err != nil {
-		return false, err
-	}
-	if status != http.StatusOK {
-		return false, statusError(&http.Response{StatusCode: status, Header: headers}, false)
 	}
 	var page struct {
 		Total     int64 `json:"total_count,required"`
@@ -233,7 +226,10 @@ func (g *GitHub) confirmMissingWorkflow(ctx context.Context, repository string, 
 			State string `json:"state,required"`
 		} `json:"workflows,required"`
 	}
-	if decodeProviderJSON(data, &page) != nil || page.Workflows == nil || page.Total < 0 || int64(len(page.Workflows)) != min(page.Total, 1) {
+	if _, err := g.actionsRead(ctx, "/repos/"+repository+"/actions/workflows", url.Values{"per_page": {"1"}}, &actionsBudget{}, &page); err != nil {
+		return false, err
+	}
+	if page.Workflows == nil || page.Total < 0 || int64(len(page.Workflows)) != min(page.Total, 1) {
 		return false, invalidResponse(false, http.StatusOK)
 	}
 	for _, workflow := range page.Workflows {
@@ -252,14 +248,15 @@ func (g *GitHub) confirmMissingWorkflow(ctx context.Context, repository string, 
 	return true, nil
 }
 
-// BranchRepository performs an uncached name-bound read; verify immutable ID
-// before relying on a workflow result without an embedded repository identity.
+// confirmScheduleRepository checks that the name still selects the watched
+// repository, for a workflow answer that carries no repository identity.
 func (g *GitHub) confirmScheduleRepository(ctx context.Context, repository string, repositoryID int64) error {
-	resolved, err := g.BranchRepository(ctx, repository)
-	if err != nil {
+	var raw githubRepository
+	if _, err := g.actionsRead(ctx, "/repos/"+repository, nil, &actionsBudget{}, &raw); err != nil {
 		return err
 	}
-	if resolved.ID != repositoryID {
+	resolved, err := normalizeRepository(raw, repositoryID)
+	if err != nil || !strings.EqualFold(resolved.FullName, repository) {
 		return invalidResponse(false, http.StatusOK)
 	}
 	return nil

@@ -1,8 +1,10 @@
 package core
 
 import (
+	"context"
 	"errors"
 	"os"
+	"sync"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -13,21 +15,40 @@ import (
 // page cache, so the pages a live database is read from stay cached and no
 // long final flush holds up its reads. Durability still needs a Sync. The
 // returned function stops it and reports any observed writeback error.
-func writeOut(file *os.File) (stop func() error) {
-	return writeOutWithFlush(file, func(offset, length int64) error {
-		if err := unix.SyncFileRange(int(file.Fd()), offset, length, unix.SYNC_FILE_RANGE_WAIT_BEFORE|unix.SYNC_FILE_RANGE_WRITE|unix.SYNC_FILE_RANGE_WAIT_AFTER); err != nil {
+func writeOut(ctx context.Context, file *os.File) (stop func() error) {
+	return writeOutWithFlush(ctx, file, func(fd int, offset, length int64) error {
+		if err := unix.SyncFileRange(fd, offset, length, unix.SYNC_FILE_RANGE_WAIT_BEFORE|unix.SYNC_FILE_RANGE_WRITE|unix.SYNC_FILE_RANGE_WAIT_AFTER); err != nil {
 			return err
 		}
-		_ = unix.Fadvise(int(file.Fd()), offset, length, unix.FADV_DONTNEED)
+		_ = unix.Fadvise(fd, offset, length, unix.FADV_DONTNEED)
 		return nil
 	})
 }
 
-func writeOutWithFlush(file *os.File, flush func(offset, length int64) error) (stop func() error) {
+// A cancelled snapshot may still have one range sync stuck in the kernel.
+// Bound that cost to one descriptor and goroutine. Other snapshots can use
+// their mandatory final Sync without this cache optimization.
+var writeOutSlot sync.Mutex
+
+func writeOutWithFlush(ctx context.Context, file *os.File, flush func(int, int64, int64) error) (stop func() error) {
+	if !writeOutSlot.TryLock() {
+		return func() error { return nil }
+	}
+	// The worker owns a separate descriptor for the same inode. On cancellation
+	// the caller can close and unlink its staging file without waiting for the
+	// syscall or risking a late operation on a reused descriptor or path.
+	fd, err := unix.FcntlInt(file.Fd(), unix.F_DUPFD_CLOEXEC, 0)
+	if err != nil {
+		writeOutSlot.Unlock()
+		return func() error { return nil }
+	}
+	owned := os.NewFile(uintptr(fd), file.Name())
 	done, stopped := make(chan struct{}), make(chan struct{})
 	var writeErr error
 	go func() {
 		defer close(stopped)
+		defer writeOutSlot.Unlock()
+		defer owned.Close()
 		tick := time.NewTicker(50 * time.Millisecond)
 		defer tick.Stop()
 		var sent int64
@@ -37,13 +58,15 @@ func writeOutWithFlush(file *os.File, flush func(offset, length int64) error) (s
 				return
 			case <-tick.C:
 			}
-			info, err := file.Stat()
+			info, err := owned.Stat()
 			if err != nil {
 				writeErr = err
 				return
 			}
 			var keepGoing bool
-			sent, keepGoing, err = writeOutChunks(done, sent, info.Size(), flush)
+			sent, keepGoing, err = writeOutChunks(done, sent, info.Size(), func(offset, length int64) error {
+				return flush(fd, offset, length)
+			})
 			if err != nil {
 				// An unavailable optimization may fall back to the final Sync.
 				// A writeback error may already have been consumed by the ranged
@@ -60,8 +83,12 @@ func writeOutWithFlush(file *os.File, flush func(offset, length int64) error) (s
 	}()
 	return func() error {
 		close(done)
-		<-stopped
-		return writeErr
+		select {
+		case <-stopped:
+			return writeErr
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
 }
 

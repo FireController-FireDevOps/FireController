@@ -33,11 +33,8 @@ func notFound() error {
 func conflict(rev int64) error {
 	return &core.Error{Code: "revision_conflict", Message: "Reload the current record before replacing it.", Status: 409, Details: map[string]int64{"current_revision": rev}}
 }
-
-const maxProjectMapIDBytes = 128
-
 func validID(v string) bool {
-	return v != "" && len(v) <= maxProjectMapIDBytes && utf8.ValidString(v) && v != "." && v != ".." && !strings.ContainsAny(v, "/\\%?#") && strings.IndexFunc(v, func(r rune) bool { return unicode.IsControl(r) || unicode.IsSpace(r) }) < 0
+	return v != "" && len(v) <= 128 && utf8.ValidString(v) && v != "." && v != ".." && !strings.ContainsAny(v, "/\\%?#") && strings.IndexFunc(v, func(r rune) bool { return unicode.IsControl(r) || unicode.IsSpace(r) }) < 0
 }
 func text(v string, n int) bool {
 	return len(v) <= n && utf8.ValidString(v) && strings.IndexFunc(v, func(r rune) bool { return unicode.IsControl(r) && r != '\n' && r != '\t' }) < 0
@@ -50,10 +47,10 @@ func validStamp(v string) bool {
 	return e == nil && !t.IsZero() && t.Year() >= 1 && t.Year() <= 9999 && strings.HasSuffix(v, "Z")
 }
 func editable(e Entry) Editable {
-	return Editable{Kind: e.Kind, Title: e.Title, Description: e.Description, State: e.State, Where: e.Where, Next: e.Next, Trigger: e.Trigger, Phases: e.Phases, Links: e.Links, Archived: e.Archived, Position: e.Position}
+	return Editable{Kind: e.Kind, Title: e.Title, Description: e.Description, State: e.State, Where: e.Where, Next: e.Next, Trigger: e.Trigger, Phases: e.Phases, Links: e.Links, Archived: e.Archived, Position: e.Position, Placement: e.Placement}
 }
 func entry(e Editable, project, id string, rev int64, created, updated string) Entry {
-	return Entry{ID: id, ProjectID: project, Revision: rev, Kind: e.Kind, Title: e.Title, Description: e.Description, State: e.State, Where: e.Where, Next: e.Next, Trigger: e.Trigger, Phases: e.Phases, Links: e.Links, Archived: e.Archived, CreatedAt: created, UpdatedAt: updated, Position: e.Position}
+	return Entry{ID: id, ProjectID: project, Revision: rev, Kind: e.Kind, Title: e.Title, Description: e.Description, State: e.State, Where: e.Where, Next: e.Next, Trigger: e.Trigger, Phases: e.Phases, Links: e.Links, Archived: e.Archived, CreatedAt: created, UpdatedAt: updated, Position: e.Position, Placement: e.Placement}
 }
 func validKind(kind string) bool {
 	return kind == "workstream" || kind == "return_point" || kind == "section"
@@ -62,10 +59,6 @@ func validateEditable(e Editable) error {
 	if err := validateEditableFields(e); err != nil {
 		return err
 	}
-	return validateEditableEncoding(e)
-}
-
-func validateEditableEncoding(e Editable) error {
 	data, err := json.Marshal(e)
 	if err != nil || len(data) > maxEditableBytes {
 		return invalid()
@@ -77,13 +70,16 @@ func validateEditableFields(e Editable) error {
 	if !validKind(e.Kind) || e.Position < 0 || e.Position > 1000000 || !named(e.Title, 240) || !short(e.State, 240) || !text(e.Description, 8<<10) || !text(e.Where, 8<<10) || !text(e.Next, 8<<10) || !text(e.Trigger, 8<<10) || e.Phases == nil || e.Links == nil || len(e.Phases) > 64 || len(e.Links) > 12 {
 		return invalid()
 	}
-	if e.Kind == "workstream" && e.Trigger != "" || e.Kind == "return_point" && (e.Where != "" || e.Next != "" || len(e.Phases) != 0) || e.Kind == "section" && (e.Where != "" || e.Next != "" || e.Trigger != "" || len(e.Phases) != 0) {
+	if e.Kind == "workstream" && e.Trigger != "" || e.Kind == "return_point" && (e.Where != "" || e.Next != "" || len(e.Phases) != 0) || e.Placement != "" && (e.Kind != "workstream" || placementLimits[e.Placement] == 0) || e.Kind == "section" && (e.Where != "" || e.Next != "" || e.Trigger != "" || len(e.Phases) != 0) {
 		return invalid()
 	}
 	ids := make(map[string]bool, len(e.Phases))
 	for _, p := range e.Phases {
 		if !phaseID.MatchString(p.ID) || ids[p.ID] || !named(p.Name, 160) || !short(p.State, 240) {
 			return invalid()
+		}
+		if e.Placement != "" && !validStep(e.Placement, p.State) {
+			return invalidStep(e.Placement)
 		}
 		ids[p.ID] = true
 	}
@@ -149,6 +145,7 @@ type editableRequest struct {
 	Links       []linkRequest  `json:"links"`
 	Archived    *bool          `json:"archived"`
 	Position    *int64         `json:"position,omitempty"`
+	Placement   *string        `json:"placement,omitempty"`
 }
 
 // Optional scalar omission supplies the replacement default. Explicit null is
@@ -210,14 +207,14 @@ func (r editableRequest) value() (Editable, error) {
 	if err != nil {
 		return Editable{}, err
 	}
-	return value, validateEditableEncoding(value)
+	return value, validateEditable(value)
 }
 
 func (r editableRequest) fields() (Editable, error) {
 	if r.Kind == nil || r.Title == nil {
 		return Editable{}, invalid()
 	}
-	e := Editable{Kind: *r.Kind, Title: strings.TrimSpace(*r.Title), Description: stringValue(r.Description), State: stringValue(r.State), Where: stringValue(r.Where), Next: stringValue(r.Next), Trigger: stringValue(r.Trigger), Archived: boolValue(r.Archived), Phases: make([]Phase, 0, len(r.Phases)), Links: make([]Link, 0, len(r.Links))}
+	e := Editable{Kind: *r.Kind, Title: strings.TrimSpace(*r.Title), Description: stringValue(r.Description), State: stringValue(r.State), Where: stringValue(r.Where), Next: stringValue(r.Next), Trigger: stringValue(r.Trigger), Archived: boolValue(r.Archived), Placement: stringValue(r.Placement), Phases: make([]Phase, 0, len(r.Phases)), Links: make([]Link, 0, len(r.Links))}
 	if r.Position != nil {
 		e.Position = *r.Position
 	}

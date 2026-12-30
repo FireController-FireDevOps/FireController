@@ -1,7 +1,7 @@
-import { retainedTimestampMillis } from './retained-timestamp';
 import { afterEach, expect, it, vi } from 'vitest';
 import { Api, validTimestamp } from './api';
 import { relativeAge } from './relative-time';
+import { retainedTimestampMillis } from './retained-timestamp';
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -20,6 +20,7 @@ it('accepts retained Go timestamp spellings without rewriting deferred findings'
     '2026-11-01T1:00:00,123456789-01:00',
     '2026-11-01T1:00:00,' + '1'.repeat(44) + 'Z',
     '2026-11-02T01:00:00+24:00',
+    '2026-11-01T1:00:00,1+24:00',
     '2026-10-31T1:00:00,1-24:00',
     '2026-11-02T01:30:00+24:30',
     '2026-10-31T1:00:00,1-23:60',
@@ -57,6 +58,33 @@ it('accepts retained Go timestamp spellings without rewriting deferred findings'
       vi.fn(async () => json(body)),
     );
     await expect(api.reviewDeferredFindings({ pullNumber: 27 })).resolves.toEqual(body);
+    const route = 'review_route_' + 'a'.repeat(32);
+    const entry = { ...items[0], source: 'route_entry', route_id: route, run_id: route };
+    // Imported run sources are free text and can also be named route_entry.
+    const imported = { ...items[0], source: 'route_entry' };
+    const withEntry = { ...body, items: [entry, imported, ...items], total: items.length + 2 };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => json(withEntry)),
+    );
+    await expect(api.reviewDeferredFindings({ pullNumber: 27 })).resolves.toEqual(withEntry);
+    const projectPage = { project_id: project.id, items: [{ ...entry, pull_number: 0 }], total: 1, has_more: false };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => json(projectPage)),
+    );
+    await expect(api.reviewDeferredFindings()).resolves.toEqual(projectPage);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => json({ ...projectPage, pull_number: 27 })),
+    );
+    await expect(api.reviewDeferredFindings({ pullNumber: 27 })).rejects.toMatchObject({ code: 'invalid_response' });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => json(withEntry)),
+    );
+    entry.route_id = 'review_route_' + 'b'.repeat(32);
+    await expect(api.reviewDeferredFindings({ pullNumber: 27 })).rejects.toMatchObject({ code: 'invalid_response' });
     for (const decided_at of [
       '2026-11-01T1:00:00,' + '1'.repeat(45) + 'Z',
       '2026-02-30T1:00:00,1Z',

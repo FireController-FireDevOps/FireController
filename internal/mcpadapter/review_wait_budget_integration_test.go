@@ -19,6 +19,18 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+// The selected wait remains positive and never exceeds the MCP request's 50s
+// bound, even after setup consumes part of its shared deadline.
+func boundedPositiveReviewWait(t *testing.T, preference string) bool {
+	t.Helper()
+	seconds, err := strconv.Atoi(strings.TrimPrefix(preference, "wait="))
+	if !strings.HasPrefix(preference, "wait=") || err != nil || seconds < 0 || seconds > 50 {
+		t.Error("invalid bounded review wait", preference)
+		return false
+	}
+	return seconds > 0
+}
+
 func TestReviewWaitSDKFitsAfterSetupAndPreservesErrors(t *testing.T) {
 	const id = "review_operation_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	var mode atomic.Value
@@ -41,14 +53,11 @@ func TestReviewWaitSDKFitsAfterSetupAndPreservesErrors(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]string{"instance_id": "instance-one"})
 			return
 		}
-		if r.URL.Path == "/api/v1/projects/project-one/workers/worker-one/role-brief" {
-			if r.Header.Get("Prefer") != "" {
-				t.Error("role read gained wait preference")
-			}
-			_ = json.NewEncoder(w).Encode(client.RoleBrief{WorkerID: "worker-one"})
+		if strings.HasSuffix(r.URL.Path, "/role-brief") {
+			_ = json.NewEncoder(w).Encode(map[string]any{"worker_id": "worker-one", "revision": 0, "body": ""})
 			return
 		}
-		if r.URL.Path == "/api/v1/projects/project-one/workers/worker-one/pause" {
+		if strings.HasSuffix(r.URL.Path, "/pause") {
 			ordinary.Add(1)
 			if r.Header.Get("Prefer") != "" {
 				t.Error("ordinary read gained wait preference")
@@ -160,10 +169,9 @@ func TestReviewWaitSDKFitsAfterSetupAndPreservesErrors(t *testing.T) {
 		profile.Context
 		Verified    bool               `json:"verified"`
 		WorkerPause client.WorkerPause `json:"worker_pause"`
-		Role        client.RoleBrief   `json:"role_brief"`
 	}
 	decodeResult(t, call(t, session, "doctor", nil), &got)
-	if !got.Verified || got.WorkerID != "worker-one" || got.WorkerPause.WorkerID != "worker-one" || got.Role.WorkerID != "worker-one" || ordinary.Load() != 1 || identities.Load() != beforeIdentity+1 || mutations.Load() != 0 {
+	if !got.Verified || got.WorkerID != "worker-one" || ordinary.Load() != 1 || identities.Load() != beforeIdentity+1 || mutations.Load() != 0 {
 		t.Fatal("unrelated read changed", got)
 	}
 }

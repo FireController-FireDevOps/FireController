@@ -6,11 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
 	"reflect"
-	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -24,6 +24,10 @@ const (
 	githubAPIURL       = "https://api.github.com"
 	githubAPIHost      = "api.github.com"
 	githubRequestLimit = 5 * time.Second
+	// A write cut short has an unknown outcome, so it gets longer than a read:
+	// GitHub comment creation on a long PR can pass 5 s (11 Dec 2026, #139 and
+	// #140 allowance queries were lost with no response).
+	githubWriteLimit   = 20 * time.Second
 	githubPageSize     = 100
 	githubMaxPages     = 100
 	githubMaxItems     = 10000
@@ -47,6 +51,7 @@ type GitHub struct {
 	cache             map[string]conditionalEntry
 	cacheBytes        int
 	cacheClock        uint64
+	statusApps        map[string]statusAppEntry
 	cachePath         string
 	conditionalNext   time.Time
 	conditionalCounts map[string]conditionalCount
@@ -79,16 +84,6 @@ func NewGitHub(token string) (*GitHub, error) {
 		},
 	}
 	return &GitHub{token: token, baseURL: githubAPIURL, httpClient: client, authorityReuse: initialAuthorityReuse}, nil
-}
-
-// NewGitHubWithReadGate preserves the trusted credential-scoped admission
-// constructor used by the daemon. The gate applies to all provider reads.
-func NewGitHubWithReadGate(token string, gate func(context.Context) error) (*GitHub, error) {
-	g, err := NewGitHub(token)
-	if err == nil {
-		g.SetReadGate(gate)
-	}
-	return g, err
 }
 
 func validToken(token string) bool {
@@ -158,24 +153,6 @@ func (g *GitHub) Repository(ctx context.Context, id int64) (Repository, error) {
 func (g *GitHub) Pull(ctx context.Context, repository string, number int64) (Pull, error) {
 	pull, _, err := g.pullWithIdentity(ctx, repository, number)
 	return pull, err
-}
-
-// PullWithTerminalTime keeps terminal notification evidence transient and
-// obtains it from the same verified response as ordinary pull facts.
-func (g *GitHub) PullWithTerminalTime(ctx context.Context, repository string, number int64) (Pull, string, error) {
-	pull, raw, err := g.pullWithIdentity(ctx, repository, number)
-	if err != nil {
-		return Pull{}, "", err
-	}
-	if pull.Merged {
-		return pull, pull.MergedAt, nil
-	}
-	if pull.State == "closed" && githubClosureTimestamp.MatchString(string(raw.ClosedAt)) {
-		if at, err := time.Parse(time.RFC3339Nano, string(raw.ClosedAt)); err == nil && !at.IsZero() {
-			return pull, at.UTC().Format(time.RFC3339Nano), nil
-		}
-	}
-	return pull, "", nil
 }
 
 // PullWithRepository returns the validated base repository identity from the
@@ -385,16 +362,33 @@ func (g *GitHub) requestJSON(ctx context.Context, method, path string, query url
 	if g.token != "" {
 		request.Header.Set("Authorization", "Bearer "+g.token)
 	}
-	response, err := g.httpClient.Do(request)
+	limit := g.httpClient.Timeout
+	if method != http.MethodGet && limit > 0 {
+		limit = max(limit, githubWriteLimit)
+	}
+	started := time.Now()
+	requestCtx, finish, err := beginGitHubRead(ctx, path, started, limit)
 	if err != nil {
-		return providerTransportError(ctx, err, method != http.MethodGet)
+		return err
+	}
+	defer finish(nil)
+	response, err := doGitHubRead(g.httpClient, request, requestCtx)
+	g.quota.observe(ctx, time.Now(), path, response, false, false)
+	if err != nil {
+		failure := providerTransportError(requestCtx, err, method != http.MethodGet)
+		if method != http.MethodGet {
+			// Fixed labels only: the class tells a lost write's cause apart.
+			slog.WarnContext(ctx, "GitHub write got no response", "method", method, "endpoint_detail", observedGitHubDetail(ctx, path),
+				"class", githubTransportClass(failure), "elapsed_ms", time.Since(started).Milliseconds(), "limit_ms", limit.Milliseconds())
+		}
+		return failure
 	}
 	defer response.Body.Close()
 	if response.StatusCode != expectedStatus {
 		return statusError(response, method != http.MethodGet)
 	}
-	if dst == nil && method != http.MethodGet {
-		// The caller needs only the confirmed status, including bodyless writes.
+	if dst == nil {
+		// A write answered with no content, such as 204.
 		return nil
 	}
 	data, err := io.ReadAll(io.LimitReader(response.Body, githubMaxBody+1))
@@ -402,7 +396,7 @@ func (g *GitHub) requestJSON(ctx context.Context, method, path string, query url
 		return invalidResponse(method != http.MethodGet, response.StatusCode)
 	}
 	if err != nil {
-		return providerTransportError(ctx, err, method != http.MethodGet)
+		return providerTransportError(requestCtx, err, method != http.MethodGet)
 	}
 	if err := decodeProviderJSON(data, dst); err != nil {
 		return invalidResponse(method != http.MethodGet, response.StatusCode)
@@ -466,20 +460,10 @@ func (g *GitHub) getPages(ctx context.Context, path string, dst any) error {
 }
 
 func (g *GitHub) requestBytes(ctx context.Context, method, path string, query url.Values, body []byte) ([]byte, http.Header, int, error) {
-	return g.requestBytesWithConditional(ctx, method, path, query, body, true)
+	return g.requestBytesWithClient(ctx, g.httpClient, method, path, query, body)
 }
 
-// requestBytesWithConditional permits history and branch readers to bypass
-// both ETag lookup and retention so every page is a fresh observation.
-func (g *GitHub) requestBytesWithConditional(ctx context.Context, method, path string, query url.Values, body []byte, allowConditional bool) ([]byte, http.Header, int, error) {
-	return g.requestBytesClientConditional(ctx, g.httpClient, method, path, query, body, allowConditional)
-}
-
-func (g *GitHub) requestBytesWithClient(ctx context.Context, client *http.Client, method, path string, query url.Values, body []byte) ([]byte, http.Header, int, error) {
-	return g.requestBytesClientConditional(ctx, client, method, path, query, body, true)
-}
-
-func (g *GitHub) requestBytesClientConditional(ctx context.Context, client *http.Client, method, path string, query url.Values, body []byte, allowConditional bool) (_ []byte, _ http.Header, _ int, resultErr error) {
+func (g *GitHub) requestBytesWithClient(ctx context.Context, client *http.Client, method, path string, query url.Values, body []byte) (_ []byte, _ http.Header, _ int, resultErr error) {
 	if ctx == nil {
 		return nil, nil, 0, providerTransportError(ctx, nil, false)
 	}
@@ -505,11 +489,7 @@ func (g *GitHub) requestBytesClientConditional(ctx context.Context, client *http
 	if g.token != "" {
 		request.Header.Set("Authorization", "Bearer "+g.token)
 	}
-	var cached conditionalEntry
-	var conditional bool
-	if allowConditional {
-		cached, conditional = g.conditionalRequest(request)
-	}
+	cached, conditional := g.conditionalRequest(request)
 	if conditional && cached.terminalPageRequiresFresh(query) {
 		// An unchanged body cannot prove the list still ends here. A new
 		// page can appear after a full terminal page without changing its ETag.
@@ -540,9 +520,8 @@ func (g *GitHub) requestBytesClientConditional(ctx context.Context, client *http
 		if err != nil {
 			return nil, nil, 0, invalidResponse(false, response.StatusCode)
 		}
-		// The returned representation belongs to this in-flight validation,
-		// even if a concurrent cache update or eviction replaced its entry.
-		// Preserve the retained body and links, refreshing only valid Date.
+		// The answer belongs to this read even if another one replaced or
+		// evicted the cache entry meanwhile. Only a valid Date is refreshed.
 		headers := cached.headers.Clone()
 		date := response.Header.Get("Date")
 		if _, err := http.ParseTime(date); err == nil {
@@ -562,9 +541,7 @@ func (g *GitHub) requestBytesClientConditional(ctx context.Context, client *http
 	if err != nil {
 		return nil, nil, 0, providerTransportError(requestCtx, err, false)
 	}
-	if allowConditional {
-		g.rememberConditional(request, response, data)
-	}
+	g.rememberConditional(request, response, data)
 	return data, response.Header.Clone(), response.StatusCode, nil
 }
 
@@ -585,6 +562,21 @@ func providerTransportError(ctx context.Context, err error, unknown bool) *Error
 		failure.Message = "The provider request timed out."
 	}
 	return failure
+}
+
+func githubTransportClass(failure *Error) string {
+	switch {
+	case failure.requestDeadline:
+		return "request_deadline"
+	case errors.Is(failure.cause, context.Canceled):
+		return "caller_canceled"
+	case errors.Is(failure.cause, context.DeadlineExceeded):
+		return "caller_deadline"
+	case failure.Status == http.StatusRequestTimeout:
+		return "transport_timeout"
+	default:
+		return "transport"
+	}
 }
 
 func providerTransportTimeout(err error) bool {
@@ -676,10 +668,6 @@ func nextPage(linkHeaders []string, baseURL, path string, current int64) (int64,
 // Collection-specific fixed selectors must survive pagination exactly; a Link
 // may select only the adjacent page, never change the original request scope.
 func nextPageWithQuery(linkHeaders []string, baseURL, path string, current int64, fixed url.Values) (int64, bool, error) {
-	return nextPageWithLimit(linkHeaders, baseURL, path, current, fixed, githubMaxPages)
-}
-
-func nextPageWithLimit(linkHeaders []string, baseURL, path string, current int64, fixed url.Values, maxPage int64) (int64, bool, error) {
 	for key, values := range fixed {
 		if key == "" || key == "page" || key == "per_page" || len(values) != 1 || values[0] == "" {
 			return 0, false, errors.New("invalid fixed query")
@@ -722,7 +710,7 @@ func nextPageWithLimit(linkHeaders []string, baseURL, path string, current int64
 				}
 			}
 			page, err := strconv.ParseInt(query.Get("page"), 10, 64)
-			if err != nil || strconv.FormatInt(page, 10) != query.Get("page") || page != current+1 || page <= 0 || page > maxPage {
+			if err != nil || strconv.FormatInt(page, 10) != query.Get("page") || page != current+1 || page <= 0 || page > githubMaxPages {
 				return 0, false, errors.New("nonadvancing next")
 			}
 			next = page
@@ -757,7 +745,17 @@ func validPaginationPath(target *url.URL, basePath, path string) bool {
 	}
 	id, suffix, found := strings.Cut(strings.TrimPrefix(target.Path, prefix), "/")
 	number, err := strconv.ParseInt(id, 10, 64)
-	return found && err == nil && number > 0 && strconv.FormatInt(number, 10) == id && suffix == parts[2]
+	if !found || err != nil || number <= 0 || strconv.FormatInt(number, 10) != id {
+		return false
+	}
+	if suffix == parts[2] {
+		return true
+	}
+	// GitHub also links commits/<sha>/statuses as statuses/<sha>.
+	// Take only the page number. The next GET keeps the original named
+	// repository and commit, regardless of the ID in this link.
+	sha, statuses := strings.CutPrefix(suffix, "statuses/")
+	return statuses && lowerCISHA(sha) && parts[2] == "commits/"+sha+"/statuses"
 }
 
 type githubLink struct {
@@ -964,30 +962,67 @@ type githubPull struct {
 		Ref  string           `json:"ref,required"`
 		Repo githubRepository `json:"repo,required"`
 	} `json:"base,required"`
-	ChangedFiles int64           `json:"changed_files,required"`
-	Additions    *int64          `json:"additions"`
-	Deletions    *int64          `json:"deletions"`
-	Draft        *bool           `json:"draft"`
-	MergedAt     *string         `json:"merged_at"`
-	ClosedAt     githubCloseTime `json:"-"`
-	Mergeable    *bool           `json:"mergeable"`
-	MergeState   string          `json:"mergeable_state"`
+	ChangedFiles int64            `json:"changed_files,required"`
+	Additions    *int64           `json:"additions"`
+	Deletions    *int64           `json:"deletions"`
+	Draft        *bool            `json:"draft"`
+	MergedAt     *string          `json:"merged_at"`
+	ClosedAt     *string          `json:"closed_at"`
+	Mergeable    *bool            `json:"mergeable"`
+	MergeState   string           `json:"mergeable_state"`
+	AutoMerge    *githubAutoMerge `json:"auto_merge"`
 }
 
-// Check optional closure timing on the wire. time.Parse alone accepts some
-// out-of-range UTC offsets.
-var githubClosureTimestamp = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$`)
+type githubAutoMerge struct {
+	EnabledBy *struct {
+		Login string `json:"login"`
+	} `json:"enabled_by"`
+	MergeMethod string `json:"merge_method"`
+	// EnabledAt is not in REST; the GraphQL pair read fills it.
+	EnabledAt string `json:"-"`
+}
 
-// githubCloseTime is optional notice evidence, not pull identity.
-type githubCloseTime string
-
-func (t *githubCloseTime) UnmarshalJSON(data []byte) error {
-	*t = ""
-	var value string
-	if len(data) <= 6*64+2 && json.Unmarshal(data, &value) == nil && len(value) <= 64 {
-		*t = githubCloseTime(value)
+// normalizeAutoMerge drops an unusable request instead of failing the read:
+// auto-merge is a display fact, never review or merge authority.
+func normalizeAutoMerge(raw *githubAutoMerge) *AutoMerge {
+	if raw == nil || raw.EnabledBy == nil {
+		return nil
 	}
-	return nil
+	return normalizePairedAutoMerge(raw)
+}
+
+// Paired reads retain display-only evidence of a request whose former actor
+// is absent, without changing the established REST Pull projection.
+func normalizePairedAutoMerge(raw *githubAutoMerge) *AutoMerge {
+	if raw == nil || raw.EnabledBy != nil && !validLogin(raw.EnabledBy.Login) {
+		return nil
+	}
+	method := strings.ToLower(raw.MergeMethod)
+	if method != "merge" && method != "squash" && method != "rebase" {
+		return nil
+	}
+	out := &AutoMerge{Method: method}
+	if raw.EnabledBy != nil {
+		out.EnabledBy = raw.EnabledBy.Login
+	}
+	if raw.EnabledAt != "" && len(raw.EnabledAt) <= 64 {
+		if at, err := time.Parse(time.RFC3339Nano, raw.EnabledAt); err == nil {
+			out.EnabledAt = at.UTC().Format(time.RFC3339)
+		}
+	}
+	return out
+}
+
+func validLogin(login string) bool {
+	if login == "" || len(login) > 64 {
+		return false
+	}
+	for _, r := range login {
+		if !(r == '-' || r == '_' || r == '[' || r == ']' || r >= '0' && r <= '9' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z') {
+			return false
+		}
+	}
+	return true
 }
 
 type githubIssueComment struct {
@@ -1033,15 +1068,7 @@ func decodeProviderJSON(data []byte, dst any) error {
 	if err := validateKnownShape(data, reflect.TypeOf(dst)); err != nil {
 		return err
 	}
-	if err := json.Unmarshal(data, dst); err != nil {
-		return err
-	}
-	if pull, ok := dst.(*githubPull); ok {
-		// Read only the exact spelling, never a case-insensitive alias, for optional proof.
-		fields, _ := jsonObject(data)
-		return pull.ClosedAt.UnmarshalJSON(fields["closed_at"])
-	}
-	return nil
+	return json.Unmarshal(data, dst)
 }
 
 func validateKnownShape(data []byte, typ reflect.Type) error {
@@ -1173,6 +1200,10 @@ func normalizePull(raw githubPull, expectedNumber int64) (Pull, error) {
 	if raw.MergedAt != nil {
 		mergedAt = *raw.MergedAt
 	}
+	closedAt := ""
+	if raw.ClosedAt != nil && raw.State == "closed" && !raw.Merged {
+		closedAt = *raw.ClosedAt
+	}
 	if (raw.Additions == nil) != (raw.Deletions == nil) {
 		return Pull{}, errors.New("GitHub pull request metadata is incomplete.")
 	}
@@ -1202,7 +1233,7 @@ func normalizePull(raw githubPull, expectedNumber int64) (Pull, error) {
 	default:
 		mergeState = "UNKNOWN"
 	}
-	return Pull{Title: raw.Title, Number: raw.Number, RepositoryID: raw.Base.Repo.ID, State: raw.State, Merged: raw.Merged, HeadSHA: raw.Head.SHA, HeadRef: headRef, HeadRepositoryID: headRepositoryID, BaseSHA: raw.Base.SHA, BaseRef: raw.Base.Ref, ChangedFiles: raw.ChangedFiles, Additions: raw.Additions, Deletions: raw.Deletions, IsDraft: raw.Draft, MergedAt: mergedAt, Mergeability: mergeability, MergeStateStatus: mergeState}, nil
+	return Pull{Title: raw.Title, Number: raw.Number, RepositoryID: raw.Base.Repo.ID, State: raw.State, Merged: raw.Merged, HeadSHA: raw.Head.SHA, HeadRef: headRef, HeadRepositoryID: headRepositoryID, BaseSHA: raw.Base.SHA, BaseRef: raw.Base.Ref, ChangedFiles: raw.ChangedFiles, Additions: raw.Additions, Deletions: raw.Deletions, IsDraft: raw.Draft, MergedAt: mergedAt, ClosedAt: closedAt, Mergeability: mergeability, MergeStateStatus: mergeState, AutoMerge: normalizeAutoMerge(raw.AutoMerge)}, nil
 }
 
 func normalizeIssueComment(raw githubIssueComment) (IssueComment, error) {

@@ -1,6 +1,7 @@
 package reviewprovider
 
 import (
+	"fmt"
 	"regexp"
 	"sort"
 	"strconv"
@@ -34,13 +35,35 @@ type HostedPublication struct {
 	FinishedAt        time.Time
 	StandingZero      *HostedStandingZero
 	SubmittedReview   *HostedSubmittedReview
-	markedZero        bool
+	// CommandFinished is strictly attributed finish evidence with no inventory or coverage.
+	CommandFinished          bool `json:"-"`
+	finishedWithoutInventory bool
+	ReviewInfoSummary        *HostedArchitectureSummary `json:"-"`
+	// preMergeReviewed is a check-only review that listed the files it reviewed.
+	preMergeReviewed   bool
+	markedWithoutRoots bool
+	// Warnings name redundant facts (counts, lists) that disagreed with the
+	// roots bound to the review by ID. The roots still count; the card shows these.
+	Warnings []string `json:"-"`
+	lenient  bool
+	// unconfirmed: no inline comment or count proves the inventory; the
+	// review's own list must (decodeHostedFindings).
+	unconfirmed bool
 }
 
 const publicationUUID = `[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}`
 
 var publicationMarker = regexp.MustCompile(`^<!-- coderabbit-review-publication v1 publication=(` + publicationUUID + `) attempt=(` + publicationUUID + `) batch=([1-9][0-9]{0,2})/([1-9][0-9]{0,2}) -->$`)
-var publicationActionable = regexp.MustCompile(`^\*\*Actionable comments posted: (0|[1-9][0-9]{0,2})\*\*$`)
+
+// CodeRabbit writes the count as "posted: N" or, since December 2026, "posted (N)".
+var publicationActionable = regexp.MustCompile(`^\*\*Actionable comments posted(?:: (0|[1-9][0-9]{0,2})| \((0|[1-9][0-9]{0,2})\))\*\*$`)
+
+// publicationActionableCount reads either count form from a matched heading.
+func publicationActionableCount(match []string) int {
+	count, _ := strconv.Atoi(match[1] + match[2])
+	return count
+}
+
 var publicationHTMLBlockTag = regexp.MustCompile(`(?i)</?(pre|blockquote)(?:[ \t/>]|$)`)
 var publicationCommand = regexp.MustCompile(`(?i)@coderabbitai[ \t]+(?:full[ \t]+review|review|resume)(?:[ \t]|$)`)
 
@@ -53,18 +76,28 @@ type publicationBatch struct {
 // Markdown quotes and HTML pre/blockquote content. It does not rewrite bodies
 // or interpret arbitrary HTML as trusted marker syntax.
 func publicationVisibleLines(body string) []string {
-	return publicationScanLines(body, false)
+	return publicationLines(body, false)
 }
 
-// Commands can occur alongside ordinary comments, but marker and finding
-// parsing must continue to require whole, unmodified visible lines.
-func publicationScanLines(body string, commands bool) []string {
+// Commands can share a line with an ordinary comment. Marker recognition
+// always uses the original lines so hidden text cannot create proof.
+func publicationLines(body string, commands bool) []string {
 	var lines []string
 	var fence byte
 	fenceLength := 0
 	pre, quote := 0, 0
-	hiddenComment, ambiguousComment := false, false
-	var pendingSpans []string
+	hiddenComment := false
+	opensFence := func(trimmed string) bool {
+		if !strings.HasPrefix(trimmed, "```") && !strings.HasPrefix(trimmed, "~~~") {
+			return false
+		}
+		fence = trimmed[0]
+		fenceLength = 3
+		for fenceLength < len(trimmed) && trimmed[fenceLength] == fence {
+			fenceLength++
+		}
+		return true
+	}
 	updateDepth := func(text string) bool {
 		tags := publicationHTMLBlockTag.FindAllStringSubmatch(text, -1)
 		for _, tag := range tags {
@@ -92,7 +125,7 @@ func publicationScanLines(body string, commands bool) []string {
 				for n < len(trimmed) && trimmed[n] == fence {
 					n++
 				}
-				if n >= fenceLength && publicationFenceClosingSuffix(trimmed[n:]) {
+				if n >= fenceLength && strings.TrimSpace(trimmed[n:]) == "" {
 					fence = 0
 				}
 			}
@@ -103,43 +136,36 @@ func publicationScanLines(body string, commands bool) []string {
 		if !hiddenComment && strings.HasPrefix(trimmed, ">") {
 			continue
 		}
-		if commands && !hiddenComment && strings.Trim(line, " \t") == "" {
-			continue
-		}
 		if !hiddenComment && (indent > 3 || strings.HasPrefix(trimmed, "\t")) {
 			continue
 		}
-		if commands && !hiddenComment && pre == 0 && quote == 0 {
-			if marker, width := publicationFenceDelimiter(trimmed, indent); marker != 0 {
-				fence, fenceLength = marker, width
+		if commands {
+			// Markdown fences own the whole line, including any apparent
+			// comment in the info string.
+			if !hiddenComment && pre == 0 && quote == 0 && opensFence(trimmed) {
 				continue
 			}
+			line = maskInlineCode(line, &hiddenComment)
+			blocked := pre > 0 || quote > 0
+			if !updateDepth(line) && !blocked && !strings.HasPrefix(strings.TrimSpace(line), ">") {
+				lines = append(lines, line)
+			}
+			continue
 		}
 		if !hiddenComment && publicationMarker.MatchString(line) {
-			if !commands && pre == 0 && quote == 0 {
+			if pre == 0 && quote == 0 {
 				lines = append(lines, line)
 			}
 			continue
 		}
 		htmlBlock, sawComment, badMarker := pre > 0 || quote > 0, hiddenComment, false
-		var spans []string
-		ambiguous := ambiguousComment
 		for rest := line; rest != ""; {
 			if hiddenComment {
 				end := strings.Index(rest, "-->")
-				comment := rest
-				if end >= 0 {
-					comment = rest[:end]
-				}
-				if commands && strings.Contains(comment, "<!--") {
-					// Drop this ambiguous line without discarding later visible
-					// commands. Continue tracking the original comment scope.
-					ambiguous, ambiguousComment = true, true
-				}
 				if end < 0 {
 					break
 				}
-				hiddenComment, ambiguousComment = false, false
+				hiddenComment = false
 				rest = rest[end+3:]
 				continue
 			}
@@ -147,17 +173,6 @@ func publicationScanLines(body string, commands bool) []string {
 			outside := rest
 			if start >= 0 {
 				outside = rest[:start]
-			}
-			if commands && outside != "" {
-				// Retain literal spans, never join fragments across a comment.
-				// A trailing comment must not manufacture a token boundary.
-				if start < 0 || strings.HasSuffix(outside, " ") || strings.HasSuffix(outside, "\t") {
-					spans = append(spans, outside)
-				}
-				segment := strings.TrimLeft(outside, " ")
-				if strings.HasPrefix(segment, ">") || strings.HasPrefix(segment, "```") || strings.HasPrefix(segment, "~~~") || strings.Contains(outside, "-->") || strings.HasSuffix(outside, "\\") {
-					ambiguous = true
-				}
 			}
 			if (sawComment || start >= 0) && pre == 0 && quote == 0 && !publicationHTMLBlockTag.MatchString(outside) && strings.Contains(strings.ToLower(outside), "coderabbit-review-publication") {
 				badMarker = true
@@ -180,21 +195,6 @@ func publicationScanLines(body string, commands bool) []string {
 			badMarker = badMarker || pre == 0 && quote == 0 && strings.Contains(strings.ToLower(comment), "coderabbit-review-publication")
 			hiddenComment, sawComment = true, true
 		}
-		if commands && sawComment {
-			switch {
-			case htmlBlock || ambiguous:
-				pendingSpans = nil
-			case hiddenComment:
-				// Do not accept visible prefix text attached to an unfinished or
-				// ambiguous comment. Preserve its literal boundary until closure.
-				pendingSpans = append(pendingSpans, spans...)
-			default:
-				lines = append(lines, pendingSpans...)
-				lines = append(lines, spans...)
-				pendingSpans = nil
-			}
-			continue
-		}
 		if badMarker {
 			lines = append(lines, line)
 			continue
@@ -202,30 +202,28 @@ func publicationScanLines(body string, commands bool) []string {
 		if htmlBlock || sawComment {
 			continue
 		}
-		if !commands && len(trimmed) >= 3 && (trimmed[0] == '`' || trimmed[0] == '~') {
-			n := 0
-			for n < len(trimmed) && trimmed[n] == trimmed[0] {
-				n++
-			}
-			if n >= 3 {
-				fence, fenceLength = trimmed[0], n
-				continue
-			}
+		if opensFence(trimmed) {
+			continue
 		}
 		lines = append(lines, line)
 	}
 	return lines
 }
 
+// Since 12 Dec 2026 (FireController #168, CodeRabbit's per-review plan) a
+// single-batch review body can carry a second marker of the same provider
+// attempt with a different publication ID. Both name this one review, so the
+// first publication ID is kept. Any other repeat (an identical copy, another
+// attempt, or a multi-batch marker) stays conflicting.
 func publicationBatchMarker(body string) (publicationBatch, bool, bool) {
 	var batch publicationBatch
-	found := false
+	found, extra := false, false
 	for _, line := range publicationVisibleLines(body) {
 		if !strings.Contains(strings.ToLower(line), "coderabbit-review-publication") {
 			continue
 		}
 		match := publicationMarker.FindStringSubmatch(line)
-		if match == nil || found {
+		if match == nil {
 			return batch, false, true
 		}
 		ordinal, _ := strconv.Atoi(match[3])
@@ -233,7 +231,21 @@ func publicationBatchMarker(body string) (publicationBatch, bool, bool) {
 		if ordinal > total || total > 200 {
 			return batch, false, true
 		}
-		batch = publicationBatch{match[1], match[2], ordinal, total}
+		next := publicationBatch{match[1], match[2], ordinal, total}
+		if found {
+			// The per-review plan adds its own single-batch marker of the same
+			// attempt beside the publication's marker, which may span batches.
+			// Keep the marker that carries the batching; more is a conflict.
+			if extra || next.publication == batch.publication || next.attempt != batch.attempt || (batch.total != 1 && next.total != 1) {
+				return batch, false, true
+			}
+			if next.total != 1 {
+				batch = next
+			}
+			extra = true
+			continue
+		}
+		batch = next
 		found = true
 	}
 	return batch, found, false
@@ -242,14 +254,14 @@ func publicationBatchMarker(body string) (publicationBatch, bool, bool) {
 func publicationRootCount(body string) (int, bool) {
 	count, matches := 0, 0
 	for _, line := range publicationVisibleLines(body) {
-		if !strings.Contains(line, "Actionable comments posted:") {
+		if !strings.Contains(line, "Actionable comments posted") {
 			continue
 		}
 		match := publicationActionable.FindStringSubmatch(line)
 		if match == nil {
 			return 0, false
 		}
-		count, _ = strconv.Atoi(match[1])
+		count = publicationActionableCount(match)
 		matches++
 	}
 	return count, matches == 1 && count <= 200
@@ -283,10 +295,8 @@ func publicationIssueClockValid(c IssueComment, observedAt time.Time) bool {
 	return !c.UpdatedAt.Before(c.CreatedAt) && !c.UpdatedAt.After(observedAt)
 }
 
-// HasVisibleHostedReviewCommand detects a review command outside quoted,
-// fenced, inline-code, indented, or HTML preformatted content.
-func HasVisibleHostedReviewCommand(body string) bool {
-	for _, line := range publicationScanLines(publicationMaskInlineCode(body), true) {
+func publicationHasReviewCommand(body string) bool {
+	for _, line := range publicationLines(body, true) {
 		if publicationCommand.MatchString(line) {
 			return true
 		}
@@ -308,7 +318,7 @@ func validHostedSnapshot(s HostedPublicationSnapshot, archiveProvider *Author) b
 		if c.ID <= 0 || seen[c.ID] || !add(c.Body) || !publicationValidActor(c.Author) || !hostedTriggerTime(c.CreatedAt) || !hostedTriggerTime(c.UpdatedAt) {
 			return false
 		}
-		if !publicationIssueClockValid(c, s.ObservedAt) && (archiveProvider == nil || publicationActor(c.Author, *archiveProvider) || HasVisibleHostedReviewCommand(c.Body)) {
+		if !publicationIssueClockValid(c, s.ObservedAt) && (archiveProvider == nil || publicationActor(c.Author, *archiveProvider) || publicationHasReviewCommand(c.Body)) {
 			return false
 		}
 		seen[c.ID] = true
@@ -377,7 +387,14 @@ func publicationFinishedInventoryUnproven(snapshot HostedPublicationSnapshot, re
 // ResolveHostedPublication performs no I/O and does not initiate or retry any
 // provider action. Incomplete/ambiguous evidence never proves absence of a post.
 func ResolveHostedPublication(snapshot HostedPublicationSnapshot, intent HostedTriggerIntent, postingAuthor, providerAuthor Author, earliestPosting time.Time) (HostedPublication, error) {
-	result := HostedPublication{State: "uncertain", Reason: "publication_not_proven", Batches: []HostedReview{}, Roots: []ReviewComment{}, EligibleReviews: []HostedReview{}}
+	return resolveHostedPublication(snapshot, intent, postingAuthor, providerAuthor, earliestPosting, false)
+}
+
+// resolveHostedPublication with lenient set keeps every attribution check but
+// turns a disagreeing or unreadable inline count into a Warning when roots are
+// bound to the review. Without roots it stays strict: that is a clean claim.
+func resolveHostedPublication(snapshot HostedPublicationSnapshot, intent HostedTriggerIntent, postingAuthor, providerAuthor Author, earliestPosting time.Time, lenient bool) (HostedPublication, error) {
+	result := HostedPublication{State: "uncertain", Reason: "publication_not_proven", Batches: []HostedReview{}, Roots: []ReviewComment{}, EligibleReviews: []HostedReview{}, lenient: lenient}
 	if !publicationValidActor(providerAuthor) || publicationActor(providerAuthor, postingAuthor) {
 		return result, invalidSelector()
 	}
@@ -409,14 +426,19 @@ func ResolveHostedPublication(snapshot HostedPublicationSnapshot, intent HostedT
 		result.EligibleReviews = append(result.EligibleReviews, review)
 	}
 	sort.Slice(result.EligibleReviews, func(i, j int) bool { return result.EligibleReviews[i].ID < result.EligibleReviews[j].ID })
-	if publicationRateLimited(snapshot, result, providerAuthor, closing) {
+	if publicationRateLimited(snapshot, result, providerAuthor, closing) || publicationChatLimited(snapshot, result, providerAuthor, postingAuthor, closing) {
 		result.State, result.Reason = "rate_limited", "hosted_review_rate_limited"
+		return result, nil
+	}
+	if refusedAt := publicationCommandRejected(snapshot, result, providerAuthor, closing, "Head commit changed."); !refusedAt.IsZero() {
+		result.State, result.Reason, result.FinishedAt = "failed", "hosted_review_skipped", refusedAt
 		return result, nil
 	}
 	if publicationSkipped(snapshot, result, providerAuthor, closing) {
 		result.State, result.Reason = "failed", "hosted_review_skipped"
 		return result, nil
 	}
+	result.CommandFinished = publicationFinishedInventoryUnproven(snapshot, result, providerAuthor, closing)
 	batches := map[int]HostedReview{}
 	total := 0
 	for _, review := range result.EligibleReviews {
@@ -447,7 +469,7 @@ func ResolveHostedPublication(snapshot HostedPublicationSnapshot, intent HostedT
 		if result.State == "attributed" || result.State == "ambiguous" {
 			return result, nil
 		}
-		if publicationFinishedInventoryUnproven(snapshot, result, providerAuthor, closing) {
+		if result.CommandFinished {
 			result.State, result.Reason = "uncertain", "hosted_finished_inventory_unproven"
 			return result, nil
 		}
@@ -482,6 +504,15 @@ func ResolveHostedPublication(snapshot HostedPublicationSnapshot, intent HostedT
 		return result, nil
 	}
 	count, ok := publicationRootCount(batches[1].Body)
+	if !ok && total == 1 && bodyOnlyReview(batches[1].Body) {
+		// Only body findings (architecture rows, outside the diff): no
+		// inline count line, and no inline comment may be attached
+		// (FireController #166, #162).
+		count, ok = 0, true
+	}
+	if !ok {
+		count, ok = publicationSplitActionableCount(snapshot, result, batches[1].Body, providerAuthor, intent.HeadSHA)
+	}
 	if !ok {
 		// Omitted counts require one complete batch. Unknown collections and
 		// fresh orphan roots cannot prove positive or empty inventory.
@@ -495,13 +526,36 @@ func ResolveHostedPublication(snapshot HostedPublicationSnapshot, intent HostedT
 			}
 		}
 		if completeInventory && !publicationSummaryOnly(result) && !publicationInlineInventory(result) {
-			result.FinishedAt = publicationMarkedZero(snapshot, result, providerAuthor, closing)
-			result.markedZero = !result.FinishedAt.IsZero()
-			completeInventory = result.markedZero
+			result.FinishedAt = markedReviewCompletion(snapshot, &result, providerAuthor, closing)
+			result.markedWithoutRoots = !result.FinishedAt.IsZero()
+			completeInventory = result.markedWithoutRoots
 		}
 		if !completeInventory {
-			result.State, result.Reason = "ambiguous", "invalid_actionable_count"
-			return result, nil
+			checkOnly := completePreMergeCheckOnly(snapshot, result, providerAuthor, closing)
+			if result.finishedWithoutInventory || checkOnly && !preMergeReviewedFiles(result.Batches[0].Body) {
+				result.finishedWithoutInventory = true
+				result.State, result.Reason = "uncertain", "hosted_finished_inventory_unproven"
+				return result, nil
+			}
+			// A check-only review that names the files it reviewed proves
+			// code coverage: it is complete, its failed checks the findings.
+			result.preMergeReviewed = checkOnly
+			if !checkOnly {
+				if total == 1 && len(result.EligibleReviews) == 1 && publicationCountAbsent(result) &&
+					snapshot.ReviewComments != nil && hostedReportedProcessingFailure(batches[1].Body) &&
+					result.CommandFinished {
+					result.State, result.Reason = "uncertain", "hosted_finished_inventory_unproven"
+					return result, nil
+				}
+				// Without inline comments only the review's own list can show
+				// that everything was read (decodeHostedFindings).
+				result.unconfirmed = len(result.Roots) == 0
+				if listed, _ := hostedListedFindings(result); !lenient || result.unconfirmed && (snapshot.ReviewComments == nil || listed == 0 || !publicationCountAbsent(result)) {
+					result.State, result.Reason = "ambiguous", "invalid_actionable_count"
+					return result, nil
+				}
+				result.Warnings = append(result.Warnings, fmt.Sprintf("FireController could not confirm CodeRabbit's inline finding count; it imported the %d inline comments attached to the review. "+HostedFindingsMissing, len(result.Roots)))
+			}
 		}
 		count = len(result.Roots)
 	}
@@ -511,14 +565,17 @@ func ResolveHostedPublication(snapshot HostedPublicationSnapshot, intent HostedT
 		}
 	}
 	for _, comment := range result.Roots {
-		if !publicationActor(comment.Author, providerAuthor) || comment.OriginalHeadSHA != intent.HeadSHA || comment.CreatedAt.Before(trigger.CreatedAt) || comment.CreatedAt.After(result.FinishedAt) {
+		if !publicationActor(comment.Author, providerAuthor) || comment.OriginalHeadSHA != intent.HeadSHA || comment.CreatedAt.Before(trigger.CreatedAt) {
 			result.State, result.Reason = "ambiguous", "root_binding_mismatch"
 			return result, nil
 		}
 	}
 	if !hostedInlineCountMatches(result.Roots, count) {
-		result.State, result.Reason = "ambiguous", "root_count_mismatch"
-		return result, nil
+		if !lenient || len(result.Roots) == 0 {
+			result.State, result.Reason = "ambiguous", "root_count_mismatch"
+			return result, nil
+		}
+		result.Warnings = append(result.Warnings, fmt.Sprintf("CodeRabbit's summary counted %d inline findings but %d inline comments are attached to the review; FireController imported the attached comments. "+HostedFindingsMissing, count, len(result.Roots)))
 	}
 	result.State, result.Reason = "attributed", "publication_inventory_attributed"
 	return result, nil
@@ -551,7 +608,7 @@ func publicationClosingTime(snapshot HostedPublicationSnapshot, trigger HostedTr
 			}
 			continue
 		}
-		if !HasVisibleHostedReviewCommand(comment.Body) {
+		if !publicationHasReviewCommand(comment.Body) {
 			continue
 		}
 		when := comment.CreatedAt
@@ -566,4 +623,48 @@ func publicationClosingTime(snapshot HostedPublicationSnapshot, trigger HostedTr
 		}
 	}
 	return closing
+}
+
+// publicationSplitActionableCount proves the root count of a publication in
+// CodeRabbit's actionable-findings layout, which has no count heading, also
+// when it is split over several batches. The first batch lists every
+// actionable inline comment of the whole publication; that list must match the
+// roots of all batches exactly, with no provider root on this head outside
+// the batches.
+func publicationSplitActionableCount(snapshot HostedPublicationSnapshot, result HostedPublication, summary string, provider Author, head string) (int, bool) {
+	if snapshot.ReviewComments == nil || len(result.Roots) == 0 {
+		return 0, false
+	}
+	lines, sound := findingLines(summary)
+	if !sound {
+		return 0, false
+	}
+	layout, listed := false, 0
+	for _, line := range lines {
+		if line.code || line.quote != 0 {
+			continue
+		}
+		if line.text == hostedActionableLayoutMarker {
+			layout = true
+		}
+		if fallbackActionableInline.MatchString(line.text) {
+			listed++
+		}
+	}
+	// One inline root may carry several listed findings (FireController #134,
+	// 6 Dec 2026: two schema.go findings in one root), so compare the list
+	// with the findings the roots decode to, not the number of roots.
+	if !layout || !hostedInlineCountMatches(result.Roots, listed) {
+		return 0, false
+	}
+	batchIDs := map[int64]bool{}
+	for _, review := range result.Batches {
+		batchIDs[review.ID] = true
+	}
+	for _, root := range snapshot.ReviewComments {
+		if root.InReplyToID == 0 && publicationActor(root.Author, provider) && root.OriginalHeadSHA == head && !batchIDs[root.ReviewID] {
+			return 0, false
+		}
+	}
+	return listed, true
 }

@@ -5,18 +5,236 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/FireController-FireDevOps/FireController/internal/core"
-	"github.com/FireController-FireDevOps/FireController/internal/jobs"
+	_ "modernc.org/sqlite"
 )
+
+func TestMigrateCreatesSchemaAndIsIdempotent(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "data")
+	for round := 0; round < 2; round++ {
+		var stdout, stderr bytes.Buffer
+		if code := run(t.Context(), []string{"migrate", "--data-dir", dir}, &stdout, &stderr); code != 0 {
+			t.Fatalf("round %d: code %d diagnostics %s", round, code, stderr.String())
+		}
+		var result map[string]string
+		if err := json.Unmarshal(stdout.Bytes(), &result); err != nil || result["state"] != "migrated" || result["quick_check"] != "ok" {
+			t.Fatalf("round %d: unexpected result %q %v", round, stdout.String(), err)
+		}
+		// A deploy charges schema changes to the handover pause; a rerun has none.
+		if want := strconv.FormatBool(round == 0); result["schema_changed"] != want || result["schema_seconds"] == "" {
+			t.Fatalf("round %d: schema change reported %q, want %s", round, stdout.String(), want)
+		}
+	}
+	db, err := sql.Open("sqlite", filepath.Join(dir, "firecontroller.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	// Spot-check domains created by different packages in the shared sequence.
+	for _, table := range []string{"jobs", "review_scheduling", "tracking_items", "operator_variable_history"} {
+		var n int
+		if err = db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?`, table).Scan(&n); err != nil || n != 1 {
+			t.Fatalf("table %s missing after migrate: %v", table, err)
+		}
+	}
+}
+
+// The upgrade lets a worker's page hold messages and keeps every message and
+// reply people already have, read or not.
+func TestMigrateKeepsPageMessages(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "data")
+	migrate := func() {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		if code := run(t.Context(), []string{"migrate", "--data-dir", dir, "--validate-source"}, &stdout, &stderr); code != 0 {
+			t.Fatalf("migrate code %d: %s", code, stderr.String())
+		}
+	}
+	migrate()
+	db, err := sql.Open("sqlite", filepath.Join(dir, "firecontroller.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	read := func(query string) (value string) {
+		t.Helper()
+		if err := db.QueryRow(query).Scan(&value); err != nil {
+			t.Fatal(err)
+		}
+		return value
+	}
+	schema := `SELECT group_concat(sql,';') FROM (SELECT sql FROM sqlite_schema WHERE tbl_name IN ('page_questions','page_replies','inbox_branch_notices') AND sql IS NOT NULL ORDER BY name)`
+	rows := `SELECT (SELECT group_concat(message_id||conversation_id||page||page_id||question,',') FROM page_questions)||'|'||(SELECT group_concat(message_id||question_id||read||late,',') FROM page_replies)||'|'||(SELECT group_concat(message_id||kind||quiet||inactive,',') FROM inbox_branch_notices)`
+	baseline := read(schema)
+	old := strings.Replace(read(`SELECT sql FROM sqlite_schema WHERE name='page_questions'`), `'job','worker'`, `'job'`, 1)
+	oldNotices := read(`SELECT replace(replace(sql,',''project_review'')',')'),'kind IN (''friction_review'')','kind=''friction_review''') FROM sqlite_schema WHERE name='inbox_branch_notices'`)
+	if _, err := db.Exec(`PRAGMA foreign_keys=OFF; DROP TABLE page_questions; ` + old + `;
+		CREATE INDEX page_questions_page ON page_questions(project_id,page,page_id);
+		CREATE INDEX page_questions_conversation ON page_questions(project_id,conversation_id);
+		DROP TABLE inbox_branch_notices; ` + oldNotices + `;
+		` + read(`SELECT sql FROM sqlite_schema WHERE name='inbox_branch_notices_red'`) + `;
+		DROP INDEX inbox_conversation_root_message;
+		DROP INDEX inbox_recipient_pending;
+		CREATE INDEX inbox_wake_pending ON inbox_messages(project_id,recipient_worker_id,sequence) WHERE outbox_state IN (1,2);
+		UPDATE metadata SET value='14' WHERE key='schema:inbox';
+		INSERT INTO projects(id,name,github_repository_id,repository) VALUES('p','Fixture',1,'example/fixture');
+		INSERT INTO workers(project_id,id,name) VALUES('p','w','Agent'),('p','mail','Page questions');
+		INSERT INTO inbox_conversations(project_id,id,root_message_id) VALUES('p','c','q1');
+		INSERT INTO inbox_messages(project_id,id,conversation_id,sender_worker_id,recipient_worker_id,reply_to_message_id,body,created_at,kind,question_state) VALUES
+		 ('p','q1','c','mail','w',NULL,'One','2026-12-23T00:00:00Z','question','answered'),('p','q2','c','mail','w','q1','Two','2026-12-23T00:01:00Z','question','answered');
+		INSERT INTO inbox_messages(project_id,id,conversation_id,sender_worker_id,recipient_worker_id,reply_to_message_id,body,created_at) VALUES
+		 ('p','r1','c','w','mail','q1','Yes','2026-12-23T00:02:00Z'),('p','r2','c','w','mail','q2','No','2026-12-23T00:03:00Z');
+		INSERT INTO inbox_recipient_state(project_id,message_id,worker_id,seen,acknowledged,revision) VALUES('p','q1','w',1,1,3),('p','q2','w',1,1,3),('p','r1','mail',0,0,1),('p','r2','mail',0,0,1);
+		INSERT INTO page_questions(project_id,message_id,conversation_id,page,page_id,question) VALUES('p','q1','c','job','j','One'),('p','q2','c','job','j','Two');
+		INSERT INTO inbox_branch_notices(project_id,message_id,kind,branch,pull_number,checks,quiet,inactive) VALUES('p','r1','friction_review','',0,'',1,1),('p','r2','queued_merge','develop',7,'',0,0);
+		INSERT INTO page_replies(project_id,message_id,question_id,read,late) VALUES('p','r1','q1',1,1),('p','r2','q2',0,0)`); err != nil {
+		t.Fatal(err)
+	}
+	kept := read(rows)
+	migrate()
+	migrate()
+	if version := read(`SELECT value FROM metadata WHERE key='schema:inbox'`); version != "17" || read(schema) != baseline {
+		t.Fatalf("inbox v%s differs from the baseline: %s", version, read(schema))
+	}
+	if got := read(rows); got != kept {
+		t.Fatalf("messages changed: %q, was %q", got, kept)
+	}
+	if left := read(`SELECT count(*) FROM pragma_foreign_key_check`); left != "0" {
+		t.Fatalf("%s broken links after the upgrade", left)
+	}
+}
+
+func TestMigrateAcceptsARelativeDataDir(t *testing.T) {
+	t.Chdir(t.TempDir())
+	for round := 0; round < 2; round++ {
+		var stdout, stderr bytes.Buffer
+		if code := run(t.Context(), []string{"migrate", "--data-dir", "data", "--validate-source"}, &stdout, &stderr); code != 0 {
+			t.Fatalf("round %d: code %d diagnostics %s", round, code, stderr.String())
+		}
+	}
+	if _, err := os.Stat(filepath.Join("data", "firecontroller.sqlite")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestMigrateRejectsInvalidArguments(t *testing.T) {
+	for _, args := range [][]string{{"migrate"}, {"migrate", "--data-dir", ""}, {"migrate", "--data-dir", t.TempDir(), "extra"}, {"migrate", "--data-dir", t.TempDir(), "--timeout", "0"}} {
+		var stdout, stderr bytes.Buffer
+		if code := run(t.Context(), args, &stdout, &stderr); code != 2 || stdout.Len() != 0 {
+			t.Fatalf("%v: code %d stdout %q", args, code, stdout.String())
+		}
+	}
+}
+
+func TestMigrateValidateSourceCatchesStartupRefusal(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "data")
+	migrate := func() (int, map[string]string) {
+		var stdout, stderr bytes.Buffer
+		code := run(t.Context(), []string{"migrate", "--data-dir", dir, "--domain-timeout", "30s", "--validate-source"}, &stdout, &stderr)
+		var result map[string]string
+		_ = json.Unmarshal(stdout.Bytes(), &result)
+		return code, result
+	}
+	if code, result := migrate(); code != 0 || result["source_validation"] != "ok" {
+		t.Fatalf("clean database: code %d result %v", code, result)
+	}
+	// A record the startup validator refuses (as on 4 Dec 2026) must stop the
+	// rehearsal instead of passing it.
+	db, err := sql.Open("sqlite", filepath.Join(dir, "firecontroller.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Exec(`INSERT INTO metadata(key,value) VALUES('retention:last_pass','{"unknown_key":1}')`); err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if code, result := migrate(); code == 0 {
+		t.Fatalf("refused source passed: %v", result)
+	}
+	// The rehearsal must leave no daemon boot, even when validation fails.
+	var boots int
+	if err := db.QueryRow(`SELECT count(*) FROM instance_boots`).Scan(&boots); err != nil || boots != 0 {
+		t.Fatalf("migration recorded a boot: count %d error %v", boots, err)
+	}
+
+	args := []string{"--data-dir", dir, "--listen", "127.0.0.1:0",
+		"--backup-destination", filepath.Join(t.TempDir(), "backups"), "--backup-interval", "24h", "--backup-keep", "2"}
+	for attempt := 1; attempt <= 3; attempt++ {
+		var stdout, stderr bytes.Buffer
+		code := run(t.Context(), args, &stdout, &stderr)
+		if code != 3 || !strings.Contains(stderr.String(), `"code":"backup_invalid"`) || stdout.Len() != 0 {
+			t.Fatalf("attempt %d: code %d stdout %q diagnostics %q", attempt, code, stdout.String(), stderr.String())
+		}
+	}
+	if err := db.QueryRow(`SELECT count(*) FROM instance_boots WHERE clean_shutdown=0`).Scan(&boots); err != nil || boots != 3 {
+		t.Fatalf("failed startup records: count %d error %v", boots, err)
+	}
+	if _, err := db.Exec(`DELETE FROM metadata WHERE key='retention:last_pass'`); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	stdout := &output{ready: make(chan struct{})}
+	var stderr bytes.Buffer
+	done := make(chan int, 1)
+	go func() { done <- run(ctx, args, stdout, &stderr) }()
+	select {
+	case <-stdout.ready:
+	case code := <-done:
+		t.Fatalf("recovery stopped before serving: code %d diagnostics %s", code, stderr.String())
+	case <-time.After(10 * time.Second):
+		t.Fatal("recovery did not start serving")
+	}
+	cancel()
+	select {
+	case code := <-done:
+		if code != 0 {
+			t.Fatalf("recovery shutdown: code %d diagnostics %s", code, stderr.String())
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("recovered daemon did not shut down")
+	}
+	var severity, detail string
+	err = db.QueryRow(`SELECT severity,detail FROM instance_health_issues WHERE kind='unclean_restart' AND state='open'`).Scan(&severity, &detail)
+	if err != nil || severity != "critical" || !strings.Contains(detail, "managed backup startup validation") || !strings.Contains(detail, "3 unclean starts") {
+		t.Fatalf("restart issue: severity %q detail %q error %v", severity, detail, err)
+	}
+	if err := db.QueryRow(`SELECT count(*) FROM instance_boots WHERE clean_shutdown=1`).Scan(&boots); err != nil || boots != 1 {
+		t.Fatalf("orderly shutdown records: count %d error %v", boots, err)
+	}
+}
+
+// A pending backfill this binary does not run would leave its readers
+// trusting incomplete derived data, so migrate (and the daemon, which shares
+// ensureDaemonSchemas) refuses it before serving; --backfills accepts the flag.
+func TestMigrateRefusesUnknownPendingBackfill(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "data")
+	var stdout, stderr bytes.Buffer
+	if code := run(t.Context(), []string{"migrate", "--data-dir", dir, "--backfills"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("migrate code %d: %s", code, stderr.String())
+	}
+	db, err := sql.Open("sqlite", filepath.Join(dir, "firecontroller.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`INSERT INTO metadata(key,value) VALUES('backfill:from_a_newer_binary','{"cursor":""}')`); err != nil {
+		t.Fatal(err)
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if code := run(t.Context(), []string{"migrate", "--data-dir", dir}, &stdout, &stderr); code != 3 || !strings.Contains(stderr.String(), "schema_unsupported") {
+		t.Fatalf("unknown pending backfill: code %d, diagnostics %s", code, stderr.String())
+	}
+}
 
 func migrationResult(t *testing.T, ctx context.Context, args ...string) (int, map[string]string, string) {
 	t.Helper()
@@ -31,87 +249,6 @@ func migrationResult(t *testing.T, ctx context.Context, args ...string) (int, ma
 		t.Fatalf("failed migration reported success: exit %d output %s diagnostics %s", code, stdout.String(), stderr.String())
 	}
 	return code, output, stderr.String()
-}
-
-func TestMigrateCreatesSchemaAndIsIdempotent(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "data")
-	for round := 0; round < 2; round++ {
-		code, result, diagnostic := migrationResult(t, t.Context(), "--data-dir", dir, "--validate-source")
-		if code != 0 || result["state"] != "migrated" || result["quick_check"] != "ok" || result["source_validation"] != "ok" ||
-			result["schema_changed"] != strconv.FormatBool(round == 0) || result["schema_seconds"] == "" {
-			t.Fatalf("round %d migration exit %d result %+v diagnostics %s", round, code, result, diagnostic)
-		}
-	}
-	db, err := sql.Open("sqlite", filepath.Join(dir, "firecontroller.sqlite"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	var base, boots int
-	var jobStamp string
-	if err = db.QueryRow(`PRAGMA user_version`).Scan(&base); err != nil || base != core.BaseSchemaVersion {
-		t.Fatalf("wrong base catalog: %d %v", base, err)
-	}
-	if err = db.QueryRow(`SELECT value FROM metadata WHERE key='schema:jobs'`).Scan(&jobStamp); err != nil || jobStamp != strconv.Itoa(jobs.SchemaVersion) || jobStamp != "14" {
-		t.Fatalf("migration replaced the active jobs lineage: %q %v", jobStamp, err)
-	}
-	if err = db.QueryRow(`SELECT count(*) FROM instance_boots`).Scan(&boots); err != nil || boots != 0 {
-		t.Fatalf("migration recorded daemon boot: %d %v", boots, err)
-	}
-	for _, table := range []string{"jobs", "review_scheduling", "tracking_items", "operator_variable_history", "job_assignment_cutover"} {
-		var n int
-		if err = db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?`, table).Scan(&n); err != nil || n != 1 {
-			t.Fatalf("table %s absent after migration: %d %v", table, n, err)
-		}
-	}
-	var visitors int
-	if err = db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE name='job_visitors'`).Scan(&visitors); err != nil || visitors != 0 {
-		t.Fatal("future visitor schema was activated", visitors, err)
-	}
-}
-
-func TestMigrateAcceptsARelativeDataDir(t *testing.T) {
-	t.Chdir(t.TempDir())
-	for round := 0; round < 2; round++ {
-		if code, _, diagnostic := migrationResult(t, t.Context(), "--data-dir", "data", "--validate-source"); code != 0 {
-			t.Fatalf("round %d: exit %d diagnostic %s", round, code, diagnostic)
-		}
-	}
-	if _, err := os.Stat(filepath.Join("data", "firecontroller.sqlite")); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestMigrateRejectsInvalidArgumentsBeforeState(t *testing.T) {
-	for _, extra := range [][]string{{"extra"}, {"--timeout", "0"}, {"--timeout", "25h"}, {"--domain-timeout", "0"}, {"--domain-timeout", "25h"}} {
-		dir := filepath.Join(t.TempDir(), "not-created")
-		args := append([]string{"--data-dir", dir}, extra...)
-		if code, _, diagnostic := migrationResult(t, t.Context(), args...); code != 2 {
-			t.Fatalf("%v: exit %d diagnostic %s", extra, code, diagnostic)
-		}
-		if _, err := os.Stat(dir); !os.IsNotExist(err) {
-			t.Fatalf("invalid args created state: %v", err)
-		}
-	}
-	if code, _, diagnostic := migrationResult(t, t.Context()); code != 2 {
-		t.Fatalf("missing data directory: exit %d diagnostic %s", code, diagnostic)
-	}
-}
-
-func TestMigrationCommandHelp(t *testing.T) {
-	for _, command := range []string{"migrate", "catalog-check"} {
-		for _, help := range []string{"-h", "--help"} {
-			var stdout, stderr bytes.Buffer
-			code := run(t.Context(), []string{command, help}, &stdout, &stderr)
-			option := "-review-catalog"
-			if command == "migrate" {
-				option = "-domain-timeout"
-			}
-			if code != 0 || stderr.Len() != 0 || !strings.Contains(stdout.String(), option) || !strings.Contains(stdout.String(), "fcd "+command) {
-				t.Fatalf("%s %s: exit %d, stdout %q stderr %q", command, help, code, stdout.String(), stderr.String())
-			}
-		}
-	}
 }
 
 func TestMigrateInvalidFlagDoesNotExposeArgumentValue(t *testing.T) {
@@ -133,29 +270,6 @@ func TestMigrateInvalidFlagDoesNotExposeArgumentValue(t *testing.T) {
 			}
 			if _, err := os.Stat(dir); !os.IsNotExist(err) {
 				t.Fatalf("invalid flag created state: %v", err)
-			}
-		})
-	}
-}
-
-func TestMigrateCancelledBeforeState(t *testing.T) {
-	for _, mode := range []string{"cancelled", "deadline"} {
-		t.Run(mode, func(t *testing.T) {
-			dir := filepath.Join(t.TempDir(), "not-created")
-			var ctx context.Context
-			var cancel context.CancelFunc
-			if mode == "cancelled" {
-				ctx, cancel = context.WithCancel(t.Context())
-				cancel()
-			} else {
-				ctx, cancel = context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
-				defer cancel()
-			}
-			if code, _, diagnostic := migrationResult(t, ctx, "--data-dir", dir); code != 3 {
-				t.Fatalf("%s migrate exit %d diagnostic %s", mode, code, diagnostic)
-			}
-			if _, err := os.Stat(dir); !os.IsNotExist(err) {
-				t.Fatalf("%s migration created state: %v", mode, err)
 			}
 		})
 	}
@@ -202,188 +316,18 @@ func TestMigrationQuickCheckDistinguishesInterruptedQueryFromIntegrityFailure(t 
 	assertDiagnostic(t.Context(), "storage_unavailable", "failed its integrity check")
 }
 
-func TestMigrateRefusesUnknownAndUnsupportedLineage(t *testing.T) {
-	for _, version := range []int{0, 7, 99} {
-		t.Run(strconv.Itoa(version), func(t *testing.T) {
-			dir := t.TempDir()
-			path := seedSyntheticRollbackV7(t, dir)
-			db, err := openCutoverDB(path, "rw")
-			if err != nil {
-				t.Fatal(err)
+func TestMigrationCommandHelp(t *testing.T) {
+	for _, command := range []string{"migrate", "catalog-check"} {
+		for _, help := range []string{"-h", "--help"} {
+			var stdout, stderr bytes.Buffer
+			code := run(t.Context(), []string{command, help}, &stdout, &stderr)
+			option := "-review-catalog"
+			if command == "migrate" {
+				option = "-domain-timeout"
 			}
-			if _, err = db.Exec(`PRAGMA user_version=` + strconv.Itoa(version)); err != nil {
-				t.Fatal(err)
+			if code != 0 || stderr.Len() != 0 || !strings.Contains(stdout.String(), option) || !strings.Contains(stdout.String(), "fcd "+command) {
+				t.Fatalf("%s %s: exit %d, stdout %q stderr %q", command, help, code, stdout.String(), stderr.String())
 			}
-			if err = db.Close(); err != nil {
-				t.Fatal(err)
-			}
-			before, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			code, _, diagnostic := migrationResult(t, t.Context(), "--data-dir", dir)
-			if code != 3 || !strings.Contains(diagnostic, `"code":"schema_unsupported"`) {
-				t.Fatalf("v%d unexpectedly accepted or wrong refusal: %d %s", version, code, diagnostic)
-			}
-			after, err := os.ReadFile(path)
-			if err != nil || !bytes.Equal(before, after) {
-				t.Fatalf("refused v%d database changed: %v", version, err)
-			}
-			if _, err = os.Stat(filepath.Join(dir, "bootstrap-admin.token")); !os.IsNotExist(err) {
-				t.Fatalf("refused catalog created bootstrap authority: %v", err)
-			}
-		})
-	}
-}
-
-func TestMigrateRefusesDonorJobsStampWithoutRestamping(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "data")
-	if code, _, diagnostic := migrationResult(t, t.Context(), "--data-dir", dir); code != 0 {
-		t.Fatalf("initial migration: %d %s", code, diagnostic)
-	}
-	db, err := sql.Open("sqlite", filepath.Join(dir, "firecontroller.sqlite"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	if _, err = db.Exec(`UPDATE metadata SET value='27' WHERE key='schema:jobs'`); err != nil {
-		t.Fatal(err)
-	}
-	if code, _, diagnostic := migrationResult(t, t.Context(), "--data-dir", dir); code != 3 || !strings.Contains(diagnostic, "schema_unsupported") {
-		t.Fatalf("foreign jobs lineage accepted: %d %s", code, diagnostic)
-	}
-	var stamp string
-	var visitors int
-	if err = db.QueryRow(`SELECT value FROM metadata WHERE key='schema:jobs'`).Scan(&stamp); err != nil || stamp != "27" {
-		t.Fatal("foreign jobs stamp was rewritten", stamp, err)
-	}
-	if err = db.QueryRow(`SELECT count(*) FROM sqlite_schema WHERE name='job_visitors'`).Scan(&visitors); err != nil || visitors != 0 {
-		t.Fatal("future job visibility was installed on the foreign lineage", visitors, err)
-	}
-}
-
-func TestMigrateRejectsUnsafeDirectoryAndIncompleteRestore(t *testing.T) {
-	if runtime.GOOS != "windows" {
-		dir := t.TempDir()
-		if err := os.Chmod(dir, 0755); err != nil {
-			t.Fatal(err)
 		}
-		if code, _, diagnostic := migrationResult(t, t.Context(), "--data-dir", dir); code != 3 {
-			t.Fatalf("unsafe directory accepted: %d %s", code, diagnostic)
-		}
-		if _, err := os.Stat(filepath.Join(dir, "firecontroller.sqlite")); !os.IsNotExist(err) {
-			t.Fatalf("unsafe directory received a DB: %v", err)
-		}
-		linkDir := t.TempDir()
-		outside := filepath.Join(t.TempDir(), "sentinel")
-		if err := os.WriteFile(outside, []byte("not a database"), 0600); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Symlink(outside, filepath.Join(linkDir, "firecontroller.sqlite")); err != nil {
-			t.Fatal(err)
-		}
-		if code, _, diagnostic := migrationResult(t, t.Context(), "--data-dir", linkDir); code != 3 {
-			t.Fatalf("database symlink accepted: %d %s", code, diagnostic)
-		}
-		if content, err := os.ReadFile(outside); err != nil || string(content) != "not a database" {
-			t.Fatalf("symlink target changed: %q %v", content, err)
-		}
-	}
-	dir := t.TempDir()
-	marker := filepath.Join(dir, ".restore-in-progress")
-	if err := os.WriteFile(marker, []byte("held"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if code, _, diagnostic := migrationResult(t, t.Context(), "--data-dir", dir); code != 3 {
-		t.Fatalf("inactive restore accepted: %d %s", code, diagnostic)
-	}
-	if content, err := os.ReadFile(marker); err != nil || string(content) != "held" {
-		t.Fatalf("restore custody marker changed: %q %v", content, err)
-	}
-	if _, err := os.Stat(filepath.Join(dir, "firecontroller.sqlite")); !os.IsNotExist(err) {
-		t.Fatalf("incomplete restore received DB: %v", err)
-	}
-}
-
-func TestMigrateRefusesUnknownPendingBackfill(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "data")
-	if code, _, diagnostic := migrationResult(t, t.Context(), "--data-dir", dir, "--backfills"); code != 0 {
-		t.Fatalf("initial migration: %d %s", code, diagnostic)
-	}
-	db, err := sql.Open("sqlite", filepath.Join(dir, "firecontroller.sqlite"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	if _, err = db.Exec(`INSERT INTO metadata(key,value) VALUES('backfill:from_a_newer_binary','{"cursor":""}')`); err != nil {
-		t.Fatal(err)
-	}
-	if code, _, diagnostic := migrationResult(t, t.Context(), "--data-dir", dir, "--backfills"); code != 3 || !strings.Contains(diagnostic, "schema_unsupported") {
-		t.Fatalf("unknown pending backfill: %d %s", code, diagnostic)
-	}
-	// Exercise the shared daemon schema path too: the CLI's preliminary
-	// read is not a substitute for the startup guard.
-	store, err := core.Open(t.Context(), dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	err = ensureDaemonStorage(t.Context(), store, false, daemonStorageStartup{migrationTimeout: core.DefaultSchemaMigrationTimeout})
-	_ = store.Close()
-	var failure *core.Error
-	if !errors.As(err, &failure) || failure.Code != "schema_unsupported" {
-		t.Fatal("shared startup accepted unknown backfill", err)
-	}
-	var retained string
-	if err = db.QueryRow(`SELECT value FROM metadata WHERE key='backfill:from_a_newer_binary'`).Scan(&retained); err != nil || retained != `{"cursor":""}` {
-		t.Fatal("unknown marker modified", retained, err)
-	}
-}
-
-func TestMigrateValidateSourceUsesSeparateBackupInventory(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "data")
-	if code, _, diagnostic := migrationResult(t, t.Context(), "--data-dir", dir, "--validate-source"); code != 0 {
-		t.Fatalf("initial migration: %d %s", code, diagnostic)
-	}
-	store, err := core.Open(t.Context(), dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = store.EnsureSchema(t.Context(), "coordination_extension", []string{`CREATE TABLE coordination_extension(id TEXT PRIMARY KEY)`}); err != nil {
-		t.Fatal(err)
-	}
-	if err = store.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if code, _, diagnostic := migrationResult(t, t.Context(), "--data-dir", dir); code != 0 {
-		t.Fatalf("serving-compatible catalog refused by migration: %d %s", code, diagnostic)
-	}
-	if code, _, diagnostic := migrationResult(t, t.Context(), "--data-dir", dir, "--validate-source"); code != 3 || !strings.Contains(diagnostic, "backup_invalid") {
-		t.Fatalf("backup-incompatible source accepted: %d %s", code, diagnostic)
-	}
-	db, err := sql.Open("sqlite", filepath.Join(dir, "firecontroller.sqlite"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	var boots int
-	if err = db.QueryRow(`SELECT count(*) FROM instance_boots`).Scan(&boots); err != nil || boots != 0 {
-		t.Fatal("migration recorded daemon boot", boots, err)
-	}
-}
-
-func TestCatalogCheckMatchesDaemonValidation(t *testing.T) {
-	path, _ := privateTestCatalog(t, []string{"cli"})
-	var stdout, stderr bytes.Buffer
-	if code := run(t.Context(), []string{"catalog-check", "--review-catalog", path}, &stdout, &stderr); code != 0 || stdout.String() != "{\"catalog\":\"valid\"}\n" {
-		t.Fatalf("valid catalog: code %d stdout %q diagnostics %q", code, stdout.String(), stderr.String())
-	}
-	invalid := filepath.Join(t.TempDir(), "broken.json")
-	if err := os.WriteFile(invalid, []byte(`{"PRIVATE_FIXTURE_SECRET":"unusable"}`), 0600); err != nil {
-		t.Fatal(err)
-	}
-	stdout.Reset()
-	stderr.Reset()
-	if code := run(t.Context(), []string{"catalog-check", "--review-catalog", invalid}, &stdout, &stderr); code != 1 || stdout.Len() != 0 || strings.Contains(stderr.String(), "PRIVATE_FIXTURE_SECRET") {
-		t.Fatalf("invalid catalog: code %d stdout %q diagnostics %q", code, stdout.String(), stderr.String())
 	}
 }

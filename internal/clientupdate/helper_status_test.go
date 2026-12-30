@@ -223,3 +223,51 @@ func TestStatusContextCancelsWhileUpdateHeld(t *testing.T) {
 		}
 	})
 }
+
+// The deploy script delegates both selection and cleanup to these Go
+// commands. Neither may race a manual or automatic installation.
+func TestDeployUpdateAndPruneUseInstallationLock(t *testing.T) {
+	f := setup(t)
+	bundle := f.local(newRelease(revisionB))
+	bundle.DeferPrune = true
+	for _, prune := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			unlock, held, err := f.lock()
+			if err != nil || !held {
+				t.Fatal(held, err)
+			}
+			defer unlock()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			done := make(chan error, 1)
+			go func() {
+				var err error
+				if prune {
+					_, err = f.Prune(ctx, revisionA)
+				} else {
+					_, err = f.Install(ctx, bundle, false)
+				}
+				done <- err
+			}()
+			synctest.Wait()
+			select {
+			case err := <-done:
+				t.Fatalf("prune=%t bypassed held update: %v", prune, err)
+			default:
+			}
+			cancel()
+			if err := <-done; !errors.Is(err, context.Canceled) {
+				t.Fatal(err)
+			}
+			if f.Current() != revisionA {
+				t.Fatal("changed selected release under an independent lock")
+			}
+		})
+	}
+	if _, err := f.Install(t.Context(), bundle, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Prune(t.Context(), revisionB); err != nil {
+		t.Fatal(err)
+	}
+}

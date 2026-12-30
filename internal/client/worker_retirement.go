@@ -13,15 +13,15 @@ type WorkerRetirementBlocker struct {
 	IDs   []string `json:"ids"`
 }
 type WorkerRetirementBlockers struct {
-	Jobs     WorkerRetirementBlocker `json:"jobs"`
-	Notes    WorkerRetirementBlocker `json:"notes"`
-	Messages WorkerRetirementBlocker `json:"messages"`
+	Jobs  WorkerRetirementBlocker `json:"jobs"`
+	Notes WorkerRetirementBlocker `json:"notes"`
 }
 type WorkerRetirement struct {
-	WorkerID  string                   `json:"worker_id"`
-	Retired   bool                     `json:"retired"`
-	CanRetire bool                     `json:"can_retire"`
-	Blockers  WorkerRetirementBlockers `json:"blockers"`
+	WorkerID          string                   `json:"worker_id"`
+	Retired           bool                     `json:"retired"`
+	CanRetire         bool                     `json:"can_retire"`
+	Blockers          WorkerRetirementBlockers `json:"blockers"`
+	MessagesToForward WorkerRetirementBlocker  `json:"messages_to_forward"`
 }
 type WorkerRetirementReceipt struct {
 	ID       string `json:"id"`
@@ -29,8 +29,8 @@ type WorkerRetirementReceipt struct {
 	Outcome  string `json:"outcome"`
 }
 
-func validWorkerRetirementBlockers(b WorkerRetirementBlockers) bool {
-	for _, group := range []WorkerRetirementBlocker{b.Jobs, b.Notes, b.Messages} {
+func validWorkerRetirementGroups(groups ...WorkerRetirementBlocker) bool {
+	for _, group := range groups {
 		if group.Count < 0 || group.Count >= 1<<53 || group.IDs == nil || len(group.IDs) != int(min(group.Count, 20)) {
 			return false
 		}
@@ -52,8 +52,8 @@ func (c *Client) WorkerRetirement(ctx context.Context, worker string) (WorkerRet
 	if err := c.get(ctx, c.projectPath("workers", worker, "retirement"), nil, true, &value); err != nil {
 		return WorkerRetirement{}, err
 	}
-	empty := value.Blockers.Jobs.Count == 0 && value.Blockers.Notes.Count == 0 && value.Blockers.Messages.Count == 0
-	if value.WorkerID != worker || !validWorkerRetirementBlockers(value.Blockers) || value.CanRetire != (!value.Retired && empty) {
+	empty := value.Blockers.Jobs.Count == 0 && value.Blockers.Notes.Count == 0
+	if value.WorkerID != worker || !validWorkerRetirementGroups(value.Blockers.Jobs, value.Blockers.Notes, value.MessagesToForward) || value.CanRetire != (!value.Retired && empty) {
 		return WorkerRetirement{}, invalidResponse()
 	}
 	return value, nil
@@ -75,7 +75,7 @@ func (c *Client) RetireWorker(ctx context.Context, key, worker string) (WorkerRe
 func safeWorkerRetirementBlockers(value any) any {
 	body, err := json.Marshal(value)
 	var blockers WorkerRetirementBlockers
-	if err != nil || strictjson.Decode(body, &blockers) != nil || !completeShape(body, &blockers) || !validWorkerRetirementBlockers(blockers) {
+	if err != nil || strictjson.Decode(body, &blockers) != nil || !completeShape(body, &blockers) || !validWorkerRetirementGroups(blockers.Jobs, blockers.Notes) {
 		return nil
 	}
 	return blockers

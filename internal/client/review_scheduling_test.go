@@ -1,19 +1,134 @@
 package client_test
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
 	"math"
 	"net/http"
 	"net/http/httptest"
-
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
 
 	"github.com/FireController-FireDevOps/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/opvars"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
+	"github.com/FireController-FireDevOps/FireController/internal/reviews"
+	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
 )
+
+func TestReviewSchedulingClientActualHTTPControlsDoNotStartWork(t *testing.T) {
+	f := newMutationFixture(t)
+	for _, ensure := range []func() error{
+		func() error { return reviewexec.EnsureSchema(t.Context(), f.store) },
+		func() error { return reviews.EnsureSchema(t.Context(), f.store) },
+	} {
+		if err := ensure(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e, err := reviewexec.New(f.store, []reviewexec.Capability{{ID: "scheduling-client", Provider: "synthetic", Account: "fixture", Channels: []string{"cli", "hosted"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	mux.Handle("/", f.handler)
+	e.Register(mux)
+	opvars.Register(mux, f.store, e.SettingStores()...)
+	f.handler = mux
+	var requests atomic.Int64
+	service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { requests.Add(1); f.handler.ServeHTTP(w, r) }))
+	defer service.Close()
+	grant := func(token string, permissions []string) string {
+		sum := sha256.Sum256([]byte(token))
+		return f.call(t, "POST", "/api/v1/projects/"+f.project+"/credentials", f.admin, f.sender, map[string]any{"token_sha256": hex.EncodeToString(sum[:]), "any_worker": true, "permissions": permissions})["id"].(string)
+	}
+	writerID := grant("synthetic-scheduling-writer", []string{"read", "write"})
+	grant("synthetic-scheduling-reader", []string{"read"})
+	writer := f.newClient(t, "synthetic-scheduling-writer", f.sender, service.URL)
+	reader := f.newClient(t, "synthetic-scheduling-reader", f.sender, service.URL)
+	providerCalls := f.providerCalls.Load()
+	initial, err := reader.ReviewScheduling(t.Context())
+	if err != nil || initial.Revision != 0 || initial.AutomaticHosted || initial.PausedPulls == nil || len(initial.PausedPulls) != 0 || initial.Reason != "" {
+		t.Fatal(initial, err)
+	}
+	pull, err := reader.ReviewPullScheduling(t.Context(), 2)
+	if err != nil || pull.Revision != 0 || pull.Paused || pull.ProjectID != f.project || pull.PullNumber != 2 {
+		t.Fatal(pull, err)
+	}
+	paused := client.ConfigureReviewPullSchedulingRequest{Paused: true, Reason: "Fix in progress"}
+	first, err := writer.ConfigureReviewPullScheduling(t.Context(), "pause-before-intent", 2, paused)
+	if err != nil || first.ID != "2" || first.Revision != 1 {
+		t.Fatal(first, err)
+	}
+	replay, err := writer.ConfigureReviewPullScheduling(t.Context(), "pause-before-intent", 2, paused)
+	if err != nil || !reflect.DeepEqual(first, replay) {
+		t.Fatal("pause replay changed", first, replay, err)
+	}
+	_, err = writer.ConfigureReviewPullScheduling(t.Context(), "stale-pause", 2, paused)
+	checkError(t, err, "review_conflict")
+	_, err = reader.ConfigureReviewPullScheduling(t.Context(), "reader-pause", 2, paused)
+	checkError(t, err, "forbidden")
+	_, err = writer.ConfigureReviewPullScheduling(t.Context(), "pause-outside-queue", 99, paused)
+	if err != nil {
+		t.Fatal(err)
+	}
+	configuration := client.ConfigureReviewExecutionRequest{CapabilityID: "scheduling-client", Mode: "independent", Queue: []int64{2, 4}, Channels: []string{"cli", "hosted"}}
+	f.call(t, "POST", "/api/v1/projects/"+f.project+"/reviews/execution/configuration", f.admin, f.sender, configuration)
+	before := requests.Load()
+	filtered, err := reader.ReviewScheduling(t.Context())
+	if err != nil || requests.Load() != before+1 || len(filtered.PausedPulls) != 1 || filtered.PausedPulls[0].PullNumber != 2 || !filtered.PausedPulls[0].Paused || filtered.PausedPulls[0].Reason != paused.Reason {
+		t.Fatal("project GET lost queue-filtered pauses or added per-PR requests", filtered, err)
+	}
+	zero := int64(0)
+	enable := settingsmodel.SetRequest{Scope: "project", Value: settingsmodel.On, ExpectedRevision: &zero}
+	_, err = reader.SetSetting(t.Context(), "reader-enable", settingsmodel.AutomaticHosted, enable)
+	checkError(t, err, "forbidden")
+	enabled, err := writer.SetSetting(t.Context(), "writer-enable", settingsmodel.AutomaticHosted, enable)
+	if err != nil || enabled.Revision != 1 {
+		t.Fatal(enabled, err)
+	}
+	again, err := writer.SetSetting(t.Context(), "writer-enable", settingsmodel.AutomaticHosted, enable)
+	if err != nil || !reflect.DeepEqual(enabled, again) {
+		t.Fatal("enable replay changed", again, err)
+	}
+	_, err = writer.SetSetting(t.Context(), "stale-enable", settingsmodel.AutomaticHosted, enable)
+	checkError(t, err, "setting_revision_conflict")
+	current, err := reader.ReviewScheduling(t.Context())
+	if err != nil || !current.AutomaticHosted || current.Revision != 1 || current.AuthorizingWorkerID != f.sender || current.Reason != "" {
+		t.Fatal(current, err)
+	}
+	_, err = writer.ConfigureReviewPullScheduling(t.Context(), "writer-resume", 2, client.ConfigureReviewPullSchedulingRequest{ExpectedRevision: 1, Paused: false, Reason: "discard on resume"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resumed, err := reader.ReviewPullScheduling(t.Context(), 2)
+	if err != nil || resumed.Paused || resumed.Revision != 2 || resumed.Reason != "" {
+		t.Fatal(resumed, err)
+	}
+	if _, err := f.store.DB().Exec(`UPDATE credentials SET revoked=1 WHERE id=?`, writerID); err != nil {
+		t.Fatal(err)
+	}
+	withdrawn, err := reader.ReviewScheduling(t.Context())
+	if err != nil || !withdrawn.AutomaticHosted || withdrawn.Reason != "authorizer_unavailable" || withdrawn.AuthorizingWorkerID != f.sender || len(withdrawn.PausedPulls) != 0 {
+		t.Fatal("withdrawn original authorization was not reported truthfully", withdrawn, err)
+	}
+	_, err = writer.SetSetting(t.Context(), "writer-enable", settingsmodel.AutomaticHosted, enable)
+	checkError(t, err, "unauthorized")
+	for _, table := range []string{"review_operations", "review_execution_attempts", "review_execution_reservations", "review_execution_evidence", "review_round_completions", "review_selections", "review_automatic_selections"} {
+		var count int
+		if err := f.store.DB().QueryRow(`SELECT count(*) FROM ` + table).Scan(&count); err != nil || count != 0 {
+			t.Fatal("settings handler started or credited review work", table, count, err)
+		}
+	}
+	if f.providerCalls.Load() != providerCalls {
+		t.Fatal("settings/read/pause contacted a provider")
+	}
+}
 
 func TestReviewSchedulingClientRejectsMalformedWireAndKeepsUnknownMutationsSingleShot(t *testing.T) {
 	var response atomic.Value

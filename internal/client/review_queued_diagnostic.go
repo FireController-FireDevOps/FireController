@@ -60,22 +60,6 @@ func boundQueuedReservation(v *queuedReservation, operationID, channel string) *
 	return v
 }
 
-// Only a queued operation on the corresponding channel can use a
-// channel-specific hint. A missing or incompatible hint leaves the read intact.
-func queuedCauseForChannel(cause, channel string) string {
-	switch cause {
-	case "cli_quota_wait", "cli_draft_wait":
-		if channel != "cli" {
-			return ""
-		}
-	case "hosted_prior_cooldown":
-		if channel != "hosted" {
-			return ""
-		}
-	}
-	return cause
-}
-
 func recognizedQueuedCause(value string) string {
 	switch value {
 	case "automation_authorization_changed", "operation_paused", "project_paused", "cooldown", "hosted_prior_cooldown", "cli_quota_wait", "cli_draft_wait", "queue_order", "queue_order_check", "reservation_busy", "awaiting_scheduler":

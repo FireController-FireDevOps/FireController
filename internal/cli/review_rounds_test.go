@@ -17,7 +17,7 @@ import (
 func TestReviewRoundsCLIInvalidBeforeCredentials(t *testing.T) {
 	base := []string{"reviews", "rounds", "grant", "--pr", "2", "--channel", "cli", "--key", "round-key", "--expected-revision", "0"}
 	cases := [][]string{{"reviews", "rounds"}, {"reviews", "rounds", "read", "--pr", "02", "--channel", "cli"}, {"reviews", "rounds", "read", "--pr", "2", "--channel", "other"}, {"reviews", "rounds", "read", "--pr", "2", "--channel", "cli", "--key", "forbidden"}, {"reviews", "rounds", "close", "--pr", "2", "--channel", "cli", "--expected-revision", "0"}}
-	for _, suffix := range [][]string{{}, {"--max", "0"}, {"--max", "1001"}, {"--max", "03"}, {"--max", "3", "--min", "4"}, {"--exact", "0"}, {"--exact", "2", "--min", "0"}, {"--exact", "2", "--max", "2"}, {"--max", "2", "--max", "3"}, {"--max", "2", "--expected-revision", "1"}, {"--max", "2", "--worker", "other"}, {"--exact", "+2"}, {"--exact", "2", "extra"}} {
+	for _, suffix := range [][]string{{}, {"--max", "-1"}, {"--max", "0", "--min", "1"}, {"--max", "1001"}, {"--max", "03"}, {"--max", "3", "--min", "4"}, {"--exact", "-1"}, {"--exact", "2", "--min", "0"}, {"--exact", "2", "--max", "2"}, {"--max", "2", "--max", "3"}, {"--max", "2", "--expected-revision", "1"}, {"--max", "2", "--worker", "other"}, {"--exact", "+2"}, {"--exact", "2", "extra"}} {
 		cases = append(cases, append(append([]string{}, base...), suffix...))
 	}
 	taper := []string{"reviews", "rounds", "taper", "--pr", "2", "--channel", "cli", "--expected-revision", "1", "--key", "taper-key"}
@@ -76,7 +76,7 @@ func TestReviewRoundsCLIRealHTTPGrantReadCloseAndReplay(t *testing.T) {
 	beforeProvider := f.resolverHit.Load()
 	before := calls.Load()
 	first := roundSuccess(t, path, "builder", args...)
-	if len(first) != 5 || first["outcome"] != "granted" || calls.Load() != before+2 {
+	if first["outcome"] != "granted" || first["maximum_total"] != float64(8) || calls.Load() != before+2 {
 		t.Fatal("expanded receipt or extra requests", first)
 	}
 	if encodeString(first) != encodeString(roundSuccess(t, path, "builder", args...)) {
@@ -141,7 +141,7 @@ func roundSuccess(t *testing.T, path, profile string, args ...string) map[string
 	t.Helper()
 	code, out, stderr := mutationInvoke(t, path, profile, args...)
 	var receipt map[string]any
-	if code != cli.ExitSuccess || stderr != "" || strings.Count(out, "\n") != 1 || json.Unmarshal([]byte(out), &receipt) != nil || len(receipt) != 5 {
+	if code != cli.ExitSuccess || stderr != "" || strings.Count(out, "\n") != 1 || json.Unmarshal([]byte(out), &receipt) != nil || len(receipt) != 5 && (receipt["outcome"] != "granted" || receipt["summary"] == nil || len(receipt) > 9) {
 		t.Fatal("bad round receipt", code, out, stderr)
 	}
 	return receipt
@@ -152,7 +152,7 @@ func TestReviewRoundsCLILocalHelpWithoutCredentials(t *testing.T) {
 		full := append([]string{"--profiles-file", "/unavailable/round-profile", "reviews", "rounds"}, args...)
 		code, out, stderr := run(full, map[string]string{"FC_PROFILE": "missing"})
 		var help map[string]any
-		if code != cli.ExitSuccess || stderr != "" || json.Unmarshal([]byte(out), &help) != nil || !strings.Contains(help["usage"].(string), "fc reviews rounds") {
+		if code != cli.ExitSuccess || stderr != "" || json.Unmarshal([]byte(out), &help) != nil || !strings.Contains(help["usage"].(string), "reviews rounds") {
 			t.Fatal("local round help reached credentials or was invalid", args, code, stderr)
 		}
 	}
@@ -190,13 +190,26 @@ func TestReviewRoundsCLIRevisionAliasAndDuplicateRefusal(t *testing.T) {
 	}
 }
 
+func TestReviewRoundsCLIZeroReachesIdleLaneGuard(t *testing.T) {
+	f, project, worker := reviewExecutionFixture(t)
+	srv := httptest.NewServer(f.handler)
+	defer srv.Close()
+	path := mutationProfiles(t, f, srv.URL, map[string][2]string{"builder": {project, worker}})
+	for _, flag := range []string{"--max", "--exact"} {
+		code, _, stderr := mutationInvoke(t, path, "builder", "reviews", "rounds", "grant", "--pr", "2", "--channel", "cli", "--expect-revision", "1", flag, "0", "--key", "keep-"+flag[2:])
+		if code == 0 || !strings.Contains(stderr, "review_round_nothing_pending") {
+			t.Fatal(flag, code, stderr)
+		}
+	}
+}
+
 func TestReviewRoundsCLIExplainsOriginalCounters(t *testing.T) {
 	f, project, worker := reviewExecutionFixture(t)
 	server := httptest.NewServer(f.handler)
 	defer server.Close()
 	path := mutationProfiles(t, f, server.URL, map[string][2]string{"builder": {project, worker}})
 	code, out, stderr := mutationInvoke(t, path, "builder", "reviews", "rounds", "read", "--pr", "2", "--channel", "cli")
-	var view client.ReviewRoundView
+	var view client.ReviewRoundControl
 	if code != 0 || stderr != "" || json.Unmarshal([]byte(out), &view) != nil || view.ProjectID != project || view.Channel != "cli" || view.PullNumber != 2 || view.Maximum != 6 || view.Used != 0 || view.State != client.RoundStateOpen || view.StateDetail == "" {
 		t.Fatal(code, view, stderr)
 	}

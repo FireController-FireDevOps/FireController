@@ -14,7 +14,7 @@ func TestWorkerReadValidationOrderAndCancellation(t *testing.T) {
 	before := pauseCounts(t, a)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	for _, path := range []string{"/primary-job", "/pause", "/primary-job/history", "/pause/history"} {
+	for _, path := range []string{"/primary-job", "/pause", "/role-brief", "/wake-location", "/primary-job/history", "/pause/history"} {
 		t.Run(path, func(t *testing.T) {
 			bad := base + "bad%20id" + path
 			primaryError(t, a.call("GET", bad+"?unknown", "", "", nil), 401, "unauthorized")

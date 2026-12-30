@@ -26,7 +26,7 @@ func NewWaitDeadlineTestClient(t *testing.T, binding profile.Binding, handler ht
 	})
 	pool := NewTransportPool()
 	t.Cleanup(pool.Close)
-	transport, _, err := pool.borrow()
+	transport, _, _, err := pool.borrow()
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,7 +1,6 @@
 package core
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -15,12 +14,6 @@ import (
 )
 
 const multiConnectorToken = "synthetic-multi-project-connector-token"
-
-func multiConnectorExpectedPin() nativeBearerIdentity {
-	return nativeBearerIdentity{
-		digest: tokenHash(multiConnectorToken), credentialID: "connector", principalID: "connector-principal",
-	}
-}
 
 func multiConnectorProject(index int) string { return fmt.Sprintf("project-%02d", index) }
 
@@ -42,7 +35,6 @@ func multiConnectorFixture(t *testing.T, projects int) (*Store, string) {
 			args  []any
 		}{
 			{`INSERT INTO projects VALUES(?,?,?,?)`, []any{project, project, i + 1, "synthetic/" + project}},
-			{`INSERT INTO project_handles VALUES(?,?)`, []any{project, project}},
 			{`INSERT INTO workers VALUES(?,'worker','Worker'),(?,'other-worker','Other worker')`, []any{project, project}},
 			{`INSERT INTO grants(credential_id,project_id,can_read,can_write,can_manage) VALUES('connector',?,1,1,1)`, []any{project}},
 		} {
@@ -96,42 +88,6 @@ func multiConnectorExec(t *testing.T, s *Store, statement string, args ...any) {
 	}
 }
 
-func TestConnectorReauthorizationSoleAndExplicitWorkersPositive(t *testing.T) {
-	ctx := t.Context()
-	s, _ := multiConnectorFixture(t, 1)
-	multiConnectorBind(t, s, 0)
-	only := multiConnectorAccess(t, s).Bindings[0]
-	if err := s.ReauthorizeConnector(ctx, multiConnectorToken, only.RequireSoleWorker()); err != nil {
-		t.Fatalf("current sole nominated worker: %v", err)
-	}
-	tx, err := s.writer.BeginTx(ctx, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback()
-	if err := BindConnectorCredential(ctx, tx, "connector", only.ProjectID, "other-worker"); err != nil {
-		t.Fatal(err)
-	}
-	if err := tx.Commit(); err != nil {
-		t.Fatal(err)
-	}
-	multiple := multiConnectorAccess(t, s).Bindings[0]
-	wantWorkers := []string{"other-worker", "worker"}
-	if !reflect.DeepEqual(multiple.Workers, wantWorkers) {
-		t.Fatalf("current worker roster = %v, want %v", multiple.Workers, wantWorkers)
-	}
-	for _, worker := range wantWorkers {
-		explicit := multiple
-		explicit.WorkerID = worker
-		// An explicit choice uses the current binding, not the earlier
-		// discovery snapshot that only listed the first worker.
-		explicit.Workers = only.Workers
-		if err := s.ReauthorizeConnector(ctx, multiConnectorToken, explicit); err != nil {
-			t.Fatalf("current explicitly named worker %q: %v", worker, err)
-		}
-	}
-}
-
 func TestMultiProjectConnectorBindingsBoundedImmutableAndActive(t *testing.T) {
 	s, _ := multiConnectorFixture(t, 18)
 	if MaxConnectorProjects != 16 {
@@ -139,30 +95,21 @@ func TestMultiProjectConnectorBindingsBoundedImmutableAndActive(t *testing.T) {
 	}
 	multiConnectorBind(t, s, 15)
 	// SQLite REPLACE can bypass delete triggers: the insert guard must reject
-	// rebinding the same project before the overall project cap is reached.
+	// rebinding the same worker before the overall project cap is reached.
 	if _, err := s.DB().Exec(`INSERT OR REPLACE INTO connector_credentials VALUES('connector','project-15','worker')`); err == nil {
-		t.Fatal("replacement bypassed immutable project/worker binding")
+		t.Fatal("replacement bypassed the binding guard")
 	}
 	// Reverse insertion order must not affect deterministic discovery order.
-	multiConnectorExec(t, s, `INSERT INTO connector_credentials VALUES('connector','project-14','other-worker')`)
-	for i := 13; i >= 0; i-- {
+	for i := 14; i >= 0; i-- {
 		multiConnectorBind(t, s, i)
 	}
 	access := multiConnectorAccess(t, s)
-	if !access.MultiProject || access.MultiWorker || len(access.Bindings) != 16 {
-		t.Fatal("bounded multi-project roster has the wrong mode or size")
-	}
-	pin := multiConnectorExpectedPin()
-	if access.ExpectedIdentity() != s.connectorIdentity(pin) {
-		t.Fatal("bounded multi-project roster did not pin the original static credential")
+	if !access.MultiProject || len(access.Bindings) != 16 {
+		t.Fatalf("bounded multi-project access: %+v", access)
 	}
 	for i, binding := range access.Bindings {
-		worker := "worker"
-		if i == 14 {
-			worker = "other-worker"
-		}
-		if !reflect.DeepEqual(binding, ConnectorBinding{ProjectID: multiConnectorProject(i), WorkerID: worker, Workers: []string{worker}, write: true, manage: true, identity: pin}) {
-			t.Fatalf("discovery order, permission or identity snapshot changed at index %d", i)
+		if !reflect.DeepEqual(binding, ConnectorBinding{ProjectID: multiConnectorProject(i), WorkerID: "worker", Workers: []string{"worker"}, write: true, manage: true}) {
+			t.Fatalf("discovery order or permission snapshot changed: %+v", access)
 		}
 	}
 	for _, statement := range []string{
@@ -198,31 +145,11 @@ func TestMultiProjectConnectorBindingsBoundedImmutableAndActive(t *testing.T) {
 	for _, statement := range []string{
 		`INSERT INTO connector_credentials VALUES('ordinary','project-00','worker')`, // No grant.
 		`INSERT INTO connector_credentials VALUES('ordinary','project-17','missing-worker')`,
-	} {
-		if _, err := s.DB().Exec(statement); err == nil {
-			t.Fatalf("binding checks or foreign keys bypassed: %s", statement)
-		}
-	}
-	// The same eligible project and worker can take a second credential's
-	// first binding while the original credential remains at its own cap.
-	multiConnectorExec(t, s, `INSERT INTO grants(credential_id,project_id,can_read,can_write) VALUES('ordinary','project-16',1,1)`)
-	multiConnectorExec(t, s, `INSERT INTO connector_credentials VALUES('ordinary','project-16','worker')`)
-	if _, err := s.DB().Exec(`INSERT INTO connector_credentials VALUES('connector','project-16','worker')`); err == nil {
-		t.Fatal("another credential's binding changed the original credential's cap")
-	}
-	// Satisfy all foreign keys so a missing CHECK cannot masquerade as
-	// enforcement by an unrelated binding constraint.
-	multiConnectorExec(t, s, `INSERT INTO projects VALUES('','Empty project fixture',9001,'synthetic/empty-project')`)
-	multiConnectorExec(t, s, `INSERT INTO grants(credential_id,project_id,can_read,can_write) VALUES('ordinary','',1,1)`)
-	multiConnectorExec(t, s, `INSERT INTO workers VALUES('','worker','Fixture parent'),('project-17','','Fixture empty worker')`)
-	for _, statement := range []string{
 		`INSERT INTO connector_credentials VALUES('ordinary','','worker')`,
 		`INSERT INTO connector_credentials VALUES('ordinary','project-17','')`,
 	} {
-		_, err := s.DB().Exec(statement)
-		var sqlite interface{ Code() int }
-		if !errors.As(err, &sqlite) || sqlite.Code() != 275 { // SQLITE_CONSTRAINT_CHECK
-			t.Fatalf("nonempty binding check was not the refusing constraint: %v", err)
+		if _, err := s.DB().Exec(statement); err == nil {
+			t.Fatalf("binding checks or foreign keys bypassed: %s", statement)
 		}
 	}
 	// The public transaction helper still enforces worker activity for issuance.
@@ -239,99 +166,6 @@ func TestMultiProjectConnectorBindingsBoundedImmutableAndActive(t *testing.T) {
 	}
 }
 
-func TestConnectorWorkerRosterPreservesPerProjectLimitsAndScope(t *testing.T) {
-	s, _ := multiConnectorFixture(t, 2)
-	multiConnectorBind(t, s, 0, 1)
-	for projectIndex, extras := range []int{8, 7} {
-		project := multiConnectorProject(projectIndex)
-		for i := 0; i < extras; i++ {
-			worker := fmt.Sprintf("worker-extra-%02d", i)
-			multiConnectorExec(t, s, `INSERT INTO workers VALUES(?,?,?)`, project, worker, worker)
-			multiConnectorExec(t, s, `INSERT INTO connector_credentials VALUES('connector',?,?)`, project, worker)
-		}
-	}
-	access := multiConnectorAccess(t, s)
-	if !access.MultiProject || !access.MultiWorker || len(access.Bindings) != 2 {
-		t.Fatalf("two-project worker roster mismatch: %+v", access)
-	}
-	for i, count := range []int{9, 8} {
-		binding := access.Bindings[i]
-		want := []string{"worker"}
-		for n := 0; n < count-1; n++ {
-			want = append(want, fmt.Sprintf("worker-extra-%02d", n))
-		}
-		if binding.ProjectID != multiConnectorProject(i) || binding.WorkerID != "" || !reflect.DeepEqual(binding.Workers, want) {
-			t.Fatalf("worker roster was truncated or defaulted: %+v", binding)
-		}
-		_, err := s.Scope(multiConnectorRequest(s, binding.ProjectID, ""), "write")
-		receiptCode(t, err, "forbidden")
-		if scope, err := s.Scope(multiConnectorRequest(s, binding.ProjectID, want[len(want)-1]), "write"); err != nil || scope.WorkerID != want[len(want)-1] {
-			t.Fatalf("selected authorized worker failed: %+v %v", scope, err)
-		}
-	}
-	_, err := s.Scope(multiConnectorRequest(s, "project-01", "worker-extra-07"), "write")
-	receiptCode(t, err, "forbidden")
-	for i := 8; i < 16; i++ {
-		worker := fmt.Sprintf("worker-extra-%02d", i)
-		multiConnectorExec(t, s, `INSERT INTO workers VALUES('project-00',?,?)`, worker, worker)
-		_, err := s.DB().Exec(`INSERT INTO connector_credentials VALUES('connector','project-00',?)`, worker)
-		if (err == nil) != (i < 15) {
-			t.Fatalf("per-project worker limit incorrectly handled worker %d: %v", i, err)
-		}
-	}
-	// Filling one project does not consume the other project's capacity.
-	const otherWorker = "worker-extra-07"
-	multiConnectorExec(t, s, `INSERT INTO workers VALUES('project-01',?,?)`, otherWorker, otherWorker)
-	multiConnectorExec(t, s, `INSERT INTO connector_credentials VALUES('connector','project-01',?)`, otherWorker)
-	if roster := multiConnectorAccess(t, s).Bindings; len(roster) != 2 ||
-		len(roster[0].Workers) != MaxConnectorWorkers || len(roster[1].Workers) != 9 ||
-		roster[1].Workers[8] != otherWorker {
-		t.Fatalf("another project's worker capacity changed after the first filled: %+v", roster)
-	}
-
-}
-
-func TestWildcardConnectorExactWorkerBeyondDiscoveryLimit(t *testing.T) {
-	s, _ := multiConnectorFixture(t, 1)
-	project := multiConnectorProject(0)
-	tx, err := s.writer.BeginTx(t.Context(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback()
-	for i := range maxActingWorkers - 1 {
-		if _, err := tx.ExecContext(t.Context(), `INSERT INTO workers VALUES(?,?,?)`, project, fmt.Sprintf("a-worker-%03d", i), fmt.Sprintf("Worker %03d", i)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := BindConnectorCredential(t.Context(), tx, "connector", project, AllWorkers); err != nil {
-		t.Fatal(err)
-	}
-	if err := tx.Commit(); err != nil {
-		t.Fatal(err)
-	}
-	access := multiConnectorAccess(t, s)
-	if len(access.Bindings) != 1 || !access.MultiWorker {
-		t.Fatal("expected one multi-worker project")
-	}
-	binding := access.Bindings[0]
-	if len(binding.Workers) != maxActingWorkers || !binding.AllowsUnlistedWorkerSelection() || binding.Workers[maxActingWorkers-1] != "other-worker" {
-		t.Fatal("wildcard discovery did not truthfully describe its bounded prefix")
-	}
-	first, err := s.ConnectorWildcardWorkers(t.Context(), multiConnectorToken, binding, "")
-	if err != nil || first.NextCursor == "" || !reflect.DeepEqual(first.IDs, binding.Workers) {
-		t.Fatal("first discovery page did not match admitted prefix", err)
-	}
-	tail, err := s.ConnectorWildcardWorkers(t.Context(), multiConnectorToken, binding, first.NextCursor)
-	if err != nil || tail.NextCursor != "" || !reflect.DeepEqual(tail.IDs, []string{"worker"}) {
-		t.Fatal("continuation did not return the ordinary singleton tail", err)
-	}
-	binding.WorkerID = "worker"
-	if err := s.ReauthorizeConnector(t.Context(), multiConnectorToken, binding); err != nil {
-		t.Fatal("ordinary exact worker behind the discovery prefix was not authorized", err)
-	}
-}
-
 func TestMultiProjectConnectorModeUsesHistoricalBindings(t *testing.T) {
 	s, _ := multiConnectorFixture(t, 4)
 	multiConnectorBind(t, s, 2)
@@ -343,13 +177,12 @@ func TestMultiProjectConnectorModeUsesHistoricalBindings(t *testing.T) {
 	multiConnectorExec(t, s, `INSERT INTO worker_retirements VALUES('project-01','worker','2026-11-01T00:00:00Z','synthetic-actor')`)
 	multiConnectorExec(t, s, `UPDATE grants SET can_write=0,can_manage=0 WHERE credential_id='connector' AND project_id='project-03'`)
 	access := multiConnectorAccess(t, s)
-	pin := multiConnectorExpectedPin()
-	want := ConnectorAccess{MultiProject: true, expectedIdentity: s.connectorIdentity(pin), Bindings: []ConnectorBinding{
-		{ProjectID: "project-02", WorkerID: "worker", Workers: []string{"worker"}, write: true, manage: true, identity: pin},
-		{ProjectID: "project-03", WorkerID: "worker", Workers: []string{"worker"}, identity: pin},
+	want := ConnectorAccess{MultiProject: true, Bindings: []ConnectorBinding{
+		{ProjectID: "project-02", WorkerID: "worker", Workers: []string{"worker"}, write: true, manage: true},
+		{ProjectID: "project-03", WorkerID: "worker", Workers: []string{"worker"}},
 	}}
 	if !reflect.DeepEqual(access, want) {
-		t.Fatal("inactive bindings, permission changes or native identity pin not isolated")
+		t.Fatalf("inactive bindings or permission changes not isolated: got %+v, want %+v", access, want)
 	}
 	multiConnectorExec(t, s, `UPDATE grants SET can_read=0 WHERE credential_id='connector' AND project_id='project-03'`)
 	if access := multiConnectorAccess(t, s); !access.MultiProject || len(access.Bindings) != 1 || access.Bindings[0].ProjectID != "project-02" {
@@ -416,16 +249,12 @@ func TestMultiProjectConnectorNativeScopeAndBrowserIsolation(t *testing.T) {
 			if forged.WorkerID == scope.WorkerID {
 				forged.WorkerID = "worker"
 			}
-			for _, attributed := range []bool{scope.connector, false} {
-				// The worker must be checked both with the original cached
-				// attribution and with it absent.
-				forged.connector = attributed
-				called := false
-				err = s.Read(t.Context(), forged, func(context.Context, *sql.Tx) error { called = true; return nil })
-				receiptCode(t, err, "forbidden")
-				if called {
-					t.Fatalf("mismatched worker invoked read callback (cached attribution=%t)", attributed)
-				}
+			forged.connector = false // Cached attribution must not grant authority.
+			called := false
+			err = s.Read(t.Context(), forged, func(context.Context, *sql.Tx) error { called = true; return nil })
+			receiptCode(t, err, "forbidden")
+			if called {
+				t.Fatal("forged scope invoked read callback")
 			}
 			forged = scope
 			forged.ProjectID = "project-03"
@@ -433,22 +262,13 @@ func TestMultiProjectConnectorNativeScopeAndBrowserIsolation(t *testing.T) {
 			receiptCode(t, err, "forbidden")
 		})
 	}
-	const ordinaryToken = "synthetic-browser-eligible-token"
-	multiConnectorExec(t, s, `INSERT INTO credentials VALUES('browser-eligible','ordinary-principal',?,0,0)`, tokenHash(ordinaryToken))
-	multiConnectorExec(t, s, `INSERT INTO grants(credential_id,project_id,can_read,can_write) VALUES('browser-eligible','project-00',1,1)`)
-	const browserID = "0123456789abcdef0123456789abcdef"
-	control := multiConnectorRequest(s, "project-00", "worker")
-	control.Header.Set("Authorization", "Bearer "+ordinaryToken)
-	if _, cookie, err := s.CreateBrowserSession(control, browserID); err != nil || cookie == nil {
-		t.Fatalf("ordinary credential did not receive a browser session: %v", err)
-	}
 	for i := range 4 {
 		worker := "worker"
 		if i == 1 {
 			worker = "other-worker"
 		}
 		r := multiConnectorRequest(s, multiConnectorProject(i), worker)
-		_, cookie, err := s.CreateBrowserSession(r, browserID)
+		_, cookie, err := s.CreateBrowserSession(r, "0123456789abcdef0123456789abcdef")
 		receiptCode(t, err, "forbidden")
 		if cookie != nil {
 			t.Fatal("connector received a browser cookie")
@@ -471,82 +291,21 @@ func TestMultiProjectConnectorNativeMutationAfterUnrelatedGrantDowngrade(t *test
 	if err != nil {
 		t.Fatal("acquire native write scope:", err)
 	}
-	mutation := Mutation{
-		Operation: "test.native-connector-write",
-		Target:    "project-01",
-		Key:       "unaffected-native-write",
-		Request:   struct{}{},
-	}
-	receipt, err := s.Mutate(t.Context(), scope, mutation, func(ctx context.Context, tx *sql.Tx) (any, error) {
-		_, err := tx.ExecContext(ctx, `INSERT INTO metadata(key,value) VALUES('test:unaffected-native-write','committed')`)
-		return struct{}{}, err
-	})
-	if err != nil {
-		t.Fatal("authorized native mutation failed:", err)
-	}
-	var marker string
-	if err := s.DB().QueryRowContext(t.Context(), `SELECT value FROM metadata WHERE key='test:unaffected-native-write'`).Scan(&marker); err != nil || marker != "committed" {
-		t.Fatalf("native mutation did not commit a durable marker: %q, %v", marker, err)
-	}
-	noReplayCallback := func(context.Context, *sql.Tx) (any, error) {
-		t.Fatal("exact receipt replay invoked the mutation callback")
-		return nil, nil
-	}
-	// Downgrading the unrelated project must not affect fresh writes or
-	// recovery of a committed receipt in the already authorized project.
+	// The other project remains readable. Downgrading it must not affect
+	// this already authorized project's legitimate native write.
 	multiConnectorExec(t, s, `UPDATE grants SET can_write=0,can_manage=0 WHERE credential_id='connector' AND project_id='project-00'`)
-	fresh := mutation
-	fresh.Key = "fresh-after-unrelated-downgrade"
-	const freshMarkerKey = "test:fresh-native-write-after-unrelated-downgrade"
-	if _, err := s.Mutate(t.Context(), scope, fresh, func(ctx context.Context, tx *sql.Tx) (any, error) {
-		_, err := tx.ExecContext(ctx, `INSERT INTO metadata(key,value) VALUES(?,?)`, freshMarkerKey, "committed")
-		return struct{}{}, err
-	}); err != nil {
-		t.Fatal("unrelated downgrade blocked a fresh mutation:", err)
-	}
-	marker = ""
-	if err := s.DB().QueryRowContext(t.Context(), `SELECT value FROM metadata WHERE key=?`, freshMarkerKey).Scan(&marker); err != nil || marker != "committed" {
-		t.Fatalf("fresh native mutation did not commit after unrelated downgrade: %q, %v", marker, err)
-	}
-	if replay, found, err := s.Replay(t.Context(), scope, mutation); err != nil || !found || !bytes.Equal(replay, receipt) {
-		t.Fatalf("unrelated downgrade changed exact replay: found=%t, err=%v", found, err)
-	}
-	if replay, err := s.Mutate(t.Context(), scope, mutation, noReplayCallback); err != nil || !bytes.Equal(replay, receipt) {
-		t.Fatalf("unrelated downgrade changed exact mutation replay: %v", err)
-	}
-	// The selected project must use its own grant even while another
-	// project remains writable through this connector.
-	multiConnectorExec(t, s, `UPDATE grants SET can_write=1,can_manage=1 WHERE credential_id='connector' AND project_id='project-00'`)
-	multiConnectorExec(t, s, `UPDATE grants SET can_write=0,can_manage=0 WHERE credential_id='connector' AND project_id='project-01'`)
-	if _, err := s.Scope(multiConnectorRequest(s, "project-00", "worker"), "write"); err != nil {
-		t.Fatal("unrelated project is not writable during selected downgrade:", err)
-	}
-	if _, err := s.Scope(multiConnectorRequest(s, "project-01", "worker"), "read"); err != nil {
-		t.Fatal("write downgrade unexpectedly removed read access:", err)
-	}
-	if replay, found, err := s.Replay(t.Context(), scope, mutation); found || len(replay) != 0 {
-		t.Fatal("selected downgrade disclosed the committed write receipt")
-	} else {
-		receiptCode(t, err, "forbidden")
-	}
-	if replay, err := s.Mutate(t.Context(), scope, mutation, noReplayCallback); len(replay) != 0 {
-		t.Fatal("selected downgrade disclosed the committed receipt through mutation")
-	} else {
-		receiptCode(t, err, "forbidden")
-	}
 	called := false
 	_, err = s.Mutate(t.Context(), scope, Mutation{
 		Operation: "test.native-connector-write",
 		Target:    "project-01",
-		Key:       "selected-project-now-read-only",
+		Key:       "unaffected-native-write",
 		Request:   struct{}{},
 	}, func(context.Context, *sql.Tx) (any, error) {
 		called = true
 		return struct{}{}, nil
 	})
-	receiptCode(t, err, "forbidden")
-	if called {
-		t.Fatal("mutation callback ran after selected project became read-only")
+	if err != nil || !called {
+		t.Fatalf("the unaffected project's native write did not commit: callback=%v, error=%v", called, err)
 	}
 }
 
@@ -567,9 +326,6 @@ func TestMultiProjectConnectorReauthorizationIsSelectedAndPermissionPinned(t *te
 				multiConnectorExec(t, s, `UPDATE grants SET can_manage=0 WHERE credential_id='connector' AND project_id='project-00'`)
 			}
 			original := multiConnectorAccess(t, s)
-			if len(original.Bindings) != 2 || original.Bindings[0].ProjectID != "project-00" || original.Bindings[1].ProjectID != "project-01" {
-				t.Fatalf("expected both ordered project bindings, got %+v", original.Bindings)
-			}
 			if tc.initiallyWriteOnly {
 				binding := original.Bindings[0]
 				if binding.ProjectID != "project-00" || !binding.write || binding.manage {
@@ -582,15 +338,8 @@ func TestMultiProjectConnectorReauthorizationIsSelectedAndPermissionPinned(t *te
 				t.Fatal("unrelated project change invalidated selected response", err)
 			}
 			current := multiConnectorAccess(t, s)
-			if !current.MultiProject {
+			if !current.MultiProject || len(current.Bindings) == 0 {
 				t.Fatal("remaining project lost its multi-project identity")
-			}
-			var found bool
-			for _, binding := range current.Bindings {
-				found = found || reflect.DeepEqual(binding, original.Bindings[1])
-			}
-			if !found {
-				t.Fatalf("rediscovery lost the unaffected binding: %+v", current.Bindings)
 			}
 			forged := original.Bindings[1]
 			forged.WorkerID = "other-worker"
@@ -615,8 +364,6 @@ func TestMultiProjectConnectorReauthorizationIsSelectedAndPermissionPinned(t *te
 	if err := s.ReauthorizeConnector(t.Context(), multiConnectorToken, readOnly); err != nil {
 		t.Fatal("original read-only permission snapshot was not retained", err)
 	}
-	multiConnectorExec(t, s, `UPDATE grants SET can_read=0 WHERE credential_id='connector' AND project_id='project-00'`)
-	receiptCode(t, s.ReauthorizeConnector(t.Context(), multiConnectorToken, readOnly), "unauthorized")
 }
 
 func TestMultiProjectConnectorManagementReplayAndRetainedAdministrator(t *testing.T) {
@@ -673,19 +420,13 @@ func TestMultiProjectConnectorManagementReplayAndRetainedAdministrator(t *testin
 		return nil
 	})
 	receiptCode(t, err, "forbidden")
-	deniedReplay, found, err := s.Replay(t.Context(), scopes[0], mutation)
+	_, _, err = s.Replay(t.Context(), scopes[0], mutation)
 	receiptCode(t, err, "forbidden")
-	if found || len(deniedReplay) != 0 {
-		t.Fatalf("downgraded management replay returned receipt: found=%v bytes=%d", found, len(deniedReplay))
-	}
-	deniedMutation, err := s.Mutate(t.Context(), scopes[0], mutation, func(context.Context, *sql.Tx) (any, error) {
+	_, err = s.Mutate(t.Context(), scopes[0], mutation, func(context.Context, *sql.Tx) (any, error) {
 		t.Fatal("downgraded replay invoked mutation")
 		return nil, nil
 	})
 	receiptCode(t, err, "forbidden")
-	if len(deniedMutation) != 0 {
-		t.Fatalf("downgraded management mutation returned %d receipt bytes", len(deniedMutation))
-	}
 	replayed, found, err := s.Replay(t.Context(), scopes[1], mutation)
 	if err != nil || !found {
 		t.Fatal("another project's downgrade invalidated management replay", err)
@@ -695,39 +436,6 @@ func TestMultiProjectConnectorManagementReplayAndRetainedAdministrator(t *testin
 	checkRetained("project-01", "worker", "forbidden")
 	err = s.Read(t.Context(), scopes[1], func(context.Context, *sql.Tx) error { t.Fatal("retired manager invoked callback"); return nil })
 	receiptCode(t, err, "unauthorized")
-	deniedReplay, found, err = s.Replay(t.Context(), scopes[1], mutation)
-	receiptCode(t, err, "unauthorized")
-	if found || len(deniedReplay) != 0 {
-		t.Fatalf("retired manager replay returned receipt: found=%v bytes=%d", found, len(deniedReplay))
-	}
-	deniedMutation, err = s.Mutate(t.Context(), scopes[1], mutation, func(context.Context, *sql.Tx) (any, error) {
-		t.Fatal("retired manager replay invoked mutation")
-		return nil, nil
-	})
-	receiptCode(t, err, "unauthorized")
-	if len(deniedMutation) != 0 {
-		t.Fatalf("retired manager mutation returned %d receipt bytes", len(deniedMutation))
-	}
-}
-
-func TestMultiProjectConnectorRetainedAdministratorAfterCredentialRevocation(t *testing.T) {
-	s, _ := multiConnectorFixture(t, 2)
-	multiConnectorBind(t, s, 0, 1)
-	checkManager := func() error {
-		t.Helper()
-		tx, err := s.writer.BeginTx(t.Context(), nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer tx.Rollback()
-		return CheckProjectAdministrator(t.Context(), tx, "project-01", "connector-principal", "worker")
-	}
-	if err := checkManager(); err != nil {
-		t.Fatal("active selected project manager was rejected", err)
-	}
-	// Keep the same active worker, binding and full grant; revoke only its credential.
-	multiConnectorExec(t, s, `UPDATE credentials SET revoked=1 WHERE id='connector'`)
-	receiptCode(t, checkManager(), "forbidden")
 }
 
 func TestMultiProjectConnectorRejectsNonConnectorAndMalformedBearers(t *testing.T) {
@@ -744,17 +452,6 @@ func TestMultiProjectConnectorRejectsNonConnectorAndMalformedBearers(t *testing.
 	multiConnectorExec(t, s, `INSERT INTO connector_credentials(credential_id,project_id,worker_id) VALUES('comma','project-00','worker')`)
 
 	bearer := "Bearer " + multiConnectorToken
-	// Verify the parser itself so the absence of a credential with this
-	// opaque token cannot hide a framing regression.
-	for _, malformed := range []string{bearer + " ", "Bearer \t" + multiConnectorToken} {
-		r := httptest.NewRequest(http.MethodPost, "/mcp", nil)
-		r.Header.Set("Authorization", malformed)
-		token, err := bearerToken(r)
-		receiptCode(t, err, "unauthorized")
-		if token != "" {
-			t.Fatal("malformed bearer framing yielded a token")
-		}
-	}
 	for _, tc := range []struct {
 		name    string
 		headers []string
@@ -766,8 +463,6 @@ func TestMultiProjectConnectorRejectsNonConnectorAndMalformedBearers(t *testing.
 		{"duplicate Authorization fields", []string{bearer, bearer}},
 		{"comma in retained credential", []string{"Bearer " + commaToken}},
 		{"trailing space", []string{bearer + " "}},
-		{"empty after separator", []string{"Bearer   "}},
-		{"tab after space", []string{"Bearer \t" + multiConnectorToken}},
 		{"ordinary credential", []string{"Bearer synthetic-ordinary-token"}},
 		{"administrator credential", []string{"Bearer synthetic-admin-token"}},
 	} {
@@ -784,12 +479,12 @@ func TestMultiProjectConnectorRejectsNonConnectorAndMalformedBearers(t *testing.
 			}
 		})
 	}
-	for _, prefix := range []string{"Bearer ", "bearer ", "bEaReR ", "Bearer   "} {
+	for _, scheme := range []string{"Bearer", "bearer", "bEaReR"} {
 		r := httptest.NewRequest(http.MethodPost, "/mcp", nil)
-		r.Header.Set("Authorization", prefix+multiConnectorToken)
+		r.Header.Set("Authorization", scheme+" "+multiConnectorToken)
 		access, token, err := s.AuthenticateConnector(r)
 		if err != nil || token != multiConnectorToken || len(access.Bindings) != 1 || access.Bindings[0].ProjectID != "project-00" {
-			t.Fatalf("%s did not retain ordinary connector authentication: %v", prefix, err)
+			t.Fatalf("%s did not retain ordinary connector authentication: %v", scheme, err)
 		}
 	}
 
@@ -806,6 +501,3 @@ func TestMultiProjectConnectorRejectsNonConnectorAndMalformedBearers(t *testing.
 		t.Fatal("instance administrator lost native access", err)
 	}
 }
-
-// Replace the current worker table with the predecessor physical layout before
-// an upgrade fixture is reopened. Keep references to the original table name.

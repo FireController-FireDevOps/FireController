@@ -28,7 +28,7 @@ func TestSourceRetryNewClientReadsFullCompactWithoutQuotaClaim(t *testing.T) {
 				handshake(w)
 				return
 			}
-			if r.Header.Get("X-FC-Operation-Wait") != "3" || r.Header.Get("X-FC-Operation-Source-Retry") != "1" {
+			if r.Header.Get("X-FC-Operation-Wait") != "7" {
 				t.Error("source wait not negotiated")
 			}
 			if compact {

@@ -6,7 +6,7 @@ import (
 )
 
 func TestReviewDecisionHistoryDescriptionsExplainPaginationAndRetention(t *testing.T) {
-	for name, defs := range map[string][]definition{"active lane audit": reviewLaneAuditDefinitions(), "scheduling": reviewSchedulingDefinitions()} {
+	for name, defs := range map[string][]definition{"scheduling": reviewSchedulingDefinitions()} {
 		t.Run(name, func(t *testing.T) {
 			for _, def := range defs {
 				if def.name != "review_selection_decision_history" {

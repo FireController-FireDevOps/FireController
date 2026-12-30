@@ -36,7 +36,7 @@ func TestSnapshotMetadataAutomaticRollbackPreservesStop(t *testing.T) {
 		}
 		runtime.Gosched()
 	}
-	err = validateSnapshotMetadata(afterTransactionDoneCheck{ctx}, tx, Manifest{})
+	err = validateSnapshotIdentity(afterTransactionDoneCheck{ctx}, tx, Manifest{})
 	backupCode(t, err, "backup_unavailable")
 	if managedStop(ctx, err) != backupphase.DeployStop {
 		t.Fatal("owned snapshot rollback lost deploy stop", err)
@@ -56,7 +56,7 @@ func TestSnapshotMetadataAutomaticRollbackPreservesStop(t *testing.T) {
 	if err := other.Rollback(); err != nil {
 		t.Fatal(err)
 	}
-	err = validateSnapshotMetadata(t.Context(), other, Manifest{})
+	err = validateSnapshotIdentity(t.Context(), other, Manifest{})
 	backupCode(t, err, "backup_invalid")
 	if managedStop(t.Context(), err) != backupphase.NoStop {
 		t.Fatal("explicit transaction closure became a stop", err)
@@ -80,7 +80,7 @@ func TestValidatedSchemaIndependentFailureSurvivesDeploy(t *testing.T) {
 	_, m := newManagedFixture(t, 1)
 	ctx, cancel := context.WithCancelCause(t.Context())
 	defer cancel(nil)
-	err := validateProjectUpsertKeys(ctx, independentSchemaRead{m.store.DB(), cancel})
+	err := validatePublicSiteIdentity(ctx, independentSchemaRead{m.store.DB(), cancel})
 	backupCode(t, err, "backup_unavailable")
 	if managedStop(ctx, err) != backupphase.NoStop {
 		t.Fatal("independent schema SQL read became deploy stop", err)
@@ -92,12 +92,12 @@ func TestValidatedSchemaIndependentFailureSurvivesDeploy(t *testing.T) {
 		stop  backupphase.Stop
 	}{
 		{"mismatch", core.Fail("schema_invalid", "Synthetic invalid schema.", 500), "backup_invalid", backupphase.NoStop},
-		{"mixed", errors.Join(context.Canceled, sql.ErrNoRows), "backup_unavailable", backupphase.NoStop},
+		{"mixed", errors.Join(context.Canceled, sql.ErrNoRows), "backup_invalid", backupphase.NoStop},
 		{"cancel", context.Canceled, "backup_unavailable", backupphase.DeployStop},
 		{"deadline", context.DeadlineExceeded, "backup_unavailable", backupphase.TimeoutStop},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := validatedSchemaInventoryError(ctx, tc.cause)
+			got := snapshotReadError(ctx, nil, tc.cause, invalid())
 			backupCode(t, got, tc.code)
 			if managedStop(ctx, got) != tc.stop {
 				t.Fatal("wrong schema stop", managedStop(ctx, got), tc.stop, got)
@@ -108,6 +108,9 @@ func TestValidatedSchemaIndependentFailureSurvivesDeploy(t *testing.T) {
 
 func TestManagedCreationRemainingValidatorsPreserveDeployStop(t *testing.T) {
 	for _, phase := range []string{
+		"backup.validateCLIEvidenceRecovery",
+		"backup.validateProjectHandleRows",
+		"backup.validateJobSummaryRows",
 		"reviewexec.ValidateAllowanceSnapshot",
 		"reviewexec.ValidateOperationWaitsSnapshot",
 		"reviewexec.ValidateRoundSnapshot",
@@ -126,7 +129,7 @@ func TestManagedCreationRemainingValidatorsPreserveDeployStop(t *testing.T) {
 			var selected *historyScanCancellation
 			m.create = func(ctx context.Context, store *core.Store, source, destination string) (createdBundle, error) {
 				selected = &historyScanCancellation{Context: ctx, cancel: func() { cancel(backupphase.ErrCancelledByDeploy) }, phase: "github.com/FireController-FireDevOps/FireController/internal/" + phase}
-				return createManaged(selected, store, source, destination)
+				return createManaged(selected, store, core.NewID("backup"), source, destination, nil)
 			}
 			err = m.attempt(parent)
 			if selected == nil || !selected.fired.Load() {

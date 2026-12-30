@@ -104,9 +104,9 @@ func TestAgentCIWatchPendingContinuationKeepsOnlyTrustedBase(t *testing.T) {
 				item.MainJob = &client.CIMainJobObservation{Status: "running"}
 				out := client.AgentCIWatch(client.CIWatchResult{State: "pending", Targets: []client.CIWatchTargetResult{item}})
 				target := out.Targets[0]
-				if out.AllTargetsPassed || target.Phase != "main_job_running" ||
+				if out.AllTargetsPassed || target.Phase != "running" ||
 					!reflect.DeepEqual(target.CIWatchTargetResult, item) || target.Diagnostic == nil ||
-					!strings.Contains(target.Diagnostic.Explanation, "does not establish that required CI passed") ||
+					!strings.Contains(target.Diagnostic.Explanation, "required CI has not passed") ||
 					!strings.Contains(target.Diagnostic.NextAction, "omit return_on_start") ||
 					!strings.Contains(target.Diagnostic.NextAction, test.want) {
 					t.Fatal("running wake changed the raw result, verdict or exact comparison guidance", out)
@@ -248,7 +248,8 @@ func TestCIWatchInvalidProviderResponsesKeepCanonicalGuidance(t *testing.T) {
 	got := out.Targets[0]
 	if got.Phase != "observation_unproven" || got.Diagnostic == nil ||
 		!strings.Contains(got.Diagnostic.Explanation, "has not established a current required-CI result") ||
-		!strings.HasPrefix(got.Diagnostic.NextAction, "Start another bounded CI wait for the remaining targets when you need a newer result.") ||
+		!strings.HasPrefix(got.Diagnostic.NextAction, "If this is the current head of a queued PR and your login can write, CI's result reaches your inbox by itself") ||
+		!strings.Contains(got.Diagnostic.NextAction, "To look again anyway, start another bounded CI wait") ||
 		!strings.Contains(got.Diagnostic.NextAction, "verify the original comparison and supply an explicit base_sha") ||
 		!reflect.DeepEqual(got.CIWatchTargetResult, item) {
 		t.Fatal("unrelated reason lost bounded-wait fallback or changed wire facts", got)
@@ -324,14 +325,14 @@ func TestAgentCIWatchShowsObservedPendingStackChecks(t *testing.T) {
 	}
 }
 
-func TestAgentCIWatchMainJobDisplayPhaseDoesNotAliasControllerPhase(t *testing.T) {
+func TestAgentCIWatchMainJobDisplayPreservesJobPhaseAndVerdict(t *testing.T) {
 	for _, status := range []string{"queued", "waiting_for_runner", "completed", "not_observed", "running"} {
 		t.Run(status, func(t *testing.T) {
 			item := client.CIWatchTargetResult{State: "pending", MainJob: &client.CIMainJobObservation{Status: status}}
 			raw := client.CIWatchResult{State: "pending", Targets: []client.CIWatchTargetResult{item}}
 			out := client.AgentCIWatch(raw)
 			target := out.Targets[0]
-			if target.Phase != "main_job_"+status || target.Diagnostic == nil || out.AllTargetsPassed ||
+			if target.Phase != status || target.Diagnostic == nil || out.AllTargetsPassed ||
 				!reflect.DeepEqual(out.CIWatchResult, raw) || !reflect.DeepEqual(target.CIWatchTargetResult, item) {
 				t.Fatalf("wrong main-job display phase or altered original facts: %+v", target)
 			}

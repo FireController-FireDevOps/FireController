@@ -20,12 +20,16 @@ func blockerRequirement(kind string) string {
 	switch kind {
 	case jobblocker.Job:
 		return "Kind job takes only job_id, without text." + elsewhere
+	case jobblocker.CI, jobblocker.PRMerged:
+		return "Kind " + kind + " takes only pull_number, without text." + elsewhere
 	case jobblocker.Person:
 		return "Kind person takes worker_id and text."
 	case jobblocker.Text:
 		return "Kind text takes only text."
+	case jobblocker.Command:
+		return "Kind command takes command_id, wait_seconds from 60 to 86400, and text."
 	}
-	return "Use kind job, person or text, with only the fields that kind takes."
+	return "Use kind job, pr_merged, ci, command, person or text, with only the fields that kind takes."
 }
 
 // Diagnose a refused patch, never echoing authored text or undeclared keys.
@@ -38,7 +42,9 @@ func invalidJobUpdatePatch(fields map[string]json.RawMessage) *Diagnostic {
 	}
 	for name := range fields {
 		switch name {
-		case "expected_revision", "title", "brief", "worker_id", "status", "progress", "add_blocker", "clear_blocker", "blocked_by", "what_changed":
+		case "expected_revision", "title", "brief", "worker_id", "status", "progress", "add_blocker", "clear_blocker", "quiet_timeout_seconds", "what_changed", "done_when", "needs_check", "result", "check", "approved_work", "check_off_reason", "asked_by", "show_visitors", "dropped":
+		case "blocked_by":
+			return jobUpdateDiagnostic("blocked_by", "Manage typed waits with add_blocker or clear_blocker.")
 		case "summary", "next", "evidence":
 			return jobUpdateDiagnostic("progress."+name, "Put this member inside the progress object, not at the top level.")
 		default:
@@ -81,20 +87,6 @@ func invalidJobUpdatePatch(fields map[string]json.RawMessage) *Diagnostic {
 			return jobUpdateDiagnostic("status", "Use active, parked, blocked or completed.")
 		}
 	}
-	if raw, present := fields["blocked_by"]; present {
-		var ids []string
-		if json.Unmarshal(raw, &ids) != nil || ids == nil || len(ids) > 20 {
-			return jobUpdateDiagnostic("blocked_by", "Use an array of at most 20 complete job IDs; [] clears the list.")
-		}
-		for _, id := range ids {
-			if !validID(id) {
-				return jobUpdateDiagnostic("blocked_by", "Use complete job IDs returned by the service.")
-			}
-		}
-		if fields["add_blocker"] != nil || fields["clear_blocker"] != nil {
-			return jobUpdateDiagnostic("blocked_by", "Supply the dependency list or one typed blocker edit, not both.")
-		}
-	}
 	if fields["add_blocker"] != nil || fields["clear_blocker"] != nil {
 		var status string
 		if json.Unmarshal(fields["status"], &status) == nil && status == "completed" {
@@ -106,14 +98,14 @@ func invalidJobUpdatePatch(fields map[string]json.RawMessage) *Diagnostic {
 			return jobUpdateDiagnostic("add_blocker", "Add or clear one blocker per edit, not both.")
 		}
 		var blocker jobblocker.Input
-		if strictjson.Decode(raw, &blocker) != nil || !blocker.Valid() || blocker.Kind == jobblocker.CI || blocker.Kind == jobblocker.PRMerged {
+		if strictjson.Decode(raw, &blocker) != nil || !blocker.Valid() {
 			return jobUpdateDiagnostic("add_blocker", blockerRequirement(blocker.Kind))
 		}
 	}
 	if raw, present := fields["clear_blocker"]; present {
 		var clear jobblocker.Clear
-		if strictjson.Decode(raw, &clear) != nil || !clear.Valid() || strings.TrimSpace(clear.Reason) == "" {
-			return jobUpdateDiagnostic("clear_blocker", "Use the blocker's exact id from the job and a nonblank reason of at most 4096 bytes.")
+		if strictjson.Decode(raw, &clear) != nil || !clear.Valid() {
+			return jobUpdateDiagnostic("clear_blocker", "Use the blocker's exact id from the job and an optional reason of at most 4096 bytes.")
 		}
 	}
 	if raw, present := fields["what_changed"]; present {
@@ -128,24 +120,64 @@ func invalidJobUpdatePatch(fields map[string]json.RawMessage) *Diagnostic {
 		}
 		var note client.WhatChanged
 		if strictjson.Decode(raw, &note) != nil || client.ValidateJobPatch(client.UpdateJobRequest{ExpectedRevision: 1, WhatChanged: &note}) != nil {
-			return jobUpdateDiagnostic("what_changed", "Supply both title and body within 240 and 2000 UTF-8 bytes respectively. Both empty clears the summary.")
+			return jobUpdateDiagnostic("what_changed", "Use a nonblank title of at most 240 bytes, a body of at most 2000 and size big, or size small with just a title. Use size none alone when there is nothing to see. An empty title and body withdraw the entries.")
+		}
+	}
+	if raw, present := fields["check_off_reason"]; present {
+		body, _ := json.Marshal(map[string]json.RawMessage{"expected_revision": json.RawMessage("1"), "needs_check": fields["needs_check"], "check_off_reason": raw})
+		if _, err := client.DecodeJobPatch(body); err != nil {
+			return jobUpdateDiagnostic("check_off_reason", "Use it with needs_check false: why, in at most 2000 UTF-8 bytes.")
+		}
+	}
+	if raw, present := fields["dropped"]; present {
+		body, _ := json.Marshal(map[string]json.RawMessage{"expected_revision": json.RawMessage("1"), "dropped": raw})
+		if _, err := client.DecodeJobPatch(body); err != nil {
+			return jobUpdateDiagnostic("dropped", "Use a reason: redundant, replaced (with replaced_by, a job ID), not_worth_it, not_needed or other (with a note). A note is at most 1000 bytes.")
+		}
+		for _, name := range []string{"result", "check", "what_changed", "status"} {
+			if fields[name] == nil {
+				continue
+			}
+			body, _ := json.Marshal(map[string]json.RawMessage{"expected_revision": json.RawMessage("1"), "dropped": raw, name: fields[name]})
+			if _, err := client.DecodeJobPatch(body); err != nil {
+				return jobUpdateDiagnostic("dropped", "A dropped job has no result, check, status or what_changed entry. Send dropped without them, or finish the job as done.")
+			}
+		}
+	}
+	if fields["result"] != nil && fields["check"] != nil {
+		return jobUpdateDiagnostic("check", "Record the result first, then the check in a separate edit by a chat that didn't build it.")
+	}
+	for name, requirement := range map[string]string{
+		"done_when":     "Use plain text of at most 2000 UTF-8 bytes.",
+		"needs_check":   "Use true or false.",
+		"show_visitors": "Use true or false.",
+		"asked_by":      "Use one person's name from people_list, at most 128 bytes, or an empty string.",
+		"approved_work": "Use plain text of at most 1000 UTF-8 bytes.",
+		"result":        "Use an object with delivered (at most 4096 bytes) and optional how_checked (at most 2000).",
+		"check":         "Use an object with matches (true or false) and a note of at most 2000 bytes.",
+	} {
+		if raw, present := fields[name]; present {
+			body, _ := json.Marshal(map[string]json.RawMessage{"expected_revision": json.RawMessage("1"), name: raw})
+			if _, err := client.DecodeJobPatch(body); err != nil {
+				return jobUpdateDiagnostic(name, requirement)
+			}
 		}
 	}
 	if raw, present := fields["progress"]; present {
 		var progress map[string]json.RawMessage
 		if json.Unmarshal(raw, &progress) != nil || len(progress) == 0 {
-			return jobUpdateDiagnostic("progress", "Use a nonempty object containing only the changed summary, next, blocker or evidence members.")
+			return jobUpdateDiagnostic("progress", "Use a nonempty object containing only the changed summary, next or evidence members.")
 		}
 		total := 0
 		for name := range progress {
-			if name != "summary" && name != "next" && name != "blocker" && name != "evidence" {
-				return jobUpdateDiagnostic("progress", "Only summary, next, blocker and evidence are supported; omit unchanged members.")
+			if name != "summary" && name != "next" && name != "evidence" {
+				return jobUpdateDiagnostic("progress", "Only summary, next and evidence are supported; omit unchanged members.")
 			}
 		}
 		for _, rule := range []struct {
 			name string
 			max  int
-		}{{"summary", 8 << 10}, {"next", 8 << 10}, {"blocker", 4 << 10}} {
+		}{{"summary", 8 << 10}, {"next", 8 << 10}} {
 			value, present := progress[rule.name]
 			if !present {
 				continue
@@ -155,9 +187,6 @@ func invalidJobUpdatePatch(fields map[string]json.RawMessage) *Diagnostic {
 				return jobUpdateDiagnostic("progress."+rule.name, "Use a string; an empty string clears this member.")
 			}
 			if len(text) > rule.max {
-				if rule.name == "blocker" {
-					return jobUpdateDiagnostic("progress.blocker", "Use at most 4096 UTF-8 bytes.")
-				}
 				return jobUpdateDiagnostic("progress."+rule.name, "Use at most 8192 UTF-8 bytes.")
 			}
 			for _, r := range text {

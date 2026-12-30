@@ -12,8 +12,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-
-	"github.com/FireController-FireDevOps/FireController/internal/removed"
 )
 
 // Skills and docs ship with the tree they describe, so every `fc` command and
@@ -37,19 +35,9 @@ var (
 
 // Identifiers shaped like tool names that are storage tables, not tools.
 var docToolNameExceptions = map[string]bool{
-	"coordination_import_records":  true, // retained storage table
-	"coordination_import_messages": true,
-	"coordination_import_state":    true,
-	"coordination_import_batches":  true,
-	"tracking_items":               true,
-	"tracking_milestones":          true,
-	"tracking_item_links":          true,
-	"history_collection_seen":      true,
-	"inbox_messages":               true,
-	"tracking_item_history":        true,
-	"tracking_milestone_history":   true,
-	"worker_retired":               true, // error code
-	"feature_removed":              true, // error code
+	"inbox_messages":   true,
+	"project_archives": true,
+	"worker_retired":   true, // error code
 }
 
 type docSpan struct {
@@ -133,6 +121,9 @@ func fcCommandArgs(span string) (args []string, command, malformed bool) {
 		}
 	}
 	for _, ch := range rest {
+		if ch == '#' && !started && quote == 0 {
+			break // a shell comment
+		}
 		switch {
 		case escaped:
 			word.WriteRune(ch)
@@ -179,21 +170,24 @@ func cliCommandPaths(t *testing.T) map[string]bool {
 	sources := map[string][]docRouteSource{
 		"parseInvocation":               {{"", `call.command + " " + call.subcommand`, token.ILLEGAL}},
 		"ownerManagementOperation":      {{"", "operation", token.ILLEGAL}},
+		"lifecycleOperation":            {{"", "operation", token.ILLEGAL}},
+		"parseSettings":                 {{"settings", "operation", token.ILLEGAL}},
+		"parseRoles":                    {{"roles", "operation", token.ILLEGAL}},
+		"parseSearch":                   {{"search", "operation", token.ILLEGAL}},
+		"parseClients":                  {{"clients", "operation", token.ILLEGAL}, {"clients auto-update", "choice", token.NEQ}},
+		"parseReviewScheduling":         {{"reviews scheduling", "in.action", token.ILLEGAL}},
+		"parseRoundAdoption":            {{"reviews rounds adopt", "args[0]", token.NEQ}},
 		"isMutation":                    {{"", `command + " " + operation`, token.ILLEGAL}},
-		"parseCoordinationImport":       {{"import", "call.subcommand", token.ILLEGAL}},
-		"parseMapImport":                {{"map", "operation", token.ILLEGAL}},
 		"parseProjectMap":               {{"", `command + " " + operation`, token.ILLEGAL}},
 		"parseProfileSetup":             {{"profile", "command", token.ILLEGAL}},
-		"parseHistory":                  {{"history", "operation", token.ILLEGAL}},
 		"parsePublication":              {{"publication", "operation", token.ILLEGAL}},
 		"parseHealth":                   {{"health", "operation", token.ILLEGAL}},
 		"parsePresentation":             {{"presentation", "operation", token.ILLEGAL}},
 		"parseNotes":                    {{"notes", "operation", token.ILLEGAL}},
-		"parseSearch":                   {{"search", "operation", token.ILLEGAL}},
-		"parseRoles":                    {{"roles", "operation", token.ILLEGAL}},
 		"parseReview":                   {{"reviews", "call.subcommand", token.EQL}},
 		"isReviewQueueChangeCommand":    {{"reviews", "command", token.ILLEGAL}},
 		"parseReviewRounds":             {{"reviews rounds", "in.operation", token.ILLEGAL}},
+		"projectStatusOperation":        {{"", "operation", token.ILLEGAL}},
 		"parseAdoptionObligations":      {{"reviews obligations", "in.operation", token.ILLEGAL}},
 		"parseAdoptionObligationsAdopt": {{"reviews obligations adopt", "args[0]", token.NEQ}},
 	}
@@ -210,10 +204,7 @@ func cliCommandPaths(t *testing.T) map[string]bool {
 			}
 		}
 		if path != "" {
-			command, subcommand, _ := strings.Cut(path, " ")
-			if _, gone := removed.Command(command, subcommand); !gone {
-				routes[path] = true
-			}
+			routes[path] = true
 		}
 	}
 	for _, path := range paths {
@@ -351,7 +342,18 @@ func nativeDocumentedPathArgs(args []string) ([]string, bool) {
 	return native, true
 }
 
+// docHelpGrammar holds the general forms of the help command, which name no
+// real command.
+var docHelpGrammar = map[string]bool{
+	"COMMAND --help":           true,
+	"COMMAND OPERATION --help": true,
+	"help COMMAND OPERATION":   true,
+}
+
 func documentedCLIInvocation(args []string, routes map[string]bool) bool {
+	if docHelpGrammar[strings.Join(args, " ")] {
+		return true
+	}
 	call, parsed := parseInvocation(args)
 	if !parsed {
 		native, qualified := nativeDocumentedPathArgs(args)
@@ -360,26 +362,8 @@ func documentedCLIInvocation(args []string, routes map[string]bool) bool {
 		}
 		call, parsed = parseInvocation(native)
 	}
-	options, remaining, valid := splitInvocationOptions(args)
+	_, remaining, valid := splitInvocationOptions(args)
 	if !valid || len(remaining) == 0 {
-		return false
-	}
-	// RunContext refuses retired features before the compatibility parser;
-	// its retained fixtures may still parse complete old invocations.
-	words := remaining
-	if len(words) > 1 && (words[0] == "help" || words[0] == "--help" || words[0] == "-h") {
-		words = words[1:]
-	}
-	command, subcommand := words[0], ""
-	if len(words) > 1 {
-		subcommand = words[1]
-	}
-	if _, gone := removed.Command(command, subcommand); gone {
-		return false
-	}
-	// RunContext rejects profile options for the local version command even
-	// though parseInvocation recognizes that command's argument shape.
-	if remaining[0] == "version" && (options.hasProfile || options.hasProfilesFile) {
 		return false
 	}
 	// Help examples must match actual local help, even if the parser
@@ -391,7 +375,7 @@ func documentedCLIInvocation(args []string, routes map[string]bool) bool {
 	help := remaining[0] == "help" || (n > 0 && remaining[n-1] == "help") ||
 		(n < len(remaining) && (remaining[n] == "--help" || remaining[n] == "-h"))
 	if help {
-		return parsed && (call.command == "help" && len(remaining) == 1 || call.operationHelp != "" || call.rounds != nil && call.rounds.operation == "help")
+		return parsed && (call.command == "help" || call.helpOperation != "" || call.rounds != nil && call.rounds.operation == "help")
 	}
 	if parsed {
 		return true
@@ -406,6 +390,15 @@ func documentedCLIInvocation(args []string, routes map[string]bool) bool {
 		return false
 	}
 	path := strings.Join(remaining[:n], " ")
+	// "group list|read" names several operations of one group.
+	if n == len(remaining)-1 && strings.Contains(remaining[n], "|") {
+		for _, operation := range strings.Split(remaining[n], "|") {
+			if !routes[path+" "+operation] {
+				return false
+			}
+		}
+		return true
+	}
 	if n == len(remaining) {
 		if routes[path] {
 			return true
@@ -423,20 +416,11 @@ func documentedCLIInvocation(args []string, routes map[string]bool) bool {
 	}
 	for _, arg := range remaining[n:] {
 		if docTemplateArg.MatchString(arg) || strings.HasPrefix(arg, "[") ||
-			strings.Contains(arg, "|") || arg == "\\" || strings.Contains(arg, "$") {
+			strings.Contains(arg, "|") || arg == "\\" || arg == "..." || strings.Contains(arg, "$") {
 			return true
 		}
 	}
 	return false
-}
-
-// The two retained legacy-adoption notices explicitly say this group is
-// unavailable. They are not runnable examples and never whitelist a command
-// path elsewhere.
-func unavailableDocCommand(span docSpan, words []string) bool {
-	return strings.Join(words, " ") == "import" &&
-		(span.file == "docs/legacy-adoption.md" && strings.Contains(span.lineText, "does not ship an `fc import`") ||
-			span.file == "skills/firecontroller-onboard/SKILL.md" && strings.Contains(span.lineText, "no `fc import` CLI"))
 }
 
 func mcpDocumentedTools(t *testing.T) map[string]bool {
@@ -474,9 +458,6 @@ func documentedToolName(span string) string {
 func unknownDocumentedMCPTool(span, name string, tools, prefixes, verbs map[string]bool) bool {
 	if docToolCall.MatchString(span) {
 		return !tools[name]
-	}
-	if _, gone := removed.Tool(name); gone && !docToolNameExceptions[name] {
-		return true
 	}
 	return unknownMCPTool(name, tools, prefixes, verbs)
 }
@@ -531,36 +512,6 @@ func oneToolWordTypo(left, right string) bool {
 		(i+1 < len(left) && left[i] == right[i+1] && left[i+1] == right[i] && left[i+2:] == right[i+2:])
 }
 
-func TestDocumentedRetiredInvocationsAreUnavailable(t *testing.T) {
-	routes := cliCommandPaths(t)
-	for _, example := range []string{
-		"fc import state",
-		"fc --profile manager import state",
-		"fc import",
-		"fc import state --help",
-		"fc help import state",
-		"fc --help import state",
-		"fc -h import state",
-		"fc map import-preview --file /private/import.json",
-		"fc map import-apply --file FILE --key KEY",
-		"fc history collect --pull 4 --key k",
-		"fc items list",
-		"fc milestones --help",
-	} {
-		args, command, malformed := fcCommandArgs(example)
-		if !command || malformed {
-			t.Fatalf("bad test invocation %q", example)
-		}
-		var out, diag bytes.Buffer
-		if code := Run(args, nil, &out, &diag); code != ExitUsage || !strings.Contains(diag.String(), removed.Code) {
-			t.Fatalf("retired invocation %q: code=%d stdout=%q stderr=%q", example, code, out.String(), diag.String())
-		}
-		if documentedCLIInvocation(args, routes) {
-			t.Errorf("documented retired invocation %q was accepted", example)
-		}
-	}
-}
-
 func TestDocumentedCommandsAndToolsExist(t *testing.T) {
 	cliPaths := cliCommandPaths(t)
 	tools := mcpDocumentedTools(t)
@@ -578,12 +529,6 @@ func TestDocumentedCommandsAndToolsExist(t *testing.T) {
 			continue
 		}
 		if command && len(args) > 0 {
-			if unavailableDocCommand(span, args) {
-				if documentedCLIInvocation(args, cliPaths) {
-					t.Errorf("%s:%d describes an available CLI command as unavailable", span.file, span.line)
-				}
-				continue
-			}
 			commands++
 			if !documentedCLIInvocation(args, cliPaths) {
 				t.Errorf("%s:%d names invalid fc command or arguments: %s", span.file, span.line, span.text)
@@ -690,7 +635,7 @@ func TestDocumentedCommandsAndToolsExist(t *testing.T) {
 		{"fc workers help", true},
 		{"fc workers retire --help", true},
 		{"fc jobs read --help", true},
-		{"fc jobs read job-id --include-blockers", true},
+		{"fc jobs read job-id", true},
 		{"fc workers retire worker-id --key retained-key", true},
 		{"fc reviews rounds --help", true},
 		{"fc reviews rounds read --help", true},
@@ -710,13 +655,18 @@ func TestDocumentedCommandsAndToolsExist(t *testing.T) {
 		want bool
 	}{
 		{"fc version", true},
-		{"fc --profile manager version", false},
-		{"fc version --profile=manager", false},
-		{"fc --profiles-file " + profilePath + " version", false},
-		{"fc version --profiles-file=" + profilePath, false},
+		{"fc --profile manager version", true},
+		{"fc version --profile=manager", true},
+		{"fc --profiles-file " + profilePath + " version", true},
+		{"fc version --profiles-file=" + profilePath, true},
 		{"fc jobs", true},
 		{"fc jobs read", true},
-		{"fc jobs read JOB_ID --include-blockers", true},
+		{"fc jobs read JOB_ID", true},
+		{"fc jobs read JOB_ID # the whole job", true},
+		{"fc health list|read", true},
+		{"fc health list|typo", false},
+		{"fc COMMAND OPERATION --help", true},
+		{"fc OTHER OPERATION --help", false},
 		{"fc reviews rounds read --pr NUMBER --channel cli", true},
 		{"fc jobs typo", false},
 		{"fc credentials retire WORKER_ID --key KEY", false},

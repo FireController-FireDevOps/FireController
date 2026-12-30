@@ -152,22 +152,16 @@ func TestPackagedAgentEditsSmoke(t *testing.T) {
 		t.Fatal("file/inline message replay changed identity")
 	}
 	var selected client.Message
-	var conversation client.ConversationPage
-	decode(t, call("inbox", "thread", last.ConversationID, "--limit", "100"), &conversation)
-	for _, item := range conversation.Items {
-		if item.ID == last.ID {
-			selected = item
-		}
-	}
-	if selected.ID != last.ID || selected.Body != body || selected.ReplyToMessageID != previous.ID || messageGets.Load() != 0 || threadGets.Load() != 1 {
-		t.Fatal("bounded conversation read lost exact reply bytes")
+	decode(t, call("inbox", "read", last.ID), &selected)
+	if selected.ID != last.ID || selected.Body != body || selected.ReplyToMessageID != previous.ID || messageGets.Load() != 1 || threadGets.Load() != 0 {
+		t.Fatal("exact selected reply loaded history or changed bytes")
 	}
 	brief, progress, next, blocker := "  # Brief π\n\nExact text\t\n", "  Working π\n", "\nNext step\t\n", "  Waiting\n"
 	created := call("jobs", "create", "--title", "Agent edit fixture", "--brief-file", file("brief.md", brief), "--worker", worker, "--key", "agent-job")
 	if !bytes.Equal(created, call("jobs", "create", "--title", "Agent edit fixture", "--brief", brief, "--worker", worker, "--key", "agent-job")) {
 		t.Fatal("file/inline job create replay changed")
 	}
-	var job client.JobWaitView
+	var job client.Job
 	var receipt struct {
 		ID string `json:"id"`
 	}
@@ -181,14 +175,14 @@ func TestPackagedAgentEditsSmoke(t *testing.T) {
 		t.Fatal("file/inline progress replay changed")
 	}
 	var original client.JobHistoryEntry
-	decode(t, call("jobs", "history", jobID, "--revision", "1"), &original)
+	decode(t, call("jobs", "revision", jobID, "1"), &original)
 	if original.Revision != 1 || original.State.Brief != brief {
 		t.Fatal("packaged exact revision substituted current brief")
 	}
 	items := []client.ChecklistItem{{ID: "done", Text: "Preserved completed text π", Done: true}, {ID: "next", Text: "Selected remaining item"}, {ID: "later", Text: "Untouched remaining item"}}
 	encoded, _ := json.Marshal(items)
 	call("jobs", "checklist-set", jobID, "--expect-revision", "2", "--expect-checklist-revision", "0", "--items-file", file("checklist.json", string(encoded)), "--key", "agent-plan")
-	decode(t, call("jobs", "read", jobID, "--include-blockers"), &job)
+	decode(t, call("jobs", "read", jobID), &job)
 	if job.Brief != updatedBrief || job.Progress.Summary != progress || job.Progress.Next != next ||
 		job.Status != "blocked" || len(job.Blockers) != 1 || job.Blockers[0].Target() != typedBlocker ||
 		job.Checklist.Revision != 1 || job.Checklist.Completed != 1 || !reflect.DeepEqual(job.Checklist.Remaining, items[1:]) {
@@ -245,7 +239,7 @@ func TestPackagedAgentEditsSmoke(t *testing.T) {
 	}
 	t.Cleanup(closeMCP)
 	bounded, stop = context.WithTimeout(ctx, stepTimeout)
-	historical, err := session.CallTool(bounded, &mcp.CallToolParams{Name: "job_history", Arguments: map[string]any{"job_id": jobID, "revision": 1}})
+	historical, err := session.CallTool(bounded, &mcp.CallToolParams{Name: "job_revision_read", Arguments: map[string]any{"job_id": jobID, "revision": 1}})
 	stop()
 	if err != nil || historical == nil || historical.IsError {
 		t.Fatal("packaged MCP exact revision failed")
@@ -255,13 +249,19 @@ func TestPackagedAgentEditsSmoke(t *testing.T) {
 	if err != nil || json.Unmarshal(historyBody, &mcpOriginal) != nil || mcpOriginal.Revision != 1 || mcpOriginal.State.Brief != brief {
 		t.Fatal("packaged MCP lost historical brief")
 	}
-	var reopened client.ChecklistReceipt
-	decode(t, call("jobs", "checklist-item", jobID, "next", "--done", "false", "--expect-checklist-revision", "2", "--key", "agent-cli-reopen"), &reopened)
-	if reopened.Revision != 3 {
-		t.Fatal("selected item reopen failed")
+	bounded, stop = context.WithTimeout(ctx, stepTimeout)
+	result, err := session.CallTool(bounded, &mcp.CallToolParams{Name: "job_checklist_item_update", Arguments: map[string]any{"job_id": jobID, "item_id": "next", "expected_revision": 2, "done": false, "idempotency_key": "agent-mcp-reopen"}})
+	stop()
+	if err != nil || result == nil || result.IsError || len(result.Content) != 1 {
+		t.Fatal("actual MCP item edit failed")
+	}
+	mcpBody, marshalErr := json.Marshal(result.StructuredContent)
+	text, ok := result.Content[0].(*mcp.TextContent)
+	if marshalErr != nil || !ok || !jsonEqual(mcpBody, []byte(text.Text)) || len(mcpBody) > 512 {
+		t.Fatal("MCP item receipt is not compact matching JSON")
 	}
 	closeMCP()
-	decode(t, call("jobs", "read", jobID, "--include-blockers"), &job)
+	decode(t, call("jobs", "read", jobID), &job)
 	var checklist client.Checklist
 	decode(t, call("jobs", "checklist", jobID), &checklist)
 	if job.Progress.Summary != "Newer unrelated progress" || job.Brief != updatedBrief || job.Progress.Next != next ||
@@ -269,8 +269,8 @@ func TestPackagedAgentEditsSmoke(t *testing.T) {
 		job.Checklist.Revision != 3 || checklist.Revision != 3 || !reflect.DeepEqual(checklist.Items, items) {
 		t.Fatal("item edit lost completed text, order or unrelated newer progress")
 	}
-	if external.Load() != 0 || itemPatches.Load() != 5 || threadGets.Load() != 1 {
+	if external.Load() != 0 || itemPatches.Load() != 5 || threadGets.Load() != 0 {
 		t.Fatal("unexpected external work, thread reads or item requests")
 	}
-	t.Logf("packaged agent edits passed: elapsed=%s thread_messages=25 message_gets=%d conversation_gets=%d file_inline_replay=true item_patches=%d item_patch_bytes=%d stale_refused=true noop_revision_retained=true newer_progress_preserved=true official_sdk_mcp=true external=0 owned_processes=0", time.Since(started).Round(time.Millisecond), messageGets.Load(), threadGets.Load(), itemPatches.Load(), itemBytes.Load())
+	t.Logf("packaged agent edits passed: elapsed=%s thread_messages=25 exact_message_gets=%d conversation_gets=%d file_inline_replay=true item_patches=%d item_patch_bytes=%d stale_refused=true noop_revision_retained=true newer_progress_preserved=true official_sdk_mcp=true external=0 owned_processes=0", time.Since(started).Round(time.Millisecond), messageGets.Load(), threadGets.Load(), itemPatches.Load(), itemBytes.Load())
 }

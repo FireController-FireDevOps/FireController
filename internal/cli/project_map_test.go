@@ -30,7 +30,7 @@ func mapCLIService(t *testing.T) *serviceFixture {
 	}
 	mux := http.NewServeMux()
 	mux.Handle("/", f.handler)
-	projectmap.Register(mux, f.store)
+	projectmap.Register(mux, f.store, nil)
 	f.handler = mux
 	return f
 }
@@ -228,28 +228,12 @@ func TestProjectMapCommandsSectionAndPosition(t *testing.T) {
 			t.Fatal(code, out, diagnostic)
 		}
 	})
-	t.Run("invalid_positions", func(t *testing.T) {
-		for _, position := range []any{nil, -1, 1000001} {
-			content["position"] = position
-			bad := mapCLIFile(t, content)
-			code, out, diagnostic = mutationInvoke(t, filepath.Join(t.TempDir(), "missing-profiles"), "chosen", "map", "create", "--file", bad, "--key", "invalid-section")
-			if code != cli.ExitUsage || out != "" || !strings.Contains(diagnostic, "invalid_map_file") {
-				t.Fatal(code, out, diagnostic)
-			}
+	for _, position := range []any{nil, -1, 1000001} {
+		content["position"] = position
+		bad := mapCLIFile(t, content)
+		code, out, diagnostic = mutationInvoke(t, filepath.Join(t.TempDir(), "missing-profiles"), "chosen", "map", "create", "--file", bad, "--key", "invalid-section")
+		if code != cli.ExitUsage || out != "" || !strings.Contains(diagnostic, "invalid_map_file") {
+			t.Fatal(code, out, diagnostic)
 		}
-	})
-}
-
-func TestProjectMapEditorialCLIInvalidAndHelpBeforeCredentials(t *testing.T) {
-	base := []string{"--profiles-file", "/missing/editorial-profiles", "--profile", "absent", "map", "editorial"}
-	for _, flags := range [][]string{{"--limit", "11"}, {"--limit", "0"}, {"--kind", "section"}, {"--worker", "other"}, {"--cursor", " padded"}, {"--cursor", ""}} {
-		code, out, err := run(append(append([]string{}, base...), flags...), nil)
-		if code != cli.ExitUsage || out != "" || !strings.Contains(err, "invalid_arguments") {
-			t.Fatal(flags, code, out, err)
-		}
-	}
-	code, out, err := run(append(base, "--help"), nil)
-	if code != cli.ExitSuccess || err != "" || !strings.Contains(out, "maximum 10") || !strings.Contains(out, "--cursor") {
-		t.Fatal(code, out, err)
 	}
 }

@@ -3,6 +3,7 @@ package backup
 import (
 	"context"
 	"database/sql"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"testing"
 
 	"github.com/FireController-FireDevOps/FireController/internal/backupphase"
@@ -34,18 +35,24 @@ func TestSchemaKnownMismatchSurvivesRacingDeploy(t *testing.T) {
 	}
 	defer db.Close()
 	// The first table is deliberately missing the required upsert key.
-	if _, err := db.Exec("CREATE TABLE credential_labels(credential_id TEXT, label TEXT)"); err != nil {
+	if _, err := db.Exec("CREATE TABLE project_publications(slug TEXT)"); err != nil {
 		t.Fatal(err)
 	}
 	for _, validate := range []struct {
 		name string
 		run  func(context.Context, sqlReader) error
 	}{
-		{"upsert key", validateProjectUpsertKeys},
+		{"unique publication slug", validatePublicSiteIdentity},
+		{"job update identity", validateJobUpdateIdentity},
 		{"physical object", func(ctx context.Context, db sqlReader) error {
-			return validatePhysicalSchemaObjects(ctx, db, map[string]physicalSchemaObject{
-				"credential_labels": {"table", historyDefinitionSQL("CREATE TABLE credential_labels(credential_id TEXT PRIMARY KEY, label TEXT)")},
-			}, []string{"credential_labels"})
+			matches, err := core.MatchesBaselineSchema(ctx, db)
+			if err != nil {
+				return err
+			}
+			if !matches {
+				return invalid()
+			}
+			return nil
 		}},
 	} {
 		t.Run(validate.name, func(t *testing.T) {

@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -21,8 +22,10 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/inbox"
 	"github.com/FireController-FireDevOps/FireController/internal/jobs"
 	"github.com/FireController-FireDevOps/FireController/internal/mcpadapter"
+	"github.com/FireController-FireDevOps/FireController/internal/opvars"
 	"github.com/FireController-FireDevOps/FireController/internal/profile"
 	"github.com/FireController-FireDevOps/FireController/internal/server"
+	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -34,7 +37,7 @@ type mutationAPI struct {
 	providers                              atomic.Int64
 }
 
-func mutationFixture(t *testing.T, extraSchemas ...func(context.Context, *core.Store) error) *mutationAPI {
+func mutationFixture(t *testing.T) *mutationAPI {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), "private")
 	store, err := core.Open(context.Background(), dir)
@@ -45,13 +48,11 @@ func mutationFixture(t *testing.T, extraSchemas ...func(context.Context, *core.S
 	if err = jobs.EnsureSchema(context.Background(), store); err != nil {
 		t.Fatal(err)
 	}
-	if err = inbox.EnsureSchema(context.Background(), store); err != nil {
+	if err = opvars.EnsureSchema(context.Background(), store); err != nil {
 		t.Fatal(err)
 	}
-	for _, ensure := range extraSchemas {
-		if err := ensure(t.Context(), store); err != nil {
-			t.Fatal(err)
-		}
+	if err = inbox.EnsureSchema(context.Background(), store); err != nil {
+		t.Fatal(err)
 	}
 	f := &mutationAPI{store: store, credential: credential(t)}
 	mux := server.New(store, server.WithRepositoryResolver(func(_ context.Context, repo string) (server.RepositoryIdentity, error) {
@@ -59,6 +60,7 @@ func mutationFixture(t *testing.T, extraSchemas ...func(context.Context, *core.S
 	}))
 	jobs.Register(mux, store)
 	inbox.Register(mux, store)
+	opvars.Register(mux, store)
 	f.handler = mux
 	data, err := os.ReadFile(filepath.Join(dir, "bootstrap-admin.token"))
 	if err != nil {
@@ -87,7 +89,7 @@ func mutationFixture(t *testing.T, extraSchemas ...func(context.Context, *core.S
 	f.sender = setup("/api/v1/projects/"+f.project+"/workers", map[string]string{"name": "Sender"})["id"].(string)
 	f.recipient = setup("/api/v1/projects/"+f.project+"/workers", map[string]string{"name": "Recipient"})["id"].(string)
 	sum := sha256.Sum256([]byte(token))
-	setup("/api/v1/projects/"+f.project+"/credentials", map[string]any{"token_sha256": hex.EncodeToString(sum[:]), "permissions": []string{"read", "write"}})
+	setup("/api/v1/projects/"+f.project+"/credentials", map[string]any{"token_sha256": hex.EncodeToString(sum[:]), "any_worker": true, "permissions": []string{"read", "write"}})
 	return f
 }
 func (f *mutationAPI) adapter(t *testing.T, base, worker string) *mcp.Server {
@@ -164,8 +166,11 @@ func TestMutationReceiptsReplayRevisionAndBoundMessageTransitions(t *testing.T) 
 	var message, messageReplay client.MessageReceipt
 	decodeResult(t, call(t, sender, "inbox_send", send), &message)
 	decodeResult(t, call(t, sender, "inbox_send", send), &messageReplay)
-	if message.ID == "" || message.ConversationID == "" || message.Outcome != "sent" || message != messageReplay {
+	if message.ID == "" || message.ConversationID == "" || message.Outcome != "sent" || !reflect.DeepEqual(message, messageReplay) {
 		t.Fatal("message receipt/replay")
+	}
+	if message.WorkerNotice == nil || message.WorkerNotice.State != "no_wake_location" || message.WorkerNotice.WorkerID != f.recipient {
+		t.Fatalf("sender was not told that nothing wakes the recipient: %+v", message.WorkerNotice)
 	}
 	var reply client.MessageReceipt
 	decodeResult(t, call(t, recipient, "inbox_send", map[string]any{"idempotency_key": "reply-explicit", "recipient_worker_id": f.sender, "body": "  reply body\n", "reply_to_message_id": message.ID}), &reply)
@@ -207,7 +212,9 @@ func TestMutationArgumentsRejectBeforeCredentialAndHTTP(t *testing.T) {
 		{"jobs_create", `{"title":"x"}`}, {"jobs_create", `{"idempotency_key":"","title":"x"}`}, {"jobs_create", `{"idempotency_key":" key","title":"x"}`}, {"jobs_create", `{"idempotency_key":"é","title":"x"}`}, {"jobs_create", `{"idempotency_key":"a\nb","title":"x"}`}, {"jobs_create", `{"idempotency_key":"` + strings.Repeat("k", 129) + `","title":"x"}`}, {"jobs_create", `{"idempotency_key":"k","title":" "}`}, {"jobs_create", `{"idempotency_key":"k","title":"` + strings.Repeat("x", 241) + `"}`}, {"jobs_create", `{"idempotency_key":"k","title":"x","brief":"` + strings.Repeat("x", (32<<10)+1) + `"}`}, {"jobs_create", `{"idempotency_key":"k","title":"x","worker_id":"../other"}`}, {"jobs_create", `{"idempotency_key":"k","title":"x","status":"ready"}`}, {"jobs_create", `{"idempotency_key":"k","title":"x","profile":"other"}`}, {"jobs_create", `{"idempotency_key":"k","idempotency_key":"other","title":"x"}`}, {"jobs_create", `{"idempotency_key":"k","Title":"x"}`}, {"jobs_create", `{"idempotency_key":"k","title":null}`}, {"jobs_create", `{"idempotency_key":"k","title":"bad\ud800"}`},
 		{"job_update", `{"idempotency_key":"k","job_id":"job","expected_revision":1}`}, {"job_update", `{"idempotency_key":"k","job_id":"job","title":"x"}`}, {"job_update", `{"idempotency_key":"k","job_id":"job","expected_revision":0,"title":"x"}`}, {"job_update", `{"idempotency_key":"k","job_id":"job","expected_revision":1.5,"title":"x"}`}, {"job_update", `{"idempotency_key":"k","job_id":"job","expected_revision":9223372036854775807,"title":"x"}`}, {"job_update", `{"idempotency_key":"k","job_id":"job","expected_revision":9223372036854775808,"title":"x"}`}, {"job_update", `{"idempotency_key":"k","job_id":"job","expected_revision":1,"brief":null}`}, {"job_update", `{"idempotency_key":"k","job_id":"job","expected_revision":1,"status":""}`}, {"job_update", `{"idempotency_key":"k","job_id":"..","expected_revision":1,"title":"x"}`},
 		{"inbox_send", `{"idempotency_key":"k","recipient_worker_id":"worker","body":" "}`}, {"inbox_send", `{"idempotency_key":"k","recipient_worker_id":"worker","body":"` + strings.Repeat("x", (16<<10)+1) + `"}`}, {"inbox_send", `{"idempotency_key":"k","recipient_worker_id":"worker","body":"x","reply_to_message_id":"a/b"}`}, {"inbox_send", `{"idempotency_key":"k","recipient_worker_id":"worker","body":"x","sender_worker_id":"other"}`}, {"inbox_send", `{"idempotency_key":"k","recipient_worker_id":"worker","body":"x","reply_to_message_id":null}`},
+		{"inbox_send", `{"idempotency_key":"k","recipient_worker_id":"worker","body":"x","kind":""}`}, {"inbox_send", `{"idempotency_key":"k","recipient_worker_id":"worker","body":"x","kind":"notice"}`},
 		{"inbox_seen", `{"message_id":"message"}`}, {"inbox_seen", `{"idempotency_key":"k","message_id":".."}`}, {"inbox_ack", `{"idempotency_key":"k","message_id":"message","worker_id":""}`}, {"inbox_ack", `{"idempotency_key":"k","message_id":null}`},
+		{"inbox_ack", `{"idempotency_key":"k","message_id":"message","close_reason":" "}`}, {"inbox_seen", `{"idempotency_key":"k","message_id":"message","close_reason":"obsolete"}`},
 	}
 	for i, tc := range cases {
 		t.Run(tc.name+string(rune('A'+i)), func(t *testing.T) {
@@ -333,12 +340,7 @@ func TestWriteIdentityFailureDistinguishesUnsentFromUnknownAcrossClients(t *test
 			session := connect(t, adapter(t, file, "chosen"), "")
 			invoke := func() ([]byte, bool) {
 				if transport == "mcp" {
-					ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
-					defer cancel()
-					r, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "inbox_send", Arguments: map[string]any{"recipient_worker_id": f.recipient, "body": "PRIVATE_MESSAGE_BODY", "idempotency_key": "original-send-key"}})
-					if err != nil {
-						t.Fatal(err)
-					}
+					r := call(t, session, "inbox_send", map[string]any{"recipient_worker_id": f.recipient, "body": "PRIVATE_MESSAGE_BODY", "idempotency_key": "original-send-key"})
 					b, _ := json.Marshal(r.StructuredContent)
 					return b, r.IsError
 				}
@@ -375,18 +377,44 @@ func TestWriteIdentityFailureDistinguishesUnsentFromUnknownAcrossClients(t *test
 	}
 }
 
-func TestMCPIndirectJobAddressUsesFullRetainedIdentity(t *testing.T) {
+func TestSettingsMCPReadsAndSetsBoundScope(t *testing.T) {
 	f := mutationFixture(t)
 	service := httptest.NewServer(f.handler)
 	defer service.Close()
-	sender := connect(t, f.adapter(t, service.URL, f.sender), "")
-	id := strings.Repeat("j", 128)
-	if _, err := f.store.DB().Exec("INSERT INTO jobs(project_id,id,title,brief,worker_id,status,revision,created_at,updated_at) VALUES(?,?,'T','',?,'active',1,'2026-12-05T00:00:00Z','2026-12-05T00:00:00Z')", f.project, id, f.recipient); err != nil {
+	binding := profile.Context{Profile: "chosen", ServerURL: service.URL, InstanceID: f.store.InstanceID(), ProjectID: f.project, WorkerID: f.sender}
+	adminFile := filepath.Join(t.TempDir(), "admin.token")
+	if err := os.WriteFile(adminFile, []byte(f.admin), 0600); err != nil {
 		t.Fatal(err)
 	}
-	var result client.MessageReceipt
-	decodeResult(t, call(t, sender, "inbox_send", map[string]any{"idempotency_key": "retained-job", "recipient_worker_id": "job:" + id, "body": "exact retained address"}), &result)
-	if result.RecipientWorkerID != f.recipient || result.Outcome != "sent" {
-		t.Fatal(result)
+	admin := connect(t, adapter(t, profiles(t, map[string]profile.Context{"chosen": binding}, adminFile), "chosen"), "")
+	ordinary := connect(t, f.adapter(t, service.URL, f.sender), "")
+	key := settingsmodel.AutoRestack
+	args := map[string]any{"key": key, "scope": "instance", "value": "off", "expected_revision": 0, "idempotency_key": "setting-off"}
+	diagnosticResult(t, call(t, ordinary, "setting_set", args), "forbidden", false)
+	var receipt client.SettingReceipt
+	decodeResult(t, call(t, admin, "setting_set", args), &receipt)
+	if receipt.Key != key || receipt.Scope != "instance" || receipt.Revision != 1 || receipt.Outcome != "updated" {
+		t.Fatal(receipt)
+	}
+	var got settingsmodel.Detail
+	decodeResult(t, call(t, ordinary, "setting_read", map[string]any{"key": key}), &got)
+	if got.Value != "off" || got.Scope != "instance" || got.Instance.Revision != 1 {
+		t.Fatal(got)
+	}
+	var catalog settingsmodel.Catalog
+	decodeResult(t, call(t, ordinary, "setting_list", map[string]any{}), &catalog)
+	if len(catalog.Settings) != len(settingsmodel.Settings()) {
+		t.Fatal(catalog)
+	}
+	reset := map[string]any{"key": key, "scope": "instance", "expected_revision": 1, "idempotency_key": "setting-reset"}
+	diagnosticResult(t, call(t, ordinary, "setting_reset", reset), "forbidden", false)
+	decodeResult(t, call(t, admin, "setting_reset", reset), &receipt)
+	if receipt.Revision != 2 || receipt.Outcome != "updated" {
+		t.Fatal(receipt)
+	}
+	var history client.Page[client.SettingRevision]
+	decodeResult(t, call(t, ordinary, "setting_history", map[string]any{"key": key, "scope": "instance"}), &history)
+	if len(history.Items) != 2 || history.Items[0].Set || !history.Items[1].Set || history.Items[1].Value != "off" {
+		t.Fatal(history)
 	}
 }

@@ -13,11 +13,15 @@ import (
 func TestActionsRunDiagnosticMCPStrictArgumentsAndBudget(t *testing.T) {
 	for _, raw := range []string{`{"run_id":50,"run_attempt":2}`, `{"run_id":50,"run_attempt":2,"limit":20}`} {
 		args, err := actionsRunDiagnosticArguments(json.RawMessage(raw))
-		if err != nil {
+		if err != nil || toolCallBudget("actions_run_read", args) < client.ActionsDiagnosticBudget {
 			t.Fatal(raw, args, err)
 		}
 	}
-	for _, raw := range []string{`{}`, `null`, `[]`, `{"run_id":50}`, `{"run_id":null,"run_attempt":2}`, `{"run_id":50,"run_attempt":0}`, `{"run_id":50,"run_attempt":2,"limit":0}`, `{"run_id":50,"run_attempt":2,"limit":21}`, `{"run_id":50,"run_attempt":2,"limit":null}`, `{"run_id":50,"run_attempt":2,"run_id":51}`, `{"run_id":50,"run_attempt":2,"repository":"foreign/repo"}`, `{"run_id":50,"run_attempt":2,"cancel":true}`, `{"run_id":50,"run_attempt":2.5}`} {
+	args, err := actionsRunDiagnosticArguments(json.RawMessage(`{"run_id":50,"run_attempt":2,"wait_seconds":180}`))
+	if err != nil || args.actionsRunDiagnostic.WaitSeconds != 180 || toolCallBudget("actions_run_read", args) < client.ActionsRunBudget(180) {
+		t.Fatal(args, err)
+	}
+	for _, raw := range []string{`{"run_id":50,"run_attempt":2,"wait_seconds":-1}`, `{"run_id":50,"run_attempt":2,"wait_seconds":901}`, `{"run_id":50,"run_attempt":2,"wait_seconds":null}`, `{}`, `null`, `[]`, `{"run_id":50}`, `{"run_id":null,"run_attempt":2}`, `{"run_id":50,"run_attempt":0}`, `{"run_id":50,"run_attempt":2,"limit":0}`, `{"run_id":50,"run_attempt":2,"limit":21}`, `{"run_id":50,"run_attempt":2,"limit":null}`, `{"run_id":50,"run_attempt":2,"run_id":51}`, `{"run_id":50,"run_attempt":2,"repository":"foreign/repo"}`, `{"run_id":50,"run_attempt":2,"cancel":true}`, `{"run_id":50,"run_attempt":2.5}`} {
 		if _, err := actionsRunDiagnosticArguments(json.RawMessage(raw)); err == nil {
 			t.Fatal("unsafe args accepted", raw)
 		}
@@ -28,7 +32,8 @@ func TestActionsDispatchBudgetAndAdmissionPools(t *testing.T) {
 	remote := &remoteMCP{waits: make(chan struct{}, remoteWaits), actionsReads: make(chan struct{}, remoteActionsReads)}
 	for _, name := range []string{"actions_liveness_read", "actions_run_read", "actions_job_log_read"} {
 		before := time.Now()
-		ctx, cancel, budget := toolDispatchContext(context.Background(), nil, name, 0)
+		budget, _ := toolWaitBudgets(name, arguments{})
+		ctx, cancel := toolCallContext(context.Background(), nil, budget)
 		after := time.Now()
 		deadline, ok := ctx.Deadline()
 		cancel()
@@ -89,15 +94,17 @@ func TestActionsRunWaitKeepsDispatchAllowance(t *testing.T) {
 		t.Fatal(args, err)
 	}
 	timeout, _ := toolWaitBudgets("actions_run_read", args)
-	_, cancel, budget := toolDispatchContext(t.Context(), nil, "actions_run_read", timeout)
+	ctx, cancel := toolCallContext(t.Context(), nil, timeout)
+	deadline, ok := ctx.Deadline()
+	budget := time.Until(deadline)
 	defer cancel()
-	if budget != client.ActionsRunBudget(70)+10*time.Second {
+	if !ok || timeout != client.ActionsRunBudget(70)+10*time.Second || budget > timeout || budget < timeout-time.Second {
 		t.Fatal(budget)
 	}
 }
 
 func TestActionsWaitCapKeepsExactSelector(t *testing.T) {
-	args, err := actionsRunDiagnosticArguments([]byte(`{"run_id":9007199254740993,"run_attempt":2,"wait_seconds":900}`))
+	args, err := actionsRunDiagnosticArguments([]byte(`{"run_id":9007199254740993,"run_attempt":2,"wait_seconds":9e2}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,7 +112,7 @@ func TestActionsWaitCapKeepsExactSelector(t *testing.T) {
 	if requested != 900 || args.actionsRunDiagnostic.WaitSeconds != 70 || args.actionsRunDiagnostic.RunID != 9007199254740993 {
 		t.Fatal(requested, args)
 	}
-	res := noteToolWaitCap("actions_run_read", result(map[string]any{"id": args.actionsRunDiagnostic.RunID}, false), requested)
+	res := noteWaitCap(result(map[string]any{"id": args.actionsRunDiagnostic.RunID}, false), requested, mcpActionsWaitCeilingSeconds)
 	b, err := json.Marshal(res.StructuredContent)
 	var value struct {
 		ID  int64

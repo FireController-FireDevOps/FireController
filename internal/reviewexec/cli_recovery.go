@@ -10,6 +10,8 @@ import (
 	"slices"
 	"time"
 
+	"github.com/FireController-FireDevOps/FireController/internal/reviews"
+
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
@@ -18,6 +20,30 @@ import (
 // It has no provider, process, source-refresh or evidence-upload interface.
 // Missing/partial captures retain their reservation and need separate recovery.
 func (e *Engine) RecoverRetainedCLI(ctx context.Context, capabilityID string) error {
+	return e.recoverRetainedCLI(ctx, capabilityID, nil)
+}
+
+// RecoverRetainedCLIBatch rotates past damaged results, stopping on an empty
+// queue or when the cursor wraps to a result already tried in this pass.
+func (e *Engine) RecoverRetainedCLIBatch(ctx context.Context, capabilityID string) error {
+	if ctx == nil {
+		return invalid()
+	}
+	seen := make(map[string]bool)
+	var failures []error
+	for len(seen) < 16 && ctx.Err() == nil {
+		before := len(seen)
+		if err := e.recoverRetainedCLI(ctx, capabilityID, seen); err != nil {
+			failures = append(failures, err)
+		}
+		if len(seen) == before {
+			break
+		}
+	}
+	return errors.Join(failures...)
+}
+
+func (e *Engine) recoverRetainedCLI(ctx context.Context, capabilityID string, seen map[string]bool) error {
 	if ctx == nil || e == nil || e.store == nil || !identifier.MatchString(capabilityID) {
 		return invalid()
 	}
@@ -54,8 +80,8 @@ FROM review_operations o
 JOIN review_execution_attempts a ON a.id=o.attempt_id AND a.operation_id=o.id AND a.project_id=o.project_id AND a.state=o.state
 JOIN review_execution_config c ON c.project_id=o.project_id AND c.revision=o.configuration_revision
 JOIN review_execution_evidence v ON v.attempt_id=a.id
-WHERE o.channel='cli' AND o.state='uncertain' AND (CASE WHEN json_valid(v.body_json) THEN json_extract(v.body_json,'$.capture.review.Complete') END)=1 AND (CASE WHEN json_valid(v.body_json) THEN json_extract(v.body_json,'$.capture.review.Outcome') END)='completed' AND a.provider=? AND a.account=? AND o.capability_fingerprint=?
-AND (CASE WHEN json_valid(c.body_json) THEN json_extract(c.body_json,'$.capability_id') END)=? ORDER BY a.id>? DESC,a.id LIMIT 1`, capability.Provider, capability.Account, capability.Fingerprint, capabilityID, after)
+WHERE o.channel='cli' AND o.state='uncertain' AND (CASE WHEN json_valid(v.body_json) THEN json_extract(v.body_json,'$.capture.review.Complete') END)=1 AND (CASE WHEN json_valid(v.body_json) THEN json_extract(v.body_json,'$.capture.review.Outcome') END)='completed' AND `+cliRecoveryAccounts+`
+AND (CASE WHEN json_valid(c.body_json) THEN json_extract(c.body_json,'$.capability_id') END)=? ORDER BY a.id>? DESC,a.id LIMIT 1`, append(capability.cliRecoveryArguments(), capabilityID, after)...)
 		if err != nil {
 			return err
 		}
@@ -79,6 +105,12 @@ AND (CASE WHEN json_valid(c.body_json) THEN json_extract(c.body_json,'$.capabili
 			return adjudicationStorageError()
 		}
 		c := candidates[0]
+		if seen[c.id] {
+			return nil
+		}
+		if seen != nil {
+			seen[c.id] = true
+		}
 		examined = c.id
 		a, err := readAttempt(ctx, tx, c.project, c.id)
 		if err != nil {
@@ -88,15 +120,12 @@ AND (CASE WHEN json_valid(c.body_json) THEN json_extract(c.body_json,'$.capabili
 		if err != nil {
 			return err
 		}
-		c.configuration, err = resolveConfigurationQueue(ctx, tx, c.project, c.configuration)
-		if isStoredUnavailable(err, storedConfigurationHistory) {
-			return adjudicationStorageError()
-		}
+		c.configuration, err = reviews.ResolveQueueConfiguration(ctx, tx, c.project, c.configuration)
 		if err != nil {
 			return err
 		}
 		var configuration Configuration
-		if len(c.configuration) > maxExecutionConfigurationBytes || json.Unmarshal([]byte(c.configuration), &configuration) != nil || validateConfigurationShape(configuration) != nil || encoded(configuration) != c.configuration || *configuration.ExpectedRevision != o.ConfigurationRevision-1 || configuration.CapabilityID != capabilityID || configuration.Paused || !slices.Contains(configuration.Channels, "cli") || !slices.Contains(configuration.Queue, o.PullNumber) || a.Anchor == nil || !validEvidenceAnchor(*a.Anchor) || a.Revision < 3 || o.Revision < 1 || o.AttemptID != a.ID || o.State != a.State || o.Channel != "cli" || a.ExternalID != "" {
+		if json.Unmarshal([]byte(c.configuration), &configuration) != nil || validateConfigurationShape(configuration) != nil || encoded(configuration) != c.configuration || *configuration.ExpectedRevision != o.ConfigurationRevision-1 || configuration.CapabilityID != capabilityID || configuration.Paused || !slices.Contains(configuration.Channels, "cli") || !slices.Contains(configuration.Queue, o.PullNumber) || a.Anchor == nil || !validEvidenceAnchor(*a.Anchor) || a.Revision < 3 || o.Revision < 1 || o.AttemptID != a.ID || o.State != a.State || o.Channel != "cli" || a.ExternalID != "" {
 			return adjudicationStorageError()
 		}
 		var id, fingerprint string
@@ -116,13 +145,13 @@ AND (CASE WHEN json_valid(c.body_json) THEN json_extract(c.body_json,'$.capabili
 			return err
 		}
 		var ended string
-		if err := tx.QueryRowContext(ctx, `SELECT execution_ended_at FROM review_execution_reservations WHERE attempt_id=? AND provider=? AND account=? AND action_class='cli' AND repository_id=? AND pull_number=?`, a.ID, capability.Provider, capability.Account, repositoryID, o.PullNumber).Scan(&ended); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT execution_ended_at FROM review_execution_reservations WHERE attempt_id=? AND provider=? AND account=? AND action_class='cli' AND repository_id=? AND pull_number=?`, a.ID, a.Provider, a.Account, repositoryID, o.PullNumber).Scan(&ended); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return adjudicationStorageError()
 			}
 			return err
 		}
-		if repositoryID != a.Anchor.RepositoryID || o.HeadSHA != a.Anchor.CandidateSHA || o.PullNumber != a.Anchor.PullNumber || evidence.ProjectID != c.project || evidence.AttemptID != a.ID || evidence.OperationID != o.ID || evidence.CapabilityFingerprint != capability.Fingerprint || evidence.Anchor != *a.Anchor || evidence.Capture.ExpectedAnchor != *a.Anchor || evidence.Capture.Hosted != nil || validateReviewEvidence(evidence.Capture) != nil {
+		if repositoryID != a.Anchor.RepositoryID || o.HeadSHA != a.Anchor.CandidateSHA || o.PullNumber != a.Anchor.PullNumber || evidence.ProjectID != c.project || evidence.AttemptID != a.ID || evidence.OperationID != o.ID || evidence.CapabilityFingerprint != o.CapabilityFingerprint || !capability.matchesCLIRecovery(o, a) || evidence.Anchor != *a.Anchor || evidence.Capture.ExpectedAnchor != *a.Anchor || evidence.Capture.Hosted != nil || validateReviewEvidence(evidence.Capture) != nil {
 			return adjudicationStorageError()
 		}
 		// A complete capture does not prove that the provider process group
@@ -136,9 +165,7 @@ AND (CASE WHEN json_valid(c.body_json) THEN json_extract(c.body_json,'$.capabili
 			return err
 		}
 		admitted, err := time.Parse(time.RFC3339Nano, admittedAt)
-		// The writer already checked the exit against its clock. The current
-		// wall clock can move backwards without invalidating that retained proof.
-		if !ok || err != nil || exit.Before(admitted) {
+		if !ok || err != nil || exit.Before(admitted) || exit.After(time.Now().Add(5*time.Second)) {
 			return adjudicationStorageError()
 		}
 		if !evidence.Capture.Review.Complete || evidence.Capture.Review.Outcome != "completed" {

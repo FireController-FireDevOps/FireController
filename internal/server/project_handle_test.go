@@ -77,7 +77,7 @@ func TestAuthenticatedEnabledPublicationSlugResolution(t *testing.T) {
 	second := require(t, request(f.handler, "POST", "/api/v1/projects", f.admin, "publication-alias-two", "", `{"name":"Second","repository":"owner/two","handle":"second"}`), 200)
 	firstID := first["id"].(string)
 	secondID := second["id"].(string)
-	if _, err := f.store.DB().Exec(`CREATE TABLE project_publications (
+	if _, err := f.store.DB().Exec(`DROP TABLE project_publications; CREATE TABLE project_publications (
  project_id TEXT PRIMARY KEY NOT NULL,
  revision INTEGER NOT NULL,
  slug TEXT NOT NULL UNIQUE,
@@ -95,13 +95,6 @@ func TestAuthenticatedEnabledPublicationSlugResolution(t *testing.T) {
        (?,1,'second-disabled',0,'{}','salt','generation',1,'2026-10-20T00:00:00Z','')`, firstID, secondID); err != nil {
 		t.Fatal(err)
 	}
-	calls := f.calls.Load()
-	for _, handle := range []string{"first-public", "second-disabled"} {
-		require(t, request(f.handler, "POST", "/api/v1/projects", f.admin, "reserved-"+handle, "", `{"name":"Third","repository":"owner/three","handle":"`+handle+`"}`), 409)
-	}
-	if f.calls.Load() != calls {
-		t.Fatal("provider called for a reserved publication slug")
-	}
 	firstReader := "publication-alias-first-reader-token-123456789"
 	secondReader := "publication-alias-second-reader-token-123456789"
 	f.grant(t, firstID, firstReader, false)
@@ -110,18 +103,18 @@ func TestAuthenticatedEnabledPublicationSlugResolution(t *testing.T) {
 		t.Fatalf("enabled publication slug did not resolve to canonical project: %#v", got)
 	}
 	sessionID := strings.Repeat("b", 32)
-	login := browserRequest(f, "POST", "/api/v1/projects/first/browser-session", firstReader, "", `{"session_id":"`+sessionID+`"}`, "localhost")
+	login := browserRequest(f, "POST", "/api/v1/projects/first-public/browser-session", firstReader, "", `{"session_id":"`+sessionID+`"}`, "localhost")
 	if value := require(t, login, 200); value["project_id"] != firstID {
-		t.Fatalf("stable handle login retained a noncanonical project: %#v", value)
+		t.Fatalf("publication alias login retained a noncanonical project: %#v", value)
 	}
 	cookies := login.Result().Cookies()
 	if len(cookies) != 1 {
-		t.Fatal("stable handle login did not return one private cookie")
+		t.Fatal("publication alias login did not return one private cookie")
 	}
 	if got := require(t, browserRequest(f, "GET", "/api/v1/projects/first-public", "", sessionID, "", "localhost", cookies[0]), 200); got["id"] != firstID {
 		t.Fatalf("publication alias browser read escaped canonical project: %#v", got)
 	}
-	// Public slugs support authenticated reads, not session creation or durable writes. The
+	// Public slugs support reads and browser entry, not durable writes. The
 	// immutable handle and opaque identity still share the same write receipt.
 	require(t, request(f.handler, "POST", "/api/v1/projects/first-public/workers", f.admin, "stable-worker", "", `{"name":"Stable worker"}`), 404)
 	worker := require(t, request(f.handler, "POST", "/api/v1/projects/first/workers", f.admin, "stable-worker", "", `{"name":"Stable worker"}`), 200)

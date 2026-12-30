@@ -1,6 +1,8 @@
 package cli_test
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -8,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/cli"
 	"github.com/FireController-FireDevOps/FireController/internal/client"
@@ -106,42 +109,43 @@ func TestPrimaryJobCommandsValidateBeforeProfileIO(t *testing.T) {
 	}
 }
 
-func TestPrimaryJobAndPauseCommandsKeepTheActingWorker(t *testing.T) {
+// testReadCommandSharedBudgetAndCancellation proves a single-read command
+// spends one five-second budget, never fans out and never connects once canceled.
+func testReadCommandSharedBudgetAndCancellation(t *testing.T, project, pathSuffix string, command ...string) {
 	f := setupServiceFixture(t)
-	p := f.project(t, "target-cli")
-	actor, target := f.worker(t, p, "Builder"), f.worker(t, p, "Reviewer")
-	job := f.call(t, "POST", "/api/v1/projects/"+p+"/jobs", f.admin, actor, map[string]any{"title": "Review", "brief": "Read changes", "worker_id": target})["id"].(string)
-	service := httptest.NewServer(f.handler)
-	defer service.Close()
-	path := mutationProfiles(t, f, service.URL, map[string][2]string{"builder": {p, actor}})
-	run := func(result any, args ...string) {
-		t.Helper()
-		code, out, diagnostic := mutationInvoke(t, path, "builder", args...)
-		if code != cli.ExitSuccess || diagnostic != "" || json.Unmarshal([]byte(out), result) != nil {
-			t.Fatalf("%v: %d %s %s", args, code, out, diagnostic)
+	p := f.project(t, project)
+	worker := f.worker(t, p, "Builder")
+	var reads atomic.Int64
+	service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/instance" {
+			select {
+			case <-time.After(150 * time.Millisecond):
+			case <-r.Context().Done():
+				return
+			}
+			f.handler.ServeHTTP(w, r)
+			return
 		}
+		if strings.HasSuffix(r.URL.Path, pathSuffix) {
+			reads.Add(1)
+			<-r.Context().Done()
+			return
+		}
+		t.Error("unexpected command fanout")
+	}))
+	defer service.Close()
+	path := mutationProfiles(t, f, service.URL, map[string][2]string{"builder": {p, worker}})
+	start := time.Now()
+	code, out, err := mutationInvoke(t, path, "builder", command...)
+	elapsed := time.Since(start)
+	if code == cli.ExitSuccess || out != "" || !strings.Contains(err, "deadline_exceeded") || elapsed < 4500*time.Millisecond || elapsed > 6*time.Second || reads.Load() != 1 {
+		t.Fatal("aggregate budget or no-fanout failed", code, out, err, elapsed)
 	}
-	var focus client.PrimaryJob
-	var pause client.WorkerPause
-	var set client.PrimaryJobReceipt
-	var stopped client.WorkerPauseReceipt
-	run(&set, "jobs", "primary-set", job, "--worker", target, "--expect-revision", "0", "--key", "other-focus")
-	run(&stopped, "workers", "pause", "--worker", target, "--reason", "review", "--expect-revision", "0", "--key", "other-pause")
-	run(&focus, "jobs", "primary", "--worker", target)
-	run(&pause, "workers", "pause-state", "--worker", target)
-	if set.ID != target || stopped.ID != target || focus.JobID != job || !pause.Paused {
-		t.Fatal(set, stopped, focus, pause)
-	}
-	var jobs client.Page[client.PrimaryJobHistoryEntry]
-	var pauses client.Page[client.WorkerPauseHistoryEntry]
-	run(&jobs, "jobs", "primary-history", "--worker", target)
-	run(&pauses, "workers", "pause-history", "--worker", target)
-	if len(jobs.Items) != 1 || jobs.Items[0].WorkerID != target || jobs.Items[0].ActorWorkerID != actor || len(pauses.Items) != 1 || pauses.Items[0].WorkerID != target || pauses.Items[0].ActorWorkerID != actor {
-		t.Fatal(jobs, pauses)
-	}
-	run(&focus, "jobs", "primary")
-	run(&pause, "workers", "pause-state")
-	if focus.WorkerID != actor || focus.JobID != "" || pause.WorkerID != actor || pause.Paused {
-		t.Fatal(focus, pause)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	var stdout, stderr bytes.Buffer
+	code = cli.RunContext(ctx, append([]string{"--profiles-file", path, "--profile", "builder"}, command...), nil, &stdout, &stderr)
+	if code != cli.ExitCancelled || stdout.Len() != 0 || !strings.Contains(stderr.String(), "cancelled") || reads.Load() != 1 {
+		t.Fatal("canceled command connected", code, stderr.String())
 	}
 }

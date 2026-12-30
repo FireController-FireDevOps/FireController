@@ -9,36 +9,6 @@ import (
 
 const ActivityIndexDomain = "review_activity_index"
 
-// ActivityIndexSchemaSQL is independently versioned: older signed artifacts
-// must keep their original physical layout during inspection and restore.
-func ActivityIndexSchemaSQL() []string {
-	return []string{
-		`CREATE TABLE review_activity_current (
- project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
- kind TEXT NOT NULL CHECK(kind IN ('run','attempt')),
- source TEXT NOT NULL,
- identity TEXT NOT NULL,
- pull_number INTEGER NOT NULL CHECK(pull_number>0),
- finish_seconds INTEGER,
- finish_nanos INTEGER,
- channel TEXT NOT NULL CHECK(channel IN ('hosted','cli')),
- classification TEXT NOT NULL CHECK(classification IN ('complete','incomplete','failed','held','interrupted','unproven','undated')),
- PRIMARY KEY(project_id,kind,source,identity),
- CHECK((classification='undated' AND finish_seconds IS NULL AND finish_nanos IS NULL) OR
-       (classification<>'undated' AND finish_seconds IS NOT NULL AND finish_nanos IS NOT NULL AND finish_nanos BETWEEN 0 AND 999999999))
- );`,
-		`CREATE INDEX review_activity_project_time ON review_activity_current(project_id,kind,finish_seconds,finish_nanos) WHERE finish_seconds IS NOT NULL`,
-		`CREATE INDEX review_activity_pull_time ON review_activity_current(project_id,kind,pull_number,finish_seconds,finish_nanos) WHERE finish_seconds IS NOT NULL`,
-		`CREATE TABLE review_activity_undated (
- project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
- kind TEXT NOT NULL CHECK(kind IN ('run','attempt')),
- pull_number INTEGER NOT NULL CHECK(pull_number>=0),
- count INTEGER NOT NULL CHECK(count>0),
- PRIMARY KEY(project_id,kind,pull_number)
- );`,
-	}
-}
-
 type activityIndexWriter interface {
 	HistoryQuery
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
@@ -92,47 +62,33 @@ func (r activityIndexRow) fields() (classification string, seconds, nanos sql.Nu
 }
 
 func activityIndexBump(ctx context.Context, q activityIndexWriter, project, kind string, pull int64, add bool) error {
-	if pull < 1 {
-		return historyInconsistent()
-	}
-	// Each undated identity contributes to the project-wide and pull totals.
-	// Change both buckets together rather than submitting the same indexed
-	// operation per scope. Keep a strict two-row conservation check.
-	if add {
-		writes, err := q.ExecContext(ctx, `INSERT INTO review_activity_undated VALUES(?1,?2,0,1),(?1,?2,?3,1)
- ON CONFLICT(project_id,kind,pull_number) DO UPDATE SET count=count+1
- WHERE typeof(count)='integer' AND count BETWEEN 1 AND 9223372036854775806`, project, kind, pull)
+	for _, scope := range []int64{0, pull} {
+		if add {
+			if _, err := q.ExecContext(ctx, `INSERT INTO review_activity_undated VALUES(?,?,?,1)
+    ON CONFLICT(project_id,kind,pull_number) DO UPDATE SET count=count+1`, project, kind, scope); err != nil {
+				return err
+			}
+			continue
+		}
+		args := []any{project, kind, scope}
+		gone, err := q.ExecContext(ctx, `DELETE FROM review_activity_undated WHERE project_id=? AND kind=? AND pull_number=? AND count=1`, args...)
 		if err != nil {
 			return err
 		}
-		if n, err := writes.RowsAffected(); err != nil {
+		if n, err := gone.RowsAffected(); err != nil {
 			return err
-		} else if n != 2 {
+		} else if n == 1 {
+			continue
+		}
+		updated, err := q.ExecContext(ctx, `UPDATE review_activity_undated SET count=count-1 WHERE project_id=? AND kind=? AND pull_number=? AND count>1`, args...)
+		if err != nil {
+			return err
+		}
+		if n, err := updated.RowsAffected(); err != nil {
+			return err
+		} else if n != 1 {
 			return historyInconsistent()
 		}
-		return nil
-	}
-	gone, err := q.ExecContext(ctx, `DELETE FROM review_activity_undated
- WHERE project_id=? AND kind=? AND pull_number IN (0,?) AND typeof(count)='integer' AND count=1`, project, kind, pull)
-	if err != nil {
-		return err
-	}
-	deleted, err := gone.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if deleted == 2 {
-		return nil
-	}
-	updated, err := q.ExecContext(ctx, `UPDATE review_activity_undated SET count=count-1
- WHERE project_id=? AND kind=? AND pull_number IN (0,?) AND typeof(count)='integer' AND count>1`, project, kind, pull)
-	if err != nil {
-		return err
-	}
-	if n, err := updated.RowsAffected(); err != nil {
-		return err
-	} else if deleted+n != 2 {
-		return historyInconsistent()
 	}
 	return nil
 }
@@ -237,25 +193,6 @@ func walkActivityIndexSource(ctx context.Context, q HistoryQuery, fn func(activi
 // ValidateActivityIndex proves the signed current projection from immutable
 // retained records. Verification is maintenance, never part of an HTTP read.
 func ValidateActivityIndex(ctx context.Context, q HistoryQuery) error {
-	switch q := q.(type) {
-	case *sql.DB:
-		// A source cursor stays open during exact projection checks. Reserve
-		// one snapshot rather than asking the pool for a second connection.
-		tx, err := q.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
-		if err != nil {
-			return err
-		}
-		defer tx.Rollback()
-		return validateActivityIndex(ctx, tx)
-	case *sql.Tx, *sql.Conn:
-		return validateActivityIndex(ctx, q)
-	default:
-		return errors.New("activity validation requires a database or connection-bound snapshot")
-	}
-}
-
-// q must be bound to the caller's existing snapshot on one connection.
-func validateActivityIndex(ctx context.Context, q HistoryQuery) error {
 	type scope struct {
 		project, kind string
 		pull          int64
@@ -316,7 +253,7 @@ func validateActivityIndex(ctx context.Context, q HistoryQuery) error {
 	if actual != expected {
 		return historyInconsistent()
 	}
-	rows, err := q.QueryContext(ctx, `SELECT project_id,kind,pull_number,count,typeof(count) FROM review_activity_undated`)
+	rows, err := q.QueryContext(ctx, `SELECT project_id,kind,pull_number,count FROM review_activity_undated`)
 	if err != nil {
 		return err
 	}
@@ -324,11 +261,10 @@ func validateActivityIndex(ctx context.Context, q HistoryQuery) error {
 	for rows.Next() {
 		var s scope
 		var n int64
-		var storageType string
-		if err := rows.Scan(&s.project, &s.kind, &s.pull, &n, &storageType); err != nil {
+		if err := rows.Scan(&s.project, &s.kind, &s.pull, &n); err != nil {
 			return err
 		}
-		if storageType != "integer" || undated[s] != n || n < 1 {
+		if undated[s] != n || n < 1 {
 			return historyInconsistent()
 		}
 		delete(undated, s)
@@ -340,4 +276,15 @@ func validateActivityIndex(ctx context.Context, q HistoryQuery) error {
 		return historyInconsistent()
 	}
 	return nil
+}
+
+// RebuildActivityIndex derives the activity index again from retained
+// history. Only fixtures that insert history rows directly need it.
+func RebuildActivityIndex(ctx context.Context, q activityIndexWriter) error {
+	for _, table := range []string{"review_activity_current", "review_activity_undated"} {
+		if _, err := q.ExecContext(ctx, "DELETE FROM "+table); err != nil {
+			return err
+		}
+	}
+	return walkActivityIndexSource(ctx, q, func(r activityIndexRow) error { return activityIndexInsert(ctx, q, r) })
 }

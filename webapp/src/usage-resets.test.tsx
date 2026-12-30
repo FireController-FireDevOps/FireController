@@ -41,9 +41,7 @@ it('offers usage only in the signed-in Workers list and keeps the sidebar unchan
       return renderToStaticMarkup(
         <MemoryRouter>
           <QueryClientProvider client={client}>
-            <WorkspaceContext.Provider
-              value={{ session, key, home: '/projects/one', ready: true, selectWorker: () => {}, fail: () => {} }}
-            >
+            <WorkspaceContext.Provider value={{ session, key, home: '/projects/one', fail: () => {} }}>
               <WorkerChooser selected={selected} />
             </WorkspaceContext.Provider>
           </QueryClientProvider>

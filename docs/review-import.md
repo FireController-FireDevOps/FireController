@@ -10,7 +10,7 @@ A project writer prepares one private JSON document using the existing version-o
 
 The document describes the complete selected review workspace, rather than an append-only batch. Preserve queued merged PRs. Removing a prior entry requires its explicit `superseded` or `defunct` retirement under the existing observation contract. Existing finalized counts and historical snapshots remain protected. The source label identifies the retained export/source; the stored normalized payload digest identifies the imported content. Version one of this guided workflow uses the existing observation schema and normalization, without a second historical record model.
 
-Import preview and apply require an instance-administrator profile or a target-project management profile. A `manage` grant includes `read` and `write`; ordinary project read/write permissions without `manage` are insufficient, and browser sessions cannot import. CLI and MCP use the deliberately selected bound profile; authority is rechecked for preview, apply and exact-key replay. The target repository must match the project's stable configured identity. Applying history does not grant native execution coverage, satisfy review policy, create active jobs, deliver historical messages as new messages, or enable public publishing.
+Import preview and apply require project write permission on the target project (an instance administrator also qualifies); browser sessions cannot import. CLI and MCP use the deliberately selected bound profile; authority is rechecked for preview, apply and exact-key replay. The target repository must match the project's stable configured identity. Applying history does not grant native execution coverage, satisfy review policy, create active jobs, deliver historical messages as new messages, or enable public publishing.
 
 ## Preview and apply
 
@@ -42,7 +42,7 @@ This project-management boundary is available through HTTP, CLI and the explicit
 
 ## Additive mixed-producer transfer
 
-Additive transfer is a separate prepared-history operation with the same project-management or instance-administrator requirement and current-authority checks as [review import](#selected-sources-and-destination). It keeps omitted current history visible and preserves every record's original producer. The complete-workspace observation/import above keeps its replacement semantics. Historical provider collection and resumable acquisition remain separate work.
+Additive transfer is a separate prepared-history operation with the same project-write requirement and current-authority checks as [review import](#selected-sources-and-destination). It keeps omitted current history visible and preserves every record's original producer. The complete-workspace observation/import above keeps its replacement semantics. Historical provider collection and resumable acquisition remain separate work.
 
 A project writer prepares a version-one batch with `expected_revision`, `repository_id`, `publisher` and `groups`. Each group has an original `source` and `pulls` using the existing pull/run/attempt/finding fields. The publisher identifies the transfer, while each group's source continues to determine stable run and attempt identities. Two producers can retain the same external identifier without collision. Known historical times remain original; absent times remain unknown. Transfer text is data and grants no authority.
 

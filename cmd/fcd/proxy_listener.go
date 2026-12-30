@@ -3,9 +3,10 @@ package main
 import (
 	"net"
 	"net/http"
-	"strconv"
+	"strings"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/jobs"
 )
 
 // Body limits on the proxy listener. Each handler has its own, usually lower,
@@ -16,6 +17,16 @@ const (
 	proxyWebhookBodyBytes = 26 << 20
 )
 
+// Only the POST collection route accepts the file itself.
+func jobFileUpload(r *http.Request) bool {
+	path, ok := strings.CutPrefix(r.URL.Path, "/api/v1/projects/")
+	if r.Method != http.MethodPost || !ok {
+		return false
+	}
+	parts := strings.SplitN(path, "/", 5)
+	return len(parts) == 4 && parts[0] != "" && parts[1] == "jobs" && parts[2] != "" && parts[3] == "files"
+}
+
 // limitProxyBodies applies the limits to requests that arrived on the proxy
 // listener. Loopback callers keep only the handlers' own limits.
 func limitProxyBodies(next http.Handler) http.Handler {
@@ -25,15 +36,25 @@ func limitProxyBodies(next http.Handler) http.Handler {
 			return
 		}
 		limit := int64(proxyBodyBytes)
-		switch r.URL.Path {
-		case "/mcp":
+		upload := jobFileUpload(r)
+		switch {
+		case upload:
+			limit = jobs.FileUploadBodyBytes
+		case r.URL.Path == "/mcp":
 			limit = proxyMCPBodyBytes
-		case "/api/v1/hooks/github":
+		case r.URL.Path == "/api/v1/hooks/github":
 			limit = proxyWebhookBodyBytes
 		}
 		if r.ContentLength > limit {
 			w.Header().Set("Connection", "close")
-			http.Error(w, "Request body too large.", http.StatusRequestEntityTooLarge)
+			switch {
+			case upload:
+				core.WriteError(w, core.Fail("request_too_large", "The upload exceeds 2052 KiB including base64 and JSON. Nothing was added.", http.StatusRequestEntityTooLarge))
+			case r.URL.Path == "/mcp":
+				core.WriteError(w, core.Fail("request_too_large", "The MCP request exceeds 2064 KiB including JSON. No tool ran.", http.StatusRequestEntityTooLarge))
+			default:
+				http.Error(w, "Request body too large.", http.StatusRequestEntityTooLarge)
+			}
 			return
 		}
 		if r.Body != nil && r.Body != http.NoBody {
@@ -49,9 +70,4 @@ func validProxyListen(address string) bool {
 	host, port, err := net.SplitHostPort(address)
 	ip := net.ParseIP(host)
 	return err == nil && ip != nil && !ip.IsLoopback() && validPort(port)
-}
-
-func validPort(port string) bool {
-	n, err := strconv.Atoi(port)
-	return err == nil && n >= 0 && n <= 65535
 }

@@ -17,6 +17,7 @@ func TestBrowserSessionCleanupPreservesNewestAndBoundsEncodedBytes(t *testing.T)
 			r.SetPathValue("project_id", "project")
 			r.Header.Set("Authorization", "Bearer synthetic-core-stream-token-1234567")
 			r.Header.Set("X-FC-Instance", s.InstanceID())
+			s.browserCutover = time.Now().Unix() // an upgraded database
 			_, current, err := s.CreateBrowserSession(r, strings.Repeat("f", 32))
 			if err != nil {
 				t.Fatal(err)
@@ -25,8 +26,8 @@ func TestBrowserSessionCleanupPreservesNewestAndBoundsEncodedBytes(t *testing.T)
 			for i := 0; i < 24; i++ {
 				id := fmt.Sprintf("%032x", i+1)
 				cookie := browserSessionCookie(r, id)
-				claims := browserSessionClaims{SessionID: id, InstanceID: s.InstanceID(), ProjectID: strings.Repeat("p", 125) + ".v1", CredentialHash: strings.Repeat("a", 64), ExpiresAt: time.Now().Add(browserSessionLifetime - time.Duration(i+1)*time.Minute).Unix()}
-				cookie.Value, err = s.browserSessionCodec().Encode(cookie.Name, claims)
+				claims := browserSessionClaims{SessionID: id, InstanceID: s.InstanceID(), ProjectID: strings.Repeat("p", 128), CredentialHash: strings.Repeat("a", 64), ExpiresAt: time.Now().Add(browserSessionLifetime - time.Duration(i+1)*time.Minute).Unix()}
+				cookie.Value, err = oldBrowserCodec(s).Encode(cookie.Name, claims)
 				if err != nil {
 					t.Fatal(err)
 				}

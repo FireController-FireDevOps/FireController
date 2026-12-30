@@ -30,7 +30,7 @@ func TestSnapshotIndependentFailureHasNoInterruptionCause(t *testing.T) {
 				t.Fatal(err)
 			}
 			dst := filepath.Join(parent, "snapshot.sqlite")
-			err := snapshotDatabase(ctx, store.db, dst, func(*os.File) func() error {
+			err := snapshotDatabase(ctx, store.db, dst, func(context.Context, *os.File) func() error {
 				return func() error { cancel(); return tc.writeback }
 			})
 			receiptCode(t, err, "backup_unavailable")

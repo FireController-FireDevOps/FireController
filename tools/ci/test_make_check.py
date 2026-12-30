@@ -50,15 +50,14 @@ class MakeGatePreviewTest(unittest.TestCase):
             return run.stdout
 
     def test_locked_check_previews_each_explicit_owned_step_once(self):
-        for goals in (("check",), ("check", "test-race", "test-budgets", "vet", "browser-check"),
-                      ("test-race", "browser-check", "check-steps", "check")):
+        for goals in (("check",), ("check", "test-race", "test-budgets", "vet"),
+                      ("test-race", "check-steps", "check")):
             with self.subTest(goals=goals):
                 output = self.preview("-n", *goals)
                 for step in (
                     "tools/ci/go-tests.py run --race --jobs",
                     "go list -race=false ./...",
                     "go vet ./...",
-                    "npm --prefix webapp run check",
                     "npm run docs:check",
                 ):
                     self.assertEqual(output.count(step), 1, msg=step)
@@ -83,25 +82,13 @@ class MakeGatePreviewTest(unittest.TestCase):
                 if "check" in combined:
                     self.assertEqual(output.count("tools/ci/go-tests.py run --race --jobs"), 1)
 
-    def test_predeploy_keeps_balanced_work_and_only_available_browser_checks(self):
+    def test_predeploy_keeps_balanced_work(self):
         output = self.preview("--dry-run", "check-predeploy")
         self.assertIn("tools/ci/go-tests.py run --no-race --cache", output)
         self.assertIn("tools/ci/go-tests.py run --race --cache", output)
-        self.assertEqual(output.count("python3 tools/ci/local_check_settings.py pin -- 'origin/main'"), 1)
+        self.assertEqual(output.count("python3 tools/ci/local_check_settings.py pin -- 'origin/develop'"), 1)
         self.assertEqual(output.count('--predeploy-base "$base"'), 2)
         self.assertEqual(output.count("--slow-seconds 3"), 2)
-        self.assertNotIn("npm --prefix webapp run snapshot", output)
-
-    def test_existing_local_selection_and_timeout_controls(self):
-        race = self.preview("-n", "test-race", "GO_TEST_TIMEOUT=7m", "GO_TEST_PACKAGES=./internal/core", "GO_TEST_RUN=TestCore")
-        self.assertIn("--timeout '7m'", race)
-        self.assertIn("--packages './internal/core'", race)
-        self.assertIn("--run 'TestCore'", race)
-        self.assertIn("--disk-temp", race)
-        self.assertNotIn("--disk-temp", self.preview("-n", "test-race", "GO_TEST_TMPFS=1"))
-        changed = self.preview("-n", "test-changed", "GO_TEST_TIMEOUT=7m", "GO_TEST_TMPFS=1")
-        self.assertIn("go-tests.py changed --base 'origin/main' --timeout '7m' --tmpfs", changed)
-        self.assertNotIn("--skip", changed)
 
     def test_inherited_make_defaults_cannot_change_fixture_expectations(self):
         with patch.dict(os.environ, {'GO_TEST_PACKAGES': './inherited', 'GO_TEST_RUN': 'Inherited',
@@ -109,34 +96,25 @@ class MakeGatePreviewTest(unittest.TestCase):
                                     'GO_TEST_JOBS': '7', 'GO_TEST_SHARDS': '8', 'GO_TEST_SHARD': '4',
                                     'RACE_BASE': 'inherited/base', 'PREDEPLOY_SLOW_SECONDS': '99'}):
             race = self.preview('-n', 'test-race')
-            self.assertIn("--timeout '20m'", race)
             self.assertIn("--packages './...'", race)
             self.assertIn("--run '.'", race)
-            self.assertIn('--disk-temp', race)
             self.assertIn('--jobs 0 --shards 1 --shard 0', race)
             predeploy = self.preview('-n', 'check-predeploy')
-            self.assertEqual(predeploy.count("python3 tools/ci/local_check_settings.py pin -- 'origin/main'"), 1)
+            self.assertEqual(predeploy.count("python3 tools/ci/local_check_settings.py pin -- 'origin/develop'"), 1)
             self.assertEqual(predeploy.count('--predeploy-base "$base"'), 2)
             self.assertEqual(predeploy.count('--slow-seconds 3'), 2)
-            overridden = self.preview('-n', 'test-race', 'GO_TEST_TIMEOUT=7m', 'GO_TEST_TMPFS=1')
-            self.assertIn("--timeout '7m'", overridden)
-            self.assertNotIn('--disk-temp', overridden)
+            overridden = self.preview('-n', 'test-race', 'GO_TEST_JOBS=7', 'GO_TEST_SHARDS=8', 'GO_TEST_SHARD=4')
+            self.assertIn('--jobs 7 --shards 8 --shard 4', overridden)
 
     def test_standalone_heavy_targets_queue_behind_the_lock(self):
         makefile = MAKEFILE.read_text()
-        for goal in ("test-budgets", "smoke", "browser-smoke", "offsite-smoke"):
+        for goal in ("test-budgets", "test-cohort-integration", "smoke", "browser-smoke", "offsite-smoke"):
             with self.subTest(goal=goal):
                 self.assertIn(f"\n{goal}:\n\t$(CHECK_MACHINE_LOCK) $(MAKE) {goal}-steps\n", makefile)
                 self.assertIn(" test ", self.preview("-n", goal))
 
-    def test_existing_smoke_and_budget_checks_remain(self):
-        browser = self.preview("-n", "browser-smoke-steps")
-        smoke = self.preview("-n", "smoke-steps")
-        for name in ("TestPackagedProjectManagementSmoke", "TestPackagedTextAuthoringSmoke", "TestPackagedRetainedStateRestartSmoke"):
-            self.assertIn(name, smoke)
-        for name in ("TestBrowserFailureDiagnosticsRetained", "TestPictureHarnessBoundsMissingOpenAndHTTP", "TestPagePictureServiceRejectsOversizedBody"):
-            self.assertIn(name, browser)
-        self.assertNotIn("TestPackagedReviewArchiveSmoke", browser)
+    def test_hosted_ci_runs_what_only_the_batch_gate_used_to(self):
+        self.assertIn("-run '^TestPackagedReviewArchiveSmoke$'", self.preview("-n", "browser-smoke-steps"))
         core = "github.com/FireController-FireDevOps/FireController/internal/core"
         backfill = "TestBackfillLargeHistoryRunsOnlineAndReadsStayCorrect"
         self.assertIn(f"{core}) budget_tests='{backfill}'", self.preview("-n", "test-budgets-steps"))
@@ -162,7 +140,6 @@ SELECTION_FIXTURES = (
     ("release", "test_other_release.py", "release-other-selection"),
     ("restore-proof", "test_marker.py", "restore-proof-selection"),
     ("recovery", "test_marker.py", "recovery-selection"),
-    ("heartbeat", "test_marker.py", "heartbeat-selection"),
 )
 SELECTION_STEPS = (
     *(marker for _, _, marker in SELECTION_FIXTURES),

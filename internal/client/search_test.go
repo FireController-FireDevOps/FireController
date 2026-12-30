@@ -2,12 +2,11 @@ package client_test
 
 import (
 	"errors"
+	"github.com/FireController-FireDevOps/FireController/internal/client"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
-
-	"github.com/FireController-FireDevOps/FireController/internal/client"
 )
 
 func TestSearchAndJobChangesRejectWrongScopeAndBounds(t *testing.T) {
@@ -28,15 +27,11 @@ func TestSearchAndJobChangesRejectWrongScopeAndBounds(t *testing.T) {
 			t.Fatal("accepted invalid changes shape")
 		}
 	}
-	for _, body := range []string{`{"expected_revision":1,"what_changed":null}`, `{"expected_revision":1,"what_changed":{"title":""}}`, `{"expected_revision":1,"what_changed":{"title":null,"body":""}}`, `{"expected_revision":1,"what_changed":{"title":"title","body":"body","expected_revision":null}}`, `{"expected_revision":1,"what_changed":{"title":"title","body":"body","expected_revision":-1}}`, `{"expected_revision":1,"what_changed":{"title":"title","body":"body","expected_revision":9223372036854775807}}`} {
-		if _, err := client.DecodeJobPatch([]byte(body)); err == nil {
-			t.Fatal("accepted incomplete what_changed")
-		}
-	}
+
 }
 
 func TestSearchRetainsUnobservedFindingTimes(t *testing.T) {
-	body := `{"project_id":"project-one","query":"word","kind":"finding","counts":{"job":0,"note":0,"finding":1},"items":[{"kind":"finding","id":"review_run_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","finding":0,"source_finding_id":"original-first","pull_number":1,"title":"Title","snippet":"word","field":"finding","status":"deferred","at":""}],"has_more":false}`
+	body := `{"project_id":"project-one","query":"word","kind":"finding","counts":{"job":0,"note":0,"finding":1},"items":[{"kind":"finding","id":"review_run_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","finding":0,"source_finding_id":"finding-one","pull_number":1,"title":"Title","snippet":"word","field":"finding","status":"deferred","at":""}],"has_more":false}`
 	c, _ := progressResponseClient(t, body)
 	got, err := c.Search(t.Context(), client.SearchOptions{Query: "word", Kind: "finding", Limit: 1})
 	if err != nil || len(got.Items) != 1 || got.Items[0].At != "" {
@@ -47,6 +42,36 @@ func TestSearchRetainsUnobservedFindingTimes(t *testing.T) {
 		if _, err := c.Search(t.Context(), client.SearchOptions{Query: "word", Kind: "finding", Limit: 1}); err == nil {
 			t.Fatal("accepted malformed finding")
 		}
+	}
+}
+
+func TestSearchFindingNeedsItsSourceIdentity(t *testing.T) {
+	missing := `{"project_id":"project-one","query":"word","kind":"finding","counts":{"job":0,"note":0,"finding":1},"items":[{"kind":"finding","id":"review_run_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","finding":0,"pull_number":1,"title":"Title","snippet":"word","field":"finding","status":"deferred","at":""}],"has_more":false}`
+	stable := strings.Replace(missing, `"finding":0`, `"finding":0,"source_finding_id":"manual: /#%🔒"`, 1)
+	options := client.SearchOptions{Query: "word", Kind: "finding", Limit: 1}
+	c, _ := progressResponseClient(t, stable)
+	got, err := c.Search(t.Context(), options)
+	if err != nil || len(got.Items) != 1 || got.Items[0].SourceFindingID != "manual: /#%🔒" {
+		t.Fatal(got, err)
+	}
+	for _, bad := range []string{missing, strings.Replace(stable, "manual: /#%🔒", strings.Repeat("x", 257), 1)} {
+		c, _ := progressResponseClient(t, bad)
+		if _, err := c.Search(t.Context(), options); err == nil {
+			t.Fatal("accepted a finding without a valid source identity")
+		}
+	}
+}
+
+func TestJobChangesPreservesDateCertainty(t *testing.T) {
+	body := `{"project_id":"project-one","days":14,"items":[{"job_id":"job-one","title":"Title","body":"Body","at":"2026-01-01T00:00:00Z","at_is_latest_possible_start":true}]}`
+	c, _ := progressResponseClient(t, body)
+	got, err := c.JobChanges(t.Context(), 0)
+	if err != nil || len(got.Items) != 1 || !got.Items[0].AtIsLatestPossibleStart {
+		t.Fatal(got, err)
+	}
+	c, _ = progressResponseClient(t, strings.Replace(body, `"at_is_latest_possible_start":true`, `"at_is_latest_possible_start":"true"`, 1))
+	if _, err = c.JobChanges(t.Context(), 0); err == nil {
+		t.Fatal("invalid certainty flag accepted")
 	}
 }
 
@@ -79,35 +104,5 @@ func TestSearchRefusalsHaveDistinctSafeAdvice(t *testing.T) {
 				t.Fatalf("wrong safe advice: %#v (%v)", failure, err)
 			}
 		})
-	}
-}
-
-func TestSearchFindingNeedsItsSourceIdentity(t *testing.T) {
-	missing := `{"project_id":"project-one","query":"word","kind":"finding","counts":{"job":0,"note":0,"finding":1},"items":[{"kind":"finding","id":"review_run_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","finding":0,"pull_number":1,"title":"Title","snippet":"word","field":"finding","status":"deferred","at":""}],"has_more":false}`
-	stable := strings.Replace(missing, `"finding":0`, `"finding":0,"source_finding_id":"manual: /#%🔒"`, 1)
-	options := client.SearchOptions{Query: "word", Kind: "finding", Limit: 1}
-	c, _ := progressResponseClient(t, stable)
-	got, err := c.Search(t.Context(), options)
-	if err != nil || len(got.Items) != 1 || got.Items[0].SourceFindingID != "manual: /#%🔒" {
-		t.Fatal(got, err)
-	}
-	for _, bad := range []string{missing, strings.Replace(stable, "manual: /#%🔒", strings.Repeat("x", 257), 1)} {
-		c, _ := progressResponseClient(t, bad)
-		if _, err := c.Search(t.Context(), options); err == nil {
-			t.Fatal("accepted a finding without a valid source identity")
-		}
-	}
-}
-
-func TestJobChangesPreservesDateCertainty(t *testing.T) {
-	body := `{"project_id":"project-one","days":14,"items":[{"job_id":"job-one","title":"Title","body":"Body","at":"2026-01-01T00:00:00Z","at_is_latest_possible_start":true}]}`
-	c, _ := progressResponseClient(t, body)
-	got, err := c.JobChanges(t.Context(), 0)
-	if err != nil || len(got.Items) != 1 || !got.Items[0].AtIsLatestPossibleStart {
-		t.Fatal(got, err)
-	}
-	c, _ = progressResponseClient(t, strings.Replace(body, `"at_is_latest_possible_start":true`, `"at_is_latest_possible_start":"true"`, 1))
-	if _, err = c.JobChanges(t.Context(), 0); err == nil {
-		t.Fatal("invalid certainty flag accepted")
 	}
 }

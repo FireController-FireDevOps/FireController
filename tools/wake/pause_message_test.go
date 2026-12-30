@@ -44,7 +44,7 @@ func TestAskToPauseTellsAWorkingChatOnce(t *testing.T) {
 	reader := &fakePause{client.WorkerPause{WorkerID: "worker_pause_once", Revision: 1, Paused: true, Reason: "Saving credits"}}
 	ask := func() {
 		askToPause(t.Context(), &Config{}, w, reader, func(context.Context) (client.WakeLocation, error) {
-			return client.WakeLocation{WakeLocationClaim: client.WakeLocationClaim{Kind: "codex", Target: "chat"}}, nil
+			return client.WakeLocation{Kind: "codex", Target: "chat"}, nil
 		})
 	}
 	ask()
@@ -110,7 +110,7 @@ func TestDeliverIfWorkingNeverStartsAChat(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(sessions, "1.json"), data, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		told, err := deliverIfWorking(t.Context(), config, client.WakeLocation{WakeLocationClaim: client.WakeLocationClaim{Kind: kind, Host: host, Target: "chat"}}, "please pause "+kind+" "+host+" "+status)
+		told, err := deliverIfWorking(t.Context(), config, client.WakeLocation{Kind: kind, Host: host, Target: "chat"}, "please pause "+kind+" "+host+" "+status)
 		if err != nil {
 			t.Fatal(err)
 		}

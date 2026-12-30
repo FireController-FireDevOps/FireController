@@ -29,18 +29,26 @@ func TestExternalHostedSettlementStrictInput(t *testing.T) {
 	if _, err = client.DecodeExternalHostedSettlementRequest([]byte(rejected)); err != nil {
 		t.Fatal("complete rejected decision rejected", err)
 	}
+	deferred := strings.Replace(rejected, `"rejected"`, `"deferred"`, 1)
+	if _, err = client.DecodeExternalHostedSettlementRequest([]byte(deferred)); err != nil {
+		t.Fatal("supported deferred decision rejected", err)
+	}
+	if _, err = client.DecodeExternalHostedSettlementRequest([]byte(strings.Replace(accepted, `"accepted"`, `"deferred"`, 1))); err == nil {
+		t.Fatal("deferred with fix accepted")
+	}
+
 	for name, raw := range map[string]string{
-		"deferred decision": strings.Replace(rejected, `"rejected"`, `"deferred"`, 1),
-		"omitted choice":    strings.Replace(clean, `"count_round":false,`, "", 1),
-		"null choice":       strings.Replace(clean, "false", "null", 1),
-		"omitted findings":  strings.Replace(clean, `,"findings":[]`, "", 1),
-		"null findings":     strings.Replace(clean, `"findings":[]`, `"findings":null`, 1),
-		"duplicate run":     strings.Replace(clean, run, run+","+run, 1),
-		"duplicate finding": strings.Replace(accepted, finding, finding+","+finding, 1),
-		"absent proof":      strings.Replace(accepted, `,"proof_note":"Published fix"`, "", 1),
-		"null fix":          strings.Replace(accepted, `"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"`, "null", 1),
-		"rejected with fix": strings.Replace(accepted, `"accepted"`, `"rejected"`, 1),
-		"unknown field":     strings.Replace(accepted, `"reason":"Verified"`, `"reason":"Verified","extra":0`, 1),
+		"unsupported decision": strings.Replace(rejected, `"rejected"`, `"ignored"`, 1),
+		"omitted choice":       strings.Replace(clean, `"count_round":false,`, "", 1),
+		"null choice":          strings.Replace(clean, "false", "null", 1),
+		"omitted findings":     strings.Replace(clean, `,"findings":[]`, "", 1),
+		"null findings":        strings.Replace(clean, `"findings":[]`, `"findings":null`, 1),
+		"duplicate run":        strings.Replace(clean, run, run+","+run, 1),
+		"duplicate finding":    strings.Replace(accepted, finding, finding+","+finding, 1),
+		"absent proof":         strings.Replace(accepted, `,"proof_note":"Published fix"`, "", 1),
+		"null fix":             strings.Replace(accepted, `"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"`, "null", 1),
+		"rejected with fix":    strings.Replace(accepted, `"accepted"`, `"rejected"`, 1),
+		"unknown field":        strings.Replace(accepted, `"reason":"Verified"`, `"reason":"Verified","extra":0`, 1),
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := client.DecodeExternalHostedSettlementRequest([]byte(raw)); err == nil {
@@ -90,5 +98,51 @@ func TestExternalHostedSettlementReceiptRecoveryKeepsExactRequest(t *testing.T) 
 	receipt, err := c.SettleExternalHosted(t.Context(), "settle-once", 2, value)
 	if err != nil || receipt.RoundCounted || receipt.Runs != 1 || posts.Load() != 2 {
 		t.Fatal("same-key replay did not recover the settlement", receipt, err, posts.Load())
+	}
+}
+
+func TestExternalHostedSettlementPendingReviewGuidesBoundRecovery(t *testing.T) {
+	runID := "review_run_" + strings.Repeat("b", 32)
+	var bad atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/instance" {
+			handshake(w)
+			return
+		}
+		ids := []string{runID}
+		if bad.Load() {
+			ids = append(ids, "untrusted provider prose")
+		}
+		write(w, http.StatusConflict, map[string]any{
+			"request_id": "request-one",
+			"error": map[string]any{
+				"code":    "external_hosted_pending",
+				"message": "Untrusted server prose",
+				"details": map[string]any{"pull_number": 2, "run_ids": ids, "has_more": false},
+			},
+		})
+	}))
+	defer server.Close()
+	c := newClient(t, server)
+	defer c.Close()
+	request := client.ReviewRequest{ExpectedConfigurationRevision: 1, PullNumber: 2, Channel: "hosted", HeadSHA: strings.Repeat("a", 40)}
+	_, err := c.RequestReview(t.Context(), "new-review", request, 0)
+	var failure *client.Error
+	if !errors.As(err, &failure) || failure.Code != "external_hosted_pending" || failure.OutcomeUnknown ||
+		!strings.Contains(failure.Action, "reviews settle-hosted") || strings.Contains(failure.Message, "Untrusted") {
+		t.Fatal("review refusal lost the actual recovery", err)
+	}
+	details, _ := json.Marshal(failure.Details)
+	if !strings.Contains(string(details), runID) {
+		t.Fatal("review refusal lost its validated run identity", string(details))
+	}
+	bad.Store(true)
+	_, err = c.RequestReview(t.Context(), "new-review", request, 0)
+	if !errors.As(err, &failure) || failure.Details != nil {
+		t.Fatal("unsafe provider detail crossed the diagnostic boundary", err)
+	}
+	status := client.AgentReviewOperationStatus(client.ReviewOperationStatus{Channel: "hosted", State: "held", Reason: "external_hosted_pending", NextAction: "read_diagnostics"})
+	if status.NextAction != "settle_external_hosted" || status.Diagnostic == nil || !strings.Contains(status.Diagnostic.NextAction, "reviews runs PR") {
+		t.Fatal("stored hold lost settlement guidance", status)
 	}
 }

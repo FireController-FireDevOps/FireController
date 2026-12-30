@@ -2,6 +2,7 @@ package client_test
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -74,7 +75,7 @@ func TestCombinedWaitRetainsIndependentFactsAndRejectsMalformed(t *testing.T) {
 						return
 					}
 					calls.Add(1)
-					if r.Header.Get("X-FC-Operation-Wait") != "3" {
+					if r.Header.Get("X-FC-Operation-Wait") != "7" {
 						t.Error("combined capability not requested")
 					}
 					write(w, 200, wire)
@@ -107,6 +108,44 @@ func TestCombinedWaitRetainsIndependentFactsAndRejectsMalformed(t *testing.T) {
 				}
 				if calls.Load() != 1 {
 					t.Fatal("unexpected retry", calls.Load())
+				}
+			})
+		}
+	}
+}
+
+func TestRetainedOverrideMismatchPreservesUnknownSingleShot(t *testing.T) {
+	for _, flag := range []string{"allow", "override"} {
+		for _, requested := range []bool{false, true} {
+			t.Run(flag+"/"+boolName(requested), func(t *testing.T) {
+				op := sampleReviewOperation()
+				op.WorkerID = "worker-one"
+				op.State = "completed"
+				req := client.ReviewRequest{ExpectedConfigurationRevision: 1, PullNumber: 2, Channel: "cli", HeadSHA: op.HeadSHA}
+				if flag == "allow" {
+					req.AllowOutOfOrder = requested
+					op.AllowOutOfOrder = !requested
+				} else {
+					req.OverrideFileLimit = requested
+					op.OverrideFileLimit = !requested
+				}
+				var posts atomic.Int64
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Path == "/api/v1/instance" {
+						handshake(w)
+						return
+					}
+					posts.Add(1)
+					write(w, 200, op)
+				}))
+				defer srv.Close()
+				c := newClient(t, srv)
+				defer c.Close()
+				_, err := c.RequestReview(t.Context(), "bound-flags", req, 0)
+				checkError(t, err, "invalid_response")
+				var failure *client.Error
+				if !errors.As(err, &failure) || !failure.OutcomeUnknown || posts.Load() != 1 {
+					t.Fatal("mismatch lost unknown single-shot semantics", err, posts.Load())
 				}
 			})
 		}

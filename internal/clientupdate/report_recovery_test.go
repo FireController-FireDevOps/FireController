@@ -27,9 +27,13 @@ func TestHealthReportResolvesRetainedReferenceAfterHostnameChange(t *testing.T) 
 	// Construct an actual report using a previous host's machine reference.
 	// Do not change the real machine's hostname for this test.
 	reference := "machine_" + strings.Repeat("7", 32)
-	receipt, err := service.ReportHealthIssue(t.Context(), "old-host-open", "", "controller_fault", "open", "prior host failure", reference)
-	if err != nil {
-		t.Fatal(err)
+	identity, err := service.HealthReportIdentity(t.Context(), "", "controller_fault", reference)
+	if err != nil || identity == "" {
+		t.Fatal(identity, err)
+	}
+	receipt, err := service.ReportHealthIssueForIdentity(t.Context(), "old-host-open", "", "controller_fault", "open", "prior host failure", reference, identity)
+	if err != nil || receipt.Identity != identity {
+		t.Fatal(receipt, err)
 	}
 	context := service.Identity()
 	state := f.readState()

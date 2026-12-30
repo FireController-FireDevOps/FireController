@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
@@ -80,7 +79,7 @@ func metadataPull(p metadataPairPull, id int64, name string, number int64) (out 
 	if err != nil || base.ID != id || !strings.EqualFold(base.FullName, name) {
 		return fail()
 	}
-	raw := githubPull{Title: p.Title, Number: p.Number, Merged: p.Merged, ChangedFiles: p.Changed, Additions: &p.Additions, Deletions: &p.Deletions, Draft: &p.Draft, MergedAt: p.MergedAt, MergeState: p.MergeState}
+	raw := githubPull{Title: p.Title, Number: p.Number, Merged: p.Merged, ChangedFiles: p.Changed, Additions: &p.Additions, Deletions: &p.Deletions, Draft: &p.Draft, MergedAt: p.MergedAt, ClosedAt: p.ClosedAt, MergeState: p.MergeState}
 	if a := p.AutoMerge; a != nil {
 		auto := &githubAutoMerge{MergeMethod: a.MergeMethod}
 		if a.EnabledBy != nil {
@@ -91,7 +90,8 @@ func metadataPull(p metadataPairPull, id int64, name string, number int64) (out 
 		if a.EnabledAt != nil {
 			auto.EnabledAt = *a.EnabledAt
 		}
-		out.AutoMerge = normalizeAutoMerge(auto)
+		raw.AutoMerge = auto
+		out.AutoMerge = normalizePairedAutoMerge(auto)
 	}
 	switch p.State {
 	case "OPEN":
@@ -256,54 +256,4 @@ func (g *GitHub) PullMetadataPair(ctx context.Context, id int64, repository stri
 		return fail(providerTransportError(ctx, ctx.Err(), false))
 	}
 	return decodeMetadataPair(data, id, repository, numbers)
-}
-
-// AutoMerge is display-only: Method is merge, squash or rebase. REST reads
-// carry no EnabledAt, so it is empty unless the GraphQL read supplied it.
-// EnabledBy is empty if GitHub no longer supplies an actor for the request.
-type AutoMerge struct {
-	Method    string
-	EnabledBy string
-	EnabledAt string `json:",omitempty"`
-}
-
-type githubAutoMerge struct {
-	EnabledBy *struct {
-		Login string `json:"login"`
-	} `json:"enabled_by"`
-	MergeMethod string `json:"merge_method"`
-	// EnabledAt is not in REST; the GraphQL pair read fills it.
-	EnabledAt string `json:"-"`
-}
-
-func normalizeAutoMerge(raw *githubAutoMerge) *AutoMerge {
-	if raw == nil || raw.EnabledBy != nil && !validLogin(raw.EnabledBy.Login) {
-		return nil
-	}
-	method := strings.ToLower(raw.MergeMethod)
-	if method != "merge" && method != "squash" && method != "rebase" {
-		return nil
-	}
-	out := &AutoMerge{Method: method}
-	if raw.EnabledBy != nil {
-		out.EnabledBy = raw.EnabledBy.Login
-	}
-	if raw.EnabledAt != "" && len(raw.EnabledAt) <= 64 {
-		if at, err := time.Parse(time.RFC3339Nano, raw.EnabledAt); err == nil {
-			out.EnabledAt = at.UTC().Format(time.RFC3339)
-		}
-	}
-	return out
-}
-
-func validLogin(login string) bool {
-	if login == "" || len(login) > 64 {
-		return false
-	}
-	for _, r := range login {
-		if !(r == '-' || r == '_' || r == '[' || r == ']' || r >= '0' && r <= '9' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z') {
-			return false
-		}
-	}
-	return true
 }

@@ -8,7 +8,9 @@ import (
 	"math"
 	"net/http"
 	"regexp"
+	"slices"
 
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
@@ -98,19 +100,37 @@ func readChecklist(ctx context.Context, tx *sql.Tx, project, job string) (int64,
 	}
 	return revision, items, nil
 }
-func getChecklist(ctx context.Context, tx *sql.Tx, project, id string) (checklistResponse, error) {
-	result := checklistResponse{JobID: id}
-	current, err := readJob(ctx, tx, project, id)
-	if err != nil {
-		return result, err
+func getChecklist(store *core.Store) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		scope, err := apiroutes.Authorize(store, r)
+		if err != nil {
+			core.WriteError(w, err)
+			return
+		}
+		if _, err = core.QueryKeys(r, "invalid_query"); err != nil {
+			core.WriteError(w, err)
+			return
+		}
+		result := checklistResponse{JobID: r.PathValue("job_id")}
+		err = store.Read(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
+			current, err := readJob(ctx, tx, scope.ProjectID, result.JobID)
+			if err != nil {
+				return err
+			}
+			result.JobRevision = current.Revision
+			result.Revision, result.Items, err = readChecklist(ctx, tx, scope.ProjectID, result.JobID)
+			return err
+		})
+		if err != nil {
+			core.WriteError(w, err)
+			return
+		}
+		writeProgressJSON(w, result, maxCurrentChecklist)
 	}
-	result.JobRevision = current.Revision
-	result.Revision, result.Items, err = readChecklist(ctx, tx, project, id)
-	return result, err
 }
 func replaceChecklist(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, err := store.Scope(r, "write")
+		scope, err := apiroutes.Authorize(store, r)
 		if err != nil {
 			core.WriteError(w, err)
 			return
@@ -165,17 +185,13 @@ func replaceChecklist(store *core.Store) http.HandlerFunc {
 			if revision != req.ExpectedRevision {
 				return nil, &core.Error{Code: "checklist_revision_conflict", Message: "Reload the current checklist before replacing it.", Status: 409, Details: map[string]any{"current_revision": revision}}
 			}
+			receipt := checklistReceipt{ID: jobID, Revision: revision, JobRevision: current.Revision, Outcome: "unchanged"}
+			if slices.Equal(items, req.Items) {
+				return receipt, nil
+			}
 			body, err := json.Marshal(req.Items)
 			if err != nil {
 				return nil, err
-			}
-			old, err := json.Marshal(items)
-			if err != nil {
-				return nil, err
-			}
-			receipt := checklistReceipt{ID: jobID, Revision: revision, JobRevision: current.Revision, Outcome: "unchanged"}
-			if string(old) == string(body) {
-				return receipt, nil
 			}
 			revision++
 			at := timestamp()

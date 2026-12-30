@@ -224,6 +224,7 @@ export function HealthBoard({ own }: { own?: OwnIssues }) {
             </div>
             <div className="panel">
               <ReadState
+                read={own.read}
                 error={own.error}
                 loading={own.loading}
                 empty={groups.length === 0}

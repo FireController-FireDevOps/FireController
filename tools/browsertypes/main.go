@@ -1,11 +1,13 @@
 // browsertypes generates the browser's response types and runtime shape
-// checks from the Go structs the service encodes. Run it from the repository
+// checks from the Go structs the service encodes, and the demo's settings
+// catalogue. Run it from the repository
 // root: go run ./tools/browsertypes. The package test fails when the
 // committed output is stale.
 package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"go/ast"
 	"go/build"
@@ -17,22 +19,50 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
+	"github.com/FireController-FireDevOps/FireController/internal/workstylemodel"
 )
 
 const modulePath = "github.com/FireController-FireDevOps/FireController"
 
 func main() {
-	out, err := generate(".")
-	if err == nil {
-		err = os.MkdirAll(filepath.Dir(output), 0o755)
+	for _, file := range []struct {
+		path string
+		make func(string) ([]byte, error)
+	}{{output, generate}, {demoSettings, func(string) ([]byte, error) { return settingsCatalogue() }}, {demoWorkStyle, func(string) ([]byte, error) { return workStyles() }}} {
+		out, err := file.make(".")
+		if err == nil {
+			err = os.MkdirAll(filepath.Dir(file.path), 0o755)
+		}
+		if err == nil {
+			err = os.WriteFile(file.path, out, 0o644)
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "browsertypes:", err)
+			os.Exit(1)
+		}
 	}
-	if err == nil {
-		err = os.WriteFile(output, out, 0o644)
-	}
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "browsertypes:", err)
-		os.Exit(1)
-	}
+}
+
+// demoSettings is the settings catalogue the website demo (webapp/demo) answers with.
+const demoSettings = "webapp/demo/data/settings.json"
+
+// demoWorkStyle holds the ways of working the demo and website tests answer with.
+const demoWorkStyle = "webapp/demo/data/work-style.json"
+
+func workStyles() ([]byte, error) {
+	out, err := json.MarshalIndent(map[string]any{
+		"styles":         workstylemodel.Styles(workstylemodel.DefaultMain, workstylemodel.DefaultBranch, []string{"cli", "hosted"}),
+		"amounts":        workstylemodel.Amounts(),
+		"default_rounds": workstylemodel.DefaultRounds(),
+	}, "", "  ")
+	return append(out, '\n'), err
+}
+
+func settingsCatalogue() ([]byte, error) {
+	out, err := json.MarshalIndent(settingsmodel.Settings(), "", "  ")
+	return append(out, '\n'), err
 }
 
 // Type model. Kinds: string, int, number, bool, unknown, ref, array, map,

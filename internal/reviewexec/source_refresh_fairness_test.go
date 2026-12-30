@@ -329,7 +329,7 @@ func TestSourceRefreshFairnessSelectionUsesActiveIndexes(t *testing.T) {
 		name, sql string
 		args      []any
 	}{
-		{"selection", sourceRefreshSelection, []any{""}},
+		{"selection", sourceRefreshSelection, []any{"", ""}},
 		{"claim-recheck", sourceRefreshProjectBusy, []any{attemptProject}},
 	} {
 		t.Run(query.name, func(t *testing.T) {
@@ -367,5 +367,31 @@ func TestSourceRefreshFairnessSelectionUsesActiveIndexes(t *testing.T) {
 				t.Fatal("source selection/claim can walk retained history", plan)
 			}
 		})
+	}
+}
+
+func TestSourceRefreshFairnessSkipsReservedDiagnosticProject(t *testing.T) {
+	f := newAttemptFixture(t)
+	a := refreshFairProject(t, f, "fair-reserved-a", 901, 1)
+	b := refreshFairProject(t, f, "fair-reserved-b", 902, 1)
+	first := refreshFairEnqueue(t, f, a, 1)
+	second := refreshFairEnqueue(t, f, b, 1)
+	schedule := newSourceRefreshSchedule()
+	reader := newRefreshFairReader(nil)
+	readers := map[string]TargetReader{"test-capability": reader}
+	// Stand in for an already-reserved worker that has released claim before reading.
+	f.e.actionsDiagnosticProject = a.ProjectID
+	if worked, err := f.e.refreshNextScheduled(t.Context(), readers, schedule); err != nil || !worked || schedule.lastProject != b.ProjectID {
+		t.Fatal("reserved project blocked independent work", worked, schedule.lastProject, err)
+	}
+	if n := attemptCount(t, f.store, `SELECT count(*) FROM review_source_refreshes WHERE (id=? AND state='queued') OR (id=? AND state='completed')`, first.ID, second.ID); n != 2 {
+		t.Fatal("unexpected refresh states while the first project is reserved")
+	}
+	if worked, err := f.e.refreshNextScheduled(t.Context(), readers, schedule); err != nil || worked || schedule.lastProject != b.ProjectID {
+		t.Fatal("only a reserved project should not advance round-robin", worked, schedule.lastProject, err)
+	}
+	f.e.actionsDiagnosticProject = ""
+	if worked, err := f.e.refreshNextScheduled(t.Context(), readers, schedule); err != nil || !worked || schedule.lastProject != a.ProjectID {
+		t.Fatal("reservation release failed to restore queued work", worked, schedule.lastProject, err)
 	}
 }

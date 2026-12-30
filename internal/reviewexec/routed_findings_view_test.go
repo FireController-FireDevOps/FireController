@@ -120,7 +120,7 @@ func TestRoutedFindingsViewCombinesNativeAndCarriedWithoutInventedSource(t *test
 		t.Fatal("carried pointer invented source/lifecycle", seen)
 	}
 	pull := routedViewGet(t, f, "?pull_number=2")
-	if pull.View != "pull" || pull.PullNumber != 2 || pull.Counts != (RoutedFindingCounts{Open: 5, Fixed: 1, Rejected: 1, Resolved: 1}) || len(pull.Items) != 8 {
+	if pull.View != "pull" || pull.PullNumber != 2 || pull.Counts != (RoutedFindingCounts{Open: 5, OpenMajor: 1, Fixed: 1, Rejected: 1, Resolved: 1}) || len(pull.Items) != 8 {
 		t.Fatal("full per-PR counts collapsed native/carried dispositions", pull)
 	}
 	// Explicit receiving pointer is retained even when only another affected PR
@@ -136,7 +136,7 @@ func TestRoutedFindingsViewCombinesNativeAndCarriedWithoutInventedSource(t *test
 	// attention. No route or immutable source is rewritten by that publication.
 	routedViewPublish(t, f, 1, "merged")
 	attention = routedViewGet(t, f, "")
-	if attention.Counts.Open != 7 {
+	if attention.Counts.Open != 7 || attention.Counts.OpenMajor != 1 {
 		t.Fatal("merged target not surfaced", attention)
 	}
 	for _, item := range attention.Items {
@@ -152,7 +152,7 @@ func TestRoutedFindingsViewCombinesNativeAndCarriedWithoutInventedSource(t *test
 	reroute := routeRequest(4, 0, 6)
 	reroute.ExpectedRouteRevision = 1
 	routeCreate(t, f, evidence, "routed-view-reroute", reroute)
-	if got := routedViewGet(t, f, "?pull_number=2"); got.Counts != (RoutedFindingCounts{Open: 4, Fixed: 2, Rejected: 1, Resolved: 1}) || len(got.Items) != 8 {
+	if got := routedViewGet(t, f, "?pull_number=2"); got.Counts != (RoutedFindingCounts{Open: 4, OpenMajor: 1, Fixed: 2, Rejected: 1, Resolved: 1}) || len(got.Items) != 8 {
 		t.Fatal("superseded route doubled inventory", got)
 	}
 }

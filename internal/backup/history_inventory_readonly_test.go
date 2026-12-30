@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/reviews"
 )
 
@@ -36,7 +37,7 @@ func TestHistoryInventoryValidationDoesNotWriteWithinTransaction(t *testing.T) {
 	defer tx.Rollback()
 	before := readHistoryValidationWriteStamp(t, ctx, tx)
 	versions, err := validateSchema(ctx, tx, false)
-	if err != nil || versions["reviews"] != reviews.ReviewRetirementOwnershipSchemaVersion {
+	if err != nil || versions["reviews"] != core.BaselineDomainVersions()["reviews"] {
 		t.Fatal("fixture was not on the installed Reviews baseline", versions, err)
 	}
 	var populated bool

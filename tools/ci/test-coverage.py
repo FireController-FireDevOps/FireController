@@ -16,7 +16,7 @@ import unittest
 from pathlib import Path
 
 # Keep the same discovery order as ci-selection-check.
-SUITES = ("ci", "deploy", "install", "diagnostics", "release", "restore-proof", "recovery", "heartbeat")
+SUITES = ("ci", "deploy", "install", "diagnostics", "release", "restore-proof", "recovery")
 ROOT = Path(__file__).resolve().parents[2]
 SKIPS = 'tools/ci/test-coverage-skips.txt'
 TEST_FILE = re.compile(r'(^|/)test_[^/]*\.py$')

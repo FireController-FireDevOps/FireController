@@ -14,6 +14,11 @@ import (
 
 // ReviewRoundControl is the scoped retained allowance and progress for one channel.
 type ReviewRoundControl struct {
+	// State is the one lane verdict agents should read instead of combining
+	// closed, tapered and the counters; StateDetail says it in the web UI's
+	// words. Derived by the client from the fields below, never sent.
+	State            string `json:"state,omitempty"`
+	StateDetail      string `json:"state_detail,omitempty"`
 	ProjectID        string `json:"project_id"`
 	PullNumber       int64  `json:"pull_number"`
 	Channel          string `json:"channel"`
@@ -45,7 +50,6 @@ type ReviewRoundControl struct {
 // roundProgressStop): a met clean streak or used-up rounds is reported even
 // when a manual close is also recorded.
 const (
-	RoundStateRetainedTaper  = "retained_taper"
 	RoundStateNotConfigured  = "not_configured"
 	RoundStateOpen           = "open"
 	RoundStateCleanStreakMet = "clean_streak_met"
@@ -53,21 +57,10 @@ const (
 	RoundStateClosed         = "closed"
 )
 
-// ReviewRoundView adds a local explanation to an unchanged service reply.
-type ReviewRoundView struct {
-	ReviewRoundControl
-	State       string `json:"state"`
-	StateDetail string `json:"state_detail"`
-}
-
-// AgentReviewRounds applies the same stop order as the website.
-func AgentReviewRounds(control ReviewRoundControl) ReviewRoundView {
-	r := ReviewRoundView{ReviewRoundControl: control}
+func (r *ReviewRoundControl) derive() {
 	switch {
 	case !r.Configured:
 		r.State, r.StateDetail = RoundStateNotConfigured, "No round limit set for this lane."
-	case r.Tapered && r.Dry < r.Taper:
-		r.State, r.StateDetail = RoundStateRetainedTaper, "Retained taper stop. The current dry count does not establish a new clean streak."
 	case r.Tapered:
 		guidance := "No more reviews; set more rounds or raise the target to continue."
 		if r.Closed || (!r.MaximumUnbounded && r.Used >= r.Maximum) {
@@ -81,9 +74,8 @@ func AgentReviewRounds(control ReviewRoundControl) ReviewRoundView {
 	case r.MaximumUnbounded:
 		r.State, r.StateDetail = RoundStateOpen, fmt.Sprintf("Open: %d used%s, no maximum.", r.Used, r.heldText())
 	default:
-		r.State, r.StateDetail = RoundStateOpen, fmt.Sprintf("Open: %d of %d used%s.", r.Used, r.Maximum, r.heldText())
+		r.State, r.StateDetail = RoundStateOpen, fmt.Sprintf("Open: %d of %d used%s, %d more allowed.", r.Used, r.Maximum, r.heldText(), max(r.Maximum-r.Used-r.Pending, 0))
 	}
-	return r
 }
 
 func (r *ReviewRoundControl) heldText() string {
@@ -122,7 +114,7 @@ func ValidateReviewRoundControlRequest(r ConfigureReviewRoundControlRequest) err
 	}
 	switch r.Action {
 	case "grant":
-		if r.Taper != nil || r.Minimum == nil || r.Maximum == nil || *r.Maximum < 1 || *r.Maximum > 1000 || *r.Minimum < 0 || *r.Minimum > *r.Maximum {
+		if r.Taper != nil || r.Minimum == nil || r.Maximum == nil || *r.Maximum > 1000 || *r.Minimum < 0 || *r.Minimum > *r.Maximum {
 			return mutationValidation()
 		}
 	case "close":
@@ -147,9 +139,11 @@ func (c *Client) ReviewRoundControl(ctx context.Context, pull int64, channel str
 	if err := c.requestBounded(ctx, http.MethodGet, c.projectPath("reviews", "rounds", strconv.FormatInt(pull, 10), channel), nil, true, "", nil, http.StatusOK, false, &result, 64<<10, decodeReviewResponse); err != nil {
 		return ReviewRoundControl{}, err
 	}
+	result.State, result.StateDetail = "", ""
 	if !c.validRoundControl(result, pull, channel) {
 		return ReviewRoundControl{}, invalidResponse()
 	}
+	result.derive()
 	return result, nil
 }
 
@@ -176,7 +170,7 @@ func (c *Client) validRoundControl(r ReviewRoundControl, pull int64, channel str
 	} else if r.MaximumUnbounded || r.InitialDry != 0 || r.InitiallyTapered {
 		return false
 	}
-	return r.Revision >= 1 && r.Epoch >= 1 && r.Epoch <= r.Revision && r.Minimum >= 0 && r.Used >= 0 && r.Used <= 9007199254740991 && r.Dry >= 0 && r.Dry <= 9007199254740991 && r.Pending >= 0 && r.Pending <= 9007199254740991 && r.Dry <= r.Used+r.InitialDry && (r.MaximumUnbounded && r.Maximum == 0 && r.Minimum <= 9007199254740991 || !r.MaximumUnbounded && r.Maximum >= maximumMinimum && r.Maximum <= 9007199254740991 && r.Minimum <= r.Maximum && r.Used <= r.Maximum) && (!r.Tapered || r.Used >= r.Minimum && (r.InitiallyTapered || r.Dry >= r.Taper)) && validID(r.ActorID) && controlTime(r.CreatedAt) && controlTime(r.UpdatedAt)
+	return r.Revision >= 1 && r.Epoch >= 1 && r.Epoch <= r.Revision && r.Minimum >= 0 && r.Used >= 0 && r.Used <= 9007199254740991 && r.Dry >= 0 && r.Dry <= 9007199254740991 && r.Pending >= 0 && r.Dry <= r.Used+r.InitialDry && (r.MaximumUnbounded && r.Maximum == 0 && r.Minimum <= 9007199254740991 || !r.MaximumUnbounded && r.Maximum >= maximumMinimum && r.Maximum <= 9007199254740991 && r.Minimum <= r.Maximum && r.Used <= r.Maximum) && (!r.Tapered || r.Used >= r.Minimum && (r.InitiallyTapered || r.Dry >= r.Taper)) && validID(r.ActorID) && controlTime(r.CreatedAt) && controlTime(r.UpdatedAt)
 }
 
 func (c *Client) ConfigureReviewRoundControl(ctx context.Context, pull int64, channel, key string, input ConfigureReviewRoundControlRequest) (ReviewRoundControlReceipt, error) {
@@ -210,16 +204,16 @@ func (c *Client) ConfigureReviewRoundControl(ctx context.Context, pull int64, ch
 // validGrantTotals accepts receipts without totals (older servers and
 // retained replays) but rejects totals that do not add up.
 func validGrantTotals(r ReviewRoundControlReceipt, input ConfigureReviewRoundControlRequest) bool {
-	if r.MaximumTotal == 0 {
-		return r.Completed == 0 && r.Pending == 0 && r.MinimumTotal == 0 && r.Summary == ""
-	}
-	const safe = 1<<53 - 1
-	if input.Action != "grant" || input.Minimum == nil || input.Maximum == nil || r.Completed < 0 || r.Completed > safe || r.Pending < 0 || r.Pending > safe-r.Completed || *input.Maximum > safe-r.Completed-r.Pending {
+	// A zero grant is new and always keeps at least one pending slot.
+	if input.Action == "grant" && *input.Maximum == 0 && (r.Pending < 1 || r.MaximumTotal < 1) {
 		return false
+	}
+	if r.MaximumTotal == 0 {
+		return r.Completed == 0 && r.MinimumTotal == 0 && r.Summary == ""
 	}
 	low := r.Completed
 	if *input.Minimum > 0 {
-		low += r.Pending + *input.Minimum
+		low = r.Completed + r.Pending + *input.Minimum
 	}
-	return r.MinimumTotal == low && r.MaximumTotal == r.Completed+r.Pending+*input.Maximum && controlText(r.Summary, 512, false)
+	return input.Action == "grant" && r.Completed >= 0 && r.Pending >= 0 && r.MinimumTotal == low && r.MaximumTotal == r.Completed+r.Pending+*input.Maximum && len(r.Summary) <= 512
 }

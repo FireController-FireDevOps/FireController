@@ -46,7 +46,7 @@ func (g *GitHub) ReadPullMergeTarget(ctx context.Context, repository string, rep
 	if p.Err != nil {
 		return PullMergeTarget{}, p.Err
 	}
-	if r.Pull.AutoMerge != nil && p.Pull.State == "open" && p.AutoMerge == nil {
+	if r.Pull.AutoMerge != nil && p.Pull.State == "open" && p.Pull.AutoMerge == nil {
 		return PullMergeTarget{}, invalidResponse(false, http.StatusOK)
 	}
 	target := PullMergeTarget{Pull: p.Pull, Repository: p.Repository, nodeID: r.Pull.NodeID}
@@ -109,7 +109,7 @@ func (g *GitHub) ChangePullMerge(ctx context.Context, target PullMergeTarget, ac
 	}
 	p := metadataPull(*data.Result.Pull, target.Repository.ID, target.Repository.FullName, target.Pull.Number)
 	if p.Err != nil || p.Pull.HeadSHA != target.Pull.HeadSHA || p.Pull.BaseRef != target.Pull.BaseRef ||
-		data.Result.Pull.AutoMerge != nil && p.Pull.State == "open" && p.AutoMerge == nil {
+		data.Result.Pull.AutoMerge != nil && p.Pull.State == "open" && p.Pull.AutoMerge == nil {
 		return Pull{}, invalidResponse(true, http.StatusOK)
 	}
 	return p.Pull, nil

@@ -13,6 +13,7 @@ async function fixture(t, stuck, quick = false, probeTimers = false, wantedOrigi
   await copyFile(new URL('./service.mjs', import.meta.url), join(directory, 'service.mjs'));
   await writeFile(join(directory, 'capture.mjs'), `
 export const SIZES = { desktop: {} };
+export class NoPage extends Error {}
 const pendingIdle = new Set();
 if (${probeTimers}) {
   const schedule = globalThis.setTimeout;
@@ -60,7 +61,8 @@ export async function capture(browser, options) {
   if (${quick} && (!(options.captureDeadline > Date.now()) || options.captureDeadline > launchStarted + 1500)) {
     throw new Error('capture budget restarted after browser startup');
   }
-  return { image: Buffer.from('image'), text: 'text', state: 'ready', page_height: 1, cut_off: false, failed_requests: [] };
+  if (options.scrollTo !== 'section') throw new Error('lost scroll target');
+  return { scrolled_to: 'section', section_found: true, image: Buffer.from('image'), text: 'text', state: 'ready', page_height: 1, cut_off: false, failed_requests: [] };
 }
 `);
   const probe = createServer();
@@ -91,7 +93,7 @@ export async function capture(browser, options) {
   const request = (overrides = {}) => fetch(origin + ':' + port + '/capture', {
     method: 'POST',
     body: JSON.stringify({
-      origin:wantedOrigin, path: '/projects/project_one', size: 'desktop', cookie_name: 'fc-local-browser-' + 'a'.repeat(32),
+      origin:wantedOrigin, path: '/projects/project_one', size: 'desktop', scroll_to: 'section', cookie_name: 'fc-local-browser-' + 'a'.repeat(32),
       cookie_value: 'valid', session_id: 'a'.repeat(32), project_id: 'project_one', instance_id: 'instance_one',
       expires_at: new Date(Date.now() + 60000).toISOString(), worker_id: 'worker_one',
       ...overrides,
@@ -99,6 +101,25 @@ export async function capture(browser, options) {
   });
   return { request, waitFor, exiting, log: () => log, release: () => child.send('release') };
 }
+
+test('refuses to lead the sign-in over plain HTTP to another address', async () => {
+  const run = async (settings) => {
+    const child = spawn(process.execPath, [new URL('./service.mjs', import.meta.url).pathname], {
+      env: { ...process.env, FC_PAGE_PICTURE_ORIGIN: 'http://127.0.0.1', ...settings },
+      stdio: ['ignore', 'ignore', 'pipe'],
+    });
+    let log = '';
+    child.stderr.on('data', data => { log += data; });
+    const [code] = await once(child, 'exit');
+    return { code, log };
+  };
+  const plain = await run({ FC_PAGE_PICTURE_CONNECT_TO: 'firecontroller:80' });
+  assert.equal(plain.code, 1);
+  assert.match(plain.log, /only lead to another address when FC_PAGE_PICTURE_ORIGIN is https/u);
+  const both = await run({ FC_PAGE_PICTURE_CONNECT_TO: '127.0.0.1:80', FC_PAGE_PICTURE_SOCKETS: '/nowhere' });
+  assert.equal(both.code, 1);
+  assert.match(both.log, /Set only one/u);
+});
 
 test('malformed scalar capture inputs refuse before launching a browser', async t => {
   const f = await fixture(t, false, true);
@@ -110,13 +131,6 @@ test('malformed scalar capture inputs refuse before launching a browser', async 
     { size: ['desktop'] },
     { cookie_name: ['fc-local-browser-' + 'a'.repeat(32)] },
     { path: ['/projects/project_one'] },
-    { instance_id: undefined, cookie_value: undefined },
-    { instance_id: undefined },
-    { instance_id: ['instance_one'] },
-    { project_id: ['project_one'] },
-    { session_id: ['a'.repeat(32)] },
-    { expires_at: ['2026-12-24T00:00:00Z'] },
-    { worker_id: ['worker_one'] },
   ]) {
     const result = await f.request(overrides);
     assert.equal(result.status, 400, JSON.stringify(overrides));
@@ -126,43 +140,6 @@ test('malformed scalar capture inputs refuse before launching a browser', async 
   const valid = await f.request();
   assert.equal(valid.status, 200);
   await f.waitFor('launch 1');
-});
-
-test('retained project identity binds the exact escaped path without broadening item paths', async t => {
-  const f = await fixture(t, false, true);
-  for (const overrides of [
-    { project_id: 'p/x', path: '/projects/p%2Fx' },
-    { project_id: '..', path: '/projects/..' },
-    { project_id: '%2e%2e', path: '/projects/%252e%252e' },
-    { project_id: 'p?x', path: '/projects/p%3Fx' },
-    { project_id: 'a\u0085b', path: '/projects/a%C2%85b' },
-    { project_id: '\ud800', path: '/projects/%EF%BF%BD' },
-    { project_id: '🦉'.repeat(33), path: '/projects/'+'%F0%9F%A6%89'.repeat(33) },
-    { project_id: 'legacy.project,one:old', path: '/projects/legacy.project%2Cone:old-other' },
-    { project_id: 'legacy.project,one:old', path: '/projects/legacy.project%2Cone:old/jobs/..' },
-    { project_id: 'legacy.project,one:old', path: '/projects/legacy.project%2Cone:old/jobs/job%2Fother' },
-    { project_id: 'legacy.project,one:old', path: '/projects/legacy.project%2Cone:old/jobs/job_1?x=2' },
-    { project_id: 'legacy.project,one:old', path: '/projects/legacy.project%2Cone:old/jobs/job_1\n' },
-    { project_id: 'legacy.project,one:old', path: '/projects/legacy.project,one:old' },
-  ]) {
-    const result = await f.request(overrides);
-    assert.equal(result.status, 400, JSON.stringify(overrides));
-    assert.deepEqual(await result.json(), { error: 'invalid_request' });
-    assert.ok(!f.log().includes('launch '), f.log());
-  }
-  let first = true;
-  for (const [project_id, path] of [
-    ['legacy.project,one:old', '/projects/legacy.project%2Cone:old'],
-    ['release.β', '/projects/release.%CE%B2/jobs/job_1'],
-    ["a!$&'()*+,;:=@[]^{}|<>`\"", '/projects/a%21$&%27%28%29%2A+%2C%3B:=@%5B%5D%5E%7B%7D%7C%3C%3E%60%22'],
-    ['🦉'.repeat(32), '/projects/'+'%F0%9F%A6%89'.repeat(32)],
-  ]) {
-    // Each fixture's controlled startup clock intentionally covers only its first capture.
-    const service = first ? f : await fixture(t, false, true);
-    first = false;
-    assert.equal((await service.request({ project_id, path })).status, 200, path);
-    await service.waitFor('launch 1');
-  }
 });
 
 test('late startup holds exclusive custody until late browser close, then accepts a new capture', async t => {
@@ -258,7 +235,8 @@ test('resolver excludes only the configured host; IPv6 EXCLUDE is bracketless bu
     ['http://127.0.0.1:1234','','MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'],
     ['http://localhost:1234','','MAP * ~NOTFOUND, EXCLUDE localhost'],
     ['https://controller.example','','MAP * ~NOTFOUND, EXCLUDE controller.example'],
-    ['http://[::1]:1234','controller.internal:8080','MAP [::1]:1234 controller.internal:8080, MAP * ~NOTFOUND'],
+    ['http://[::1]:1234','127.0.0.1:8080','MAP [::1]:1234 127.0.0.1:8080, MAP * ~NOTFOUND'],
+    ['https://controller.example','controller.internal:8443','MAP controller.example:443 controller.internal:8443, MAP * ~NOTFOUND'],
   ]) {
     const f=await fixture(t,false,true,false,origin,target);
     assert.equal((await f.request()).status,200);

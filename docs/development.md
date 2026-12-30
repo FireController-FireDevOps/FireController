@@ -1,12 +1,16 @@
 # Development
 
-## Implemented boundary
+| When | What to run |
+| --- | --- |
+| While working | Run the focused tests for your change. Use `make check` for the complete local checks. |
+| Before pushing | Run `make hooks` once per clone. Run `make test-changed` before pushing. |
+| Before deploying | Run `make batch-gate` on the exact candidate and check the `develop` push. Follow [How to deploy](releases.md#how-to-deploy). |
 
-`fc version` and `fc context` are local commands: they contact no service or provider and write no configuration. `context` validates a selected profile and returns its configured identity, excluding the credential reference. It does not verify server identity, authenticate, or establish a connection. The coordination slice also implements the loopback `fcd` service, scoped projects/workers and access grants, basic jobs with revision history, and durable messages with explicit seen/acknowledgment. These operations are available through the [local API](local-api.md). The profile-bound CLI implements the read commands and explicit-key mutations documented below. The embedded [browser](browser-guide.md) consumes the same API and persistent message stream, with session-authorized messaging and administrator appearance controls. [Job checkpoints](job-checkpoints.md) implement guarded progress records, latest reads and explicit archives. The optional native CLI/hosted review pipelines, private operator catalog and bound agent tools are described in [review execution](review-execution.md), including their executed proof and live-provider limits. Local operator [backup bundles and inactive restore](backups.md) and managed scheduling, retention and read-only operator status are implemented with full checks and packaged proof. [Narrative updates and checklist state](job-progress.md) are available through the same API and agent clients. [Optional primary-job focus](worker-focus.md) is available through bound API/client/CLI/MCP operations. [Worker pause](worker-pause.md) and [deferred notes](notes.md) have API/client/CLI/MCP implementations; each owner records executed proof and remaining boundaries. [Job detail](job-context.md) returns current state and one bounded page of pending job notes; read worker inbox, primary job and pause separately. The [quiet message wait](message-wait.md) provides one bounded CLI/MCP subscription per call; across-turn host delivery remains unproved.
+For command help, profiles, reads and writes see the [agent and client contract](agent-client.md#cli-behavior).
 
 ## Build and checks
 
-Use Go 1.27, Node.js 22.22 or newer, Make and a C compiler such as `gcc` on Linux/WSL. `make check` also requires Python, `jq` for the GitHub Actions notice test, and cgo enabled for race tests; CGO-free `make build` needs no C compiler:
+Use Go 1.27, Node.js 22.22 or newer, Make and a C compiler such as `gcc` on Linux/WSL. `make check` also requires Python 3.9 or newer, `jq` for the GitHub Actions notice test, and cgo enabled for race tests; CGO-free `make build` needs no C compiler:
 
 ```sh
 npm ci --ignore-scripts --no-audit --no-fund
@@ -17,181 +21,69 @@ make smoke
 ./bin/fcd --data-dir /private/firecontroller --listen 127.0.0.1:8080
 ```
 
-`make check` validates the workflow with pinned actionlint and the CI selector, type-checks the browser, runs its focused API/SSE tests, verifies Go formatting, runs the selected Go race tests with the existing bounded per-call timeout, runs `go vet` and the selected ordinary runtime-budget and scale proofs, and checks documentation. The [CI selection guide](../tools/ci/README.md) describes the Go test planner and its local selection. `make build` regenerates the embedded browser assets and produces CGO-free `fc`, `fcd` and `fcmcp` binaries. `make smoke` runs the built daemon, CLI and MCP binaries together in a private synthetic fixture, checking bootstrap, exact mutation replay, bounded stream cancellation, same-session reuse and restart. It never rebuilds the binaries; the [packaged smoke guide](../tools/packagedsmoke/README.md) owns its budgets and proof limits. The [MCP guide](mcp.md) describes its local stdio tool interface. CI also cross-compiles Windows amd64 and macOS arm64 and runs the packaged workload on native Windows/macOS runners. CI runs source/browser checks, complementary Go race slices, packaged qualification, container runtime and native smoke independently. The [CI selector](../tools/ci/README.md) assigns every discovered package and top-level test, example and fuzz seed to its slice; subtests stay with their parent. The required `validate` result uses `always()` and requires every selected family, including both native runners for an ordinary full comparison, to succeed. Failed, cancelled and skipped families cannot pass. `GO_TEST_PACKAGES` and `GO_TEST_RUN` permit explicit local slices; their defaults preserve complete `make test` coverage. Existing runtime deadlines remain unchanged. The fresh container check also runs when other heavy jobs are reused for an exact comparison; it is not deployment proof. The packaged smoke guide records actual native outcomes and remaining limits; cross-compilation alone is not runtime proof. Go's `GO` and `GOFMT` Make variables can select a locally installed toolchain. The browser guide documents generated browser assets and the limits of direct Go builds without Node.
+`make check` validates the workflow and CI selection, type-checks the browser, runs its focused API/SSE tests, verifies Go formatting, runs fresh Go tests with the race detector as duration-balanced slices on every core (at most eight processes, `GO_TEST_JOBS` overrides) with an explicit twenty-minute per-call timeout, separately runs the named runtime-budget and scale proofs without race instrumentation, runs `go vet`, and checks documentation and source converters. `make test` remains the complete local Go entry point: `test-race`, `test-budgets` and `vet`. `GO_TEST_PACKAGES` selects packages and `GO_TEST_RUN` defaults to `.` for race-test selection. Runtime budgets keep their existing deadlines and always run without result caching.
 
-The local `make test-race` uses duration-balanced workers. `make test` also runs the fresh ordinary runtime budgets and vet. The [local iteration and lighter predeploy checks](../tools/ci/README.md#go-race-scope) do not replace full CI.
+`make check-predeploy` is the lighter local version in `make batch-gate-local`, for an urgent deploy that can't wait for CI: race on packages changed since `RACE_BASE` (default `origin/develop`, including uncommitted work) except their slow tests, every other Go test without race instrumentation, then the runtime budgets and vet, alongside the same source, browser and documentation checks. Its Go tests use the result cache between local reruns. A failed test is retried once; one that then passes is reported as flaky rather than failing the check.
+
+Same-repository PRs in the middle of a stack run light checks without race or macOS. A code PR from this repository into `main` runs light while reviews are open and needs full race after they close. See [Go race scope](../tools/ci/README.md#go-race-scope). `make test-changed` is the worker check before a push: changed packages plus the packages that import them (see [CI selection](../tools/ci/README.md)).
+
+CI runs on `develop` and `main` pushes as well as pull requests. Pushing a release candidate's exact commit to a `claude/batch-test-*` branch gives it the full run before `develop` gets it, macOS included, and nothing is published from there. Every admitted push run finishes; a newer push only replaces the pending one, and a deploy takes the newest `develop` commit whose push run and batch gate (`make batch-gate`) both passed. The gate runs no tests of its own: it passes, and records the commit on this machine, when every job of the newest `claude/batch-test-*` run is green for exactly that commit. A Mac job that no machine has taken doesn't hold it up and is named in the output; a Mac job that failed stops it. A `develop` push runs no macOS smoke, because hosted Macs are scarce and often never start; PRs into `main` and `main` pushes still run it. A deploy needs a fully successful `develop` push run. After validation, trusted pushes publish the tested container and matching client bundles through the [release path](releases.md).
+
+CI exposes quick source/browser checks independently from packaged qualification, container-runtime checks and native Windows/macOS smoke (Windows only on `develop` pushes). None waits for the Go race suite before starting.
+
+Packaged qualification uses an explicit Ubuntu 24.04 image so rolling hosted-image changes do not silently replace its browser dependency baseline. It builds the actual browser/binaries, verifies embedded assets, runs each named runtime-budget and scale proof once, exercises packaged/migration/browser smoke and preserves the standalone macOS cross-build check (Windows smoke builds the Windows binaries natively; a website-only `develop` push, which skips native smoke, cross-builds them here instead). The source/browser job builds and tests the embedded browser and verifies that generation leaves the tracked asset directory unchanged. The required `validate` check runs even after failure and requires every job family to succeed, except for the website-only and documentation-only omissions described in the release contract. Every main-bound PR and every develop push requires the full race matrix. Other skipped or cancelled families cannot pass it.
 
 Run `make ci-selection-check` on Linux or WSL. Its deploy tests depend on Linux `/proc` interfaces, so this target is not supported on native macOS.
 
-The exact names listed by `ORDINARY_BUDGET_TESTS` in the [Makefile](../Makefile) run as full ordinary-runtime or scale proofs. `make test-budgets` requires exact discovery and fresh execution whenever an owning package is selected, and also runs the existing ordinary maximum HTTP review-transfer test. The complete mixed import, review summary and publication limits, retained round occupancy and Hosted polling checks use their real database fixtures. Smaller behavior and corruption checks still run with race instrumentation.
+`make test` excludes only the exact [ORDINARY_BUDGET_TESTS](../Makefile) names from race runs. For each selected owner, `make test-budgets` requires fresh discovery and execution with `-race=false -v -count=1 -timeout=20m`, even with a `GO_TEST_RUN` filter. Discovery failures fail the target. The maximum HTTP review transfer and other full-size checks keep their real deadlines and assertions. `BACKFILL_REAL_SIZE_TEST` runs at full size here and with a smaller history under race. Smaller functional and corruption checks retain race coverage.
 
-CI supersedes older runs for the same PR or push branch; runs for different PRs and branches can run concurrently. The [CI scheduling contract](../tools/ci/scheduling.md) owns the workflow policy.
+`make offsite-smoke RCLONE=/absolute/path/to/rclone` exercises the built `fcd` operator commands against disposable loopback S3, including crypt encryption, retention, failed authentication, corruption and source-independent inactive restore. It also checks that the weekly restore proof stops a real rclone download before clearing its scratch. It requires an installed rclone but no real cloud credentials. CI pins and checksum-verifies rclone before running this qualification; ordinary Go tests do not start external tools. See the [offsite guide](offsite-backups.md) for an independent local MinIO fixture and the separate real-provider proof boundary.
 
-On Linux, install the Chromium revision for the pinned Playwright dependency and run `make browser-smoke` for the separate actual embedded-browser lifecycle check. The [packaged smoke guide](../tools/packagedsmoke/README.md#embedded-browser-lifecycle) owns setup, budgets and limitations. CI runs both executable smoke targets after the build.
+The full Go race matrix runs twelve shards. [CI selection](../tools/ci/README.md) packs packages and the top-level tests of long packages into shards by recorded duration, and each shard runs one test process at a time, because concurrent race processes on a hosted runner push request-deadline tests past their budgets. Locally the same tests can miss deadlines when the machine is loaded; lower `GO_TEST_JOBS` if that happens, and CI remains the authority. Every recorded and new test in a selected package runs exactly once, and subtests stay with their parent. Heavy fixtures open their stores through [`internal/fixturestore`](../internal/fixturestore/fixturestore.go), which builds each schema once per test process and gives every copy fresh identities; migration, bootstrap and compatibility tests keep opening fresh stores. CI supersedes older runs for the same PR or push branch; runs for different PRs and branches proceed at once. The [CI scheduling contract](../tools/ci/scheduling.md) owns the job inventory and concurrency groups. The selected runtime-budget and scale proofs run without race instrumentation in packaged qualification. Other selected tests run under race instrumentation. Each race call keeps the twenty-minute deadline, and a shard runs all its calls even after one fails.
+
+Go module and compiled-object caching is enabled for race, qualification and native jobs, with the Go version, operating system and `go.sum` included by the pinned setup action. Race builds use a distinct `GOCACHE` path so their cached objects remain separate from ordinary builds. No test database, credential, provider capture or packaged runtime state is cached. `-count=1` forces tests to execute on every run even when compiled objects are restored. Cache misses or eviction affect speed, not coverage or pass criteria. Packaged qualification installs browser system dependencies separately from the pinned Chromium download, with ten- and five-minute setup bounds respectively. Slow Ubuntu package mirrors therefore have their own budget and failure step; browser smoke still has its independent two-minute limit.
+
+For browser dependency setup, the disposable Ubuntu runner prefers the HTTPS Ubuntu archive over the Azure archive that stalled large package downloads in qualification. The [runner image's existing mirror-list transport](https://github.com/actions/runner-images/blob/main/images/ubuntu/scripts/build/configure-apt-sources.sh) remains in use, with Azure and Ubuntu security archives retained as fallbacks. This changes mirror priorities only; package suites, signing keys, validation and setup/test deadlines are unchanged. The selected order follows [APT's mirror-list priority semantics](https://manpages.ubuntu.com/manpages/noble/man1/apt-transport-mirror.1.html).
+
+`make build` builds the embedded browser (generated, not committed) and produces CGO-free `fc`, `fcd` and `fcmcp` binaries. `make smoke` runs the built daemon, CLI and MCP binaries together in a private synthetic fixture, checking bootstrap, exact mutation replay, bounded stream cancellation, same-session reuse and restart. It never rebuilds the binaries; the [packaged smoke guide](../tools/packagedsmoke/README.md) owns its budgets and proof limits. The [MCP guide](mcp.md) describes its local stdio tool interface. CI also cross-compiles Windows amd64 and macOS arm64 and runs the packaged workload on native Windows/macOS runners. The required `validate` result requires every selected race shard and native job to pass. The [CI selection contract](../tools/ci/README.md#go-race-scope) defines when all twelve race shards are required. The packaged smoke guide records actual native outcomes and remaining limits; cross-compilation alone is not runtime proof. Go's `GO` and `GOFMT` Make variables can select a locally installed toolchain. The browser guide documents the generated browser build and direct Go builds without Node.
+
+On Linux, install the Chromium revision for the pinned Playwright dependency and run `make browser-smoke` for the separate actual embedded-browser lifecycle check. The [packaged smoke guide](../tools/packagedsmoke/README.md#embedded-browser-lifecycle) owns setup, budgets and limitations. Linux CI's packaged qualification job runs `make smoke`, `make offsite-smoke` and `make browser-smoke` after building the service. Native Windows/macOS CI runs the coordination and upgrade packaged workloads; it does not run the Linux migration or browser targets.
+
+The optional [CodeRabbit golangci-lint integration](https://docs.coderabbit.ai/tools/golangci-lint) discovers the root [`.golangci.yml`](../.golangci.yml). It retains all 28 documented assertive-profile linters and test analysis while supplying the `packaged_smoke` tag, so the packaged test package can be type-checked without executing its workloads. A repository config replaces the generated provider profile; keep that enabled set explicit. With golangci-lint 2.14.0 and the project Go toolchain, use `golangci-lint config verify` and `golangci-lint run ./tools/packagedsmoke` for focused validation. This optional lint does not replace `make check` or packaged runtime proof; local results do not establish CodeRabbit's exact sandbox invocation or platform coverage.
 
 Explicit [browser coordination views](browser-coordination.md) read worker pause/focus and note current/history data without mutation or automatic archive expansion.
 
-## Private profile file
+CLI `version` reports the running executable’s source revision and source state (`clean`, `modified` or `unknown`) alongside its version. `context` and `doctor` include `client_version`, `client_source_revision` and `client_source_state`. Unknown build metadata is explicit. The MCP connection reports its own running client, which may differ from a newly invoked launcher after an upgrade; reconnect the host’s existing MCP session to load the replacement. This metadata identifies the client, not the service runtime.
 
-Use the local [profile setup commands](onboarding.md#private-agent-setup-commands) to create a private configuration and optional POSIX bound launcher. Setup returns the configured identity with `verified: false`; `doctor` performs the separate authenticated check. Creation requires explicit profile selectors, preserves existing files, and never provisions or reads credentials.
+## Stack and develop
 
-The default file is `firecontroller/profiles.json` under the OS user configuration directory. Linux honors an absolute `XDG_CONFIG_HOME`, otherwise `$HOME/.config`. Windows uses `APPDATA`; macOS uses `$HOME/Library/Application Support`. An unavailable or relative default directory fails rather than selecting a file from the working directory. An explicit `--profiles-file PATH` overrides the file location. CLI and MCP use one shared resolver. Windows prefers the exact `APPDATA` spelling and selects a stable case variant only when it is absent; neither interface depends on map iteration order. The shared resolver table passed on Linux and in a native Windows Go test executable; this is focused path-selection proof, not a new claim about Windows filesystem isolation.
+Stack PRs into `main` are slices of `develop`, and `develop` must contain every stack PR's head commit. The `Develop contains head` status checks exactly that with Git ancestry ([workflow](../.github/workflows/develop-contains-head.yml)): a PR head that is behind `develop` passes, and a head with any commit `develop` never received fails. When `develop` moves, the workflow checks every open PR. It skips the write if the latest status already has the same result and description. A push to a PR into `main` or a stack branch cannot start a workflow that only `develop` has, so FireController dispatches the workflow on `develop` for each new queued PR head ([integration report](review-source.md#integration-branch)). The checker always runs from `develop`. The status is required on `main`.
 
-Store this file outside the tracked checkout with permissions suitable for private configuration:
+- **When you [roll up PRs](../skills/firecontroller-use/SKILL.md#if-you-run-the-project),** the combined head must also reach `develop`. Check that `develop` contains the new merge commit before merging the bottom PR into `main`.
+- **New work** starts on `develop` and is later cut into a stack slice, which passes at once.
+- **Review fixes** are committed on the stack branch that holds the reviewed code, so the fix is one commit in both places. FireController's [integration branch](review-source.md#integration-branch) setting (`develop` here) merges each stack push into `develop` within minutes; a conflict goes to the PR's review owner and the status stays red until someone merges the head into `develop` by hand. Later stack branches pick the fix up at their next restack.
+- **Never rebase or force-push a stack branch.** New commits would be missing from `develop`.
+- **"Contained" is not proof the content is there.** Some reconciling merges recorded a slice as merged and kept `develop`'s files. Before saying a slice is already in `develop`, and before merging `develop` into `main`, run [`tests-not-on-develop.py`](../tools/diagnostics/README.md#tests-missing-from-develop) and look at what the listed tests covered. Many were renamed or replaced on purpose; copy the doubtful ones into a scratch copy of `develop` and run them.
+- **CI travels with the code.** A slice that adds code or tests also carries the Makefile and workflow lines that run them; a CI change several slices need goes in the lowest one. `tools/ci/test-coverage.py`, run by `make ci-selection-check`, runs each directory in `SUITES` and verifies that tests actually started from each tracked `test_*.py`. The workflow requires a successful completion output. A test that must not run in CI goes in [`tools/ci/test-coverage-skips.txt`](../tools/ci/test-coverage-skips.txt) with its reason. Go and browser tests run whole-tree and are not listed.
 
-```json
-{
-  "version": 1,
-  "profiles": {
-    "project-builder": {
-      "server_url": "http://127.0.0.1:8080",
-      "instance_id": "instance-local",
-      "project_id": "project-example",
-      "worker_id": "builder",
-      "credential_file": "credentials/builder.token"
-    }
-  }
-}
-```
+## Easy to miss
 
-The configuration must be a regular file containing valid UTF-8 and strict JSON with known, exactly cased fields and unique keys, at most 1 MiB. The CLI checks file kind before opening and again before reading; FIFO, device, and directory inputs fail with `profiles_not_regular`. Malformed UTF-8 bytes and unpaired Unicode surrogate escapes fail with `profiles_invalid_encoding` before JSON decoding can repair identity text. Valid surrogate pairs, Unicode literals (including U+FFFD), and escaped-backslash literal text remain valid. All configured profiles currently require valid nonempty identity fields and a credential-file reference. Remote URLs require HTTPS; HTTP is restricted to literal loopback addresses or `localhost`. URLs cannot contain embedded credentials, queries, or fragments. The local `context` command validates the credential reference as required text and never resolves or opens it. Service commands resolve a relative reference against the profile file directory and load a bounded owner-private regular credential file; they never evaluate shell or environment expressions.
+- **A new page** also needs its route in `uiRoute` in `internal/webui/webui.go`. Without it, links inside the app work but a reload or direct link returns a JSON 404.
+- **A new server error code** also goes in `serverErrorCodes` in `webapp/src/api.ts`, or the browser shows a generic error.
+- **A new normal wait** in review scheduling goes in `normalStopReasons` in `internal/reviewexec/held_faults.go`. Otherwise it counts as a fault, and its retries can spend reviews.
+- **Anything new that is stored** needs a limit or a clean-up in the same change.
+- **An index** must not use `julianday` on times with nanoseconds. SQLite versions round them differently, so another version's integrity check fails. Cut the text to milliseconds first: `julianday(substr(x,1,23))`.
+- **A new Python file in `tools/deploy`** also goes in `MODULES` in `tools/install/deploy_helper_package.py`, or deploys refuse to start. Host tools that a deploy does not load live elsewhere, such as `tools/restore-proof`.
+- **Stored data that changes on every start** needs excluding in `tools/packagedsmoke/upgrade_test.go`, which compares the whole database across restarts.
+- **Expected "not available" answers** the website asks for should be a normal reply with a flag, not an HTTP error. The browser smoke fails on any status of 400 or above that it does not know.
+- **File permission tests** expect `umask 022`. With 002 or 077, some fail for no real reason.
+- **Unpushed commits for `develop`** are rebased onto the newest `develop`, not merged with it. A deploy follows only first parents, so a merge can hide commits that already passed.
+- **Bulk GitHub reads** (more than a few dozen calls) run one at a time and stop while a reserve of the hourly allowance is left. Agents and the server can share one GitHub login, and a drained allowance stops the server's own reads.
 
-```sh
-fc --profiles-file /private/profiles.json --profile project-builder context
-```
+### Slow or refused reads
 
-An explicit profile overrides the per-process `FC_PROFILE` default. There is no persisted active profile. The response contains only `profile`, `server_url`, `instance_id`, `project_id`, and `worker_id`; these are local configuration, not verified server facts. Success uses compact JSON on stdout. Failures use a stable code, message, and next action as JSON on stderr with clean stdout. Exit codes are 0 for success, 2 for arguments or invalid operation options, 3 for local configuration/credential/output failures, 4 for instance mismatch or conflicts, 5 for connection/service failure or the service deadline, and 6 for explicit caller/signal cancellation. Mutation recovery uses the caller's explicit idempotency key.
+Reads that pass their time limit are refused as `overloaded`. Count database pages before timing anything, because timings vary too much on a busy machine: run the page's statements against a private full-size copy and add up `SQLITE_DBSTATUS_CACHE_MISS` for each one. The usual cause is a plan that walks a whole project's history; start from the listed IDs with `CROSS JOIN` or `INDEXED BY`. Then add the read to `TestRepeatedReviewReadsStaySmallAtRealSize`, which holds it to a page budget.
 
-## Proof and limits
+## Proof records
 
-See the historical [proof record](records/development.md#proof-and-limits).
-
-## Coordination service proof
-
-Public HTTP tests exercise bootstrap/restart identity, private credentials, project grants and revocation, stable verified repository binding, strict request parsing, project/principal/filter cursor isolation, retained idempotency receipts, revision races, and atomic domain/history/event writes. Basic job and message operations perform no provider work. A repository resolver is injected for those tests; live GitHub behavior is not claimed by the offline suite. Packaged Linux startup and shutdown checks cover readiness, authenticated instance inspection and domain route registration.
-
-SQLite uses WAL, FULL synchronization and foreign keys on local storage. Write admission is bounded to two seconds, busy timeout is zero, and contention returns `overloaded` without an automatic retry. Explicit project creation verifies GitHub identity outside transactions with a five-second provider deadline; exact retained retries avoid that call. These bounds and focused tests do not establish fleet throughput or a production latency budget. Basic native Windows bootstrap, health/readiness, authenticated instance inspection and reopening the same durable instance passed after correcting drive-path file URIs. These checks do not establish Windows domain operations or filesystem access-control guarantees. The [packaged smoke guide](../tools/packagedsmoke/README.md#native-platform-gate) records newer Windows/macOS runner coverage. Power-loss durability, off-host backup durability, operational disaster cutover and hostile same-user filesystem isolation remain unproven. Executed local backup/restore checks and their limits are recorded in [backup proof](backups.md#proof-status-and-limits).
-
-Domain startup migrations have a separate [operator-configurable per-domain budget](hosting.md#startup-schema-migrations), defaulting to 30 seconds and bounded at 24 hours. The daemon applies it through an immutable store-open option without changing the two-second live write budget. Focused fake-time tests exercise default expiry after partial work, rollback of schema and version metadata, identical work completing on an explicit longer-budget retry, per-domain budget renewal, cancellation and repeat-startup no-ops. A synthetic retained-history test includes 131 finalized capture-bearing native operations across the 128-operation backfill page boundary, compares complete source rows and canonical proofs, and refuses a corrupt last capture after deriving the preceding full page. Daemon tests reject invalid durations before state creation and refuse a failed schema before listening. These are controlled local contract checks, not fleet throughput, live upgrade or deployment proof.
-
-## Read-only agent commands
-
-Supply `FC_PROFILE` through the agent host's process environment or select `--profile` explicitly. Profiles remain private, per-process bindings; selecting one never changes another agent's identity. Relative credential paths resolve against the profile file, independent of the command working directory.
-
-| Command | Returned scope |
-| --- | --- |
-| `fc doctor` | Verified binding, private pause state and role brief when available. Keep this output private. |
-| `fc workers list` | One compact active-worker page in the bound project; `--include-retired` also includes retired workers. |
-| `fc notes read NOTE_ID` | One full current note. |
-| `fc notes list` | One compact pending page for the bound worker and its currently assigned jobs; explicit scope/filter flags narrow or broaden selection. |
-| `fc notes history NOTE_ID` | One compact immutable-revision page. |
-| `fc notes revision NOTE_ID REVISION` | One full selected revision. |
-| `fc workers pause-state` | Bound worker’s explicit pause, reason and independent revision. |
-| `fc workers pause-history` | One explicit bounded pause-history page. |
-| `fc jobs list` | One compact job page; optional worker/status filters. |
-| `fc jobs primary` | Bound worker’s compact primary-job selection and independent revision. |
-| `fc jobs primary-history` | One explicit bounded page of primary-job changes. |
-| `fc jobs assigned` | One compact page filtered to the bound worker; optional status filter. |
-| `fc jobs read ID` | Current job detail, brief, progress, checklist and pending job notes. See [current job reads](job-context.md) for the separate worker coordination reads. |
-| `fc jobs history ID` | Explicit bounded revision-history page. |
-| `fc jobs progress-history ID` | One explicit newest-first page of unified progress history. |
-| `fc jobs checklist ID` | Current ordered checklist, its revision and the current job revision. |
-| `fc jobs checklist-history ID` | Explicit newest-first full checklist revision page. |
-| `fc reviews execution` | Stored project execution configuration and revision; no provider check. |
-| `fc reviews operations` | One compact newest-first page of retained operations, default five pending; `--all` includes terminal and held history. |
-| `fc reviews operation ID` | Compact retained status, stage and next action; `--diagnostics` returns the full retained operation. |
-| `fc reviews queue` | Stored review queue; defaults to five compact PR entries. |
-| `fc reviews pull NUMBER` | Explicit PR summary and attempt history; optional `--snapshot`. |
-| `fc reviews runs NUMBER` | Stored run summaries, default five; optional `--snapshot`. |
-| `fc reviews run ID` | Explicit full findings, decisions and fix evidence; optional `--snapshot`. |
-| `fc inbox list` | Bound worker's compact message previews; optional unread/unacknowledged filters. |
-| `fc inbox thread ID` | Explicit bounded conversation page with full bodies. |
-
-Project management also supports [prepared review import](review-import.md#selected-sources-and-destination) through `fc reviews import-preview --file ABSOLUTE_PATH` and `fc reviews import-apply --file ABSOLUTE_PATH --preview SHA256 --key KEY`. Preview is provider-free and read-only; apply uses the existing guarded observation receipt. Select a profile with the owning contract's project-management or instance-administration authority; ordinary project read/write permission is insufficient.
-
-Review queue/run lists accept `--limit` and `--cursor`; omitted limits select five entries. Review selectors validate before credentials or HTTP, and reads perform no provider refresh or review execution. Source timestamps and completeness remain observations, not readiness.
-
-List/history/thread reads accept `--limit` and `--cursor`; jobs accept `--status`, and `jobs list` also accepts `--worker`. Assigned jobs are a compact assignment list, without primary-job, checkpoint or full resume-context claims. Reads never change seen/ack state, job status or configuration. Unknown flags, repeated options and unsupported commands fail before credential loading or network work.
-
-Service calls use [bounded identity recovery](agent-client.md#connection-reuse-and-bootstrap-recovery) before dispatch, with up to ten seconds for bootstrap and five seconds for ordinary reads under the caller's deadline. Each scoped request carries the expected instance and bound worker; the server rejects a replacement instance before exposing data. The reusable typed client rejects redirects, invalid Unicode/duplicate or incomplete JSON, contradictory pagination and oversized responses. Explicit detail/history limits are larger than compact lists; errors have a separate small budget and preserve safe codes, current revision and request identity without dumping raw responses.
-
-At the initial CLI checkpoint, the integrated Linux/WSL binaries passed 17 hands-on checks using a real loopback service and read-only GitHub repository verification for two projects. The checks cover profile interleaving, private relative credentials, compact and explicit reads, scoped pagination, unchanged read state, restart, malformed expected-instance rejection, redirect/privacy failures, Ctrl-C cancellation and the then-current total five-second command deadline. That historical deadline check does not establish the current bootstrap-plus-operation budget. Public unit/race tests and vet provide complementary failure-path evidence; successful cross-compilation is not native execution.
-
-Profile/credential errors and local command results remain separate from service authentication errors. Linux ordinary private-file controls do not establish hostile same-user filesystem isolation. Native Windows CLI/profile and MCP stdio smoke passed. Fifteen additional native Windows service-backed groups passed for doctor, scoped job/message reads and mutations, original-key replay, recipient seen/ack, MCP reads and job-create/replay, and service restart retaining instance identity and receipts. Platform access-control strength and real host asynchronous delivery remain unproven; the packaged smoke guide records newer native macOS workload proof.
-
-Native execution reads and explicit-key requests are described in [review execution](review-execution.md#bound-execution-tools). Native CLI/hosted evidence reads and guarded decision/fix/finalization commands are described in [review evidence controls](review-controls.md#bound-cli-and-mcp). They operate on native evidence IDs, independently of imported browser run IDs.
-
-## Explicit agent mutations
-
-[Primary-job replacement](worker-focus.md#agent-surfaces-and-proof) uses `jobs primary-set JOB_ID` or `jobs primary-clear`, with the independent focus `--expect-revision` and explicit `--key`. The target worker comes from the profile. It never changes job status or selects a primary automatically.
-
-Quick local mutations use the same private profile and a five-second operation budget after bounded identity verification. They send one request and return a compact completed resource/revision result; they do not reread full history. Such a result is not a pending-operation receipt. Variable-duration [review execution](review-execution.md#collecting-review-results), [source refresh](review-source.md) and explicit [public review checkpoints](review-publication.md) wait briefly for a useful result, with an operation receipt as fallback and an explicit wait override. Each invocation requires an explicit `--key` of at most 128 printable ASCII bytes without surrounding whitespace. Use a distinct key for each intended action and preserve it with the exact normalized request and binding for recovery. No command silently generates a replacement key or automatically retries a mutation after a transport failure.
-
-| Command | Required and optional request fields |
-| --- | --- |
-| `fc notes add --body TEXT --key KEY` | Reminder for the bound worker by default; explicit job/phase/worker and body-file selection follow the [note contract](notes.md). |
-| `fc notes update NOTE_ID --expect-revision N --key KEY` | Patch only supplied scope, kind, body or status fields; consuming a note requires no unchanged body echo. |
-| `fc workers pause --reason TEXT --key KEY --expect-revision N` | Guarded bound-worker coordination pause; reason is explicit, including an empty string. |
-| `fc workers resume --key KEY --expect-revision N` | Explicitly clear the pause and reason without changing jobs or focus. |
-| `fc jobs create --key KEY --title TITLE` | Optional `--brief TEXT`, `--worker ID`, `--status STATUS`; defaults to active. |
-| `fc jobs update ID --key KEY --expect-revision N` | Updates only selected metadata or progress. Progress flags are `--progress`, `--next`, `--blocker` and repeatable `--evidence`; see [job progress](job-progress.md#current-compatibility) for clear semantics. |
-| `fc jobs checklist-set ID --key KEY --expect-revision N --expect-checklist-revision C` | Exactly one of `--items JSON` or `--items-file PATH`; guarded ordered replacement, with unchanged content reported explicitly. |
-| `fc inbox send --key KEY --to WORKER_ID --body TEXT` | Optional `--reply-to MESSAGE_ID`; the bound worker is the sender. |
-| `fc inbox seen MESSAGE_ID --key KEY` | Only the bound actual recipient can change seen state. |
-| `fc inbox ack MESSAGE_ID --key KEY [--worker WORKER_ID]` | Acknowledgment also establishes seen state; selecting another recipient requires project management. |
-
-The parser rejects incomplete, repeated, oversized and malformed arguments before opening profiles or credentials or contacting the service. Brief and body text remain exact UTF-8; selected title/assignment normalization follows the API. Omitted edit fields stay unchanged. Guarded edits return the current revision on conflict. A retained key replays the original receipt after current authorization; it never overwrites a newer revision.
-
-A disconnected, timed-out or canceled write can already have committed. Such diagnostics include `outcome_unknown: true` and instruct the caller to recover with the same key, request and instance/worker binding. Invalid receipts and failures writing a successful receipt to stdout also preserve that uncertainty. Pre-dispatch cancellation and validated request refusals do not claim an uncertain commit. Never turn an unknown outcome into a new action by creating another key. The server remains the authority for receipt replay and access.
-
-This slice does not persist a client retry journal. Callers retain the key, request and originating binding; changing a profile or rebinding to a restored instance is not recovery of that pending action.
-
-The [project-map agent commands](project-map.md#agent-commands) add explicit compact map reads, full guarded editorial replacements and independent job/workstream references. Ordinary job reads do not expand map content.
-
-## Incoming message replay
-
-`fc inbox snapshot` and `fc inbox events` expose the scoped [message-event API](message-events.md). Snapshot includes a compact inbox page and its same-transaction event cursor. Events replays one page or waits up to four seconds for a relevant change, within the normal five-second operation budget after identity verification. Full message bodies and explicit seen/ack actions remain separate calls. The explicit [quiet wait](message-wait.md), `fc inbox wait --cursor CURSOR`, consumes the persistent stream and returns the first new incoming-message event page or a bounded timeout; its default wait is 25 seconds, with no intermediate heartbeat output.
-
-## Combined client, transport and browser proof
-
-See the historical [proof record](records/development.md#combined-client-transport-and-browser-proof).
-
-## Historical agent-call calibration
-
-These measurements used the retired latest-checkpoint client operation, not today's job-detail or progress-history read.
-
-On the checkpoint source identified in [checkpoint proof](job-checkpoints.md#proof-and-limits), thirty actual CLI latest-checkpoint reads had a 4.51 ms median, 7.73 ms observed p95 and 8.13 ms maximum. Thirty sequential reads through one actual MCP stdio connection had a 1.83 ms median, 2.57 ms observed p95 and 2.83 ms maximum. All sixty succeeded; six additional outstanding MCP reads completed in 4.87 ms total. The fixture's SQLite row counts stayed unchanged.
-
-Each compact checkpoint contained 560 bytes of structured JSON; CLI stdout added one newline, while MCP's structured result plus compatibility text and JSON-RPC framing totaled 1,267–1,268 bytes. Transport size is not measured model-token cost. The reference was WSL2 x86-64 on an i7-12700KF, ten exposed logical CPUs, about 9.7 GiB memory, Go 1.27.2 and the packaged development binaries. Source and binary hashes stayed unchanged throughout; disposable state/processes were cleaned.
-
-These small samples use one small checkpoint on one developer machine. They establish neither fleet throughput, a release latency budget, remote-network behavior, provider isolation measurements nor installed-model scheduling. The broader [performance plan](acceptance.md#performance-proof) remains unmeasured.
-
-## Public website administration
-
-The profile-bound `fc publication read`, `preview`, `apply` and `unpublish` commands configure opt-in anonymous project content under an administrator profile. The [public website contract](public-site.md#agent-setup-commands) owns the input format, preview hash, exact retry and private/public field boundary. Routine worker commands do not load publication manifests or expose private records to the public site.
-
-## Optional offsite backup qualification
-
-After building `bin/fcd`, run `make offsite-smoke RCLONE=/absolute/path/to/rclone` to exercise operator push/status/fetch against disposable loopback S3, encrypted recovery, independent retention and failure paths. CI installs a pinned, checksum-verified transport and runs this check. Ordinary tests need no external binary or cloud account. See [offsite backups](offsite-backups.md) for isolation and proof limits.
-
-## Explicit native round controls
-
-Use `fc reviews rounds read --pr NUMBER --channel cli` for one compact native control. `grant` accepts `--min` and `--max` (or `--exact`), `taper` accepts `--taper` from 1 through 1,000, and `close` accepts no allocation fields. Mutations require `--expect-revision` (`--expected-revision` remains a compatible alias) and the caller's original `--key`; they perform no provider action. Both channels default to two clean rounds for taper. See [Per-PR review rounds](review-round-controls.md) for cumulative accounting, current authority, native completion and the deferred-consumer boundary.
-
-## Retained operation reads
-
-Use `reviews operations` to discover one page of retained operations and `reviews operation OPERATION_ID` for compact state and original Hosted observer freshness. `--all` includes terminal history, while `--diagnostics` on a selected operation returns full retained detail. The [operation contract](review-operations.md) owns filters, bounded waits, privacy and recovery semantics.
-
-## Explicit channel-front selection
-
-Use `fc reviews start --channel cli --key KEY` for one durable selection and at most one native child, or `--channel hosted` for the independent Hosted channel. Optional `--expect-pr NUMBER` and `--expected-configuration-revision REVISION` assert the selected target and accepted configuration. `fc reviews run-read --selection-id ID --wait-seconds SECONDS` observes the same selection and original child; it never starts another request. `start` defaults to a two-second wait and `run-read` to no wait; use `--wait-seconds 0` for an immediate receipt. Keep the original key when stdout is lost. A terminal hold requires a fresh authorized request after its cause is resolved. The [selection contract](review-round-controls.md#one-explicit-channel-front-run) owns bounds, recovery and the deferred automatic-scheduling boundary.
-
-## Native administration
-
-Use `workers role`, `workers role-set --expect-revision N --body TEXT --key KEY`, `roles list`, `roles history NAME` and `roles set NAME WORKER_ID --expect-revision N --key KEY` for scoped role briefs and roles. Use `reviews policy`, `reviews policy-configure --file /absolute/private.json --key KEY`, `reviews execution-configure --file /absolute/private.json --key KEY`, `workers create --name NAME --key KEY`, and `credentials grant|update|revoke`. Operation `--help` is local and runs before profiles or private files are read. Credential grant accepts either `--token-sha256` or an owner-private `--credential-file`; only the digest is transmitted. Permission replacement uses a private JSON file with complete expected and desired permission sets. Retain the original key and arguments after uncertain output; mutations are never automatically reposted.
-
-Use `workers retirement WORKER_ID` before `workers retire WORKER_ID --key KEY`. `workers list --include-retired` explicitly includes historical identities. `inbox list --worker WORKER_ID` selects a recipient without changing the acting worker; `inbox ack MESSAGE_ID --worker WORKER_ID --key KEY` requires current project management when acknowledging for another recipient. See [retirement](worker-retirement.md) for blockers and race semantics.
-
-## Selected imports and local discovery checks
-
-Run `fc help` and the selected operation’s local help before selecting an administrator’s profile. The [prepared review import](review-import.md) remains a guarded workflow. Prepared coordination and map imports and selected history collection are retired; retained records remain covered by backup validation.
+Executed proof, QA and validation records for this contract are in [records/development.md](records/development.md).

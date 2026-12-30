@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
@@ -46,11 +45,6 @@ func TestManagedRetentionSkipsVerificationWithoutPruningCandidate(t *testing.T) 
 }
 
 func TestManagedRetentionGetsFreshBudgetAfterCompletedCreationExpires(t *testing.T) {
-	// Advance only the scheduler clock, not the runner's SQLite/restore execution time.
-	synctest.Test(t, testManagedRetentionGetsFreshBudgetAfterCompletedCreationExpires)
-}
-
-func testManagedRetentionGetsFreshBudgetAfterCompletedCreationExpires(t *testing.T) {
 	f, initial := newManagedFixture(t, 1)
 	if reports := runManaged(t, initial, 1); len(reports) != 0 {
 		t.Fatal(reports)
@@ -69,7 +63,7 @@ func testManagedRetentionGetsFreshBudgetAfterCompletedCreationExpires(t *testing
 	// against the short deadline this test deliberately exhausts. The
 	// manager still registers and prunes the real on-disk bundles below.
 	fixtureCtx, stopFixture := context.WithTimeout(t.Context(), time.Minute)
-	completed, err := m.create(fixtureCtx, f.store, f.dir, cfg.Destination)
+	completed, err := createManaged(fixtureCtx, f.store, core.NewID("backup"), f.dir, cfg.Destination, nil)
 	stopFixture()
 	if err != nil {
 		t.Fatal("could not create the completed fixture bundle", err)

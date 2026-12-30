@@ -17,9 +17,9 @@ func lockState(path string) (func(), error) {
 	if err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		_ = f.Close()
 		if errors.Is(err, syscall.EWOULDBLOCK) {
-			return nil, fmt.Errorf("another helper owns this project's local wake state: %w", err)
+			return nil, fmt.Errorf("another helper owns the local wake state: %w", err)
 		}
-		return nil, fmt.Errorf("acquiring the project's local wake state lock failed: %w", err)
+		return nil, fmt.Errorf("acquiring the local wake state lock failed: %w", err)
 	}
 	return func() { _ = f.Close() }, nil
 }

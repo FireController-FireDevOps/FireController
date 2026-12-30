@@ -11,14 +11,15 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/reviews"
 )
 
-// WithNativeProjection connects journal transitions and adjudication changes
-// to the native browser projection in the same transaction. The owner must
-// install the reviews and evidence schemas before accepting requests. Isolated journal users
+// WithNativeProjection connects queue enrollment, journal transitions and
+// adjudication changes to the native browser projection in the same transaction. The owner must
+// install the reviews, evidence and inbox schemas before accepting requests. Isolated journal users
 // need not install a browser projection.
 func WithNativeProjection() EngineOption {
 	return func(e *Engine) {
 		e.publishAdjudication = publishReviewAdjudication
 		e.publishAttempt = publishAttemptTransition
+		e.publishQueue = reviews.PublishExecutionQueue
 	}
 }
 
@@ -27,6 +28,10 @@ func projectionFindingID(evidenceID string, finding int64) string {
 }
 
 func publishReviewAdjudication(ctx context.Context, tx *sql.Tx, scope core.Scope, state ReviewAdjudication) error {
+	return publishReviewAdjudicationWithCorrection(ctx, tx, scope, state, nil)
+}
+
+func publishReviewAdjudicationWithCorrection(ctx context.Context, tx *sql.Tx, scope core.Scope, state ReviewAdjudication, correction *reviews.NativeFixCorrection) error {
 	input := reviews.NativeAdjudication{
 		SourceRunID: state.EvidenceID,
 		Finalized:   state.Finalized,
@@ -40,11 +45,14 @@ func publishReviewAdjudication(ctx context.Context, tx *sql.Tx, scope core.Scope
 		}
 	}
 	var evidence ReviewEvidence
-	needEvidence := state.Finalized
+	needsEvidence := state.Finalized
 	for _, finding := range state.Findings {
-		needEvidence = needEvidence || finding.RouteID != ""
+		if finding.RouteID != "" {
+			needsEvidence = true
+			break
+		}
 	}
-	if needEvidence {
+	if needsEvidence {
 		var err error
 		evidence, _, err = loadReviewAdjudication(ctx, tx, scope.ProjectID, state.EvidenceID)
 		if err != nil {
@@ -63,7 +71,10 @@ func publishReviewAdjudication(ctx context.Context, tx *sql.Tx, scope core.Scope
 		if err != nil {
 			return err
 		}
-		input.Findings = append(input.Findings, reviews.NativeFindingUpdate{
+		if route != nil {
+			finding.Severity, finding.SeverityReason = route.Severity, route.SeverityReason
+		}
+		input.Findings = append(input.Findings, reviews.NativeFindingUpdate{Severity: finding.Severity, SeverityReason: finding.SeverityReason,
 			Route:            route,
 			OperationalProof: finding.OperationalProof,
 			SourceFindingID:  projectionFindingID(state.EvidenceID, finding.Finding),
@@ -75,6 +86,10 @@ func publishReviewAdjudication(ctx context.Context, tx *sql.Tx, scope core.Scope
 			ProofNote:        finding.ProofNote,
 			ResolvedAt:       finding.FixedAt,
 		})
+	}
+	if correction != nil {
+		_, _, err := reviews.UpdateNativeAdjudicationCorrection(ctx, tx, scope, input, *correction)
+		return err
 	}
 	_, _, err := reviews.UpdateNativeAdjudication(ctx, tx, scope, input)
 	return err
@@ -99,7 +114,7 @@ func projectedFindingRoute(ctx context.Context, tx EvidenceQuery, evidence Revie
 	if route.ID != finding.RouteID || route.ProjectID != evidence.ProjectID || route.RepositoryID != evidence.Anchor.RepositoryID || route.SourceEvidenceID != evidence.ID || route.Finding != finding.Finding || route.SourcePullNumber != evidence.Anchor.PullNumber || route.SourceHeadSHA != evidence.Anchor.CandidateSHA || route.TargetPullNumber == route.SourcePullNumber || route.State != "active" || route.RoutingReason != finding.Reason || route.RoutingActorID != finding.ActorID || route.CreatedAt != finding.DecidedAt {
 		return nil, adjudicationStorageError()
 	}
-	return &reviews.FindingRoute{ID: route.ID, TargetPullNumber: route.TargetPullNumber, Revision: route.Revision, State: route.State, Disposition: route.Disposition, Reason: route.Reason, Actor: route.ActorID, DecidedAt: route.DecidedAt, FixSHA: route.FixSHA, ProofNote: route.ProofNote, FixedAt: route.FixedAt}, nil
+	return &reviews.FindingRoute{Severity: route.Severity, SeverityReason: route.SeverityReason, ID: route.ID, TargetPullNumber: route.TargetPullNumber, Revision: route.Revision, State: route.State, Disposition: route.Disposition, Reason: route.Reason, Actor: route.ActorID, DecidedAt: route.DecidedAt, FixSHA: route.FixSHA, ProofNote: route.ProofNote, FixedAt: route.FixedAt}, nil
 }
 
 func attachFindingRoutes(ctx context.Context, tx *sql.Tx, evidence ReviewEvidence, state ReviewAdjudication, run *reviews.RunInput) error {
@@ -112,6 +127,9 @@ func attachFindingRoutes(ctx context.Context, tx *sql.Tx, evidence ReviewEvidenc
 			return err
 		}
 		run.Findings[i].Route = route
+		if route != nil {
+			run.Findings[i].ApplySeverity(route.Severity, route.SeverityReason)
+		}
 	}
 	return nil
 }

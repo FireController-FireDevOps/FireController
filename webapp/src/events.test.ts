@@ -5,16 +5,8 @@ import type { InboxSnapshot, MessageEventPage, WatchCallbacks } from './types';
 
 const projectId = 'project_one';
 const workerId = 'worker_one';
-const snapshot: InboxSnapshot = {
-  inbox: { items: [], cursor: '', has_more: false },
-  event_cursor: 'snapshot_cursor',
-};
-const emptyPage: MessageEventPage = {
-  items: [],
-  cursor: 'processed_cursor',
-  has_more: false,
-  timed_out: false,
-};
+const snapshot: InboxSnapshot = { inbox: { items: [], cursor: '', has_more: false }, event_cursor: 'snapshot_cursor' };
+const emptyPage: MessageEventPage = { items: [], cursor: 'processed_cursor', has_more: false, timed_out: false };
 const eventJSON = JSON.stringify(emptyPage);
 const frame = `event: message-events\nid: ${emptyPage.cursor}\ndata: ${eventJSON}\n\n`;
 
@@ -23,10 +15,7 @@ function response(
   status = 200,
   contentType = 'text/event-stream',
 ): Response {
-  return new Response(typeof body === 'string' ? body : body, {
-    status,
-    headers: { 'content-type': contentType },
-  });
+  return new Response(typeof body === 'string' ? body : body, { status, headers: { 'content-type': contentType } });
 }
 function makeSource(overrides: Partial<MessageWatchSource> = {}): MessageWatchSource {
   return {
@@ -50,12 +39,7 @@ function makeSource(overrides: Partial<MessageWatchSource> = {}): MessageWatchSo
   };
 }
 function callbacks(overrides: Partial<WatchCallbacks> = {}): WatchCallbacks {
-  return {
-    snapshot: () => undefined,
-    events: () => undefined,
-    status: () => undefined,
-    ...overrides,
-  };
+  return { snapshot: () => undefined, events: () => undefined, status: () => undefined, ...overrides };
 }
 async function flushMicrotasks(): Promise<void> {
   for (let index = 0; index < 40; index += 1) await Promise.resolve();
@@ -206,10 +190,7 @@ describe('SSE parser and message watch', () => {
           resource_id: 'message_one',
           revision: 1,
           actor_id: 'actor_one',
-          payload: {
-            conversation_id: 'conversation_one',
-            recipient_worker_id: workerId,
-          },
+          payload: { conversation_id: 'conversation_one', recipient_worker_id: workerId },
           created_at: '2026-10-15T00:00:00Z',
         },
       ],
@@ -311,17 +292,10 @@ describe('SSE parser and message watch', () => {
     const controller = new AbortController();
     const statuses: string[] = [];
     const source = makeSource({
-      snapshot: async () => ({
-        ...snapshot,
-        event_cursor: `snapshot_${++snapshots}`,
-      }),
+      snapshot: async () => ({ ...snapshot, event_cursor: `snapshot_${++snapshots}` }),
       openStream: async (_worker, _cursor, _limit, signal) => {
         opened += 1;
-        if (opened === 1)
-          return {
-            response: response('', 409, 'application/json'),
-            close: () => undefined,
-          };
+        if (opened === 1) return { response: response('', 409, 'application/json'), close: () => undefined };
         return controlledStream('', signal, false);
       },
       readFailure: async () => new ApiError('resync_required', 'safe resync', 409),
@@ -354,18 +328,12 @@ describe('SSE parser and message watch', () => {
       const cursors: string[] = [];
       const resync = new ApiError('resync_required', 'safe resync', 409);
       const source = makeSource({
-        snapshot: async () => ({
-          ...snapshot,
-          event_cursor: `snapshot_${++snapshots}`,
-        }),
+        snapshot: async () => ({ ...snapshot, event_cursor: `snapshot_${++snapshots}` }),
         openStream: async (_worker, cursor, _limit, signal) => {
           cursors.push(cursor);
           const stream =
             transport === 'HTTP 409'
-              ? {
-                  response: response('', 409, 'application/json'),
-                  close: () => undefined,
-                }
+              ? { response: response('', 409, 'application/json'), close: () => undefined }
               : controlledStream('event: error\ndata: {"code":"resync_required"}\n\n', signal);
           return {
             ...stream,
@@ -414,10 +382,7 @@ describe('SSE parser and message watch', () => {
       },
       openStream: async () => {
         opened += 1;
-        return {
-          response: response('', 409, 'application/json'),
-          close: () => undefined,
-        };
+        return { response: response('', 409, 'application/json'), close: () => undefined };
       },
       readFailure: async () => new ApiError('resync_required', 'safe resync', 409),
     });
@@ -435,10 +400,7 @@ describe('SSE parser and message watch', () => {
     const source = makeSource({
       openStream: async () => {
         opened += 1;
-        return {
-          response: response('', 403, 'application/json'),
-          close: () => undefined,
-        };
+        return { response: response('', 403, 'application/json'), close: () => undefined };
       },
       readFailure: async () => new ApiError('forbidden', 'safe forbidden', 403),
     });
@@ -523,18 +485,9 @@ describe('SSE parser and message watch', () => {
 
 describe('replacement of only the retired cookie transport', () => {
   it.each([
-    {
-      label: 'ordinary callback failure',
-      failure: new Error('delivery failed'),
-    },
-    {
-      label: 'typed callback refusal',
-      failure: new ApiError('forbidden', 'delivery refused', 403),
-    },
-    {
-      label: 'transport-shaped callback failure',
-      failure: new ApiError('resync_required', 'delivery failed', 409),
-    },
+    { label: 'ordinary callback failure', failure: new Error('delivery failed') },
+    { label: 'typed callback refusal', failure: new ApiError('forbidden', 'delivery refused', 403) },
+    { label: 'transport-shaped callback failure', failure: new ApiError('resync_required', 'delivery failed', 409) },
   ])('keeps $label terminal even after connection retirement', async ({ failure }) => {
     const owner = new AbortController(),
       first = new AbortController();
@@ -548,10 +501,7 @@ describe('replacement of only the retired cookie transport', () => {
       openStream: async (_worker, cursor, _limit, signal) => {
         cursors.push(cursor);
         return cursors.length === 1
-          ? {
-              ...controlledStream(frame, first.signal, false),
-              signal: first.signal,
-            }
+          ? { ...controlledStream(frame, first.signal, false), signal: first.signal }
           : controlledStream('', signal, false);
       },
     });
@@ -604,21 +554,10 @@ describe('replacement of only the retired cookie transport', () => {
       openStream: async (_worker, cursor) => {
         cursors.push(cursor);
         const n = cursors.length;
-        if (n === 1)
-          return {
-            ...controlledStream(frame, first.signal, false),
-            signal: first.signal,
-          };
+        if (n === 1) return { ...controlledStream(frame, first.signal, false), signal: first.signal };
         if (n === 2)
-          return {
-            response: response('{}', 403, 'application/json'),
-            close: () => {},
-            signal: second.signal,
-          };
-        return {
-          ...controlledStream('', third.signal, false),
-          signal: third.signal,
-        };
+          return { response: response('{}', 403, 'application/json'), close: () => {}, signal: second.signal };
+        return { ...controlledStream('', third.signal, false), signal: third.signal };
       },
       readFailure: () => refusal,
     });
@@ -658,10 +597,7 @@ describe('replacement of only the retired cookie transport', () => {
       openStream: async (_worker, cursor, _limit, signal) => {
         cursors.push(cursor);
         return cursors.length === 1
-          ? {
-              ...controlledStream(frame, first.signal, false),
-              signal: first.signal,
-            }
+          ? { ...controlledStream(frame, first.signal, false), signal: first.signal }
           : controlledStream('', signal, false);
       },
       validatePage: (value): value is MessageEventPage => {
@@ -692,10 +628,7 @@ describe('replacement of only the retired cookie transport', () => {
       openStream: async (_worker, cursor, _limit, signal) => {
         cursors.push(cursor);
         return cursors.length === 1
-          ? {
-              ...controlledStream(frame + frame, first.signal, false),
-              signal: first.signal,
-            }
+          ? { ...controlledStream(frame + frame, first.signal, false), signal: first.signal }
           : controlledStream('', signal, false);
       },
     });

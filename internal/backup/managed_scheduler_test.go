@@ -24,13 +24,84 @@ func newManagedFixture(t *testing.T, keep int) (*restoreFixture, *Manager) {
 	}
 	return f, m
 }
+
+func TestManagedRestartAdvancesDueTimeForRetainedSchemaChange(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		edit string
+	}{
+		{name: "current"},
+		{name: "base", edit: "PRAGMA user_version = 6"},
+		{name: "domain", edit: "UPDATE metadata SET value='6' WHERE key='schema:inbox'"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRestoreFixture(t)
+			cfg := ScheduleConfig{Destination: filepath.Join(t.TempDir(), "managed"), Interval: time.Hour, Keep: 2}
+			m, err := NewManager(f.store, f.dir, cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if reports := runManaged(t, m, 1); len(reports) != 0 {
+				t.Fatal(reports)
+			}
+			status, err := ReadStatus(t.Context(), f.dir)
+			if err != nil || status.LastSuccess == nil {
+				t.Fatal(status, err)
+			}
+			previous := *status.LastSuccess
+			if tc.edit != "" {
+				mutateBundleSQL(t, previous.Path, tc.edit)
+			}
+			restartAt := time.Now()
+			restarted, err := NewManager(f.store, f.dir, cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			status, err = ReadStatus(t.Context(), f.dir)
+			if err != nil || status.NextAttemptAt != managedStamp(restarted.next) || status.LastSuccess == nil || *status.LastSuccess != previous {
+				t.Fatal("restart lost the scheduled due time or backup history", status, err)
+			}
+			if tc.edit == "" {
+				if !restarted.next.Equal(m.next) {
+					t.Fatal("current bundle reset the ordinary due time", restarted.next, m.next)
+				}
+				return
+			}
+			if restarted.next.Before(restartAt) || restarted.next.After(time.Now()) {
+				t.Fatal("stale bundle did not make the next backup due at startup", restarted.next)
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			waited := false
+			restarted.wait = func(ctx context.Context, delay time.Duration) error {
+				if waited {
+					cancel()
+					return ctx.Err()
+				}
+				waited = true
+				if delay > 0 {
+					t.Fatalf("worker delayed the first backup by %v", delay)
+				}
+				return nil
+			}
+			if err := restarted.Run(ctx, func(err error) { t.Error(err) }); err != nil {
+				t.Fatal(err)
+			}
+			status, err = ReadStatus(t.Context(), f.dir)
+			if err != nil || status.LastSuccess == nil || status.LastSuccess.ID == previous.ID {
+				t.Fatal("worker did not publish a fresh backup", status, err)
+			}
+			if _, err := Inspect(t.Context(), status.LastSuccess.Path); err != nil {
+				t.Fatal("fresh backup failed inspection", err)
+			}
+		})
+	}
+}
+
 func runManaged(t *testing.T, m *Manager, n int) []error {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	if m.publicationHeld {
-		cancel()
-	}
 	now := m.next.Add(-m.config.Interval)
 	m.now = func() time.Time { return now }
 	steps := 0
@@ -49,9 +120,6 @@ func runManaged(t *testing.T, m *Manager, n int) []error {
 	var reports []error
 	if err := m.Run(ctx, func(err error) {
 		reports = append(reports, err)
-		if m.publicationHeld {
-			cancel()
-		}
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -196,6 +264,9 @@ func TestManagedRestartReconcilesRunningAndOverdueWithoutCatchup(t *testing.T) {
 	status, err := ReadStatus(t.Context(), f.dir)
 	if err != nil || status.LastAttempt.State != "interrupted" || status.LastAttempt.Reason != "backup_interrupted" || status.LastSuccess != nil {
 		t.Fatal("restart invented success", status, err)
+	}
+	if m.next.After(time.Now().UTC()) {
+		t.Fatal("interrupted attempt not rerun at once", m.next)
 	}
 	past := time.Now().UTC().Add(-10 * time.Minute)
 	if err = m.update(t.Context(), func(r *managedRecord, _ *sql.Tx) error { r.Status.NextAttemptAt = managedStamp(past); return nil }); err != nil {
@@ -404,61 +475,5 @@ func TestManagedEncodedConfigurationBudgetPreservesPreviousSuccess(t *testing.T)
 	}
 	if _, err := os.Lstat(destination); !os.IsNotExist(err) {
 		t.Fatal("configuration validation created destination")
-	}
-}
-
-func TestManagedStartupCancellation(t *testing.T) {
-	f, m := newManagedFixture(t, 1)
-	before := backupRows(t, f.store.DB())
-	parent, cancel := context.WithCancel(t.Context())
-	cancel()
-	if manager, err := NewManagerContext(parent, f.store, f.dir, m.config); manager != nil || !errors.Is(err, context.Canceled) {
-		t.Fatal("already cancelled daemon started a manager", manager, err)
-	}
-
-	// Keep the only read connection occupied until cancellation finishes startup.
-	// WaitCount proves the actual startup SQL has reached the blocked pool.
-	db := f.store.DB()
-	db.SetMaxOpenConns(1)
-	conn, err := db.Conn(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
-	parent, cancel = context.WithCancel(t.Context())
-	defer cancel()
-	waitCount := db.Stats().WaitCount
-	result := make(chan error, 1)
-	go func() {
-		_, err := NewManagerContext(parent, f.store, f.dir, m.config)
-		result <- err
-	}()
-	deadline := time.NewTimer(5 * time.Second)
-	defer deadline.Stop()
-	ticker := time.NewTicker(time.Millisecond)
-	defer ticker.Stop()
-	for db.Stats().WaitCount == waitCount {
-		select {
-		case err := <-result:
-			t.Fatal("startup did not wait for the occupied reader", err)
-		case <-deadline.C:
-			t.Fatal("startup did not reach its reader")
-		case <-ticker.C:
-		}
-	}
-	cancel()
-	select {
-	case err := <-result:
-		if err == nil {
-			t.Fatal("cancelled startup returned success")
-		}
-	case <-deadline.C:
-		t.Fatal("startup ignored daemon cancellation")
-	}
-	if err := conn.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if after := backupRows(t, db); !reflect.DeepEqual(before, after) {
-		t.Fatal("cancelled startup changed retained backup state")
 	}
 }

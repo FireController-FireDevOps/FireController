@@ -25,17 +25,17 @@ func TestFleetWakeReportRetainedCausesAndIsolation(t *testing.T) {
 	}
 	inbox.Register(a.mux, a.store)
 	base := "/api/v1/projects/" + p
-	progressOK(t, a.callWorker("PUT", base+"/workers/"+worker+"/wake-location", grantWakeConnector(t, a, p, worker, "report-worker-bound-wake"), worker, "report-claim", map[string]any{"kind": "codex", "host": "test-host", "target": "01a1fb81-dc7a-7f33-bdee-000000000001"}), 200)
+	progressOK(t, a.callWorker("PUT", base+"/workers/"+worker+"/wake-location", token, worker, "report-claim", map[string]any{"kind": "codex", "host": "test-host", "target": "01a1fb81-dc7a-7f33-bdee-000000000001"}), 200)
 	for i := 0; i < 3; i++ {
 		progressOK(t, a.callWorker("POST", base+"/messages", token, source, fmt.Sprintf("report-msg-%d", i), map[string]any{"recipient_worker_id": worker, "body": "PRIVATE MESSAGE BODY"}), 201)
 	}
 	progressOK(t, a.callWorker("PATCH", base+"/jobs/"+job, token, source, "report-park", map[string]any{"expected_revision": 1, "status": "parked"}), 200)
 	// A configured destination with no attention still appears after noisy rows.
-	progressOK(t, a.callWorker("PUT", base+"/workers/"+source+"/wake-location", grantWakeConnector(t, a, p, source, "report-source-bound-wake"), source, "report-quiet-claim", map[string]any{"kind": "codex", "host": "test-host", "target": "quiet-chat"}), 200)
+	progressOK(t, a.callWorker("PUT", base+"/workers/"+source+"/wake-location", token, source, "report-quiet-claim", map[string]any{"kind": "routine", "target": "trig_test"}), 200)
 	otherProject := a.createProject("report-other", "synthetic/report-other")
 	otherWorker := a.createWorker(otherProject, "PRIVATE OTHER PROJECT")
 	otherToken := a.grant(otherProject, "report-other-token", "read", "write")
-	progressOK(t, a.callWorker("PUT", "/api/v1/projects/"+otherProject+"/workers/"+otherWorker+"/wake-location", grantWakeConnector(t, a, otherProject, otherWorker, "report-other-bound-wake"), otherWorker, "report-other-claim", map[string]any{"kind": "codex", "host": "private-host", "target": "01a1fb81-dc7a-7f33-bdee-00000000000b"}), 200)
+	progressOK(t, a.callWorker("PUT", "/api/v1/projects/"+otherProject+"/workers/"+otherWorker+"/wake-location", otherToken, otherWorker, "report-other-claim", map[string]any{"kind": "codex", "host": "private-host", "target": "01a1fb81-dc7a-7f33-bdee-00000000000b"}), 200)
 	reader := a.grant(p, "report-reader", "read")
 	manager := a.grant(p, "report-manager", "manage")
 	// Same credential can read the other project, but manages only this one.
@@ -68,7 +68,7 @@ func TestFleetWakeReportRetainedCausesAndIsolation(t *testing.T) {
 			parked = reflect.DeepEqual(row.Flags, []string{"job_parked_now"})
 		}
 		if row.WorkerID == source {
-			configured = row.Cause == "wake_location" && row.Count == 0 && row.Kind == "codex"
+			configured = row.Cause == "wake_location" && row.Count == 0 && row.Kind == "routine"
 		}
 	}
 	if !parked || !configured {
@@ -111,7 +111,7 @@ func TestFleetWakeReportRetainedCausesAndIsolation(t *testing.T) {
 	if !reflect.DeepEqual(before, progressState(t, a)) {
 		t.Fatal("read changed durable job/event/receipt state")
 	}
-	for _, query := range []string{"?hours=0", "?hours=169", "?limit=0", "?limit=101", "?limit=1&limit=2", "?worker_id=", "?unknown=1"} {
+	for _, query := range []string{"?hours=0", "?hours=169", "?hours=01", "?hours=%2B1", "?limit=01", "?limit=%2B1", "?limit=0", "?limit=101", "?limit=1&limit=2", "?worker_id=", "?unknown=1"} {
 		progressOK(t, a.call("GET", base+"/wake/report"+query, manager, "", nil), 400)
 	}
 	progressOK(t, a.call("GET", base+"/wake/report?worker_id="+otherWorker, reader, "", nil), 404)
@@ -259,22 +259,10 @@ func TestFleetWakeReportControllerMetadataAndQuietPolicy(t *testing.T) {
 		if _, err := inbox.PublishControllerAttention(ctx, tx, scope, "report-terminal", worker, "PRIVATE notice body", inbox.Attention{PullNumber: 42, Kind: inbox.AttentionTerminal}); err != nil {
 			return err
 		}
-		for _, notice := range []struct {
-			key, branch string
-			quiet       int
-		}{{"report-quiet", "develop", 1}, {"report-audible", "feature/report", 0}} {
-			id, err := inbox.PublishControllerAttention(ctx, tx, scope, notice.key, worker, "PRIVATE branch body", inbox.Attention{PullNumber: 43 + int64(notice.quiet), Kind: inbox.AttentionTerminal})
-			if err != nil {
-				return err
-			}
-			if _, err = tx.ExecContext(ctx, "DELETE FROM inbox_attention WHERE project_id=? AND message_id=?", p, id); err != nil {
-				return err
-			}
-			if _, err = tx.ExecContext(ctx, "INSERT INTO inbox_contact_notices(project_id,message_id,kind,branch,pull_number,checks,quiet,inactive) VALUES(?,?,'branch_red',?,0,'check',?,0)", p, id, notice.branch, notice.quiet); err != nil {
-				return err
-			}
+		if err := inbox.PublishBranchNotice(ctx, tx, scope, "report-quiet", worker, "PRIVATE quiet body", inbox.NoticeBranchRed, "develop", 0, "check", true); err != nil {
+			return err
 		}
-		return nil
+		return inbox.PublishBranchNotice(ctx, tx, scope, "report-audible", worker, "PRIVATE audible body", inbox.NoticeBranchRed, "feature/report", 0, "check", false)
 	})
 	if err != nil {
 		t.Fatal(err)

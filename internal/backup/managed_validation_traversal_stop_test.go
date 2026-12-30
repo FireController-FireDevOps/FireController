@@ -164,7 +164,7 @@ func TestManagedRetainedReviewReadStopProvenance(t *testing.T) {
 		{"full", coordinationReadFailure(sqlite3.SQLITE_FULL), "backup_unavailable", backupphase.NoStop},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err := retainedReviewInventoryError(ctx, tc.cause)
+			err := retainedReviewTransactionError(ctx, nil, tc.cause)
 			backupCode(t, err, tc.code)
 			if got := managedStop(ctx, err); got != tc.stop {
 				t.Fatalf("read provenance %v, want %v", got, tc.stop)
@@ -199,3 +199,8 @@ func TestManagedRetainedReviewReadStopProvenance(t *testing.T) {
 		}
 	}
 }
+
+type coordinationReadFailure int
+
+func (e coordinationReadFailure) Code() int     { return int(e) }
+func (e coordinationReadFailure) Error() string { return "synthetic SQLite read error" }

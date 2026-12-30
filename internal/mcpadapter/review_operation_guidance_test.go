@@ -27,9 +27,6 @@ func TestReviewOperationStatusMCPWaitsForScheduledObservation(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]string{"instance_id": binding.InstanceID})
 			return
 		}
-		if r.Header.Get("X-FC-Review-Blockers") != "true" || r.Header.Get("X-FC-Hosted-Observer") != "1" {
-			t.Error("missing original operation diagnostics")
-		}
 		if r.Method != "GET" || r.URL.Path != "/api/v1/projects/"+binding.ProjectID+"/reviews/operations/"+id+"/status" || r.Header.Get("Prefer") != "wait=0" || r.Header.Get("Idempotency-Key") != "" || r.Header.Get("X-FC-Worker") != binding.WorkerID {
 			t.Error("SDK status guidance changed read semantics")
 		}
@@ -102,7 +99,7 @@ func TestReviewOperationHeldGuidanceMCPCompactAndDiagnostics(t *testing.T) {
 					w.Header().Set("X-FC-Review-Queued", "reservation_busy")
 					w.Header().Set("X-FC-Review-Reservation", `{"kind":"same_project","operation_id":"review_operation_`+strings.Repeat("f", 32)+`","pull_number":3299,"channel":"hosted","state":"active"}`)
 				}
-				if r.Method != "GET" || r.Header.Get("Prefer") != "wait=0" || r.Header.Get("Idempotency-Key") != "" || r.Header.Get("X-FC-Worker") != binding.WorkerID || r.Header.Get("X-FC-Operation-Wait") != "3" {
+				if r.Method != "GET" || r.Header.Get("Prefer") != "wait=0" || r.Header.Get("Idempotency-Key") != "" || r.Header.Get("X-FC-Worker") != binding.WorkerID || r.Header.Get("X-FC-Operation-Wait") != "7" {
 					t.Error("SDK diagnostic changed the read or worker binding")
 				}
 				switch r.URL.Path {
@@ -111,9 +108,13 @@ func TestReviewOperationHeldGuidanceMCPCompactAndDiagnostics(t *testing.T) {
 						t.Error("compact source refusal metadata was not requested with v4 negotiation")
 					}
 					compactReads.Add(1)
-					_ = json.NewEncoder(w).Encode(status)
+					fields := map[string]any{}
+					data, _ := json.Marshal(status)
+					_ = json.Unmarshal(data, &fields)
+					fields["future_metadata"] = map[string]any{"private": "PRIVATE_IGNORED_METADATA"}
+					_ = json.NewEncoder(w).Encode(fields)
 				case base:
-					if r.Header.Get("X-FC-Source-Refusal") != "v4" {
+					if r.Header.Get("X-FC-Source-Refusal") != "v4" || r.Header.Get("X-FC-Operation-Evidence") != "true" {
 						t.Error("full source refusal v4 metadata or original operation evidence was not requested")
 					}
 					fullReads.Add(1)

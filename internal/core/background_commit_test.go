@@ -58,19 +58,12 @@ func TestBackgroundWriteCommitStarted(t *testing.T) {
 			fixture := &writeBoundaryFixture{commitErr: tc.commit}
 			db := sql.OpenDB(writeBoundaryConnector{fixture})
 			t.Cleanup(func() { _ = db.Close() })
-			type contextKey struct{}
-			store := &Store{writer: db, admission: make(chan struct{}, 1), transactionContext: func(ctx context.Context) context.Context {
-				return context.WithValue(ctx, contextKey{}, true)
-			}}
+			store := &Store{writer: db, admission: make(chan struct{}, 1)}
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			called := false
-			started, err := store.BackgroundWriteCommitStarted(ctx, func(callbackCtx context.Context, tx *sql.Tx) error {
+			started, err := store.BackgroundWriteCommitStarted(ctx, func(context.Context, *sql.Tx) error {
 				called = true
-				changes, ok := callbackCtx.Value(eventChangesKey{}).(*eventChanges)
-				if callbackCtx.Value(contextKey{}) != true || !ok || changes.tx != tx {
-					t.Fatal("callback context or transaction-bound events were lost")
-				}
 				if tc.cancel {
 					cancel()
 				}

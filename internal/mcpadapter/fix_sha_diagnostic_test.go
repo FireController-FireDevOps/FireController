@@ -18,14 +18,18 @@ func TestFixSHADiagnosticNamesSelectedFieldBeforeCredentialsOrRequests(t *testin
 	binding := localContext()
 	binding.ServerURL = s.URL
 	session := reviewControlsStdio(t, profiles(t, map[string]profile.Context{"chosen": binding}, "missing-credential"), "chosen")
-	for _, tool := range []string{"review_finding_fix", "review_route_fix"} {
+	for _, tool := range []string{"review_finding_fix", "review_route_fix", "review_findings_fix"} {
 		for _, field := range []string{"fix_sha", "expected_sha"} {
 			for _, bad := range []string{"0b368b8bc9", strings.Repeat("A", 40), strings.Repeat("g", 40)} {
 				item := map[string]any{"finding": 0, "expected_sha": "", "fix_sha": strings.Repeat("a", 40), "proof_note": "PRIVATE PROOF BODY"}
 				item[field] = bad
 				args := map[string]any{"idempotency_key": "explicit-fix", "expected_revision": 1, "evidence_id": "review_evidence_" + strings.Repeat("b", 32)}
 				want := field
-				{
+				if tool == "review_findings_fix" {
+					first := map[string]any{"finding": 1, "expected_sha": "", "fix_sha": strings.Repeat("a", 40), "proof_note": "First valid item"}
+					args["items"] = []any{first, item}
+					want = "items[1]." + field
+				} else {
 					for k, v := range item {
 						args[k] = v
 					}
@@ -55,7 +59,7 @@ func TestFixSHADiagnosticNamesSelectedFieldBeforeCredentialsOrRequests(t *testin
 		t.Fatal(err)
 	}
 	for _, tool := range listed.Tools {
-		if tool.Name == "review_finding_fix" || tool.Name == "review_route_fix" {
+		if tool.Name == "review_finding_fix" || tool.Name == "review_route_fix" || tool.Name == "review_findings_fix" {
 			body, _ := json.Marshal(tool.InputSchema)
 			if !strings.Contains(string(body), "Full 40-character lowercase hexadecimal fix commit SHA") {
 				t.Fatal("discovery omitted the human-readable fix SHA constraint", tool.Name)

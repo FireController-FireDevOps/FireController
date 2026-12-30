@@ -2,87 +2,18 @@ package adoptionholds
 
 import (
 	"context"
-	"database/sql"
 	"errors"
+
 	m "github.com/FireController-FireDevOps/FireController/internal/adoptionholdsmodel"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
-	"strings"
 )
 
-func domainPresent(ctx context.Context, q Query) (bool, error) {
-	var version any
-	err := q.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key='schema:review_adoption_obligations'`).Scan(&version)
-	if errors.Is(err, sql.ErrNoRows) {
-		var count int
-		if err = q.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_schema WHERE name GLOB 'review_adoption_*'`).Scan(&count); err != nil {
-			return false, err
-		}
-		if count != 0 {
-			return false, unavailable()
-		}
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	if version != "2" {
-		return false, unavailable()
-	}
-	var tables int
-	if err = q.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_schema WHERE type='table' AND name IN ('review_adoption_sources','review_adoption_imports','review_adoption_obligations','review_adoption_targets','review_adoption_resolutions','review_adoption_retargets')`).Scan(&tables); err != nil {
-		return false, err
-	}
-	if tables != 6 {
-		return false, unavailable()
-	}
-	return true, nil
-}
-
-// ValidateSnapshot checks this optional domain's physical and logical graph.
+// ValidateSnapshot checks this domain's logical graph; backup checks the schema.
 // Runtime scoped reads never invoke this repository-wide maintenance traversal.
 func ValidateSnapshot(ctx context.Context, q Query) error {
-	present, err := domainPresent(ctx, q)
-	if err != nil || !present {
-		return err
-	}
-	expected := map[string]string{}
-	tables := []string{}
-	for _, definition := range SchemaSQL() {
-		fields := strings.Fields(definition)
-		name := strings.Trim(strings.Split(fields[2], "(")[0], `"`)
-		expected[name] = strings.TrimSuffix(strings.TrimSpace(definition), ";")
-		if fields[1] == "TABLE" {
-			tables = append(tables, name)
-		}
-	}
-	rows, err := q.QueryContext(ctx, `SELECT name,CASE WHEN length(CAST(sql AS BLOB))<=16384 THEN sql END FROM sqlite_schema WHERE (name GLOB 'review_adoption_*' OR tbl_name IN ('review_adoption_sources','review_adoption_imports','review_adoption_obligations','review_adoption_targets','review_adoption_resolutions','review_adoption_retargets')) AND sql IS NOT NULL`)
-	if err != nil {
-		return err
-	}
-	seen := map[string]bool{}
-	for rows.Next() {
-		var name, definition string
-		var nameValue, definitionValue any
-		if err = rows.Scan(&nameValue, &definitionValue); err != nil {
-			break
-		}
-		if !retainedText(nameValue, &name) || !retainedText(definitionValue, &definition) || expected[name] != strings.TrimSuffix(strings.TrimSpace(definition), ";") {
-			rows.Close()
-			return unavailable()
-		}
-		seen[name] = true
-	}
-	if err == nil {
-		err = rows.Err()
-	}
-	rows.Close()
-	if err != nil {
-		return err
-	}
-	if len(seen) != len(expected) {
-		return unavailable()
-	}
+	tables := []string{"review_adoption_sources", "review_adoption_imports", "review_adoption_obligations", "review_adoption_targets", "review_adoption_resolutions", "review_adoption_retargets"}
+	var err error
 	for _, table := range tables {
 		rows, err := q.QueryContext(ctx, `PRAGMA foreign_key_check("`+table+`")`)
 		if err != nil {
@@ -115,6 +46,7 @@ func ValidateSnapshot(ctx context.Context, q Query) error {
 			return unavailable()
 		}
 	}
+	sources := sourceCache{}
 	project, namespace := "", ""
 	for {
 		rows, err := q.QueryContext(ctx, `SELECT project_id,namespace FROM review_adoption_sources WHERE (project_id,namespace)>(?,?) ORDER BY project_id,namespace LIMIT 64`, project, namespace)
@@ -137,7 +69,7 @@ func ValidateSnapshot(ctx context.Context, q Query) error {
 			return err
 		}
 		for _, pair := range pairs {
-			if err = validateSource(ctx, q, pair[0], pair[1]); err != nil {
+			if err = validateSource(ctx, q, pair[0], pair[1], sources); err != nil {
 				return err
 			}
 			project, namespace = pair[0], pair[1]
@@ -168,7 +100,7 @@ func ValidateSnapshot(ctx context.Context, q Query) error {
 			return err
 		}
 		for _, pair := range pairs {
-			detail, err := readDetail(ctx, q, pair[1], pair[0])
+			detail, err := readDetailWithSources(ctx, q, pair[1], pair[0], sources)
 			if err != nil {
 				return snapshotReadError(err)
 			}
@@ -194,8 +126,8 @@ func snapshotReadError(err error) error {
 	return retainedSourceReadError(err)
 }
 
-func validateSource(ctx context.Context, q Query, project, namespace string) error {
-	source, err := ReadSource(ctx, q, project, namespace)
+func validateSource(ctx context.Context, q Query, project, namespace string, sources sourceCache) error {
+	source, err := sources.read(ctx, q, project, namespace)
 	if err != nil {
 		return snapshotReadError(err)
 	}
@@ -218,7 +150,7 @@ func validateSource(ctx context.Context, q Query, project, namespace string) err
 			if err = q.QueryRowContext(ctx, `SELECT id FROM review_adoption_obligations WHERE project_id=? AND namespace=? AND source_key=?`, project, namespace, item.SourceKey).Scan(&id); err != nil {
 				return retainedSourceReadError(err)
 			}
-			d, err := readDetail(ctx, q, project, id)
+			d, err := readDetailWithSources(ctx, q, project, id, sources)
 			if err != nil {
 				return snapshotReadError(err)
 			}

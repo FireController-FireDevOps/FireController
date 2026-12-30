@@ -81,9 +81,13 @@ func TestOffsiteRealRcloneS3AndCryptRecovery(t *testing.T) {
 			secret = value
 		}
 	}
-	for _, encrypted := range []bool{false, true} {
-		t.Run(fmt.Sprintf("encrypted=%t", encrypted), func(t *testing.T) {
+	for _, mode := range []string{"plain", "encrypted", "checksum"} {
+		t.Run(mode, func(t *testing.T) {
+			encrypted := mode != "plain"
 			f := newFixture(t)
+			if mode == "checksum" {
+				f.c.Verify = verifyChecksum
+			}
 			f.c.Keep = 2
 			f.c.RcloneBinary = binary
 			f.c.Timeout = "60s"

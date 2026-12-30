@@ -1,6 +1,9 @@
+from contextlib import redirect_stdout, redirect_stderr
 import importlib.util
+from io import StringIO
 from pathlib import Path
 import unittest
+from unittest.mock import patch
 spec = importlib.util.spec_from_file_location("proof", Path(__file__).with_name("exact-ci-proof.py"))
 proof = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(proof)
@@ -81,6 +84,108 @@ class ExactDevelopProof(unittest.TestCase):
             self.evaluate([run(200, 7), run(201, 8, **changed)], [], False)
         self.evaluate([run(200, 8), run(201, 8)], [], False)
 
+
+class DevelopReuse(unittest.TestCase):
+    def setUp(self):
+        self.env = {
+            "GITHUB_EVENT_NAME": "push", "GITHUB_REF": "refs/heads/develop", "GH_TOKEN": "fixture",
+            "GITHUB_RUN_ID": "202", "GITHUB_RUN_NUMBER": "9", "GITHUB_RUN_ATTEMPT": "1",
+            "GITHUB_SHA": SHA, "GITHUB_WORKFLOW_SHA": SHA,
+            "GITHUB_REPOSITORY": proof.CANONICAL_REPOSITORY,
+            "GITHUB_REPOSITORY_ID": str(proof.CANONICAL_REPOSITORY_ID),
+        }
+        self.candidate = run(201, 8, head_branch="claude/batch-test-7", run_attempt=1, path=proof.WORKFLOW)
+        self.direct = self.candidate.copy()
+        self.runs = [self.candidate, run(202, 9, status="in_progress", conclusion=None)]
+        self.repeat = self.runs
+        self.jobs = [job(id=i, name=name, run_attempt=1) for i, name in enumerate(
+            [*sorted(proof.BATCH_JOBS), proof.MACOS, "validate"], 1)]
+        self.upload = {"name": proof.FULL_PROOF_STEP, "status": "completed", "conclusion": "success"}
+        self.jobs[-1]["steps"] = [self.upload]
+        self.jobs.append(job(id=20, name="Publish tested container", run_attempt=1, conclusion="skipped"))
+        self.artifact = {"size_in_bytes": 200, "expires_at": "2099-01-01T00:00:00Z",
+                         "id": 50, "name": f"fc-full-ci-{SHA}-1", "expired": False,
+                         "workflow_run": {"id": 201, "head_branch": self.candidate["head_branch"], "head_sha": SHA, "repository_id": OWNER["id"],
+                                          "head_repository_id": OWNER["id"]}}
+        self.artifacts = [self.artifact]
+
+    def evaluate(self, reuse=False):
+        prefix = f"repos/{proof.CANONICAL_REPOSITORY}/actions"
+        endpoint = f"{prefix}/runs/201"
+        inventories = iter([self.runs, self.repeat])
+
+        def read(url):
+            if url == endpoint:
+                return self.direct
+            if url == f"{prefix}/workflows/{proof.CANONICAL_CI_WORKFLOW_ID}/runs?event=push&head_sha={SHA}&per_page=100":
+                key, rows = "workflow_runs", next(inventories)
+            elif url == endpoint + "/attempts/1/jobs?per_page=100":
+                key, rows = "jobs", self.jobs
+            elif url == endpoint + "/artifacts?per_page=100":
+                key, rows = "artifacts", self.artifacts
+            else:
+                self.fail(url)
+            return {key: rows, "total_count": len(rows)}
+
+        out = StringIO()
+        with patch.dict(proof.os.environ, self.env, clear=True), patch.object(proof, "github_reader", return_value=read):
+            with redirect_stdout(out), redirect_stderr(StringIO()):
+                proof.main()
+        self.assertEqual(out.getvalue(), "batch_run=201\nheavy=true\nmacos=false\n" if reuse
+                         else "heavy=false\nmacos=false\n")
+
+    def test_direct_full_candidate_only(self):
+        self.evaluate(True)
+        for key, value in (("GITHUB_REF", "refs/heads/main"), ("GITHUB_RUN_ATTEMPT", "2"),
+                           ("GITHUB_WORKFLOW_SHA", "b" * 40), ("GITHUB_RUN_ID", "201"),
+                           ("GITHUB_RUN_NUMBER", "8"), ("GITHUB_REPOSITORY_ID", "1"), ("GH_TOKEN", "")):
+            with self.subTest(key=key), patch.dict(self.env, {key: value}):
+                self.evaluate()
+
+    def test_no_job_or_mac_waivers(self):
+        for row in self.jobs[:-1]:
+            for result in ("skipped", "cancelled", "failure"):
+                with self.subTest(name=row["name"], result=result), patch.dict(row, conclusion=result):
+                    self.evaluate()
+        for change in ({"run_attempt": 2}, {"run_id": 200}, {"head_sha": "b" * 40},
+                       {"status": "queued"}, {"name": "unrelated"}):
+            with patch.dict(self.jobs[0], change):
+                self.evaluate()
+        self.jobs.pop(0)
+        self.evaluate()
+
+    def test_unusable_proof(self):
+        for change in ({"expired": True}, {"size_in_bytes": 0}, {"expires_at": "2020-01-01T00:00:00Z"},
+                       {"name": f"fc-full-ci-{SHA}-2"}, {"workflow_run": {"id": 200}}):
+            with patch.dict(self.artifact, change):
+                self.evaluate()
+        with patch.dict(self.upload, conclusion="skipped"):
+            self.evaluate()
+        self.artifacts.append(dict(self.artifact, id=51))
+        self.evaluate()
+        self.artifacts = []
+        self.evaluate()
+
+    def test_unreadable_proof_and_newer_failure_run_normally(self):
+        with patch.object(proof, "complete_items", side_effect=TimeoutError):
+            self.evaluate()
+        self.runs.append(dict(self.candidate, id=205, run_number=10, conclusion="failure"))
+        self.evaluate()
+
+    def test_wrong_or_changing_candidate(self):
+        for change in ({"path": "other.yml"}, {"path": proof.WORKFLOW + "@refs/heads/main"},
+                       {"workflow_id": 3}, {"run_attempt": 2},
+                       {"head_branch": "main"}, {"event": "pull_request"}, {"head_sha": "b" * 40},
+                       {"conclusion": "cancelled"}, {"status": "queued"}, {"head_repository": {}}):
+            with patch.dict(self.candidate, change), patch.dict(self.direct, change):
+                self.evaluate()
+        self.repeat = [*self.runs, dict(self.candidate, id=203, run_number=10)]
+        self.evaluate()
+        self.repeat = self.runs
+        self.direct["run_attempt"] = 2
+        self.evaluate()
+
+
 class ExactBatchProof(unittest.TestCase):
     BRANCH = "claude/batch-test-7"
     NO_MAC = {"runner_id": 0, "steps": []}
@@ -148,14 +253,17 @@ class ExactBatchProof(unittest.TestCase):
             self.assertIn("Container runtime", detail)
         self.assertFalse(self.evaluate(New_job={"conclusion": "failure"})[0])
 
-    def test_mac_runner_admission_does_not_override_full_gate(self):
+    def test_only_a_mac_job_no_machine_took_is_let_through(self):
         for mac in ({"conclusion": "cancelled", **self.NO_MAC}, {"conclusion": "cancelled", "runner_id": None, "steps": []},
-                    {"status": "queued", "conclusion": None, **self.NO_MAC}, {"conclusion": "failure"},
-                    {"conclusion": "cancelled"}, {"conclusion": "timed_out"},
+                    {"status": "queued", "conclusion": None, **self.NO_MAC}):
+            passed, detail = self.evaluate(mac=mac, validate="failure")
+            self.assertTrue(passed)
+            self.assertIn("without Native smoke (macos-latest)", detail)
+        for mac in ({"conclusion": "failure"}, {"conclusion": "cancelled"}, {"conclusion": "timed_out"},
                     {"status": "in_progress", "conclusion": None}, {"conclusion": "skipped", **self.NO_MAC}):
             self.assertFalse(self.evaluate(mac=mac, validate="failure")[0])
-            self.assertFalse(self.evaluate(mac=mac)[0])
         self.assertFalse(self.evaluate(validate="failure")[0])
+
 
     def test_newest_run_must_remain_completed_success(self):
         own = run(201, 8, head_branch=self.BRANCH)
@@ -178,7 +286,7 @@ class ExactBatchProof(unittest.TestCase):
 
     def test_numbered_batch_jobs_allow_omitted_attempt_fields(self):
         own = run(201, 8, head_branch=self.BRANCH)
-        current = [job(id=i, name=name) for i, name in enumerate(sorted(proof.BATCH_JOBS), 1)]
+        current = [job(id=i, name=name) for i, name in enumerate(sorted(proof.BATCH_JOBS | {proof.MACOS, "validate"}), 1)]
         for item in current:
             del item["run_attempt"]
         calls = []

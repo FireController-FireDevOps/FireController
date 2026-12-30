@@ -3,12 +3,13 @@ package cli
 import (
 	"context"
 	"errors"
-	"github.com/FireController-FireDevOps/FireController/internal/client"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/FireController-FireDevOps/FireController/internal/client"
 )
 
 func TestOwnerReviewInboxOptionValues(t *testing.T) {
@@ -23,7 +24,7 @@ func TestOwnerReviewInboxOptionValues(t *testing.T) {
 	}
 	for _, args := range [][]string{
 		{"inbox", "list", "--worker=--unread"},
-		{"inbox", "ack", "message-one", "--key=--key", "--worker=--worker"},
+		{"inbox", "ack", "message-one", "--key=--key"},
 	} {
 		if _, ok := parseInvocation(args); !ok {
 			t.Errorf("rejected explicit value: %v", args)
@@ -60,5 +61,40 @@ func TestOwnerReviewGrantHelpAcceptsManageAlone(t *testing.T) {
 	code := Run([]string{"credentials", "grant", "--help"}, nil, &out, &err)
 	if code != ExitSuccess || !strings.Contains(out.String(), "| --permission manage") || !strings.Contains(out.String(), "manage implies read/write") {
 		t.Fatal(code, out.String(), err.String())
+	}
+}
+
+func TestCredentialHelpSaysWhatManageAllows(t *testing.T) {
+	for _, operation := range []string{"grant", "add", "update", "revoke"} {
+		var out, err strings.Builder
+		code := Run([]string{"credentials", operation, "--help"}, nil, &out, &err)
+		if code != ExitSuccess || strings.Contains(out.String(), "Project writer") {
+			t.Fatalf("%s must say it needs a manager: %d %s %s", operation, code, out.String(), err.String())
+		}
+		if operation != "revoke" && !strings.Contains(out.String(), "Manage also lets it give others access, and archive or delete this project.") {
+			t.Fatalf("%s doesn't say what manage allows: %s", operation, out.String())
+		}
+	}
+}
+
+func TestCredentialGrantParsesItsWorkerChoice(t *testing.T) {
+	base := []string{"--token-sha256", strings.Repeat("a", 64), "--permission", "read", "--permission", "write", "--key", "k"}
+	parse := func(extra ...string) (*ownerManagementInvocation, bool) {
+		return parseOwnerManagement("credentials grant", append(append([]string{}, base...), extra...))
+	}
+	if in, ok := parse("--any-worker"); !ok || !in.grant.AnyWorker || in.grant.ConnectorWorkerID != "" {
+		t.Fatal("--any-worker was not accepted")
+	}
+	if in, ok := parse("--connector-worker", "worker_one"); !ok || in.grant.AnyWorker || in.grant.ConnectorWorkerID != "worker_one" {
+		t.Fatal("--connector-worker was not accepted")
+	}
+	// The service refuses this one, so the reader is told what to add.
+	if _, ok := parse(); !ok {
+		t.Fatal("a grant without a choice must reach the service")
+	}
+	for _, extra := range [][]string{{"--any-worker", "--any-worker"}, {"--any-worker", "--connector-worker", "worker_one"}, {"--any-worker=true"}} {
+		if _, ok := parse(extra...); ok {
+			t.Fatalf("accepted %v", extra)
+		}
 	}
 }

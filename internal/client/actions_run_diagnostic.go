@@ -3,10 +3,10 @@ package client
 import (
 	"context"
 	"encoding/json"
-	"github.com/FireController-FireDevOps/FireController/internal/cimodel"
 	"net/http"
 	"time"
 
+	"github.com/FireController-FireDevOps/FireController/internal/cimodel"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 )
 
@@ -21,6 +21,7 @@ type ActionsRunDiagnosticRun = cimodel.ActionsRunDiagnosticRun
 type ActionsRunDiagnosticJob = cimodel.ActionsRunDiagnosticJob
 type ActionsRunDiagnostic = cimodel.ActionsRunDiagnostic
 
+// ActionsRunBudget is the transport budget of a run read with this wait.
 func ActionsRunBudget(waitSeconds int) time.Duration {
 	if waitSeconds <= 0 {
 		return ActionsDiagnosticBudget
@@ -61,7 +62,6 @@ func (c *Client) ActionsRun(ctx context.Context, o ActionsRunDiagnosticOptions) 
 	}
 	return out, nil
 }
-
 func actionsRunOptionalTime(value string) (time.Time, error) {
 	if value == "" {
 		return time.Time{}, nil

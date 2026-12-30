@@ -6,15 +6,18 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"slices"
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/reviews"
 )
 
 const queuedDiagnosticHeader = "X-FC-Review-Queued"
 const queuedReservationHeader = "X-FC-Review-Reservation"
 
+// queuedReservation names what one queued operation waits for: the holder of an
+// occupied reservation or, for the kind "queue_ahead", the queued request that
+// goes first. Clients that predate that kind ignore it.
 type queuedReservation struct {
 	Kind        string `json:"kind"`
 	OperationID string `json:"operation_id,omitempty"`
@@ -27,17 +30,37 @@ type queuedReservation struct {
 // admission authority. Drift or unavailable facts omit the header, not the
 // original response/receipt. The exact operation is reauthorized and compared
 // with the response revision before consulting any current scheduling facts.
+// queuedDiagnosticBudget bounds the optional queued diagnostic headers. They
+// never delay or replace the retained result itself.
+const queuedDiagnosticBudget = 250 * time.Millisecond
+
 func (e *Engine) queuedResponseHeader(w http.ResponseWriter, r *http.Request, scope core.Scope, id, state, channel string, revision int64) {
+	e.queuedResponseHeaderBefore(w, r, scope, id, state, channel, revision, time.Time{})
+}
+
+func (e *Engine) queuedResponseHeaderBefore(w http.ResponseWriter, r *http.Request, scope core.Scope, id, state, channel string, revision int64, responseDeadline time.Time) {
 	if state != "queued" {
 		return
 	}
-	// Optional diagnostics must not consume another two-second Store read
-	// after the two required selection/operation reads in the five-second
-	// response budget. Leave headroom for encoding and network writes.
-	ctx, cancel := context.WithTimeout(r.Context(), 250*time.Millisecond)
+	budget := e.queuedHintBudget
+	if budget <= 0 {
+		budget = queuedDiagnosticBudget
+	}
+	deadline := time.Now().Add(budget)
+	if !responseDeadline.IsZero() {
+		// SetWriteDeadline bounds the socket, not the request context.
+		// Leave a separate window for encoding and writing the retained result.
+		if latest := responseDeadline.Add(-queuedDiagnosticBudget); latest.Before(deadline) {
+			deadline = latest
+		}
+	}
+	if !deadline.After(time.Now()) {
+		return
+	}
+	ctx, cancel := context.WithDeadline(r.Context(), deadline)
 	defer cancel()
 	cause, reservation := e.queuedDiagnosticDetails(ctx, scope, id, revision)
-	if cause == "queue_order" && channel == "cli" && r.Header.Get(operationWaitHeader) != "2" && r.Header.Get(operationWaitHeader) != "3" && r.Header.Get(operationWaitHeader) != "4" && r.Header.Get(operationWaitHeader) != "5" {
+	if (cause == "cli_quota_wait" || cause == "queue_order" && channel == "cli") && r.Header.Get(operationWaitHeader) != "2" && r.Header.Get(operationWaitHeader) != "3" && r.Header.Get(operationWaitHeader) != "4" && r.Header.Get(operationWaitHeader) != "6" && r.Header.Get(operationWaitHeader) != "7" {
 		cause = "awaiting_scheduler"
 	}
 	if cause != "" {
@@ -60,20 +83,35 @@ func (e *Engine) queuedDiagnosticDetails(ctx context.Context, scope core.Scope, 
 		if op.ID != id || op.State != "queued" || op.Revision != revision {
 			return nil
 		}
-		latest, latestRevision, err := readConfiguration(ctx, tx, op.ProjectID)
+		if err := e.requireAutomaticOperation(ctx, tx, op); err != nil {
+			var failure *core.Error
+			if errors.As(err, &failure) && failure.Code == "automation_authorization_changed" {
+				cause = "automation_authorization_changed"
+				return nil
+			}
+			return err
+		}
+		var originalJSON, latestJSON sql.NullString
+		var repositoryID, latestRevision int64
+		err = tx.QueryRowContext(ctx, `SELECT c.body_json,latest.body_json,p.github_repository_id,latest.revision FROM review_execution_config c JOIN projects p ON p.id=c.project_id JOIN review_execution_config latest ON latest.project_id=c.project_id AND latest.revision=(SELECT MAX(revision) FROM review_execution_config WHERE project_id=c.project_id) WHERE c.project_id=? AND c.revision=?`, op.ProjectID, op.ConfigurationRevision).Scan(&originalJSON, &latestJSON, &repositoryID, &latestRevision)
 		if err != nil {
 			return err
 		}
-		original := latest
-		if latestRevision != op.ConfigurationRevision {
-			original, err = sourceConfiguration(ctx, tx, op.ProjectID, op.ConfigurationRevision)
+		if originalJSON.Valid {
+			originalJSON.String, err = reviews.ResolveQueueConfiguration(ctx, tx, op.ProjectID, originalJSON.String)
 			if err != nil {
 				return err
 			}
 		}
-		originalCapability, ok := e.capabilities[original.CapabilityID]
-		if !ok || originalCapability.Fingerprint != op.CapabilityFingerprint {
-			return nil
+		if latestJSON.Valid {
+			latestJSON.String, err = reviews.ResolveQueueConfiguration(ctx, tx, op.ProjectID, latestJSON.String)
+			if err != nil {
+				return err
+			}
+		}
+		var original, latest Configuration
+		if !originalJSON.Valid || !latestJSON.Valid || json.Unmarshal([]byte(originalJSON.String), &original) != nil || json.Unmarshal([]byte(latestJSON.String), &latest) != nil {
+			return adjudicationStorageError()
 		}
 		switch {
 		case op.Wait != nil && op.Wait.Paused:
@@ -83,26 +121,41 @@ func (e *Engine) queuedDiagnosticDetails(ctx context.Context, scope core.Scope, 
 			cause = "project_paused"
 			return nil
 		}
+		scheduling, err := readPullScheduling(ctx, tx, op.ProjectID, op.PullNumber)
+		if err != nil {
+			return err
+		}
+		if scheduling.Paused {
+			cause = "pull_scheduling_paused"
+			return nil
+		}
 		if op.Reason == cliDraftWait {
 			cause = cliDraftWait
 			return nil
 		}
-		var compatible bool
-		if op.Channel == "cli" {
-			compatible, err = compatibleQueuedConfiguration(ctx, tx, op, latest, latestRevision)
+		capability, ok := e.capabilities[original.CapabilityID]
+		pooled := capability.cliPooled(op.Channel)
+		var available string
+		if op.Channel == "cli" && ok && capability.matchesOperation(op.Channel, op.CapabilityFingerprint) {
+			var retryAt time.Time
+			available, retryAt, err = e.availableCLIAccount(ctx, tx, capability, pooled, e.sampleExecutionTime(), scope.ProjectID)
 			if err != nil {
 				return err
 			}
-			if capability, ok := e.capabilities[latest.CapabilityID]; compatible && ok && e.validateConfiguration(latest) == nil && capability.Fingerprint == op.CapabilityFingerprint {
-				now := e.sampleExecutionTime()
-				due, err := cliAccountRetryDeadline(ctx, tx, capability, now)
-				if err != nil {
-					return err
+			if !retryAt.IsZero() {
+				cause = "cli_quota_wait"
+				return nil
+			}
+		}
+		if op.Wait != nil && op.Channel == "hosted" {
+			deadline := op.Wait.hostedRetryNotBefore()
+			if deadline != "" && e.sampleExecutionTime().Before(mustWaitTime(deadline)) {
+				cause = "cooldown"
+				// The wait stays the cause. Going second after it is extra detail.
+				if earlier, err := e.earlierQueuedReviewIntent(ctx, tx, op, latest, latestRevision); err == nil && earlier != nil {
+					reservation = queuedAhead(*earlier)
 				}
-				if now.Before(due) {
-					cause = "cli_quota_wait"
-					return nil
-				}
+				return nil
 			}
 		}
 		earlier, err := e.earlierQueuedReviewIntent(ctx, tx, op, latest, latestRevision)
@@ -111,35 +164,29 @@ func (e *Engine) queuedDiagnosticDetails(ctx context.Context, scope core.Scope, 
 		}
 		if earlier != nil {
 			cause = "queue_order"
+			reservation = queuedAhead(*earlier)
 			return nil
 		}
-		if op.Wait != nil && op.Wait.RetryNotBefore != "" && e.sampleExecutionTime().Before(mustWaitTime(op.Wait.RetryNotBefore)) {
-			cause = "cooldown"
-			return nil
-		}
-		// Keep the generic diagnostic for an otherwise valid retained receipt.
-		// The current configuration gates reservation attribution, not receipt
-		// visibility. The original capability was verified above.
-		cause = "awaiting_scheduler"
-		if op.Channel != "cli" {
-			compatible, err = compatibleQueuedConfiguration(ctx, tx, op, latest, latestRevision)
-			if err != nil {
-				return err
-			}
-		}
-		capability, ok := e.capabilities[latest.CapabilityID]
-		if !compatible || !ok || e.validateConfiguration(latest) != nil ||
-			!slices.Contains(latest.Queue, op.PullNumber) || !slices.Contains(latest.Channels, op.Channel) ||
-			capability.Fingerprint != op.CapabilityFingerprint {
-			return nil
-		}
-		var repositoryID int64
-		if err := tx.QueryRowContext(ctx, `SELECT github_repository_id FROM projects WHERE id=?`, op.ProjectID).Scan(&repositoryID); err != nil {
+		if waiting, err := e.hostedSharedCooldownPending(ctx, tx, op, original); err != nil {
 			return err
+		} else if waiting {
+			cause = "hosted_prior_cooldown"
+			return nil
+		}
+		cause = "awaiting_scheduler"
+		if !ok || !capability.matchesOperation(op.Channel, op.CapabilityFingerprint) {
+			cause = ""
+			return nil
+		}
+		if pooled && available != "" {
+			// A reservation on another account does not block this CLI operation.
+			capability.Account = ""
 		}
 		reservation, err = queuedReservationHolder(ctx, tx, op, capability, repositoryID)
 		if reservation != nil {
 			cause = "reservation_busy"
+		} else if op.Reason == ReviewOrderChangedReason {
+			cause = "queue_order_check"
 		}
 		return err
 	})
@@ -147,6 +194,11 @@ func (e *Engine) queuedDiagnosticDetails(ctx context.Context, scope core.Scope, 
 		return "", nil
 	}
 	return cause, reservation
+}
+
+// queuedAhead names the request that goes first in the current queue order.
+func queuedAhead(earlier Operation) *queuedReservation {
+	return &queuedReservation{Kind: "queue_ahead", OperationID: earlier.ID, PullNumber: earlier.PullNumber, Channel: earlier.Channel, State: earlier.State}
 }
 
 // One matching reservation is enough to explain waiting. Joined current identity
@@ -198,9 +250,15 @@ func queuedReservationHolder(ctx context.Context, tx *sql.Tx, waiting Operation,
 func reservationLiveState(state string) bool {
 	return state == "preparing" || state == "posting" || state == "active" || state == "uncertain"
 }
-func (e *Engine) queuedRunResponseHeader(w http.ResponseWriter, r *http.Request, scope core.Scope, state RunState) {
+func (e *Engine) queuedRunResponseHeader(w http.ResponseWriter, r *http.Request, scope core.Scope, state RunState, responseDeadline time.Time) {
 	if state.Operation != nil {
 		o := state.Operation
-		e.queuedResponseHeader(w, r, scope, o.ID, o.State, o.Channel, o.Revision)
+		e.queuedResponseHeaderBefore(w, r, scope, o.ID, o.State, o.Channel, o.Revision, responseDeadline)
+		e.deploymentResponseHeader(w)
 	}
+}
+
+func (e *Engine) queuedDiagnostic(ctx context.Context, scope core.Scope, id string, revision int64) string {
+	cause, _ := e.queuedDiagnosticDetails(ctx, scope, id, revision)
+	return cause
 }

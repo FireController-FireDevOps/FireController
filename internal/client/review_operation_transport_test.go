@@ -26,11 +26,6 @@ func TestOperationReadsRetainSanitizedTransportOnInterruption(t *testing.T) {
 					name = "full/" + name
 				}
 				t.Run(name, func(t *testing.T) {
-					// A shorter caller deadline leaves only the immediate read.
-					wait, effective := "wait=900", 900
-					if kind == "deadline_exceeded" {
-						wait, effective = "wait=0", 0
-					}
 					entered := make(chan struct{})
 					var calls atomic.Int64
 					srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -43,7 +38,7 @@ func TestOperationReadsRetainSanitizedTransportOnInterruption(t *testing.T) {
 						if compact {
 							expected += "/status"
 						}
-						if r.Method != "GET" || r.URL.Path != expected || r.Header.Get("Prefer") != wait || r.Header.Get("Idempotency-Key") != "" {
+						if r.Method != "GET" || r.URL.Path != expected || r.Header.Get("Prefer") != "wait=900" || r.Header.Get("Idempotency-Key") != "" {
 							t.Error("changed read identity or budget")
 						}
 						if phase == "body" {
@@ -60,13 +55,11 @@ func TestOperationReadsRetainSanitizedTransportOnInterruption(t *testing.T) {
 					ctx, cancel := context.WithCancelCause(t.Context())
 					defer cancel(nil)
 					responseStarted := make(chan struct{}, 1)
-					var observedResponse atomic.Bool
-					if phase == "body" {
+					if phase == "body" && kind == "canceled" {
 						// A server Flush does not prove that the client has observed
-						// any response bytes. Record the same HTTP trace event that
-						// defines response_started for either interruption type.
+						// any response bytes. Wait for the same HTTP trace event that
+						// defines response_started before cancelling that phase.
 						ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotFirstResponseByte: func() {
-							observedResponse.Store(true)
 							select {
 							case responseStarted <- struct{}{}:
 							default:
@@ -115,10 +108,10 @@ func TestOperationReadsRetainSanitizedTransportOnInterruption(t *testing.T) {
 						}
 						facts, ok := details["transport"].(map[string]any)
 						wantPhase := "awaiting_response"
-						if observedResponse.Load() {
+						if phase == "body" {
 							wantPhase = "response_started"
 						}
-						if !ok || facts["phase"] != wantPhase || facts["requested_wait_seconds"] != 900 || facts["effective_wait_seconds"] != effective || facts["attempt_count"] != 1 {
+						if !ok || facts["phase"] != wantPhase || facts["requested_wait_seconds"] != 900 || facts["effective_wait_seconds"] != 900 || facts["attempt_count"] != 1 {
 							t.Fatal("incorrect transport facts", facts)
 						}
 						if elapsed, ok := facts["elapsed_ms"].(int64); !ok || elapsed < 0 || elapsed > 2000 {

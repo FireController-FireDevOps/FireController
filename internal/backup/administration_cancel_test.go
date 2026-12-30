@@ -17,7 +17,7 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
-// Cancel at the selected administration query, leaving other reads untouched.
+// Intercept only the selected semantic query, leaving schema reads untouched.
 type administrationCancellationReader struct {
 	sqlReader
 	cancel context.CancelFunc
@@ -26,39 +26,38 @@ type administrationCancellationReader struct {
 	fired  bool
 }
 
-func (r *administrationCancellationReader) interrupt(query string, args ...any) {
+func (r *administrationCancellationReader) interrupt(query string) {
 	match := r.phase == "project_management" && strings.HasPrefix(query, "SELECT COUNT(*) FROM grants WHERE typeof(can_manage)") || r.phase == "worker_retirements" && strings.Contains(query, "FROM worker_retirements r LEFT JOIN workers")
-	match = match || r.phase == "grants_schema" && strings.Contains(query, "FROM sqlite_schema WHERE type='table' AND name='grants'")
-	if r.phase == "retirement_schema" && strings.Contains(query, "FROM sqlite_schema") {
-		for _, arg := range args {
-			if arg == "worker_retirements" {
-				match = true
-				break
-			}
-		}
-	}
+	match = match || r.phase == "baseline_schema" && strings.Contains(query, "FROM sqlite_schema LIMIT")
 	if match {
 		r.once.Do(func() { r.fired = true; r.cancel() })
 	}
 }
 func (r *administrationCancellationReader) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
-	r.interrupt(query, args...)
+	r.interrupt(query)
 	return r.sqlReader.QueryRowContext(ctx, query, args...)
 }
 func (r *administrationCancellationReader) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
-	r.interrupt(query, args...)
+	if r.phase == "retirement_schema" && strings.Contains(query, "FROM sqlite_schema") {
+		for _, arg := range args {
+			if arg == "worker_retirements" {
+				r.once.Do(func() { r.fired = true; r.cancel() })
+			}
+		}
+	}
+	r.interrupt(query)
 	return r.sqlReader.QueryContext(ctx, query, args...)
 }
 
 func TestAdministrationQueryCancellationIsUnavailableAndRetryable(t *testing.T) {
-	for _, phase := range []string{"project_management"} {
+	for _, phase := range []string{"project_management", "worker_retirements"} {
 		t.Run(phase, func(t *testing.T) {
 			store, err := core.Open(t.Context(), filepath.Join(t.TempDir(), "source"))
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer store.Close()
-			versions, err := validateSchema(t.Context(), store.DB(), false)
+			_, err = validateSchema(t.Context(), store.DB(), false)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -66,7 +65,7 @@ func TestAdministrationQueryCancellationIsUnavailableAndRetryable(t *testing.T) 
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			reader := &administrationCancellationReader{sqlReader: store.DB(), cancel: cancel, phase: phase}
-			err = validateAdministrationContent(ctx, reader, versions)
+			err = validateAdministrationContent(ctx, reader)
 			if !reader.fired || !errors.Is(ctx.Err(), context.Canceled) {
 				t.Fatal("selected SQL query was not interrupted", err)
 			}
@@ -74,7 +73,7 @@ func TestAdministrationQueryCancellationIsUnavailableAndRetryable(t *testing.T) 
 			if !reflect.DeepEqual(before, backupRows(t, store.DB())) {
 				t.Fatal("validation changed source")
 			}
-			if err := validateAdministrationContent(t.Context(), store.DB(), versions); err != nil {
+			if err := validateAdministrationContent(t.Context(), store.DB()); err != nil {
 				t.Fatal("retry failed", err)
 			}
 		})
@@ -130,7 +129,7 @@ func (c *administrationOperationCancellation) Done() <-chan struct{} {
 
 func TestAdministrationOperationCancellationIsUnavailableAndRetryable(t *testing.T) {
 	for _, operation := range []string{"inspect", "restore_post_copy", "create", "managed_create"} {
-		for _, phase := range []string{"project_management"} {
+		for _, phase := range []string{"project_management", "worker_retirements"} {
 			t.Run(operation+"/"+phase, func(t *testing.T) {
 				source := filepath.Join(t.TempDir(), "source")
 				store, err := core.Open(t.Context(), source)
@@ -161,7 +160,7 @@ func TestAdministrationOperationCancellationIsUnavailableAndRetryable(t *testing
 						_, err := Create(ctx, store, source, target)
 						return err
 					default:
-						_, err := createManaged(ctx, store, source, target)
+						_, err := createManaged(ctx, store, core.NewID("backup"), source, target, nil)
 						return err
 					}
 				}
@@ -196,7 +195,7 @@ func TestAdministrationOperationCancellationIsUnavailableAndRetryable(t *testing
 }
 
 func TestAdministrationSchemaCancellationIsUnavailableAndRetryable(t *testing.T) {
-	for _, phase := range []string{"grants_schema"} {
+	for _, phase := range []string{"baseline_schema"} {
 		t.Run(phase, func(t *testing.T) {
 			store, err := core.Open(t.Context(), filepath.Join(t.TempDir(), "source"))
 			if err != nil {
@@ -241,7 +240,7 @@ func TestManagedCreationAdministrationDeployStopRetainsSuccess(t *testing.T) {
 			Context: ctx, cancel: func() { cancel(backupphase.ErrCancelledByDeploy) },
 			phase: "project_management", operation: "managed_create", target: destination,
 		}
-		return createManaged(selected, store, source, destination)
+		return createManaged(selected, store, core.NewID("backup"), source, destination, nil)
 	}
 	err = m.attempt(parent)
 	if selected == nil || !selected.fired.Load() {
@@ -262,7 +261,10 @@ type administrationIndependentFailureReader struct {
 	err    error
 }
 
-func (r administrationIndependentFailureReader) QueryContext(context.Context, string, ...any) (*sql.Rows, error) {
+func (r administrationIndependentFailureReader) QueryContext(ctx context.Context, q string, args ...any) (*sql.Rows, error) {
+	if r.err == nil {
+		return r.sqlReader.QueryContext(ctx, q, args...)
+	}
 	r.cancel(backupphase.ErrCancelledByDeploy)
 	return nil, r.err
 }
@@ -282,19 +284,19 @@ func TestAdministrationIndependentFailureSurvivesRacingDeploy(t *testing.T) {
 	}
 	defer store.Close()
 	for _, tc := range []struct {
-		name    string
-		version string
+		name string
+
 		failure error
 	}{
-		{"retirement SQL error", "worker_retirements", errors.New("synthetic independent failure")},
-		{"retirement mixed error", "worker_retirements", errors.Join(context.Canceled, errors.New("synthetic independent failure"))},
-		{"invalid grant count", "project_management", nil},
+		{"retirement SQL error", errors.New("synthetic independent failure")},
+		{"retirement mixed error", errors.Join(context.Canceled, errors.New("synthetic independent failure"))},
+		{"invalid grant count", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithCancelCause(t.Context())
 			defer cancel(nil)
 			reader := administrationIndependentFailureReader{sqlReader: store.DB(), cancel: cancel, err: tc.failure}
-			err := validateAdministrationContent(ctx, reader, map[string]int{tc.version: 1})
+			err := validateAdministrationContent(ctx, reader)
 			if context.Cause(ctx) != backupphase.ErrCancelledByDeploy {
 				t.Fatal("selected failure did not race a deploy", err)
 			}

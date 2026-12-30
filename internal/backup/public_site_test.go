@@ -14,6 +14,7 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/presentationmodel"
 	"github.com/FireController-FireDevOps/FireController/internal/publicsite"
+	"github.com/FireController-FireDevOps/FireController/internal/publicsitemodel"
 )
 
 func publicSiteRestoreFixture(t *testing.T, enabled bool) (*restoreFixture, *publicsite.Service) {
@@ -107,7 +108,7 @@ func TestPublicSiteBundlePreservesApprovedHistoryAndInactiveBoundary(t *testing.
 				}
 			}
 			var domain string
-			if err = db.QueryRow(`SELECT value FROM metadata WHERE key='schema:public_site'`).Scan(&domain); err != nil || domain != "1" {
+			if err = db.QueryRow(`SELECT value FROM metadata WHERE key='schema:public_site'`).Scan(&domain); err != nil || domain != "2" {
 				t.Fatal("public domain not preserved", domain, err)
 			}
 			db.Close()
@@ -165,6 +166,39 @@ func TestPublicSiteBundlePreservesApprovedHistoryAndInactiveBoundary(t *testing.
 	}
 }
 
+// The switches for visitors are settings, not part of the public page, so a
+// backup holds them and a restore brings them back as they were.
+func TestPublicSiteBundleKeepsVisitorSwitches(t *testing.T) {
+	f, service := publicSiteRestoreFixture(t, true)
+	current, err := service.Current(t.Context(), "restore-showcase")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := publicsitemodel.Visitors{Project: true, Reviews: true, HostedFindings: true, CLIFindings: true, Changes: true, Jobs: true, Workers: true}
+	m := publicsite.Manifest{Slug: "restore-showcase", Presentation: current.Content.Presentation, Description: current.Content.Description, Visitors: &want}
+	publicSiteApply(t, f, m, 2, true)
+	bundle := restoreBundle(t, f)
+	if _, err := Inspect(t.Context(), bundle.Path); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(t.TempDir(), "restored")
+	restored, err := Restore(t.Context(), bundle.Path, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokenFile := filepath.Join(t.TempDir(), "fresh-admin.token")
+	if err = os.WriteFile(tokenFile, []byte("synthetic-public-recovery-admin-token-123456789"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = Activate(t.Context(), target, ActivationRequest{ExpectedInstanceID: restored.InstanceID, FencedPredecessorID: restored.SourceInstanceID, AdminTokenFile: tokenFile}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := publicsite.ReadVisitorAccess(t.Context(), activationOpen(t, target), "restore-showcase")
+	if err != nil || !reflect.DeepEqual(got.Visitors, want) {
+		t.Fatalf("restored switches are %+v, want %+v: %v", got.Visitors, want, err)
+	}
+}
+
 func TestPublicSiteBundleRejectsResealedContentCorruption(t *testing.T) {
 	f, _ := publicSiteRestoreFixture(t, true)
 	copyBundle := historyInventoryBundleCopies(restoreBundle(t, f))
@@ -205,7 +239,7 @@ func TestPublicSiteBundleRejectsResealedSchemaDrift(t *testing.T) {
 		bundle := copyBundle(t)
 		mutateBundleSQL(t, bundle.Path, `CREATE TEMP TABLE held_publications AS SELECT * FROM project_publications;
 DROP TABLE project_publications;
-CREATE TABLE project_publications(project_id TEXT PRIMARY KEY NOT NULL,revision INTEGER NOT NULL,slug TEXT NOT NULL,enabled INTEGER NOT NULL,manifest_json TEXT NOT NULL,round_salt TEXT NOT NULL,generation TEXT NOT NULL,public_revision INTEGER NOT NULL,public_updated_at TEXT NOT NULL,refresh_error TEXT NOT NULL,FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE);
+CREATE TABLE project_publications(project_id TEXT PRIMARY KEY NOT NULL,revision INTEGER NOT NULL,slug TEXT NOT NULL,enabled INTEGER NOT NULL,manifest_json TEXT NOT NULL,round_salt TEXT NOT NULL,generation TEXT NOT NULL,public_revision INTEGER NOT NULL,public_updated_at TEXT NOT NULL,refresh_error TEXT NOT NULL,text_confirmed_at TEXT NOT NULL,FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE);
 INSERT INTO project_publications SELECT * FROM held_publications; DROP TABLE held_publications;`)
 		_, err := Inspect(t.Context(), bundle.Path)
 		backupCode(t, err, "backup_invalid")

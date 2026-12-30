@@ -428,8 +428,7 @@ class PrePushCheckTest(unittest.TestCase):
 
     def test_atomic_stack_publication_checks_each_pinned_commit_with_hook(self):
         # Actual atomic Git push against an owned file-only remote, through
-        # the documented publisher and installed real pre-push hook.
-        publisher = SCRIPT.with_name("publish-stack.py")
+        # the installed real pre-push hook, with both updates pinned by SHA.
         hook = SCRIPT.parents[2] / ".githooks" / "pre-push"
         for bad_parent, replacement in ((False, False), (True, False), (True, True)):
             with self.subTest(bad_parent=bad_parent, replacement=replacement), tempfile.TemporaryDirectory() as temp:
@@ -488,7 +487,10 @@ class PrePushCheckTest(unittest.TestCase):
                 git("config", "core.hooksPath", ".githooks")
                 before_worktrees = git("worktree", "list", "--porcelain")
                 before_status = git("status", "--porcelain")
-                result = subprocess.run([sys.executable, str(publisher), "--push", "origin", "parent", "child"],
+                result = subprocess.run(["git", "push", "--atomic", "--no-follow-tags",
+                                         f"--force-with-lease=refs/heads/parent:{old_parent}",
+                                         f"--force-with-lease=refs/heads/child:{old_child}", "--", "origin",
+                                         f"{parent}:refs/heads/parent", f"{child}:refs/heads/child"],
                                         cwd=root, env=env, capture_output=True, text=True, timeout=30)
                 if bad_parent:
                     self.assertNotEqual(result.returncode, 0, result.stdout)

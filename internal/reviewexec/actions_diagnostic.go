@@ -5,11 +5,11 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"github.com/FireController-FireDevOps/FireController/internal/cimodel"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/FireController-FireDevOps/FireController/internal/cimodel"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 )
@@ -18,7 +18,6 @@ const actionsDiagnosticBytes = 8 << 10
 const actionsDiagnosticBudget = 20 * time.Second
 
 type ActionsDiagnosticRun = cimodel.ActionsDiagnosticRun
-
 type ActionsDiagnostic = cimodel.ActionsDiagnostic
 
 type actionsDiagnosticBinding struct {
@@ -45,49 +44,6 @@ type actionsDiagnosticAnswer struct {
 }
 type actionsDiagnosticReader interface {
 	ObserveActionsLiveness(context.Context, string, int64, time.Duration) (reviewprovider.ActionsLiveness, error)
-}
-
-// BranchCIBinding identifies the selected configuration used by a trusted
-// daemon watched-branch observer. It contains no provider credentials.
-type BranchCIBinding struct {
-	CapabilityID string
-	Revision     int64
-}
-
-func (e *Engine) ReadBranchCIBinding(ctx context.Context, project string) (BranchCIBinding, error) {
-	var binding BranchCIBinding
-	err := e.readAdmission(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		var err error
-		binding, err = e.branchCIBinding(ctx, tx, project)
-		return err
-	})
-	return binding, err
-}
-
-// BranchCIBindingCurrent validates the reader's original selector in the same
-// transaction as the branch verdict. A change away and back also invalidates
-// observations made against the earlier configuration revision.
-func (e *Engine) BranchCIBindingCurrent(ctx context.Context, tx *sql.Tx, project string, expected BranchCIBinding) (bool, error) {
-	current, err := e.branchCIBinding(ctx, tx, project)
-	return err == nil && current == expected, err
-}
-
-func (e *Engine) branchCIBinding(ctx context.Context, tx *sql.Tx, project string) (BranchCIBinding, error) {
-	var held bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM metadata WHERE (key='restore:provider_state' AND value='held') OR (key='restore:state' AND value='inactive'))`).Scan(&held); err != nil {
-		return BranchCIBinding{}, err
-	}
-	if held {
-		return BranchCIBinding{}, actionsDiagnosticUnavailable()
-	}
-	c, revision, err := readConfiguration(ctx, tx, project)
-	if err != nil {
-		return BranchCIBinding{}, err
-	}
-	if e.validateConfiguration(c) != nil {
-		return BranchCIBinding{}, actionsDiagnosticUnavailable()
-	}
-	return BranchCIBinding{CapabilityID: c.CapabilityID, Revision: revision}, nil
 }
 
 func actionsDiagnosticUnavailable() error {
@@ -437,6 +393,9 @@ func projectActionsDiagnostic(request *actionsDiagnosticRequest, facts reviewpro
 }
 
 func actionsDiagnosticProviderFailure(err error) error {
+	if errors.Is(err, reviewprovider.ErrJobLogLineExceedsPageWindow) {
+		return core.Fail("actions_job_log_line_exceeds_page_window", "The log line exceeds the bounded page read. Stop paging: no next offset is available, and this page does not establish what follows.", 422)
+	}
 	reason := "provider_unavailable"
 	var failure *reviewprovider.Error
 	if errors.As(err, &failure) {

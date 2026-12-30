@@ -61,8 +61,8 @@ func TestOpenRefusesUnstampedProjectHandlesAndPreservesNamespace(t *testing.T) {
 				t.Fatal("Open returned a store without the required stamp")
 			}
 			var failure *Error
-			if !errors.As(err, &failure) || failure.Code != "schema_invalid" {
-				t.Fatalf("Open error = %v; want schema_invalid", err)
+			if !errors.As(err, &failure) || failure.Code != "schema_unsupported" {
+				t.Fatalf("Open error = %v; want schema_unsupported", err)
 			}
 			reader, err := sql.Open("sqlite", dbURL.String())
 			if err != nil {

@@ -43,8 +43,8 @@ func TestValidationDiagnosticsCreationAndInspection(t *testing.T) {
 	check := func() {
 		t.Helper()
 		records := validationRecords(t, b)
-		if len(records) != 32 {
-			t.Fatalf("expected bounded 16 phases, got %d records", len(records))
+		if len(records) != 44 {
+			t.Fatalf("expected bounded 22 phases, got %d records", len(records))
 		}
 		seen := map[any]bool{}
 		for i := 0; i < len(records); i += 2 {
@@ -91,18 +91,6 @@ func TestValidationDiagnosticsCancelledPreservesError(t *testing.T) {
 	}
 }
 
-func TestValidationDiagnosticsDeadlinePreservesError(t *testing.T) {
-	b := creationLogs(t)
-	ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
-	defer cancel()
-	err := validateSnapshotContent(ctx, filepath.Join(t.TempDir(), "private-path"), Manifest{}, false)
-	backupCode(t, err, "backup_unavailable")
-	r := validationRecords(t, b)
-	if len(r) != 2 || r[1]["failed"] != true || r[1]["deadline_exceeded"] != true || r[1]["cancelled"] != false || strings.Contains(b.String(), "private-path") {
-		t.Fatal(r)
-	}
-}
-
 func TestValidationInterruptionsRemainRetryable(t *testing.T) {
 	bundle := restoreBundle(t, newRestoreFixture(t))
 	for _, phase := range []validationPhase{validationSchema, validationIntegrity, validationForeignKeys} {
@@ -133,5 +121,26 @@ func TestValidationReferenceCancellationIsRetryable(t *testing.T) {
 	cancel()
 	for _, check := range []func(context.Context, sqlReader, map[string]Artifact, captureReleases) error{validateEvidenceReferences, validateObservationReferences} {
 		backupCode(t, check(ctx, db, nil, captureReleases{}), "backup_unavailable")
+	}
+	backupCode(t, validateSnapshotIdentity(ctx, db, Manifest{}), "backup_unavailable")
+	backupCode(t, validatePublicSiteIdentity(ctx, db), "backup_unavailable")
+	backupCode(t, validateJobUpdateIdentity(ctx, db), "backup_unavailable")
+	_, versionsErr := schemaVersionsMatch(ctx, db)
+	backupCode(t, versionsErr, "backup_unavailable")
+	_, historyErr := restoreHistoryPresent(ctx, db)
+	backupCode(t, historyErr, "backup_unavailable")
+	_, _, err := readDomainVersions(ctx, db)
+	backupCode(t, err, "backup_unavailable")
+}
+
+func TestValidationDiagnosticsDeadlinePreservesError(t *testing.T) {
+	b := creationLogs(t)
+	ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	defer cancel()
+	err := validateSnapshotContent(ctx, filepath.Join(t.TempDir(), "private-path"), Manifest{}, false)
+	backupCode(t, err, "backup_unavailable")
+	r := validationRecords(t, b)
+	if len(r) != 2 || r[1]["failed"] != true || r[1]["deadline_exceeded"] != true || r[1]["cancelled"] != false || strings.Contains(b.String(), "private-path") {
+		t.Fatal(r)
 	}
 }

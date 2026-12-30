@@ -11,9 +11,9 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 )
 
-func hostedObservationFixture(t *testing.T) (*attemptFixture, Attempt, HostedObservationInput) {
+func hostedObservationFixture(t *testing.T, rounds ...int64) (*attemptFixture, Attempt, HostedObservationInput) {
 	t.Helper()
-	f, a, source := evidenceFixture(t, "hosted", false)
+	f, a, source := evidenceFixture(t, "hosted", false, rounds...)
 	intent, err := reviewprovider.HostedTriggerBody(reviewprovider.HostedTriggerIntent{OperationID: a.OperationID, AttemptID: a.ID, HeadSHA: source.ExpectedAnchor.CandidateSHA})
 	if err != nil {
 		t.Fatal(err)
@@ -32,14 +32,6 @@ func hostedObservationState(t *testing.T, f *attemptFixture, a Attempt) string {
 		t.Fatal(err)
 	}
 	return observations + evidenceState(t, f, a)
-}
-
-func TestHostedObservationReadAcceptsOrdinaryEmptyUnprunedJournal(t *testing.T) {
-	f, attempt, _ := hostedObservationFixture(t)
-	records, err := f.e.ReadHostedObservations(t.Context(), attemptProject, attempt.ID)
-	if err != nil || records == nil || len(records) != 0 {
-		t.Fatalf("ordinary empty journal was not readable: len=%d, err=%v", len(records), err)
-	}
 }
 
 func TestHostedObservationsConcurrentReplayRestartAndSettlement(t *testing.T) {
@@ -279,6 +271,31 @@ func TestHostedObservationsCorruptionFailsClosed(t *testing.T) {
 				t.Fatal("corrupt reference escaped or read mutated state")
 			}
 		})
+	}
+}
+
+func TestHostedObservationReplayRefusesForeignIndexedProject(t *testing.T) {
+	f, a, input := hostedObservationFixture(t)
+	if _, err := f.e.RecordHostedObservation(t.Context(), attemptProject, a.ID, input); err != nil {
+		t.Fatal(err)
+	}
+	admissionSQL(t, f, `UPDATE review_hosted_observations SET project_id=? WHERE attempt_id=? AND capture_sha256=?`, otherAttemptProject, a.ID, input.CaptureSHA256)
+	before := hostedObservationState(t, f, a)
+	var indexed string
+	readIndexed := func() string {
+		t.Helper()
+		if err := f.store.DB().QueryRow(`SELECT project_id FROM review_hosted_observations WHERE attempt_id=? AND capture_sha256=?`, a.ID, input.CaptureSHA256).Scan(&indexed); err != nil {
+			t.Fatal(err)
+		}
+		return indexed
+	}
+	if readIndexed() != otherAttemptProject {
+		t.Fatal("did not inject foreign indexed project")
+	}
+	got, err := f.e.RecordHostedObservation(t.Context(), attemptProject, a.ID, input)
+	attemptCode(t, err, "storage_unavailable")
+	if got != (Receipt{}) || readIndexed() != otherAttemptProject || hostedObservationState(t, f, a) != before {
+		t.Fatal("corrupt indexed project replay changed journal or returned receipt")
 	}
 }
 

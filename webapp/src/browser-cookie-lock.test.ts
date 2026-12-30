@@ -66,10 +66,8 @@ describe('browser shared cookie admission', () => {
     vi.stubGlobal('navigator', {});
     const fetch = vi.fn();
     vi.stubGlobal('fetch', fetch);
-    const api = new Api('private-token', 'project_one');
-    await expect(api.startBrowserSession()).rejects.toMatchObject({ code: 'browser_lock_unavailable' });
+    await expect(Api.adoptBrowserSession('project_one')).rejects.toMatchObject({ code: 'browser_lock_unavailable' });
     expect(fetch).not.toHaveBeenCalled();
-    api.close();
 
     const request = installOriginLock();
     const released = await withBrowserCookieLock(undefined, async (lease) => lease);

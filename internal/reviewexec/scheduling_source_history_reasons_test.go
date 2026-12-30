@@ -19,6 +19,7 @@ func TestRetainedAutomaticSourceHoldReasonsAgreeWithLiveRetry(t *testing.T) {
 		{"source_budget_exhausted", true},
 		{"source_fetch_timeout", true},
 		{"source_provider_unavailable", true},
+		{"source_rate_limited", true},
 		{"local_read_unavailable", true},
 		{"automation_authorization_changed", false},
 	} {
@@ -112,7 +113,7 @@ func TestAutomaticLocalReadHoldRequeuesOnlyProvenSelection(t *testing.T) {
 				if _, err := tx.ExecContext(ctx, "DELETE FROM events WHERE project_id=? AND resource_id=? AND revision=3 AND event_type='review.selection_updated'", attemptProject, id); err != nil {
 					return err
 				}
-				requeued, err := f.e.retryAutomaticSourceChannelTx(ctx, tx, attemptProject, basis, 1, now.Add(automaticSourceRetryDelay), channel)
+				requeued, err := f.e.retryAutomaticSourceChannelTx(ctx, tx, attemptProject, basis, 1, now.Add(time.Minute), channel)
 				if err != nil {
 					return err
 				}
@@ -125,23 +126,25 @@ func TestAutomaticLocalReadHoldRequeuesOnlyProvenSelection(t *testing.T) {
 				_, err = tx.ExecContext(ctx, "RELEASE lost_hold")
 				return err
 			})
-			check(basis, now.Add(automaticSourceRetryDelay-time.Second), false)
-			check(strings.Repeat("0", 64), now.Add(automaticSourceRetryDelay), false)
+			check(basis, now.Add(unusedPreparationRetrySchedule[0]-time.Second), false)
+			check(strings.Repeat("0", 64), now.Add(unusedPreparationRetrySchedule[0]), false)
 			// Reopening the engine neither resets the delay nor loses the
 			// original selection identity.
 			f.e, err = New(f.store, attemptCapabilities)
 			if err != nil {
 				t.Fatal(err)
 			}
-			check(basis, now.Add(automaticSourceRetryDelay), true)
-			now = now.Add(automaticSourceRetryDelay)
-			hold(6)
-			check(basis, now.Add(automaticSourceRetryDelay), true)
-			now = now.Add(automaticSourceRetryDelay)
-			hold(9)
-			check(basis, now.Add(automaticSourceRetryDelay), false)
+			revision := int64(3)
+			for _, delay := range unusedPreparationRetrySchedule {
+				check(basis, now.Add(delay-time.Second), false)
+				now = now.Add(delay)
+				check(basis, now, true)
+				revision += 3
+				hold(revision)
+			}
+			check(basis, now.Add(24*time.Hour), false)
 			got := selectionRead(t, f, id)
-			if got.State != "held" || got.Revision != 9 || got.OperationID != "" {
+			if got.State != "held" || got.Revision != revision || got.OperationID != "" {
 				t.Fatalf("retry budget or original selection not retained: %+v", got)
 			}
 			if n := attemptCount(t, f.store, "SELECT count(*) FROM review_operations"); n != 0 {

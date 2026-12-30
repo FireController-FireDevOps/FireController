@@ -15,15 +15,13 @@ import (
 
 type obligationCountingQuery struct {
 	*sql.DB
-	source, domain, project, originals, targets, resolutions int
+	source, project, originals, targets, resolutions int
 }
 
 func (q *obligationCountingQuery) count(query string) {
 	switch {
 	case strings.Contains(query, "SELECT repository_id,snapshot_sha256,revision FROM review_adoption_sources"):
 		q.source++
-	case strings.Contains(query, "schema:review_adoption_obligations"):
-		q.domain++
 	case strings.Contains(query, "SELECT github_repository_id FROM projects"):
 		q.project++
 	case strings.Contains(query, "SELECT id,project_id,namespace,source_revision"):
@@ -59,8 +57,8 @@ func TestReadFactsNamespaceCacheChecksEveryOriginalAndRefreshesNextCall(t *testi
 	if err != nil || facts.Open != 140 {
 		t.Fatal("scoped facts", facts, err)
 	}
-	if q.source != 2 || q.project != 2 || q.domain != 3 {
-		t.Fatalf("namespace validation repeated per original: source=%d project=%d domain=%d", q.source, q.project, q.domain)
+	if q.source != 2 || q.project != 2 {
+		t.Fatalf("namespace validation repeated per original: source=%d project=%d", q.source, q.project)
 	}
 	if q.originals != 140 || q.targets != 140 || q.resolutions != 140 {
 		t.Fatalf("cache skipped original/target/resolution validation: %+v", q)
@@ -155,8 +153,8 @@ func TestReadFactsNamespaceCacheRemainsBounded(t *testing.T) {
 	}
 	// 64 namespaces are cached; the remaining namespace is validated for each
 	// original. This remains true regardless of random obligation-ID ordering.
-	if q.source != 66 || q.project != 66 || q.domain != 67 {
-		t.Fatalf("cache exceeded 64 namespaces or skipped overflow validation: source=%d project=%d domain=%d", q.source, q.project, q.domain)
+	if q.source != 66 || q.project != 66 {
+		t.Fatalf("cache exceeded 64 namespaces or skipped overflow validation: source=%d project=%d", q.source, q.project)
 	}
 	if q.originals != 130 || q.targets != 130 || q.resolutions != 130 {
 		t.Fatalf("overflow cache skipped record validation: %+v", q)
@@ -214,5 +212,27 @@ func TestHasOpenStopsAfterValidatedOpenButFalseChecksEveryOriginal(t *testing.T)
 	f.exec(`DROP TRIGGER review_adoption_resolutions_immutable; UPDATE review_adoption_resolutions SET evidence_json='invalid' WHERE obligation_id=(SELECT max(id) FROM review_adoption_obligations)`)
 	if open, err := h.HasOpen(t.Context(), f.store.DB(), "project_one", 3251); open || !errors.As(err, &failure) || failure.Code != "storage_unavailable" {
 		t.Fatal("late corrupt resolution incorrectly established clearance", open, err)
+	}
+}
+
+func TestSnapshotSourceCacheSeparatesProjectsAndRechecksEachSnapshot(t *testing.T) {
+	f := fresh(t)
+	b := batch()
+	f.apply(b, "first")
+	other := strings.Replace(base, "project_one", "project_two", 1)
+	b.Source.RepositoryID = 18
+	preview := decode[m.Preview](t, f.call("POST", other+"/preview", f.token, "worker_two", "", b), 200)
+	decode[m.Receipt](t, f.call("POST", other+"/apply", f.token, "worker_two", "second", m.ApplyRequest{Batch: b, PreviewSHA256: preview.PreviewSHA256}), 200)
+	q := &obligationCountingQuery{DB: f.store.DB()}
+	if err := h.ValidateSnapshot(t.Context(), q); err != nil {
+		t.Fatal(err)
+	}
+	want := 2 * 2 * len(b.Obligations) // both passes over both projects
+	if q.source != 2 || q.project != 2 || q.originals != want || q.targets != want || q.resolutions != want {
+		t.Fatalf("unexpected snapshot reads: %+v", q)
+	}
+	f.exec(`UPDATE projects SET github_repository_id=19 WHERE id='project_two'`)
+	if err := h.ValidateSnapshot(t.Context(), q); err == nil {
+		t.Fatal("snapshot reused the previous project's binding")
 	}
 }

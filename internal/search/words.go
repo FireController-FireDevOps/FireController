@@ -304,10 +304,8 @@ func snippetFor(text string, terms []term) (string, int) {
 	}
 	const span = snippetRunes * 3 / 4
 	best, most := 0, 0
-	// Count distinct term identities in the same inclusive rune window.
-	// Both ends move only forward; removing a place leaves any other
-	// occurrence of that term in the window counted. Duplicate query
-	// terms have separate identities, just as in the original scan.
+	// Count distinct terms in one sliding rune window. Both ends only move
+	// forward, so long texts with many matches stay linear.
 	counts := make([]int, len(terms))
 	held, right := 0, 0
 	for _, first := range places {
@@ -322,7 +320,7 @@ func snippetFor(text string, terms []term) (string, int) {
 		if held > most {
 			best, most = first.start, held
 			if most == len(terms) {
-				break // The first maximum already holds every query term.
+				break // The first window holding every term wins.
 			}
 		}
 		counts[first.term]--
@@ -380,7 +378,8 @@ func snippetExcerpt(text string) string {
 	return cutText(out.String(), snippetRunes)
 }
 
-// plainText removes markup and a leading copy of the title from a search snippet.
+// plainText drops the Markdown and HTML that would crowd a short snippet, and
+// a leading copy of the title.
 func plainText(text, title string) string {
 	text = strings.TrimSpace(plaintext.Strip(text, true))
 	title = strings.TrimSpace(plaintext.Strip(title, false))

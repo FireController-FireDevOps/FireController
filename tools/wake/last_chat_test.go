@@ -46,7 +46,7 @@ func hostNotifier(t *testing.T, state *cursorStore, reporter *fakeReporter, targ
 	w := &Worker{Name: "worker_luna", key: "i/p/worker_luna", id: "worker_luna", manager: reporter}
 	n := newNotifier(&Config{Host: "host"}, w, state)
 	n.hostLookup = func(context.Context) (client.WakeLocation, error) {
-		return client.WakeLocation{WakeLocationClaim: client.WakeLocationClaim{Kind: "codex", Host: "host", Target: *target}}, nil
+		return client.WakeLocation{Kind: "codex", Host: "host", Target: *target}, nil
 	}
 	n.inboxLookup = func(context.Context) (client.WakeInboxDigest, error) { return client.WakeInboxDigest{Pending: 1}, nil }
 	n.send = func(_ context.Context, _ *Config, l client.WakeLocation, text string) error {
@@ -281,7 +281,7 @@ func TestDeliverTellsAMissingChatFromAStoppedOne(t *testing.T) {
 		kind, target string
 		missing      bool
 	}{{"codex", "gone", true}, {"codex", "locked", false}, {"claude", "gone", true}, {"claude", "stopped", false}} {
-		err := deliver(t.Context(), &Config{Host: "host"}, client.WakeLocation{WakeLocationClaim: client.WakeLocationClaim{Kind: tc.kind, Host: "host", Target: tc.target}}, "wake")
+		err := deliver(t.Context(), &Config{Host: "host"}, client.WakeLocation{Kind: tc.kind, Host: "host", Target: tc.target}, "wake")
 		if err == nil || errors.Is(err, errNoChat) != tc.missing {
 			t.Errorf("%s %s: err=%v, want missing=%v", tc.kind, tc.target, err, tc.missing)
 		}
@@ -291,7 +291,7 @@ func TestDeliverTellsAMissingChatFromAStoppedOne(t *testing.T) {
 func TestMissingChatReclaimedAfterClear(t *testing.T) {
 	reporter, target := &fakeReporter{}, "missing"
 	n := hostNotifier(t, nil, reporter, &target, nil)
-	claim := client.WakeLocation{Revision: 1, ClaimedAt: "2026-12-24T08:00:00Z", WakeLocationClaim: client.WakeLocationClaim{Kind: "codex", Host: "host", Target: target}}
+	claim := client.WakeLocation{Kind: "codex", Host: "host", Target: target, Revision: 1, ClaimedAt: "2026-12-24T08:00:00Z"}
 	n.reportMissingChat(t.Context(), claim, "")
 	n.reportMissingChat(t.Context(), claim, "")
 	claim.ClaimedAt = "2026-12-24T09:00:00Z"

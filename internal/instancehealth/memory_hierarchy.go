@@ -5,7 +5,6 @@ import (
 	"io"
 	"os"
 	"path"
-	"strconv"
 	"strings"
 )
 
@@ -73,9 +72,6 @@ func visibleCgroupMemory(open func(string) (io.ReadCloser, error)) (uint64, uint
 
 func readCgroupMetadata(open func(string) (io.ReadCloser, error), name string, limit int64) (string, error) {
 	f, err := open(name)
-	if errors.Is(err, os.ErrNotExist) {
-		return "", os.ErrNotExist
-	}
 	if err != nil {
 		return "", errCgroupHierarchyUnavailable
 	}
@@ -134,40 +130,3 @@ func unifiedCgroupMount(mountinfo, dir string) bool {
 	}
 	return seen
 }
-
-// A hierarchy read uses the same stable limit, working set and dirty-page
-// checks as a direct read. Only a missing root limit may be skipped.
-func cgroupMemoryWithOpen(dir string, open func(string) (io.ReadCloser, error)) (uint64, uint64, error) {
-	read := func(name string) (string, error) {
-		value, err := readCgroupMetadata(open, path.Join(dir, name), 64)
-		return strings.TrimSpace(value), err
-	}
-	maximum, err := read("memory.max")
-	if errors.Is(err, os.ErrNotExist) {
-		return 0, 0, errMissingCgroupMax
-	}
-	if err != nil {
-		return 0, 0, err
-	}
-	if maximum == "max" {
-		return 0, 0, errUnlimitedCgroupMemory
-	}
-	return cgroupMemoryAtLimit(maximum, func() (string, error) { return read("memory.max") }, func() (uint64, error) {
-		return stableCgroupWorkingSet(func() (uint64, error) {
-			value, err := read("memory.current")
-			if err != nil {
-				return 0, err
-			}
-			return strconv.ParseUint(value, 10, 64)
-		}, func() (uint64, error) {
-			stat, err := open(path.Join(dir, "memory.stat"))
-			if err != nil {
-				return 0, err
-			}
-			defer stat.Close()
-			return cleanFileCache(stat)
-		})
-	})
-}
-
-var errIncoherentCgroupMemory = errors.New("incoherent cgroup memory sample")

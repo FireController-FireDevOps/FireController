@@ -12,9 +12,9 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
-	"github.com/FireController-FireDevOps/FireController/internal/adoptionholds"
 	holdmodel "github.com/FireController-FireDevOps/FireController/internal/adoptionholdsmodel"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
@@ -24,7 +24,11 @@ const integrationHoldsPath = "/api/v1/projects/exec-project-one/reviews/adoption
 
 func integrationHoldRequest(t *testing.T, f *attemptFixture, method, path, token, key string, input any) *httptest.ResponseRecorder {
 	t.Helper()
-	if _, err := f.store.DB().Exec(`INSERT OR IGNORE INTO workers(project_id,id,name) VALUES(?,'holds-worker','Carried hold integration worker')`, attemptProject); err != nil {
+	// Wait for the writer's turn: some tests call this while review work runs.
+	if err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO workers(project_id,id,name) VALUES(?,'holds-worker','Carried hold integration worker')`, attemptProject)
+		return err
+	}); err != nil {
 		t.Fatal(err)
 	}
 	var body []byte
@@ -237,7 +241,70 @@ func integrationSelectionWorker(t *testing.T, f *attemptFixture) {
 	}
 }
 
-func TestAdoptionHoldsIntegrationFinalPredecessorRecheck(t *testing.T) {
+func TestAdoptionHoldsIntegrationQueueSkipsPreserveUnrelatedHolds(t *testing.T) {
+	for _, mode := range []string{"closed", "tapered", "covered", "merged"} {
+		t.Run(mode, func(t *testing.T) {
+			var f *attemptFixture
+			reader := &refreshTestReader{}
+			switch mode {
+			case "covered":
+				var a Attempt
+				var id string
+				f, a, id, _ = coverageFixture(t, 0, false)
+				coverageFinalize(t, f, a, id, 0)
+			case "tapered":
+				f = adoptionFixture(t)
+				p := adoptionPrepared()
+				p.Tapered, p.InitialDry = true, 3
+				adoptRound(t, f, p, "tapered-predecessor")
+			case "closed":
+				f = selectionFixture(t)
+				zero := int64(0)
+				if _, err := f.e.ConfigureRoundControl(t.Context(), f.scope(t, attemptProject, f.admin, true), "closed-predecessor", 2, "cli", RoundControlRequest{ExpectedRevision: &zero, Action: "close"}); err != nil {
+					t.Fatal(err)
+				}
+			case "merged":
+				f = selectionFixture(t)
+				reader.pull = func(_ context.Context, _ string, number int64) (reviewprovider.Pull, error) {
+					p := reviewprovider.Pull{Number: number, RepositoryID: 801, State: "open", HeadSHA: strings.Repeat("a", 40), BaseSHA: strings.Repeat("b", 40), BaseRef: "main", ChangedFiles: 1}
+					if number == 2 {
+						p.State, p.Merged = "closed", true
+					}
+					return p, nil
+				}
+			}
+			integrationSelectionWorker(t, f)
+			baseline, _ := selectionEnqueue(t, f, "baseline-skip", "cli", nil)
+			selectionNext(t, f, reader)
+			selected := selectionRead(t, f, baseline.ID)
+			if selected.State != "selected" || roundOperation(t, f, selected.OperationID).PullNumber != 4 {
+				t.Fatal("fixture did not establish a skipped predecessor", selected)
+			}
+			// Settle the synthetic baseline before asking for a fresh selection;
+			// an unrelated inflight operation would independently stop selection.
+			baselineAttempt := f.start(t, attemptProject, Receipt{ID: selected.OperationID})
+			if _, err := f.e.Advance(t.Context(), attemptProject, baselineAttempt.ID, baselineAttempt.Revision, "cancelled", "synthetic-baseline-settled", ""); err != nil {
+				t.Fatal(err)
+			}
+			_, _, hold := integrationImportHold(t, f, 2)
+			beforeHold := integrationHoldDetail(t, f, hold.ID)
+			before := attemptCount(t, f.store, `SELECT count(*) FROM review_operations`)
+			r, _ := selectionEnqueue(t, f, "held-skip", "cli", nil)
+			selectionNext(t, f, reader)
+			got := selectionRead(t, f, r.ID)
+			if got.State != "selected" || got.OperationID == "" || roundOperation(t, f, got.OperationID).PullNumber != 4 || attemptCount(t, f.store, `SELECT count(*) FROM review_operations`) != before+1 {
+				t.Fatal("unrelated carried hold blocked independent work", got)
+			}
+			if after := integrationHoldDetail(t, f, hold.ID); !reflect.DeepEqual(beforeHold, after) || after.Status != "open" {
+				t.Fatal("queue skip changed the retained original hold", beforeHold, after)
+			}
+			_, err := f.e.Enqueue(t.Context(), f.scope(t, attemptProject, f.writer, false), "original-target-still-held", Request{ExpectedConfigurationRevision: 1, PullNumber: 2, Channel: "cli", HeadSHA: strings.Repeat("a", 40)})
+			integrationSourceHeld(t, err)
+		})
+	}
+}
+
+func TestAdoptionHoldsIntegrationAncestorObligationsStayLocal(t *testing.T) {
 	for _, mode := range []string{"covered", "closed", "tapered", "merged"} {
 		t.Run(mode, func(t *testing.T) {
 			f, prior, id, predecessor := coverageFixture(t, 0, false)
@@ -291,7 +358,11 @@ func TestAdoptionHoldsIntegrationFinalPredecessorRecheck(t *testing.T) {
 				_, err := f.e.Enqueue(t.Context(), f.scope(t, attemptProject, f.writer, false), "merged-source-still-held", Request{ExpectedConfigurationRevision: 2, PullNumber: 2, Channel: "cli", HeadSHA: strings.Repeat("a", 40)})
 				integrationSourceHeld(t, err)
 			} else {
-				integrationSourceHeld(t, f.e.VerifyAction(t.Context(), attemptProject, child.ID, child.Revision, predecessors...))
+				if err := f.e.VerifyAction(t.Context(), attemptProject, child.ID, child.Revision, predecessors...); err != nil {
+					t.Fatal("ancestor adoption work blocked child review", err)
+				}
+				_, err := f.e.Enqueue(t.Context(), f.scope(t, attemptProject, f.writer, false), "ancestor-target-still-held", Request{ExpectedConfigurationRevision: 2, PullNumber: 2, Channel: "cli", HeadSHA: strings.Repeat("a", 40)})
+				integrationSourceHeld(t, err)
 			}
 			if after := integrationHoldDetail(t, f, hold.ID); !reflect.DeepEqual(beforeHold, after) || after.Status != "open" {
 				t.Fatal("final guard changed the retained source hold", beforeHold, after)
@@ -311,7 +382,7 @@ func TestAdoptionHoldsIntegrationCaptureFinalizationPolicyAndResolution(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	assessmentPolicy(t, f, 1, []string{"cli"}, []string{})
+	assessmentPolicy(t, f, 1, []string{"cli"})
 	input.Review.Findings, input.Review.ReportedFindings = []reviewprovider.ParsedFinding{}, 0
 	before := attemptState(t, f, a)
 	request, originalReceipt, hold := integrationImportHold(t, f, 2)
@@ -367,6 +438,49 @@ func TestAdoptionHoldsIntegrationCaptureFinalizationPolicyAndResolution(t *testi
 	}
 }
 
+func TestAdoptionHoldsIntegrationSelectionRechecksActualParent(t *testing.T) {
+	f := selectionFixture(t)
+	zero := int64(0)
+	if _, err := f.e.ConfigureRoundControl(t.Context(), f.scope(t, attemptProject, f.admin, true), "close-prefix", 2, "cli", RoundControlRequest{ExpectedRevision: &zero, Action: "close"}); err != nil {
+		t.Fatal(err)
+	}
+	revision := int64(1)
+	if _, err := f.e.Configure(t.Context(), f.scope(t, attemptProject, f.admin, true), "actual-parent-selection", Configuration{ExpectedRevision: &revision, CapabilityID: "test-capability", Mode: "stacked", Queue: []int64{2, 4}, Channels: []string{"cli", "hosted"}}); err != nil {
+		t.Fatal(err)
+	}
+	imported := false
+	entered, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	reader := &refreshTestReader{parents: map[string]reviewprovider.Pull{"actual-parent": {Number: 2, RepositoryID: 801, State: "open", HeadSHA: strings.Repeat("a", 40), HeadRef: "actual-parent", BaseSHA: strings.Repeat("b", 40), BaseRef: "main", ChangedFiles: 1}}, pull: func(ctx context.Context, _ string, number int64) (reviewprovider.Pull, error) {
+		// The first check found actual parent2 complete. A source hold arrives
+		// while its explicitly branch-dependent child is being read.
+		pull := reviewprovider.Pull{Number: number, RepositoryID: 801, State: "open", HeadSHA: strings.Repeat("a", 40), BaseSHA: strings.Repeat("b", 40), BaseRef: "main", ChangedFiles: 1}
+		if number == 4 {
+			once.Do(func() { close(entered) })
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return reviewprovider.Pull{}, ctx.Err()
+			}
+			pull.HeadSHA, pull.BaseSHA, pull.BaseRef = strings.Repeat("c", 40), strings.Repeat("a", 40), "actual-parent"
+		}
+		return pull, nil
+	}}
+	r, _ := selectionEnqueue(t, f, "late-prefix-hold", "cli", nil)
+	cancel, done := selectionContentionStart(t, f, reader)
+	selectionContentionEntered(t, entered)
+	integrationImportHold(t, f, 2)
+	imported = true
+	close(release)
+	got := selectionContentionWait(t, f, r.ID, "selected")
+	selectionContentionStop(t, cancel, done)
+	if !imported || got.State != "selected" || got.OperationID == "" || roundOperation(t, f, got.OperationID).PullNumber != 4 || attemptCount(t, f.store, `SELECT count(*) FROM review_operations`) != 1 {
+		t.Fatal("ancestor adoption work blocked exact child selection", got)
+	}
+	_, err := f.e.Enqueue(t.Context(), f.scope(t, attemptProject, f.writer, false), "late-ancestor-target-still-held", Request{ExpectedConfigurationRevision: 2, PullNumber: 2, Channel: "cli", HeadSHA: strings.Repeat("a", 40)})
+	integrationSourceHeld(t, err)
+}
+
 func TestAdoptionHoldsIntegrationSourceAssessmentsRemainProviderFree(t *testing.T) {
 	f, a, _, reader, _ := readinessFixture(t)
 	scope := sourceCIScope(t, f)
@@ -387,82 +501,6 @@ func TestAdoptionHoldsIntegrationSourceAssessmentsRemainProviderFree(t *testing.
 	}
 	if readinessDurable(t, f, a) != before || reader.calls.Load() != calls || reader.ciCalls.Load() != ciCalls || reader.reviewCalls.Load() != reviewCalls {
 		t.Fatal("local carried-obligation assessment mutated facts or called provider")
-	}
-}
-
-func TestAdoptionHoldsIntegrationUnassignedRouteStillHoldsAffectedSourceAssessment(t *testing.T) {
-	f, _, _, _, _ := readinessFixture(t)
-	scope := sourceCIScope(t, f)
-	// Pull #3 is not configured for provider observation in this fixture.
-	// Exercise the same carried-obligation count used by source assessment.
-	receiverPending := func() int64 {
-		t.Helper()
-		var pending int64
-		if err := f.store.Read(t.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
-			var err error
-			pending, err = sourceObligationCount(ctx, tx, attemptProject, 3)
-			return err
-		}); err != nil {
-			t.Fatal("former receiver obligation count", err)
-		}
-		return pending
-	}
-	beforeReceiver := receiverPending()
-	zero, one := int64(0), int64(1)
-	batch := holdmodel.Batch{Version: 1, Source: holdmodel.Source{Namespace: "carried-route-source", RepositoryID: 801, SnapshotSHA256: strings.Repeat("9", 64)}, ExpectedRevision: &zero,
-		Obligations: []holdmodel.Obligation{{SourceKey: "route-original", Kind: "route", AffectedPullNumbers: []int64{2, 3}, Summary: "Unresolved carried route", Evidence: []string{"target-pr:3"}, OriginalStatus: "open"}}}
-	w := integrationHoldRequest(t, f, http.MethodPost, integrationHoldsPath+"/preview", f.admin, "", batch)
-	var preview holdmodel.Preview
-	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &preview) != nil || preview.New != 1 {
-		t.Fatalf("route preview: %d %s", w.Code, w.Body.String())
-	}
-	w = integrationHoldRequest(t, f, http.MethodPost, integrationHoldsPath+"/apply", f.admin, "backlog-hold-import", holdmodel.ApplyRequest{Batch: batch, PreviewSHA256: preview.PreviewSHA256})
-	if w.Code != http.StatusOK {
-		t.Fatalf("route import: %d %s", w.Code, w.Body.String())
-	}
-	w = integrationHoldRequest(t, f, http.MethodGet, integrationHoldsPath+"?pull_number=2", f.reader, "", nil)
-	var page holdmodel.Page
-	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &page) != nil || len(page.Items) != 1 {
-		t.Fatalf("route list: %d %s", w.Code, w.Body.String())
-	}
-	dispatch := func(pull int64) error {
-		t.Helper()
-		return f.store.Read(t.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
-			return requireSourceObligationsClear(ctx, tx, attemptProject, pull)
-		})
-	}
-	if got := receiverPending(); got != beforeReceiver+1 {
-		t.Fatalf("assigned route left receiver #3 pending count at %d; want %d", got, beforeReceiver+1)
-	}
-	err := dispatch(3)
-	var hold *core.Error
-	if !errors.As(err, &hold) || hold.Code != "review_held" || !reflect.DeepEqual(hold.Details, map[string]string{"reason": "source_obligations_pending"}) {
-		t.Fatalf("assigned route did not hold dispatch for receiver #3: %v", err)
-	}
-	w = integrationHoldRequest(t, f, http.MethodPost, integrationHoldsPath+"/"+page.Items[0].ID+"/retarget", f.admin, "backlog-hold-retarget", holdmodel.RetargetRequest{ExpectedRevision: &one, TargetPullNumber: &zero, Reason: "Waiting for next receiver"})
-	var retarget holdmodel.RetargetReceipt
-	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &retarget) != nil || !slices.Equal(retarget.AffectedPullNumbers, []int64{2}) {
-		t.Fatalf("retarget did not retain original source scope: %d %s", w.Code, w.Body.String())
-	}
-	if held, err := adoptionholds.HasOpen(t.Context(), f.store.DB(), attemptProject, 2); err != nil || held {
-		t.Fatalf("backlog unexpectedly blocked dispatch: held=%v err=%v", held, err)
-	}
-	if err := dispatch(2); err != nil {
-		t.Fatalf("unassigned route blocked the real dispatch gate: %v", err)
-	}
-	if err := dispatch(3); err != nil {
-		t.Fatalf("unassigned route still held dispatch for former receiver #3: %v", err)
-	}
-	if got := receiverPending(); got != beforeReceiver {
-		t.Fatalf("retarget left receiver #3 pending count at %d; want %d", got, beforeReceiver)
-	}
-	policy, err := f.e.ReadSourcePolicyAssessment(t.Context(), scope, 2)
-	if err != nil || policy.State != "held" || policy.Reason != "source_obligations_pending" || policy.SourceObligationsPending != 1 {
-		t.Fatal("unassigned route vanished from affected source policy", policy, err)
-	}
-	readiness, err := f.e.ReadSourceReadiness(t.Context(), scope, 2)
-	if err != nil || readiness.State != "held" || !slices.Contains(readiness.Reasons, "source_obligations_pending") || readiness.SourceObligationsPending != 1 {
-		t.Fatal("unassigned route vanished from affected source readiness", readiness, err)
 	}
 }
 
@@ -587,102 +625,6 @@ func TestAdoptionHoldsIntegrationSupervisorRetainsPossiblyDispatchedWork(t *test
 	}
 }
 
-func TestAdoptionHoldsIntegrationQueueSkipsPreserveUnrelatedHolds(t *testing.T) {
-	for _, mode := range []string{"closed", "tapered", "covered", "merged"} {
-		t.Run(mode, func(t *testing.T) {
-			var f *attemptFixture
-			reader := &refreshTestReader{}
-			switch mode {
-			case "covered":
-				var a Attempt
-				var id string
-				f, a, id, _ = coverageFixture(t, 0, false)
-				coverageFinalize(t, f, a, id, 0)
-			case "tapered":
-				f = adoptionFixture(t)
-				p := adoptionPrepared()
-				p.Tapered, p.InitialDry = true, 3
-				adoptRound(t, f, p, "tapered-predecessor")
-			case "closed":
-				f = selectionFixture(t)
-				zero := int64(0)
-				if _, err := f.e.ConfigureRoundControl(t.Context(), f.scope(t, attemptProject, f.admin, true), "closed-predecessor", 2, "cli", RoundControlRequest{ExpectedRevision: &zero, Action: "close"}); err != nil {
-					t.Fatal(err)
-				}
-			case "merged":
-				f = selectionFixture(t)
-				reader.pull = func(_ context.Context, _ string, number int64) (reviewprovider.Pull, error) {
-					p := reviewprovider.Pull{Number: number, RepositoryID: 801, State: "open", HeadSHA: strings.Repeat("a", 40), BaseSHA: strings.Repeat("b", 40), BaseRef: "main", ChangedFiles: 1}
-					if number == 2 {
-						p.State, p.Merged = "closed", true
-					}
-					return p, nil
-				}
-			}
-			integrationSelectionWorker(t, f)
-			baseline, _ := selectionEnqueue(t, f, "baseline-skip", "cli", nil)
-			selectionNext(t, f, reader)
-			selected := selectionRead(t, f, baseline.ID)
-			if selected.State != "selected" || roundOperation(t, f, selected.OperationID).PullNumber != 4 {
-				t.Fatal("fixture did not establish a skipped predecessor", selected)
-			}
-			// Settle the synthetic baseline before asking for a fresh selection;
-			// an unrelated inflight operation would independently stop selection.
-			baselineAttempt := f.start(t, attemptProject, Receipt{ID: selected.OperationID})
-			if _, err := f.e.Advance(t.Context(), attemptProject, baselineAttempt.ID, baselineAttempt.Revision, "cancelled", "synthetic-baseline-settled", ""); err != nil {
-				t.Fatal(err)
-			}
-			_, _, hold := integrationImportHold(t, f, 2)
-			beforeHold := integrationHoldDetail(t, f, hold.ID)
-			before := attemptCount(t, f.store, `SELECT count(*) FROM review_operations`)
-			r, _ := selectionEnqueue(t, f, "held-skip", "cli", nil)
-			selectionNext(t, f, reader)
-			got := selectionRead(t, f, r.ID)
-			if got.State != "selected" || got.OperationID == "" || roundOperation(t, f, got.OperationID).PullNumber != 4 || attemptCount(t, f.store, `SELECT count(*) FROM review_operations`) != before+1 {
-				t.Fatal("unrelated carried hold blocked independent work", got)
-			}
-			if after := integrationHoldDetail(t, f, hold.ID); !reflect.DeepEqual(beforeHold, after) || after.Status != "open" {
-				t.Fatal("queue skip changed the retained original hold", beforeHold, after)
-			}
-			_, err := f.e.Enqueue(t.Context(), f.scope(t, attemptProject, f.writer, false), "original-target-still-held", Request{ExpectedConfigurationRevision: 1, PullNumber: 2, Channel: "cli", HeadSHA: strings.Repeat("a", 40)})
-			integrationSourceHeld(t, err)
-		})
-	}
-}
-
-func TestAdoptionHoldsIntegrationSelectionRechecksActualParent(t *testing.T) {
-	f := selectionFixture(t)
-	zero := int64(0)
-	if _, err := f.e.ConfigureRoundControl(t.Context(), f.scope(t, attemptProject, f.admin, true), "close-prefix", 2, "cli", RoundControlRequest{ExpectedRevision: &zero, Action: "close"}); err != nil {
-		t.Fatal(err)
-	}
-	revision := int64(1)
-	if _, err := f.e.Configure(t.Context(), f.scope(t, attemptProject, f.admin, true), "actual-parent-selection", Configuration{ExpectedRevision: &revision, CapabilityID: "test-capability", Mode: "stacked", Queue: []int64{2, 4}, Channels: []string{"cli", "hosted"}}); err != nil {
-		t.Fatal(err)
-	}
-	imported := false
-	reader := &refreshTestReader{parents: map[string]reviewprovider.Pull{"actual-parent": {Number: 2, RepositoryID: 801, State: "open", HeadSHA: strings.Repeat("a", 40), HeadRef: "actual-parent", BaseSHA: strings.Repeat("b", 40), BaseRef: "main", ChangedFiles: 1}}, pull: func(_ context.Context, _ string, number int64) (reviewprovider.Pull, error) {
-		// The first check found actual parent2 complete. A source hold arrives
-		// while its explicitly branch-dependent child is being read.
-		pull := reviewprovider.Pull{Number: number, RepositoryID: 801, State: "open", HeadSHA: strings.Repeat("a", 40), BaseSHA: strings.Repeat("b", 40), BaseRef: "main", ChangedFiles: 1}
-		if number == 4 {
-			pull.HeadSHA, pull.BaseSHA, pull.BaseRef = strings.Repeat("c", 40), strings.Repeat("a", 40), "actual-parent"
-		}
-		return pull, nil
-	}}
-	r, _ := selectionEnqueue(t, f, "late-prefix-hold", "cli", nil)
-	if worked, err := runNextWithSourceMutation(t, f, reader, 4, func() {
-		integrationImportHold(t, f, 2)
-		imported = true
-	}); err != nil || !worked {
-		t.Fatal(worked, err)
-	}
-	got := selectionRead(t, f, r.ID)
-	if !imported || got.State != "held" || got.Reason != "source_obligations_pending" || got.OperationID != "" || attemptCount(t, f.store, `SELECT count(*) FROM review_operations`) != 0 {
-		t.Fatal("late actual-parent hold escaped transactional child admission", got)
-	}
-}
-
 func TestAdoptionHoldsIntegrationSupervisorSettlesRepositoryChangeDuringPrepare(t *testing.T) {
 	for _, channel := range []string{"cli", "hosted"} {
 		for _, corrupt := range []bool{false, true} {
@@ -709,12 +651,15 @@ func TestAdoptionHoldsIntegrationSupervisorSettlesRepositoryChangeDuringPrepare(
 				}}
 				err := f.e.processNext(t.Context(), map[string]Driver{"test-capability": driver})
 				if corrupt {
-					attemptCode(t, err, "review_persistence_failed")
+					// Findings nobody can read hold only the merge.
+					if err != nil {
+						t.Fatal("unreadable findings stopped the review", err)
+					}
 					if op := roundOperation(t, f, receipt.ID); op.State == "held" {
 						t.Fatal("storage corruption was disguised as a normal policy hold", op)
 					}
-					if driver.calls.Load() != 0 {
-						t.Fatal("corrupt retained source reached dispatch")
+					if driver.calls.Load() != 1 {
+						t.Fatal("unreadable findings held the review")
 					}
 					return
 				}

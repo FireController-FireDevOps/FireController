@@ -22,7 +22,7 @@ func TestCompactRouteSeverityMatchesDetailContract(t *testing.T) {
 				Severity:       tc.severity,
 				SeverityReason: tc.reason,
 			}
-			if got := validCompactFindingRoute(route); got != tc.want {
+			if got := validFindingRoute(route); got != tc.want {
 				t.Fatalf("compact route valid = %t, want %t", got, tc.want)
 			}
 			finding := ReviewFinding{
@@ -32,7 +32,7 @@ func TestCompactRouteSeverityMatchesDetailContract(t *testing.T) {
 				Disposition:     "routed",
 				Route:           &route,
 			}
-			if got := validReviewFinding(finding, "hosted"); got != tc.want {
+			if got := validReviewFinding(finding); got != tc.want {
 				t.Fatalf("nested compact route valid = %t, want %t", got, tc.want)
 			}
 		})

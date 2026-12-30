@@ -204,31 +204,21 @@ func TestWaitTransportFailedCallPreservesBoundsAndRecovers(t *testing.T) {
 		t.Fatal(err)
 	}
 	mode.Store(1)
-	ctx, cancel := context.WithCancel(t.Context())
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer cancel()
-	result := make(chan error, 1)
-	go func() {
-		_, err := c.WaitReviewOperation(ctx, executionOperationID, 3)
-		result <- err
-	}()
-	select {
-	case <-entered:
-	case <-time.After(2 * time.Second):
-		t.Fatal("wait never entered the handler")
+	started := time.Now()
+	_, err := c.WaitReviewOperation(ctx, executionOperationID, 3)
+	checkError(t, err, "deadline_exceeded")
+	if time.Since(started) > time.Second {
+		t.Fatal("cached transport extended caller deadline")
 	}
-	cancel()
-	select {
-	case err := <-result:
-		checkError(t, err, "canceled")
-	case <-time.After(2 * time.Second):
-		t.Fatal("cached transport ignored cancellation")
-	}
+	<-entered
 	mode.Store(0)
-	if _, err := c.WaitReviewOperation(t.Context(), executionOperationID, 3); err != nil {
+	if _, err = c.WaitReviewOperation(t.Context(), executionOperationID, 3); err != nil {
 		t.Fatal("failed lease poisoned next call", err)
 	}
 	mode.Store(2)
-	_, err := c.WaitReviewOperation(t.Context(), executionOperationID, 3)
+	_, err = c.WaitReviewOperation(t.Context(), executionOperationID, 3)
 	checkError(t, err, "unauthorized")
 	mode.Store(0)
 	if _, err = c.WaitReviewOperation(t.Context(), executionOperationID, 3); err != nil {
@@ -237,23 +227,10 @@ func TestWaitTransportFailedCallPreservesBoundsAndRecovers(t *testing.T) {
 }
 
 func TestWaitTransportWarmReadKeepsNativeDeadline(t *testing.T) {
-	for _, tc := range []struct {
-		name          string
-		callerTimeout time.Duration
-		expected      time.Duration
-	}{
-		{"native", 0, 8 * time.Second},
-		{"caller", 100 * time.Millisecond, 100 * time.Millisecond},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				testWaitTransportWarmReadKeepsNativeDeadline(t, tc.callerTimeout, tc.expected)
-			})
-		})
-	}
+	synctest.Test(t, testWaitTransportWarmReadKeepsNativeDeadline)
 }
 
-func testWaitTransportWarmReadKeepsNativeDeadline(t *testing.T, callerTimeout, expected time.Duration) {
+func testWaitTransportWarmReadKeepsNativeDeadline(t *testing.T) {
 	var block atomic.Bool
 	c := newWaitDeadlineClient(t, func(w http.ResponseWriter, r *http.Request) {
 		if block.Load() {
@@ -270,11 +247,6 @@ func testWaitTransportWarmReadKeepsNativeDeadline(t *testing.T, callerTimeout, e
 	ctx := httptrace.WithClientTrace(t.Context(), &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) {
 		reused.Store(info.Reused)
 	}})
-	if callerTimeout > 0 {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, callerTimeout)
-		defer cancel()
-	}
 	started := time.Now()
 	_, err := c.WaitReviewOperation(ctx, executionOperationID, 3)
 	elapsed := time.Since(started)
@@ -282,8 +254,8 @@ func testWaitTransportWarmReadKeepsNativeDeadline(t *testing.T, callerTimeout, e
 	if !reused.Load() {
 		t.Fatal("the second wait did not reuse the warm connection")
 	}
-	if elapsed != expected {
-		t.Fatal("effective wait deadline changed", elapsed, expected)
+	if elapsed != 8*time.Second {
+		t.Fatal("native wait+5 deadline changed", elapsed)
 	}
 }
 

@@ -13,9 +13,10 @@ import (
 	"testing"
 
 	"github.com/FireController-FireDevOps/FireController/internal/cli"
+	"github.com/FireController-FireDevOps/FireController/internal/client"
 )
 
-func TestAuditNotesFileDiagnosticsStayLocal(t *testing.T) {
+func TestAuditNotesAndFindingBatchFileDiagnosticsStayLocal(t *testing.T) {
 	f := setupServiceFixture(t)
 	project := f.project(t, "audit-file-diagnostics")
 	worker := f.worker(t, project, "Builder")
@@ -33,6 +34,8 @@ func TestAuditNotesFileDiagnosticsStayLocal(t *testing.T) {
 	}{
 		{[]string{"notes", "add", "--key", "PRIVATE_KEY"}, "--body-file", 16 << 10},
 		{[]string{"notes", "update", "note-1", "--expect-revision", "1", "--key", "PRIVATE_KEY"}, "--body-file", 16 << 10},
+		{[]string{"reviews", "decide-batch", cliEvidenceID, "--key", "PRIVATE_KEY"}, "--file", client.ReviewBatchMaxBytes},
+		{[]string{"reviews", "fix-batch", cliEvidenceID, "--key", "PRIVATE_KEY"}, "--file", client.ReviewBatchMaxBytes},
 	} {
 		for _, cause := range []string{"missing", "permissions", "oversized", "unreadable"} {
 			t.Run(spec.args[0]+"-"+spec.args[1]+"/"+cause, func(t *testing.T) {

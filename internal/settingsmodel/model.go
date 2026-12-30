@@ -34,7 +34,6 @@ const (
 	Off             = "off"
 	Hold            = "hold"
 	Quiet           = "quiet"
-	ContactFeed     = Prefix + "contact.feed"
 	CoordinatorFeed = Prefix + "coordinator.feed"
 
 	JobQuietTimeout      = Prefix + "jobs.quiet_timeout_seconds"
@@ -195,20 +194,20 @@ var registry = []spec{
 	{key: ReminderSecond, description: "Seconds before the second and later reminders.", boundary: "next_reminder_check", def: "14400", scopes: bothScopes, min: 300, max: 7 * day, unit: "seconds"},
 	{key: FrictionDays, description: "Days between inbox reminders to the project coordinator to review open mistakes log entries (notes with phase friction). The reminder wakes nobody. 0 turns it off.", boundary: "next_health_check", def: "7", scopes: bothScopes, min: 0, max: 90, unit: "days"},
 	{key: ProjectReviewDays, description: "Days the goal, big pieces of work and areas on the Project page can go without an update before the project coordinator gets an inbox reminder to look them over. The reminder wakes nobody. 0 turns it off.", boundary: "next_health_check", def: "14", scopes: bothScopes, min: 0, max: 90, unit: "days"},
-	{key: JobQuietTimeout, description: "Seconds before an active job without a blocker is quiet.", boundary: "before_quiet_work_check", def: "7200", scopes: bothScopes, min: 1, max: 30 * day, unit: "seconds"},
+	{key: JobQuietTimeout, description: "Seconds before an active job without a blocker is quiet.", boundary: "before_quiet_work_check", def: "14400", scopes: bothScopes, min: 1, max: 30 * day, unit: "seconds"},
 	{key: WorkerLaunchDeadline, description: "Seconds for a spawned worker to claim its wake and send its startup receipt.", boundary: "before_worker_launch_queued", def: "600", scopes: bothScopes, min: 1, max: 30 * day, unit: "seconds"},
-	{key: ComputerSteps, description: "What FireController does when a computer that runs this project's agents gets short of memory. Report only tells the coordinator what it saw and would have done. Act also holds back new workers there and asks working chats to slow down or finish. It never stops anything itself.", boundary: "next_computer_reading", def: ReportOnly, values: []string{ReportOnly, Act}, scopes: projectScope},
+	{key: ComputerSteps, description: "What FireController does when a computer that runs this project's agents gets short of memory. Report only tells the coordinator what it saw and would have done. Act also holds back new workers there and asks working chats to slow down or finish. It never stops anything itself.", boundary: "next_worker_launch_poll_or_computer_reading", def: ReportOnly, values: []string{ReportOnly, Act}, scopes: projectScope},
 	{key: ReviewPaused, description: "Pause all review execution for the project. Running work settles.", boundary: "before_review_selection", def: Off, values: []string{Off, On}, scopes: projectScope, store: StoreExecution, write: "project_write"},
 	{key: ReviewMode, description: "Review PRs one at a time in stack order (stacked) or each on its own (independent).", boundary: "before_review_selection", def: "independent", values: []string{"independent", "stacked"}, scopes: projectScope, store: StoreExecution, write: "project_write"},
 	{key: ReviewQueueSort, description: "Order the review queue automatically or keep the saved order.", boundary: "before_review_selection", def: "auto", values: []string{"auto", "manual"}, scopes: projectScope, store: StoreExecution, write: "project_write"},
 	{key: ReviewChannels, description: "Review channels the project runs, comma separated: cli, hosted.", boundary: "before_review_selection", def: "cli,hosted", text: true, scopes: projectScope, store: StoreExecution, write: "project_write"},
 	{key: AutomaticHosted, description: "Start Hosted reviews automatically. Turning it on records you and your worker as the authorizer.", boundary: "before_automatic_review_request", def: Off, values: []string{Off, On}, scopes: projectScope, store: StoreSchedule, write: "project_write"},
 	{key: AutomaticCLI, description: "Start CLI reviews automatically. Turning it on records you and your worker as the authorizer.", boundary: "before_automatic_review_request", def: Off, values: []string{Off, On}, scopes: projectScope, store: StoreSchedule, write: "project_write"},
-	{key: RequiredChannels, description: "Review channels a PR needs before it counts as reviewed, comma separated: cli, hosted. Set this first; the other policy settings need it.", boundary: "next_policy_assessment", def: "", text: true, scopes: projectScope, store: StorePolicy},
-	{key: MaxReviewFiles, description: "Most changed files a PR may have for review; 0 means no limit.", boundary: "before_review_request", def: "0", scopes: projectScope, min: 0, max: 100000, unit: "count", store: StorePolicy},
-	{key: BlockOnIncoming, description: "Hold new reviews of a PR while it has incoming findings to decide.", boundary: "before_review_selection", def: Off, values: []string{Off, On}, scopes: projectScope, store: StorePolicy},
-	{key: RoundDefaults, description: "Fixed round limits for new PRs as JSON, for example {\"hosted\":{\"minimum\":1,\"maximum\":2},\"cli\":{\"minimum\":1,\"maximum\":3}}. Replaces round size tiers.", boundary: "next_pr_enrollment", def: "", text: true, scopes: projectScope, store: StorePolicy},
-	{key: RoundSizeTiers, description: "Three file-count tiers that set new PRs' rounds, as JSON. Replaces fixed round limits. Unset uses the built-in tiers.", boundary: "next_pr_enrollment", def: "", text: true, scopes: projectScope, store: StorePolicy},
+	{key: RequiredChannels, description: "Review channels a PR needs before it counts as reviewed, comma separated: cli, hosted. Set this first; the other policy settings need it.", boundary: "next_policy_assessment", def: "", text: true, scopes: projectScope, store: StorePolicy, write: "project_write"},
+	{key: MaxReviewFiles, description: "Most changed files a PR may have for review; 0 means no limit.", boundary: "before_review_request", def: "0", scopes: projectScope, min: 0, max: 100000, unit: "count", store: StorePolicy, write: "project_write"},
+	{key: BlockOnIncoming, description: "Hold new reviews of a PR while it has incoming findings to decide.", boundary: "before_review_selection", def: Off, values: []string{Off, On}, scopes: projectScope, store: StorePolicy, write: "project_write"},
+	{key: RoundDefaults, description: "Fixed round limits for new PRs as JSON, for example {\"hosted\":{\"minimum\":1,\"maximum\":2},\"cli\":{\"minimum\":1,\"maximum\":3}}. Replaces round size tiers.", boundary: "next_pr_enrollment", def: "", text: true, scopes: projectScope, store: StorePolicy, write: "project_write"},
+	{key: RoundSizeTiers, description: "Three file-count tiers that set new PRs' rounds, as JSON. Replaces fixed round limits. Unset uses the built-in tiers.", boundary: "next_pr_enrollment", def: "", text: true, scopes: projectScope, store: StorePolicy, write: "project_write"},
 	{key: AutoEnroll, description: "Add open PRs by these GitHub accounts to the end of the review queue with the given review rounds, as JSON, for example [{\"author_id\":12345678,\"login\":\"deps-bot[bot]\",\"rounds\":{\"cli\":{\"closed\":true},\"hosted\":{\"closed\":true}}}]. Matches the account id only. Turning it on adds matching open PRs and records you and your worker as the authorizer. Empty turns it off.", boundary: "next_auto_enroll_pass", def: "", text: true, scopes: projectScope, store: StoreAutoEnroll, write: "project_write"},
 	{key: WatchedBranches, description: "Branches whose CI failures raise an alert, comma separated (at most ten).", boundary: "next_branch_ci_check", def: "", text: true, scopes: projectScope, store: StoreBranches, write: "project_write"},
 	{key: OperationsHome, description: "Project that receives instance health issues. Changing it clears the operators.", boundary: "next_health_issue", def: "", text: true, scopes: instanceScope, store: StoreHealth},
@@ -225,7 +224,7 @@ func (s spec) descriptor() Descriptor {
 			// It decides which project's managers may change the rest.
 			write[scope] = InstanceAdministrator
 		case scope == "instance":
-			write[scope] = InstanceAdministrator
+			write[scope] = "operations_manager"
 		case s.write != "":
 			write[scope] = s.write
 		default:
@@ -268,22 +267,10 @@ func Settings() []Descriptor {
 	for _, s := range registry {
 		out = append(out, s.descriptor())
 	}
-	return append(out, contactFeedSetting())
-}
-
-func contactFeedSetting() Descriptor {
-	return Descriptor{
-		Key: ContactFeed, Description: "Send watched branch CI failures and verified queued PR merges to the project contact. Quiet delivers to the inbox without a wake.",
-		Type: "enum", Default: Off, Values: []string{Off, On, Quiet}, Scopes: []string{"project"},
-		ReadAuthority: "project_read", WriteAuthority: map[string]string{"project": "project_admin"},
-		Effect: "live", EffectBoundary: "before_contact_notice_publication",
-	}
+	return out
 }
 
 func Lookup(key string) (Descriptor, bool) {
-	if key == ContactFeed {
-		return contactFeedSetting(), true
-	}
 	for _, s := range registry {
 		if s.key == key {
 			return s.descriptor(), true
@@ -356,16 +343,7 @@ func StoredDescriptor(key string) (Descriptor, bool) {
 	if !found {
 		return Descriptor{}, false
 	}
-	// Keep the installed storage contract until new settings have a writer.
-	key = Prefix + suffix
-	switch key {
-	case AutoRestack, CLIDispatch, HostedDispatch, JobQuietTimeout, WorkerLaunchDeadline, ContactFeed:
-	default:
-		if !strings.HasPrefix(key, RoutineWakeIntervalPrefix) {
-			return Descriptor{}, false
-		}
-	}
-	return Lookup(key)
+	return Lookup(Prefix + suffix)
 }
 
 type ScopeValue struct {

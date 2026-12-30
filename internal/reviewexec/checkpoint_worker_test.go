@@ -13,6 +13,7 @@ import (
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
 )
 
 type checkpointFake struct {
@@ -119,7 +120,8 @@ func checkpointStop(t *testing.T, cancel context.CancelFunc, done <-chan error) 
 }
 func checkpointTerminal(t *testing.T, f *attemptFixture, id string) CheckpointPublication {
 	t.Helper()
-	v, terminal, err := f.e.WaitCheckpointPublication(t.Context(), evidenceReadScope(t, f, attemptProject, f.reader), id, 3)
+	// The wait returns at the terminal state; the bound only absorbs race-detector load.
+	v, terminal, err := f.e.WaitCheckpointPublication(t.Context(), evidenceReadScope(t, f, attemptProject, f.reader), id, 30)
 	if err != nil || !terminal {
 		t.Fatal("no terminal", v, err)
 	}
@@ -169,6 +171,27 @@ func TestCheckpointWorkerHappyHistoricalPublicationAndNoRepost(t *testing.T) {
 	posts, _ = p.counts()
 	if posts != 1 {
 		t.Fatal("published recovery reposted")
+	}
+	// Retention keeps revision one and the current revision of a closed PR's
+	// publication; the publication still reads and replays.
+	revisions := attemptCount(t, f.store, `SELECT count(*) FROM review_checkpoint_revisions WHERE publication_id=?`, r.ID)
+	if revisions < 3 {
+		t.Fatal("fixture has no intermediate revisions", revisions)
+	}
+	var pull int64
+	if err := f.store.DB().QueryRow(`SELECT o.pull_number FROM review_operations o WHERE o.attempt_id=?`, a.ID).Scan(&pull); err != nil {
+		t.Fatal(err)
+	}
+	closePullForRetention(t, f.store, attemptProject, pull)
+	report := InternalsPruneReport{}
+	if err := PruneCheckpointRevisions(t.Context(), f.store, time.Now().Add(time.Hour), false, report); err != nil || report["review_checkpoint_revisions"] != int64(revisions-2) || report["events"] != int64(revisions-2) {
+		t.Fatal("intermediate revisions not pruned", report, err)
+	}
+	if replay, err := f.e.RequestCheckpointPublication(t.Context(), f.scope(t, attemptProject, f.writer, false), "happy", CheckpointPublicationRequest{EvidenceID: id, ExpectedRevision: adjudicationRevision(2)}); err != nil || string(replay) != string(raw) {
+		t.Fatal("pruned publication does not replay", err)
+	}
+	if after := checkpointTerminal(t, f, r.ID); encoded(after) != encoded(v) {
+		t.Fatal("pruned publication reads differently", after)
 	}
 }
 func TestCheckpointWorkerLostPostRecoveryAndRestart(t *testing.T) {
@@ -263,7 +286,7 @@ func TestCheckpointWorkerZeroMatchesAndConflictingCommentsNoPost(t *testing.T) {
 			checkpointStop(t, cancel, done)
 			p.mu.Lock()
 			if conflicting {
-				p.comments[0].Body = strings.Replace(p.comments[0].Body, "Found 0", "Found 1", 1)
+				p.comments[0].Body = strings.Replace(p.comments[0].Body, "0 Found", "1 Found", 1)
 			} else {
 				p.comments = nil
 			}
@@ -318,7 +341,7 @@ func TestCheckpointWorkerRecoveryInventoryClassifiesFailureWithoutReposting(t *t
 					p.comments[i].Body = body
 				}
 			case "conflict":
-				p.comments[0].Body = strings.Replace(original.Body, "Found 0", "Found 1", 1)
+				p.comments[0].Body = strings.Replace(original.Body, "0 Found", "1 Found", 1)
 			case "ambiguous":
 				other := original
 				other.ID++
@@ -680,5 +703,49 @@ func TestCheckpointWorkerRecoveryURLFollowsStableRepositoryRename(t *testing.T) 
 	raw, err := f.e.RecoverCheckpointPublication(t.Context(), f.scope(t, attemptProject, f.writer, false), "rename-observe", receipt.ID, CheckpointPublicationRecovery{ExpectedRevision: &v.Revision})
 	if err != nil || string(raw) != string(recoveryReceipt) || checkpointRead(t, f, receipt.ID).CommentURL != published.CommentURL {
 		t.Fatal("replay lost confirmed destination", err)
+	}
+}
+
+func TestCheckpointWorkerRechecksSummaryHoldBeforeIntent(t *testing.T) {
+	f, _, id := checkpointFixture(t, 0)
+	r, _ := checkpointRequest(t, f, id, "hold-during-prepare")
+	p := &checkpointFake{beforeActor: func() { putSetting(t, f, settingsmodel.SummaryPosts, "project", "hold", 0) }}
+	providers := map[string]CheckpointProvider{"test-capability": p}
+	if worked, err := f.e.checkpointNext(t.Context(), providers); err != nil || !worked {
+		t.Fatal(worked, err)
+	}
+	if posts, _ := p.counts(); posts != 0 || checkpointRead(t, f, r.ID).State != "queued" || attemptCount(t, f.store, "SELECT count(*) FROM review_checkpoint_intents WHERE publication_id=?", r.ID) != 0 {
+		t.Fatalf("hold did not prevent posting intent, posts=%d", posts)
+	}
+	p.beforeActor = nil
+	putSetting(t, f, settingsmodel.SummaryPosts, "project", "on", 1)
+	if worked, err := f.e.checkpointNext(t.Context(), providers); err != nil || !worked {
+		t.Fatal(worked, err)
+	}
+	if posts, _ := p.counts(); posts != 1 || checkpointRead(t, f, r.ID).State != "published" {
+		t.Fatalf("posts=%d", posts)
+	}
+}
+
+func TestCheckpointSelectionSkipsHeldBacklog(t *testing.T) {
+	f := newAttemptFixture(t)
+	putSetting(t, f, settingsmodel.SummaryPosts, "project", "hold", 0)
+	err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+		// Stand in for the queue only. Selection needs no publication contents.
+		if _, err := tx.ExecContext(ctx, `CREATE TEMP TABLE review_checkpoint_publications AS
+ WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<256)
+ SELECT ? AS project_id,'held-'||i AS id,'queued' AS state,i AS created_at FROM n
+ UNION ALL SELECT ?,'ready','recover_queued',257`, attemptProject, otherAttemptProject); err != nil {
+			return err
+		}
+		defer tx.ExecContext(ctx, "DROP TABLE temp.review_checkpoint_publications")
+		project, id, err := nextQueuedCheckpoint(ctx, tx)
+		if project != otherAttemptProject || id != "ready" {
+			t.Errorf("selected %q %q", project, id)
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 }

@@ -52,9 +52,7 @@ function renderPanel(
     return renderToStaticMarkup(
       <QueryClientProvider client={client}>
         <MemoryRouter>
-          <WorkspaceContext.Provider
-            value={{ ...env, home: `/projects/${project}`, fail: vi.fn(), ready: true, selectWorker: vi.fn() }}
-          >
+          <WorkspaceContext.Provider value={{ ...env, home: `/projects/${project}`, fail: () => {} }}>
             <ContextualNotes {...target} />
           </WorkspaceContext.Provider>
         </MemoryRouter>
@@ -93,7 +91,7 @@ describe('contextual pending notes', () => {
     const paging = vi.spyOn(workspace, 'usePaging').mockReturnValue({
       cursor: 'cursor_next',
       number: 2,
-      reset: vi.fn(),
+      reloadRetained: false,
       previous: vi.fn(),
       next: vi.fn(),
     });

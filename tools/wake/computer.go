@@ -167,7 +167,7 @@ func passOnAsks(ctx context.Context, config *Config, asks []computers.Ask) []com
 	var wg sync.WaitGroup
 	for i, ask := range asks {
 		wg.Go(func() {
-			told, err := sendIfWorking(ctx, config, client.WakeLocation{WakeLocationClaim: client.WakeLocationClaim{Kind: ask.ChatKind, Host: config.Host, Target: ask.ChatID}}, ask.Text)
+			told, err := sendIfWorking(ctx, config, client.WakeLocation{Kind: ask.ChatKind, Host: config.Host, Target: ask.ChatID}, ask.Text)
 			if err != nil {
 				log.Printf("computer health: %s chat %s was not told: %s", ask.ChatKind, ask.ChatID, describe(err))
 				// The server removes every answered ask. Leave it pending only

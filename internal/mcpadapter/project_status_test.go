@@ -35,3 +35,18 @@ func TestProjectStatusToolArguments(t *testing.T) {
 		}
 	}
 }
+
+func TestHealthIssuesListPages(t *testing.T) {
+	got, err := healthArguments("health_issues_list", []byte(`{"cursor":"next","all":true}`))
+	if err != nil || !got.health.paged || got.health.cursor != "next" || !got.health.all {
+		t.Fatalf("cursor: %+v %v", got.health, err)
+	}
+	if got, err = healthArguments("health_issues_list", []byte(`{"page":true}`)); err != nil || !got.health.paged {
+		t.Fatalf("page: %+v %v", got.health, err)
+	}
+	for name, bad := range map[string]string{"health_issues_list": `{"cursor":""}`, "health_settings_read": `{"page":true}`} {
+		if _, err := healthArguments(name, []byte(bad)); err == nil {
+			t.Errorf("%s accepted %s", name, bad)
+		}
+	}
+}

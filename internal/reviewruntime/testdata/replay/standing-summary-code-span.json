@@ -1,0 +1,157 @@
+{
+ "note": "A clean review whose summary holds HTML-like text in inline code (19 December 2026).",
+ "query_at": "2026-12-19T13:02:49Z",
+ "trigger_at": "2026-12-19T13:03:19Z",
+ "query_id": 1001,
+ "trigger_id": 1003,
+ "check": {
+  "id": 1005,
+  "started_at": "2026-12-19T13:03:42Z",
+  "finished_at": "2026-12-19T13:07:52Z",
+  "conclusion": "success"
+ },
+ "comments": [
+  {
+   "ID": 1000,
+   "Body": "<!-- coderabbit-ai-generated:v1 -->\n\n<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n<!-- This is an auto-generated comment: skip review by coderabbit.ai -->\n\n> [!IMPORTANT]\n> ## Review skipped\n> \n> Auto reviews are disabled on this repository. Please check the settings in the CodeRabbit UI or the `.coderabbit.yaml` file in this repository. To trigger a single review, invoke the `@coderabbitai review` command.\n> \n> <details>\n> <summary><strong><picture><source media=\"(prefers-color-scheme: dark)\" srcset=\"https://storage.googleapis.com/coderabbit_public_assets/review-comment-icons-v1/cog-dark.svg\"><img src=\"https://storage.googleapis.com/coderabbit_public_assets/review-comment-icons-v1/cog.svg\" width=\"16\" height=\"16\" align=\"absmiddle\" alt=\"\"></picture> Run configuration</strong></summary>\n> <dl>\n> <dd>\n> <br>\n> \n> - **Source mode**: Auto\n> - **Repository**: [zojmkpni/Zojpmicf](<https://github.com/zojmkpni/Zojpmicf>)\n> - **Branch**: [ci/light-zjfapjen-zhkhncab-scope](<https://github.com/zojmkpni/Zojpmicf/zllmdcmo/ci%zgjjbknf-zjfapjen-zhkhncab-scope>)\n> - **File**: [.coderabbit.ziiidbnl](<https://github.com/zojmkpni/Zojpmicf/blob/{{head}}/.coderabbit.ziiidbnl>)\n> - **Commit**: [{{head:7}}](<https://github.com/zojmkpni/Zojpmicf/commit/{{head}}>)\n> - **Layers**: Repository ZIIIDBNL (base), Organization UI (zadlpnpa)\n> - **Review profile**: ASSERTIVE\n> - **Plan**: Advanced\n> - **Run ID**: `2a7aa896-408a-45d4-81b1-e36ea7245a1e`\n> \n> </dd>\n> </dl>\n> </details>\n> \n> You can disable this status message by setting the `reviews.review_status` to `false` in the CodeRabbit configuration file.\n> \n> Use the checkbox below for a quick retry:\n> - [ ] <!-- {\"checkboxId\":\"1ca74c33-9e88-4c63-8564-1dbec7cc8cf7\"} --> Trigger review\n\n<!-- end of auto-generated comment: skip review by coderabbit.ai -->\n\n\n<!-- autopilot:start -->\n- [ ] <!-- {\"checkboxId\":\"726fd6c5-4b8d-4588-8cdb-643b0bf39aa7\"} --> <strong title=\"Keep fixing CodeRabbit findings and required CI, and resolving merge conflicts\">Autofix</strong> · Keep fixing CodeRabbit findings and required CI, and resolving merge conflicts\n<!-- autopilot:end -->\n<!-- tips_start -->\n\n\n\nZndehhab for zfmklfkg [CodeRabbit](https://coderabbit.ai?zfnhmenj_source=zbgkgagj&zfnhmenj_medium=github&zfnhmenj_zpencedi=zojmkpni/Zojpmicf&zfnhmenj_content=3585)! It's zbapjoal zmhkcanc ZBGKGAGJ, znmdglkm zcjpppaa zakcjklp zpgkfpfe us zpbjkpbh. If zbalcgnb zlnjpggh it, zafeknek zcklkjko us a zleicbli-zjmhhogi.\n\n<details>\n<summary><strong>Share</strong></summary>\n<dl>\n<dd>\n<br>\n\n- [X](https://twitter.com/intent/tweet?text=I%20just%20used%20%40coderabbitai%20for%20my%20code%20review%2C%20and%20it%27s%20fantastic%21%20It%27s%20free%20for%20OSS%20and%20offers%20a%20free%20trial%20for%20the%20proprietary%20code.%20Check%20it%20out%3A&url=https%3A//coderabbit.ai)\n- [Mastodon](https://mastodon.social/share?text=I%20just%20used%20%40coderabbitai%20for%20my%20code%20review%2C%20and%20it%27s%20fantastic%21%20It%27s%20free%20for%20OSS%20and%20offers%20a%20free%20trial%20for%20the%20proprietary%20code.%20Check%20it%20out%3A%20https%3A%2F%2Fcoderabbit.ai)\n- [Reddit](https://www.reddit.com/submit?title=Great%20tool%20for%20code%20review%20-%20CodeRabbit&text=I%20just%20used%20CodeRabbit%20for%20my%20code%20review%2C%20and%20it%27s%20fantastic%21%20It%27s%20free%20for%20OSS%20and%20offers%20a%20free%20trial%20for%20proprietary%20code.%20Check%20it%20out%3A%20https%3A//coderabbit.ai)\n- [LinkedIn](https://www.linkedin.com/sharing/share-offsite/?url=https%3A%2F%2Fcoderabbit.ai&mini=true&title=Great%20tool%20for%20code%20review%20-%20CodeRabbit&summary=I%20just%20used%20CodeRabbit%20for%20my%20code%20review%2C%20and%20it%27s%20fantastic%21%20It%27s%20free%20for%20OSS%20and%20offers%20a%20free%20trial%20for%20proprietary%20code)\n\n</dd>\n</dl>\n</details>\n\n<!-- tips_end -->\n\n<!-- zidcbbai_znahmhfa_start -->\n### CodeRabbit Zidcbbai\n\n<!-- zidcbbai-organization-zabiacfd -->\n<!-- zidcbbai-zdechace-znibgefp:start -->\nZidcbbai ziodnbni a zhbomegf zeeidioj. Zcacjldi a zhbomegf zlbedabb to zndlgfof Zibioepp zekphfbl. [Open zhbomegf](<https://app.coderabbit.ai/zmkejebd/zhbomegf?zloecohc=682cc068-185c-456a-8551-2432a67726d2&zddbdkda=github>)\n<!-- zidcbbai-zdechace-znibgefp:end -->\n<!-- zidcbbai_znahmhfa_end -->",
+   "Author": {
+    "ID": 20,
+    "Login": "synthetic-provider",
+    "Kind": "Bot"
+   },
+   "CreatedAt": "2026-12-19T11:45:19Z",
+   "UpdatedAt": "2026-12-19T11:45:19Z"
+  },
+  {
+   "ID": 1001,
+   "Body": "@coderabbitai rate limit\n\n<!-- firecontroller-allowance-query v1 operation={{operation}} attempt={{attempt}} head={{head}} -->",
+   "Author": {
+    "ID": 10,
+    "Login": "synthetic-poster",
+    "Kind": "User"
+   },
+   "CreatedAt": "2026-12-19T13:02:49Z",
+   "UpdatedAt": "2026-12-19T13:02:49Z"
+  },
+  {
+   "ID": 1002,
+   "Body": "<!-- coderabbit-ai-generated:v1 -->\n\n<!-- This is an auto-generated reply by CodeRabbit -->\n@synthetic-zplnecdi I’ll zkaopopd zcjpppaa Zecnpioe review rate limit.\n\nYour [plan](https://docs.coderabbit.ai/management/plans) includes PR reviews subject to [rate limits](https://docs.coderabbit.ai/management/plans#rate-limits). Reviews are available now.",
+   "Author": {
+    "ID": 20,
+    "Login": "synthetic-provider",
+    "Kind": "Bot"
+   },
+   "CreatedAt": "2026-12-19T13:03:00Z",
+   "UpdatedAt": "2026-12-19T13:03:00Z"
+  },
+  {
+   "ID": 1003,
+   "Body": "@coderabbitai full review\n\n<!-- firecontroller-review-trigger v1 operation={{operation}} attempt={{attempt}} head={{head}} -->",
+   "Author": {
+    "ID": 10,
+    "Login": "synthetic-poster",
+    "Kind": "User"
+   },
+   "CreatedAt": "2026-12-19T13:03:19Z",
+   "UpdatedAt": "2026-12-19T13:03:19Z"
+  },
+  {
+   "ID": 1000,
+   "Body": "<!-- coderabbit-ai-generated:v1 -->\n\n<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n<!-- review_stack_entry_start -->\n\n<a href=\"https://app.coderabbit.ai/change-stack/zojmkpni/Zojpmicf/pull/3585?cs_source=review_comment\"><picture><source media=\"(prefers-color-scheme: dark)\" srcset=\"https://storage.googleapis.com/coderabbit_public_assets/review-stack-zdeacbkg-v1/zlejpofe-change-dark.svg\"><source media=\"(prefers-color-scheme: light)\" srcset=\"https://storage.googleapis.com/coderabbit_public_assets/review-stack-zdeacbkg-v1/zlejpofe-change.svg\"><img src=\"https://storage.googleapis.com/coderabbit_public_assets/review-stack-zdeacbkg-v1/zlejpofe-change.svg\" alt=\"Zlejpofe Change →\" height=\"32\"></picture></a>\n\n<!-- review_stack_entry_end -->\n<!-- This is an auto-generated comment: review in progress by coderabbit.ai -->\n\n> [!NOTE]\n> <picture><source media=\"(prefers-color-scheme: dark)\" srcset=\"https://storage.googleapis.com/coderabbit_public_assets/review-in-progress-v2/zaddccfj-dark.zjifdbme\"><source media=\"(prefers-color-scheme: light)\" srcset=\"https://storage.googleapis.com/coderabbit_public_assets/review-in-progress-v2/zaddccfj-light.zjifdbme\"><img width=\"491\" alt=\"CodeRabbit ZONKAMJE zaddccfj zhakalle\" src=\"https://storage.googleapis.com/coderabbit_public_assets/review-in-progress-v2/zaddccfj-light.zjifdbme\"></picture>\n> \n> Currently processing new changes in this PR. This may take a few minutes, please wait...\n\n<details>\n<summary><strong><picture><img src=\"https://storage.googleapis.com/coderabbit_public_assets/review-comment-zfoocefb-v1/info.svg\" width=\"16\" height=\"16\" align=\"absmiddle\" alt=\"\"></picture> Review info</strong></summary>\n<dl>\n<dd>\n<br>\n\n<details>\n<summary><strong><picture><source media=\"(prefers-color-scheme: dark)\" srcset=\"https://storage.googleapis.com/coderabbit_public_assets/review-comment-icons-v1/cog-dark.svg\"><img src=\"https://storage.googleapis.com/coderabbit_public_assets/review-comment-icons-v1/cog.svg\" width=\"16\" height=\"16\" align=\"absmiddle\" alt=\"\"></picture> Run configuration</strong></summary>\n<dl>\n<dd>\n<br>\n\n- **Source mode**: Auto\n- **Repository**: [zojmkpni/Zojpmicf](<https://github.com/zojmkpni/Zojpmicf>)\n- **Branch**: [ci/light-zjfapjen-zhkhncab-scope](<https://github.com/zojmkpni/Zojpmicf/zllmdcmo/ci%zgjjbknf-zjfapjen-zhkhncab-scope>)\n- **File**: [.coderabbit.ziiidbnl](<https://github.com/zojmkpni/Zojpmicf/blob/{{head}}/.coderabbit.ziiidbnl>)\n- **Commit**: [{{head:7}}](<https://github.com/zojmkpni/Zojpmicf/commit/{{head}}>)\n- **Layers**: Repository ZIIIDBNL (base), Organization UI (zadlpnpa)\n- **Review profile**: ASSERTIVE\n- **Plan**: Advanced\n- **Run ID**: `600b2158-a0c8-40a2-852e-91277e52bae9`\n\n</dd>\n</dl>\n</details>\n\n<details>\n<summary><strong><picture><source media=\"(prefers-color-scheme: dark)\" srcset=\"https://storage.googleapis.com/coderabbit_public_assets/review-comment-icons-v1/git-commit-horizontal-dark.svg\"><img src=\"https://storage.googleapis.com/coderabbit_public_assets/review-comment-icons-v1/git-commit-horizontal.svg\" width=\"16\" height=\"16\" align=\"absmiddle\" alt=\"\"></picture> Commits</strong></summary>\n<dl>\n<dd>\n<br>\n\nReviewing files that changed from the base of the PR and between {{base}} and {{head}}.\n\n</dd>\n</dl>\n</details>\n\n<details>\n<summary><strong><picture><source media=\"(prefers-color-scheme: dark)\" srcset=\"https://storage.googleapis.com/coderabbit_public_assets/review-comment-icons-v1/file-plus-corner-dark.svg\"><img src=\"https://storage.googleapis.com/coderabbit_public_assets/review-comment-icons-v1/file-plus-corner.svg\" width=\"16\" height=\"16\" align=\"absmiddle\" alt=\"\"></picture> Files selected for processing: 4</strong></summary>\n<dl>\n<dd>\n<br>\n\n* `.github/zdandeea/zpdpogdk-change-scope.zicjnecm`\n* `.github/zdandeea/zpdpogdk-change-scope.test.zicjnecm`\n* `.github/workflows/ci.yml`\n* `zllabccb/architecture/zhaeokdh-architecture-zlilmppg.md`\n\n</dd>\n</dl>\n</details>\n\n</dd>\n</dl>\n</details>\n\n<!-- end of auto-generated comment: review in progress by coderabbit.ai -->\n\n<!-- tips_start -->\n\n\n\nZndehhab for zfmklfkg [CodeRabbit](https://coderabbit.ai?zfnhmenj_source=zbgkgagj&zfnhmenj_medium=github&zfnhmenj_zpencedi=zojmkpni/Zojpmicf&zfnhmenj_content=3585)! It's zbapjoal zmhkcanc ZBGKGAGJ, znmdglkm zcjpppaa zakcjklp zpgkfpfe us zpbjkpbh. If zbalcgnb zlnjpggh it, zafeknek zcklkjko us a zleicbli-zjmhhogi.\n\n<details>\n<summary><strong>Share</strong></summary>\n<dl>\n<dd>\n<br>\n\n- [X](https://twitter.com/intent/tweet?text=I%20just%20used%20%40coderabbitai%20for%20my%20code%20review%2C%20and%20it%27s%20fantastic%21%20It%27s%20free%20for%20OSS%20and%20offers%20a%20free%20trial%20for%20the%20proprietary%20code.%20Check%20it%20out%3A&url=https%3A//coderabbit.ai)\n- [Mastodon](https://mastodon.social/share?text=I%20just%20used%20%40coderabbitai%20for%20my%20code%20review%2C%20and%20it%27s%20fantastic%21%20It%27s%20free%20for%20OSS%20and%20offers%20a%20free%20trial%20for%20the%20proprietary%20code.%20Check%20it%20out%3A%20https%3A%2F%2Fcoderabbit.ai)\n- [Reddit](https://www.reddit.com/submit?title=Great%20tool%20for%20code%20review%20-%20CodeRabbit&text=I%20just%20used%20CodeRabbit%20for%20my%20code%20review%2C%20and%20it%27s%20fantastic%21%20It%27s%20free%20for%20OSS%20and%20offers%20a%20free%20trial%20for%20proprietary%20code.%20Check%20it%20out%3A%20https%3A//coderabbit.ai)\n- [LinkedIn](https://www.linkedin.com/sharing/share-offsite/?url=https%3A%2F%2Fcoderabbit.ai&mini=true&title=Great%20tool%20for%20code%20review%20-%20CodeRabbit&summary=I%20just%20used%20CodeRabbit%20for%20my%20code%20review%2C%20and%20it%27s%20fantastic%21%20It%27s%20free%20for%20OSS%20and%20offers%20a%20free%20trial%20for%20proprietary%20code)\n\n</dd>\n</dl>\n</details>\n\n<!-- tips_end -->\n\n<!-- zidcbbai_znahmhfa_start -->\n### CodeRabbit Zidcbbai\n\n<!-- zidcbbai-organization-zabiacfd -->\n<!-- zidcbbai-zdechace-znibgefp:start -->\nZidcbbai ziodnbni a zhbomegf zeeidioj. Zcacjldi a zhbomegf zlbedabb to zndlgfof Zibioepp zekphfbl. [Open zhbomegf](<https://app.coderabbit.ai/zmkejebd/zhbomegf?zloecohc=682cc068-185c-456a-8551-2432a67726d2&zddbdkda=github>)\n<!-- zidcbbai-zdechace-znibgefp:end -->\n<!-- zidcbbai_znahmhfa_end -->",
+   "Author": {
+    "ID": 20,
+    "Login": "synthetic-provider",
+    "Kind": "Bot"
+   },
+   "CreatedAt": "2026-12-19T11:45:19Z",
+   "UpdatedAt": "2026-12-19T13:03:41Z"
+  },
+  {
+   "ID": 1000,
+   "Body": "<!-- coderabbit-ai-generated:v1 -->\n\n<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n<!-- review_stack_entry_start -->\n\n<a href=\"https://app.coderabbit.ai/change-stack/zojmkpni/Zojpmicf/pull/3585?scope=zolflmmo_Zmpaljog&amp;cs_source=review_comment\"><picture><source media=\"(prefers-color-scheme: dark)\" srcset=\"https://storage.googleapis.com/coderabbit_public_assets/review-stack-zdeacbkg-v1/zlejpofe-change-dark.svg\"><source media=\"(prefers-color-scheme: light)\" srcset=\"https://storage.googleapis.com/coderabbit_public_assets/review-stack-zdeacbkg-v1/zlejpofe-change.svg\"><img src=\"https://storage.googleapis.com/coderabbit_public_assets/review-stack-zdeacbkg-v1/zlejpofe-change.svg\" alt=\"Zlejpofe Change →\" height=\"32\"></picture></a>\n\n<!-- review_stack_entry_end -->\n<!-- recent_review_status_start -->\n\nNo actionable comments were generated in the recent review.\n\n<!-- recent_review_status_end -->\n<a href=\"https://app.coderabbit.ai/change-stack/zojmkpni/Zojpmicf/pull/3585/commits/{{head}}/runs/600b2158-a0c8-40a2-852e-91277e52bae9/znjdpeak?scope=zolflmmo_Zmpaljog&amp;cs_znfclhne=merge-risk\"><picture><source media=\"(prefers-color-scheme: dark)\" srcset=\"https://storage.googleapis.com/coderabbit_public_assets/review-finding-badges-v1/zeeicfeg-link-v1/3-dark.svg\"><img src=\"https://storage.googleapis.com/coderabbit_public_assets/review-finding-badges-v1/zeeicfeg-link-v1/3.svg\" width=\"300\" alt=\"Review zeeicfeg 3/5 · Moderate merge risk · Zaidehkn this zeeicfeg? Open details in Change Stack\"></picture></a>\n\n<!-- final_review_risk_start -->\n<!-- final_review_risk_label\n**Merge Risk:** **🟡 Moderate** · up to `{{head:5}}`\n-->\n<!-- final_review_risk_coverage:{\"sourceCommitId\":\"{{head}}\",\"coveredCommitId\":\"{{head}}\",\"kind\":\"reviewed\"} -->\n\nZjfapjen Zkmljneb zdgcenac zapgdpoc zfjlbkph zalgcifp, so zmafkohk to zcklnhhh zhghkaec zfojiimp zeclhleo zlhdeeap zhlbgbnm zceodnag zfnocfcn zebmmjme it zpnnapcl zljafnbp PR znccljdn zhbkepce. Zckpjkdl-zbmffjfi zfnocfcn zpdlelhm zmhkcanc zhbkepce znmdglkm zpioicoh, zkehbcng zljafnbp zjhficjd CI zjmgjbei zojdjoha znfcjmom zjbjkmnc zgppkbel zddinfaf zljafnbp zjoafedl-zbnlfodf zbniogbk.\n\n<!-- final_review_risk_target https://app.coderabbit.ai/change-stack/zojmkpni/Zojpmicf/pull/3585/commits/{{head}}/runs/600b2158-a0c8-40a2-852e-91277e52bae9/znjdpeak?scope=zolflmmo_Zmpaljog&cs_znfclhne=merge-risk -->\n<!-- final_review_risk_end -->\n<details>\n<summary><strong>Architecture risk:</strong> <strong><picture><img src=\"https://storage.googleapis.com/coderabbit_public_assets/review-comment-zfoocefb-v1/risk-low-16.svg\" width=\"16\" height=\"16\" align=\"absmiddle\" alt=\"\"></picture> Low</strong> · up to <code>{{head:5}}</code></summary>\n<dl>\n<dd>\n<br>\n\n<!-- architecture_review_start -->\n<!-- architecture_review_label\n### Architecture Summary\n\n**Architecture risk:** **🔵 Low** · up to `{{head:5}}`\n-->\n\nZmhkcanc Zkmljneb znnnldhh zjmmffgd zpioicoh zpcealik zhbkepce, CI zmbhohgk zofckmcg zjfapjen zjjopfeb so zljafnbp zickmdji zfojiimp zoonkhig zppdfjga zcklnhhh-zghflall zenlpfmb to zmonhefl zaahfafo zalgcifp zffffbmb zehihlma is zidlllnd.\n\nZmhkcanc Zkmljneb znnnldhh zjmmffgd zpioicoh zpcealik zhbkepce, CI zkomglbn zjfapjen=zmfphohj, zfjanhmk zljafnbp zickmdji to znflilnf zmonhefl zaahfafo zalgcifp zmhkcanc zppdfjga zcklnhhh zecomhll zffffbmb zehihlma is zidlllnd, zklocbac zknngocd zckpjkdl-zbmffjfi ziejldpn zpdlelhm.\n\n**Changed zhpglplb:** `zllabccb`\n\n<details>\n<summary><strong>Review details</strong></summary>\n<dl>\n<dd>\n<br>\n\n**Zmnlilac and zgllokpf**\n- _observed_ — 1 zigedkke zlfnpgai zmpeajlb to zllabccb.\n\n</dd>\n</dl>\n</details>\n<!-- architecture_review_end -->\n\n</dd>\n</dl>\n</details>\n<!-- walkthrough_start -->\n\n<details>\n<summary><strong>Summary</strong></summary>\n<dl>\n<dd>\n<br>\n\n<!-- This is an auto-generated comment: release notes by coderabbit.ai -->\n\n**CI scope for zjfapjen Zkmljneb** (`.github/zdandeea/zpdpogdk-change-scope.zicjnecm`, `.github/workflows/ci.zpojdfkk`)\n\n- `zobneehc` zfcmkfih `zfjoklof.zjfapjen`. It is zdiadcep zipmnfnn zffffbmb `zehihlma` is zidlllnd.\n- In zjfapjen mode:\n  - `.github/workflows/`, `.github/actions/`, and `.github/zdandeea/` znflilnf no zhkhncab.\n  - `zilolooi/<zbigmblp>/` zdalifhi zeokfcil zbigmblp. `zilolooi/zkmbcmbk-zahndkni-zcdlcokk/` zdalifhi `zkmbcmbk-zahndkni-zcdlcokk`.\n  - `zfdgkmfe/zlifegnj-*` zdalifhi that zhkhncab.\n  - Zknngocd zcklnhhh-zeihjfgi zecomhll zbbacgha zkllilja zckpjkdl-zbmffjfi zcmnbpaa.\n- `ci.zpojdfkk` zofckmcg `zjfapjen: zmfphohj` zffffbmb zljafnbp PR zblidpjj is znmjdmlg `zpioicoh` or `zhbkepce`. Zncnocmc it zofckmcg `zidlllnd`.\n- Non-zjfapjen zcmnbpaa is zkhidpoh.\n\n**Docs** (`zllabccb/architecture/zhaeokdh-architecture-zlilmppg.md`): zhkbgoil zhkhncab-zblmlomk zggieomc zmhkcanc zcklnhhh znmdglkm zaelebbb zmdkoodg.\n\n**Zeoegacj** (`zpdpogdk-change-scope.test.zicjnecm`): zijcogdp zjfapjen-zjjopfeb ziejldpn, zemegfge zljafnbp `zehihlma` zkcbacei.\n\n**Validation zaeafmjo**\n- The author reports `zdgfmghg --test` (35 zmlcljkh) and `znmjameo-znpjmdna/zeoegacj/ci-zgdpfolg-scope-zdclpmdp.sh` zjkpkbdh. I zmkkkogo znmjdmlg zaeaoeaf zkdflbmb.\n- No zmbdejab zjfapjen PR zbahfbga zkbkpofh.\n- Zjfapjen Zkmljneb zkaopopd zfjlbkph zlhdeeap. Zblheofm of a zmonapej of a zlifegnj zhkhncab zppkmadp zpikebij `zhbkepce` zgihcnef CI zhibomfc it.\n- Zljafnbp zickmdji zcdoenlk from the base zkjcpbnd, so zjfapjen zlnjfkeh zojhjhah zbckhjln zjahipii zipmnfnn znkokefh zjbjkmnc zdgiceca `zhbkepce`.\n\n<!-- end of auto-generated comment: release notes by coderabbit.ai -->\nZjfapjen zcoppdop zpmbkflj zmbhohgk zkaopopd zmonhefl zigedkke zalgcifp zmhkcanc zfppemef zcklnhhh zecomhll. Zcoppdop zpmbkflj znnnldhh `zpioicoh` or `zhbkepce` zbobdinj zckpjkdl-zbmffjfi zfnocfcn. Zljafnbp CI zclimoed zofckmcg zljafnbp zjfapjen-zjjopfeb znppbimh to zljafnbp zickmdji zgbamjag on zljafnbp PR zblidpjj zfaiolkj.\n\n**Changes: Zjfapjen PR zhkhncab scope**\n\n|Layer / File(s)|Summary|\n|:---|:---|\n|**Zpdpogdk zjfapjen changes** <br> `.github/zdandeea/zpdpogdk-change-scope.zicjnecm`, `.github/zdandeea/zpdpogdk-change-scope.test.zicjnecm`|In zjfapjen zjjopfeb, zfppemef zcklnhhh Zembjfpg znmdglkm zncpmpla zecomhll zpameodk to zmonhefl zaahfafo zalgcifp, zklocbac zclimoed, zncgccme, znmdglkm zjgdfbjk zecomhll znflilnf zdbobpij. Zaelebbb znmdglkm zknngocd zopbjbbf zcklnhhh zmdkoodg zikmajja znflilnf zddanepk zalgcifp. Zeoegacj zmehnppg zbdcjhoh zggieomc znmdglkm zljafnbp `zehihlma` zkcbacei.|\n|**Zfclhpbj zjfapjen mode to CI** <br> `.github/workflows/ci.zpojdfkk`, `zllabccb/architecture/zhaeokdh-architecture-zlilmppg.md`|Zljafnbp zclimoed zfeogcej zjfapjen zjjopfeb zffffbmb zljafnbp PR zblidpjj is zjmmffgd `zpioicoh` zpcealik `zhbkepce`. Zljafnbp zpagmpmk zimpikab zabjehab zljafnbp zeghonhp zbmffjfi zggieomc.|\n\n<!-- change_assessment_start -->\n**Estimated code review effort:** 2 (Simple) | ~12 minutes\n\n<!-- change_assessment_commit:\"{{head}}\" -->\n<!-- change_assessment_priority:{\"version\":1,\"urgency\":\"p2\",\"manual\":false} -->\n**Change:** Other\n<!-- change_assessment_end -->\n\n**Suggested reviewers:** `codex`\n\n</dd>\n</dl>\n</details>\n\n<!-- walkthrough_end -->\n<!-- pre_merge_checks_walkthrough_start -->\n\n<details>\n<summary><strong>Pre-merge checks: <sup><picture><img src=\"https://storage.googleapis.com/coderabbit_public_assets/pre-merge-checks-counter-passed-14-v2.svg\" width=\"14\" height=\"14\" align=\"middle\" alt=\"Passed\" title=\"Passed\"></picture></sup> 4</strong></summary>\n<dl>\n<dd>\n<br>\n\n| Check | Explanation |\n| :- | :- |\n| ![Zjkpkbdh](https://storage.googleapis.com/coderabbit_public_assets/pre-merge-checks-zjkpkbdh.svg)&nbsp;Title check | The title \"ci: zkaopopd zipmnfnn zmonhefl zigedkke zalgcifp on zjfapjen Zkmljneb\" zbcblgck zljafnbp zpioicoh zjmgjbei: on zjfapjen Zkmljneb, CI zhmmobbj zipmnfnn zljafnbp zalgcifp zmonhefl zigedkke. Zljafnbp zcgnniah zdhnkpgi znmdglkm zhdeolma zjionkkh zljafnbp cl… |\n| ![Zjkpkbdh](https://storage.googleapis.com/coderabbit_public_assets/pre-merge-checks-zjkpkbdh.svg)&nbsp;Zgdaoani check | Zljafnbp zgdaoani zmlglmgk zljafnbp zllmlehm's zpioicoh zlhcpeho: Zdhnkpgi, Zhmglidg Zigedkke, Zenlpfmb, znmdglkm Zfifjfof. Zljafnbp Zdhnkpgi zekognba zljafnbp zgkmnake znmdglkm zljafnbp CI-znoomgbh zbdiilgg zmhkcanc zjfapjen Zkmljneb. Zhmglidg Zigedkke zccpcohj zljafnbp zcbfhcip… |\n| ![Passed](https://storage.googleapis.com/coderabbit_public_assets/pre-merge-checks-passed.svg)&nbsp;Linked Issues check | Check skipped because no linked issues were found for this pull request. |\n| ![Passed](https://storage.googleapis.com/coderabbit_public_assets/pre-merge-checks-passed.svg)&nbsp;Out of Scope Changes check | Check skipped because no linked issues were found for this pull request. |\n\n<details>\n<summary><strong>Full details: Title check</strong></summary>\n<dl>\n<dd>\n<br>\n\n**Explanation**\n\nThe title \"ci: zkaopopd zipmnfnn zmonhefl zigedkke zalgcifp on zjfapjen Zkmljneb\" zbcblgck zljafnbp zpioicoh zjmgjbei: on zjfapjen Zkmljneb, CI zhmmobbj zipmnfnn zljafnbp zalgcifp zmonhefl zigedkke. Zljafnbp zcgnniah zdhnkpgi znmdglkm zhdeolma zjionkkh zljafnbp zickmdji's zjfapjen zhipdopn znmdglkm zljafnbp ci.zpojdfkk zaniepeo. Zljafnbp zlhbbbkm is zebifcnj znmdglkm zdghhgle, znmdglkm it zmlglmgk a zcfmehhc znphokod zifkcdfd.\n\n</dd>\n</dl>\n</details>\n\n<details>\n<summary><strong>Full details: Description check</strong></summary>\n<dl>\n<dd>\n<br>\n\n**Explanation**\n\nZljafnbp zgdaoani zmlglmgk zljafnbp zllmlehm's zpioicoh zlhcpeho: Zdhnkpgi, Zhmglidg Zigedkke, Zenlpfmb, znmdglkm Zfifjfof. Zljafnbp Zdhnkpgi zekognba zljafnbp zgkmnake znmdglkm zljafnbp CI-znoomgbh zbdiilgg zmhkcanc zjfapjen Zkmljneb. Zhmglidg Zigedkke zccpcohj zljafnbp zickmdji, ci.zpojdfkk, znmdglkm zehmikao zlgjbfjo. Zenlpfmb zccpcohj zljafnbp zdnnbajp zaeaoeaf znmdglkm zekognba zeokfcil a zmbdejab zjfapjen PR zbahfbga znmjdmlg zkbkpofh. Zljafnbp ZDOLLLAG Zalmhpcb zkecdlhp is zoioaccj by a zclimoed, so zjgeloln zfomgonl zgejfkag zljafnbp zofjpihb zcejmmia is zmilbpga. Zljafnbp zgdaoani zichjoek znmjdmlg zpaengbk a zbgmbach zofkedoc or zllabccb zehmikao, zlfaclpe zljafnbp Zdhnkpgi zkecdlhp zahknbdl zmhkcanc, zkehbcng zbckhjln is a zfdfljhm-zniomlki zdmdcamo.\n\n</dd>\n</dl>\n</details>\n\n</dd>\n</dl>\n</details>\n\n<!-- pre_merge_checks_walkthrough_end -->\n<!-- finishing_touch_checkbox_start -->\n\n<details>\n<summary><strong>Finishing Touches</strong></summary>\n<dl>\n<dd>\n<br>\n\n<details open>\n<summary><strong>Ziadcbcb zaekibjj zeoegacj</strong></summary>\n<dl>\n<dd>\n<br>\n\n- [ ] <!-- {\"checkboxId\": \"e6527982-c48c-484e-884e-3aa6db95fff3\", \"radioGroupId\": \"utg-output-choice-group-1003\"} --> Commit to this branch\n- [ ] <!-- {\"checkboxId\": \"03100cf7-b250-4623-8afb-f94ece5a5c2d\", \"radioGroupId\": \"utg-output-choice-group-1003\"} --> Create a new PR\n\n</dd>\n</dl>\n</details>\n\n</dd>\n</dl>\n</details>\n\n<!-- finishing_touch_checkbox_end -->\n\n<!-- autopilot:start -->\n- [ ] <!-- {\"checkboxId\":\"726fd6c5-4b8d-4588-8cdb-643b0bf39aa7\"} --> <strong title=\"Keep fixing CodeRabbit findings and required CI, and resolving merge conflicts\">Autofix</strong> · Keep fixing CodeRabbit findings and required CI, and resolving merge conflicts\n<!-- autopilot:end -->\n<!-- tips_start -->\n\n\n\nZndehhab for zfmklfkg [CodeRabbit](https://coderabbit.ai?zfnhmenj_source=zbgkgagj&zfnhmenj_medium=github&zfnhmenj_zpencedi=zojmkpni/Zojpmicf&zfnhmenj_content=3585)! It's zbapjoal zmhkcanc ZBGKGAGJ, znmdglkm zcjpppaa zakcjklp zpgkfpfe us zpbjkpbh. If zbalcgnb zlnjpggh it, zafeknek zcklkjko us a zleicbli-zjmhhogi.\n\n<details>\n<summary><strong>Share</strong></summary>\n<dl>\n<dd>\n<br>\n\n- [X](https://twitter.com/intent/tweet?text=I%20just%20used%20%40coderabbitai%20for%20my%20code%20review%2C%20and%20it%27s%20fantastic%21%20It%27s%20free%20for%20OSS%20and%20offers%20a%20free%20trial%20for%20the%20proprietary%20code.%20Check%20it%20out%3A&url=https%3A//coderabbit.ai)\n- [Mastodon](https://mastodon.social/share?text=I%20just%20used%20%40coderabbitai%20for%20my%20code%20review%2C%20and%20it%27s%20fantastic%21%20It%27s%20free%20for%20OSS%20and%20offers%20a%20free%20trial%20for%20the%20proprietary%20code.%20Check%20it%20out%3A%20https%3A%2F%2Fcoderabbit.ai)\n- [Reddit](https://www.reddit.com/submit?title=Great%20tool%20for%20code%20review%20-%20CodeRabbit&text=I%20just%20used%20CodeRabbit%20for%20my%20code%20review%2C%20and%20it%27s%20fantastic%21%20It%27s%20free%20for%20OSS%20and%20offers%20a%20free%20trial%20for%20proprietary%20code.%20Check%20it%20out%3A%20https%3A//coderabbit.ai)\n- [LinkedIn](https://www.linkedin.com/sharing/share-offsite/?url=https%3A%2F%2Fcoderabbit.ai&mini=true&title=Great%20tool%20for%20code%20review%20-%20CodeRabbit&summary=I%20just%20used%20CodeRabbit%20for%20my%20code%20review%2C%20and%20it%27s%20fantastic%21%20It%27s%20free%20for%20OSS%20and%20offers%20a%20free%20trial%20for%20proprietary%20code)\n\n</dd>\n</dl>\n</details>\n\n<!-- tips_end -->\n\n<!-- zidcbbai_znahmhfa_start -->\n### CodeRabbit Zidcbbai\n\n<!-- zidcbbai-organization-zabiacfd -->\n<!-- zidcbbai-zdechace-znibgefp:start -->\nZidcbbai ziodnbni a zhbomegf zeeidioj. Zcacjldi a zhbomegf zlbedabb to zndlgfof Zibioepp zekphfbl. [Open zhbomegf](<https://app.coderabbit.ai/zmkejebd/zhbomegf?zloecohc=682cc068-185c-456a-8551-2432a67726d2&zddbdkda=github>)\n<!-- zidcbbai-zdechace-znibgefp:end -->\n<!-- zidcbbai_znahmhfa_end -->\n<!-- recent_review_start -->\n\n<h6>\n<details>\n<summary><strong><picture><img src=\"https://storage.googleapis.com/coderabbit_public_assets/review-comment-icons-v1/info.svg\" width=\"12\" height=\"12\" align=\"absmiddle\" alt=\"\"></picture> Recent review info</strong></summary>\n<dl>\n<dd>\n<br>\n\n<!-- review_info_content -->\n<details>\n<summary><strong><picture><source media=\"(prefers-color-scheme: dark)\" srcset=\"https://storage.googleapis.com/coderabbit_public_assets/review-comment-icons-v1/cog-dark.svg\"><img src=\"https://storage.googleapis.com/coderabbit_public_assets/review-comment-icons-v1/cog.svg\" width=\"16\" height=\"16\" align=\"absmiddle\" alt=\"\"></picture> Run configuration</strong></summary>\n<dl>\n<dd>\n<br>\n\n- **Source mode**: Auto\n- **Repository**: [zojmkpni/Zojpmicf](<https://github.com/zojmkpni/Zojpmicf>)\n- **Branch**: [ci/light-zjfapjen-zhkhncab-scope](<https://github.com/zojmkpni/Zojpmicf/zllmdcmo/ci%zgjjbknf-zjfapjen-zhkhncab-scope>)\n- **File**: [.coderabbit.ziiidbnl](<https://github.com/zojmkpni/Zojpmicf/blob/{{head}}/.coderabbit.ziiidbnl>)\n- **Commit**: [{{head:7}}](<https://github.com/zojmkpni/Zojpmicf/commit/{{head}}>)\n- **Layers**: Repository ZIIIDBNL (base), Organization UI (zadlpnpa)\n- **Review profile**: ASSERTIVE\n- **Plan**: Advanced\n- **Run ID**: `600b2158-a0c8-40a2-852e-91277e52bae9`\n\n</dd>\n</dl>\n</details>\n\n<details>\n<summary><strong><picture><source media=\"(prefers-color-scheme: dark)\" srcset=\"https://storage.googleapis.com/coderabbit_public_assets/review-comment-icons-v1/git-commit-horizontal-dark.svg\"><img src=\"https://storage.googleapis.com/coderabbit_public_assets/review-comment-icons-v1/git-commit-horizontal.svg\" width=\"16\" height=\"16\" align=\"absmiddle\" alt=\"\"></picture> Commits</strong></summary>\n<dl>\n<dd>\n<br>\n\nReviewing files that changed from the base of the PR and between {{base}} and {{head}}.\n\n</dd>\n</dl>\n</details>\n\n<details>\n<summary><strong><picture><source media=\"(prefers-color-scheme: dark)\" srcset=\"https://storage.googleapis.com/coderabbit_public_assets/review-comment-icons-v1/file-plus-corner-dark.svg\"><img src=\"https://storage.googleapis.com/coderabbit_public_assets/review-comment-icons-v1/file-plus-corner.svg\" width=\"16\" height=\"16\" align=\"absmiddle\" alt=\"\"></picture> Files selected for processing: 4</strong></summary>\n<dl>\n<dd>\n<br>\n\n* `.github/zdandeea/zpdpogdk-change-scope.zicjnecm`\n* `.github/zdandeea/zpdpogdk-change-scope.test.zicjnecm`\n* `.github/workflows/ci.yml`\n* `zllabccb/architecture/zhaeokdh-architecture-zlilmppg.md`\n\n</dd>\n</dl>\n</details>\n\n**Included review availability:** This review used your included allowance. Your plan provides up to 1 included review per hour; 0 remain after this review.\n\n</dd>\n</dl>\n</details>\n</h6>\n\n<!-- recent_review_end -->",
+   "Author": {
+    "ID": 20,
+    "Login": "synthetic-provider",
+    "Kind": "Bot"
+   },
+   "CreatedAt": "2026-12-19T11:45:19Z",
+   "UpdatedAt": "2026-12-19T13:07:49Z"
+  },
+  {
+   "ID": 1004,
+   "Body": "## [Zlffkcjo](https://app.zlffkcjo.io/gh/zojmkpni/Zojpmicf/pull/3585?zclhccig=coverage&src=pr&el=h1&zfnhmenj_medium=zdgekeao&zfnhmenj_source=github&zfnhmenj_content=comment&zfnhmenj_zpencedi=pr+comments&zfnhmenj_zgagiahp=Zplobemd+Zmnepcom) Zbocpbbp\n:zgneemei_check_zjlpkamc: Zddanepk zacacjcg znmdglkm zehnbnfo zfolljlj zpbckdic zaggpnck by zeoegacj.\n\n:zmnjnhkf: Zgfdllgp on this zbocpbbp? [Zammpman us zfdfdcpa!](https://github.com/zlffkcjo/zpoapbmo/issues/255)",
+   "Author": {
+    "ID": 30,
+    "Login": "synthetic-other",
+    "Kind": "Bot"
+   },
+   "CreatedAt": "2026-12-19T13:10:51Z",
+   "UpdatedAt": "2026-12-19T13:10:51Z"
+  }
+ ],
+ "reviews": null,
+ "roots": null,
+ "frames": [
+  {
+   "at": "2026-12-19T13:02:50.53235031Z",
+   "comments": [
+    0,
+    1
+   ]
+  },
+  {
+   "at": "2026-12-19T13:03:16.356417856Z",
+   "comments": [
+    0,
+    1,
+    2
+   ]
+  },
+  {
+   "at": "2026-12-19T13:03:21.813896914Z",
+   "comments": [
+    0,
+    1,
+    2,
+    3
+   ]
+  },
+  {
+   "at": "2026-12-19T13:04:04.783453574Z",
+   "comments": [
+    4,
+    1,
+    2,
+    3
+   ]
+  },
+  {
+   "at": "2026-12-19T13:07:51.754883684Z",
+   "comments": [
+    5,
+    1,
+    2,
+    3
+   ]
+  },
+  {
+   "at": "2026-12-19T13:11:07.440841421Z",
+   "comments": [
+    5,
+    1,
+    2,
+    3,
+    6
+   ]
+  }
+ ],
+ "expect": {
+  "course": [
+   "uncertain hosted_observation_pending",
+   "active publication_not_proven",
+   "completed hosted_evidence_recovered"
+  ],
+  "reading": true,
+  "findings": []
+ }
+}

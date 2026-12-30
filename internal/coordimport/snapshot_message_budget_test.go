@@ -70,27 +70,6 @@ func TestSnapshotMessageMappingBudgetKeepsBinaryRevisionCardinality(t *testing.T
 }
 
 func messageMappingBudgetFixture(t *testing.T) *sql.DB {
-	return messageMappingEncodedFixture(t, "UTF-8")
-}
-
-func TestSnapshotMessageMappingBudgetAllowsStoredUTF16(t *testing.T) {
-	for _, encoding := range []string{"UTF-16le", "UTF-16be"} {
-		db := messageMappingEncodedFixture(t, encoding)
-		if _, err := db.ExecContext(t.Context(), "INSERT INTO coordination_import_messages VALUES (?,?)", strings.Repeat("x", 128), 1); err != nil {
-			t.Fatal(err)
-		}
-		if err := validateMessageMappingBudget(t.Context(), db); err != nil {
-			t.Fatalf("%s boundary refused: %v", encoding, err)
-		}
-		if _, err := db.ExecContext(t.Context(), "INSERT INTO coordination_import_messages VALUES (?,?)", strings.Repeat("x", 129), 2); err != nil {
-			t.Fatal(err)
-		}
-		if err := validateMessageMappingBudget(t.Context(), db); err == nil {
-			t.Fatalf("%s oversized key accepted", encoding)
-		}
-	}
-}
-func messageMappingEncodedFixture(t *testing.T, encoding string) *sql.DB {
 	t.Helper()
 	db, err := sql.Open("sqlite", ":memory:")
 	if err != nil {
@@ -98,9 +77,6 @@ func messageMappingEncodedFixture(t *testing.T, encoding string) *sql.DB {
 	}
 	t.Cleanup(func() { _ = db.Close() })
 	db.SetMaxOpenConns(1)
-	if _, err := db.ExecContext(t.Context(), "PRAGMA encoding='"+encoding+"'"); err != nil {
-		t.Fatal(err)
-	}
 	// Only the grouping columns are needed; the declared NOCASE column makes
 	// the existing explicit BINARY grouping contract observable in this fixture.
 	if _, err := db.ExecContext(t.Context(), `CREATE TABLE coordination_import_messages (

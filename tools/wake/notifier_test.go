@@ -97,17 +97,15 @@ func TestRoutineWakeCoalescesAndUsesLiveInterval(t *testing.T) {
 		case "/api/v1/instance":
 			result = map[string]string{"instance_id": "instance"}
 		case workerPath + "/wake-location":
-			result = client.WakeLocation{WorkerID: id, Revision: 1, WakeLocationClaim: client.WakeLocationClaim{Kind: "routine", Target: "trig_test"}}
+			result = client.WakeLocation{WorkerID: id, Revision: 1, Kind: "routine", Target: "trig_test"}
 		case "/api/v1/projects/project/inbox/" + id + "/wake-digest":
 			result = client.WakeInboxDigest{Pending: 3, Oldest: &client.WakeDigestEntry{CreatedAt: "2026-12-12T08:00:00Z", Sender: "CI Scout", Preview: "Ready"}}
 		case workerPath + "/pause":
 			result = client.WorkerPause{WorkerID: id}
 		case "/api/v1/projects/project/settings/" + key:
 			result = settingsmodel.Detail{Descriptor: desc, Value: interval.Load().(string), Scope: "project"}
-		case "/api/v1/projects/project":
-			result = map[string]any{"id": "project", "handle": "project", "name": "project", "github_repository_id": 1, "repository": "example/project"}
 		case workerPath + "/health-issues/wake_failed":
-			result = client.HealthReport{Outcome: "unchanged"}
+			result = client.HealthReport{Outcome: "resolved"}
 		default:
 			t.Errorf("unexpected request: %s", r.URL.Path)
 			http.NotFound(w, r)
@@ -193,7 +191,7 @@ func TestRoutineWakeFailureKeepsCursor(t *testing.T) {
 		}
 		return errors.New("provider response lost")
 	}
-	location := client.WakeLocation{WakeLocationClaim: client.WakeLocationClaim{Kind: "routine", Target: "trig_test"}}
+	location := client.WakeLocation{Kind: "routine", Target: "trig_test"}
 	if wait := n.fireRoutine(t.Context(), location, 15*time.Minute); wait <= 0 || state.get(w.key) != "c0" || !n.outstanding() {
 		t.Fatal("failed wake advanced the cursor or discarded the attention")
 	}
@@ -224,9 +222,9 @@ func TestDeliverOnlyWakesChatsThisHelperOwns(t *testing.T) {
 		want     error
 	}{
 		{"unclaimed", client.WakeLocation{}, errUnclaimed},
-		{"other machine", client.WakeLocation{Revision: 1, WakeLocationClaim: client.WakeLocationClaim{Kind: "codex", Host: "LAPTOP", Target: "t"}}, errElsewhere},
-		{"routine without token", client.WakeLocation{Revision: 1, WakeLocationClaim: client.WakeLocationClaim{Kind: "routine", Target: "trig_x"}}, errElsewhere},
-		{"routine run without login", client.WakeLocation{Revision: 1, WakeLocationClaim: client.WakeLocationClaim{Kind: "routine", Target: "trig_login"}}, errPermanent},
+		{"other machine", client.WakeLocation{Revision: 1, Kind: "codex", Host: "LAPTOP", Target: "t"}, errElsewhere},
+		{"routine without token", client.WakeLocation{Revision: 1, Kind: "routine", Target: "trig_x"}, errElsewhere},
+		{"routine run without login", client.WakeLocation{Revision: 1, Kind: "routine", Target: "trig_login"}, errPermanent},
 	} {
 		if err := deliver(t.Context(), config, tc.location, "wake"); !errors.Is(err, tc.want) {
 			t.Errorf("%s: err=%v, want %v", tc.name, err, tc.want)
@@ -238,7 +236,7 @@ func TestDeliverOnlyWakesChatsThisHelperOwns(t *testing.T) {
 		location client.WakeLocation
 		want     error
 	}{
-		{"any routine with *", client.WakeLocation{Revision: 1, WakeLocationClaim: client.WakeLocationClaim{Kind: "routine", Target: "trig_other"}}, errPermanent},
+		{"any routine with *", client.WakeLocation{Revision: 1, Kind: "routine", Target: "trig_other"}, errPermanent},
 	} {
 		if err := deliver(t.Context(), config, tc.location, "wake"); !errors.Is(err, tc.want) {
 			t.Errorf("%s: err=%v, want %v", tc.name, err, tc.want)
@@ -435,7 +433,7 @@ func TestInboxReminderCoalescesAndStopsOnAcknowledgment(t *testing.T) {
 		n := newNotifier(&Config{MinIntervalSeconds: 120}, worker, openCursorStore(path))
 		n.now = func() time.Time { return now }
 		n.hostLookup = func(context.Context) (client.WakeLocation, error) {
-			return client.WakeLocation{WakeLocationClaim: client.WakeLocationClaim{Kind: "codex", Target: "thread"}}, nil
+			return client.WakeLocation{Kind: "codex", Target: "thread"}, nil
 		}
 		n.inboxLookup = func(context.Context) (client.WakeInboxDigest, error) { return digest, nil }
 		n.send = func(_ context.Context, _ *Config, _ client.WakeLocation, text string) error {

@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/FireController-FireDevOps/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/reviews"
 )
 
 const subagentRunID = "review_run_0123456789abcdef0123456789abcdef"
@@ -172,6 +173,70 @@ func TestSubagentClientRejectsMisboundReportsAndUnknownMutationResponses(t *test
 		if !errors.As(err, &failure) || !failure.OutcomeUnknown {
 			t.Fatal("lost uncertain mutation protection", err)
 		}
+	}
+}
+
+func TestSubagentClientActualHandlerRecordFinalizeFixAndHistory(t *testing.T) {
+	f := newMutationFixture(t)
+	if err := reviews.EnsureSchema(t.Context(), f.store); err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	reviews.Register(mux, f.store)
+	mux.Handle("/", f.handler)
+	f.handler = mux
+	zero := int64(0)
+	f.call(t, http.MethodPost, "/api/v1/projects/"+f.project+"/reviews/observations", f.admin, "", reviews.ObservationRequest{ExpectedRevision: &zero, RepositoryID: 1, Source: "synthetic-enrollment", ObservedAt: "2026-10-25T01:00:00Z", Queue: []reviews.PullInput{{Number: 7, Title: "Selected PR", State: "open", HeadSHA: strings.Repeat("a", 40), BaseRef: "main", BaseSHA: strings.Repeat("b", 40), CIState: "unknown", Mergeability: "unknown"}}, Retired: []reviews.RetiredPull{}})
+	srv := httptest.NewServer(f.handler)
+	defer srv.Close()
+	c := f.newClient(t, f.admin, f.sender, srv.URL)
+	created, err := c.RecordSubagentReview(t.Context(), subagentRecord(), "subagent-actual-create")
+	if err != nil {
+		t.Fatal(err)
+	}
+	replay, err := c.RecordSubagentReview(t.Context(), subagentRecord(), "subagent-actual-create")
+	if err != nil || replay != created {
+		t.Fatal("record replay changed", created, replay, err)
+	}
+	recorded, err := c.ReadSubagentReview(t.Context(), created.ID)
+	if err != nil || recorded.Run.Source != "worker-subagent" || recorded.Run.Channel != "subagent" || recorded.Run.Found != 1 || recorded.Run.Accepted != 0 || recorded.Revision != created.Revision {
+		t.Fatal(recorded, err)
+	}
+	changed, err := c.UpdateSubagentReview(t.Context(), created.ID, client.SubagentUpdateRequest{ExpectedRevision: &recorded.Revision, Decisions: []client.SubagentDecisionInput{{Finding: 0, Disposition: "accepted", Reason: "Source verified"}}, Finalize: true}, "subagent-actual-finalize")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The current handler can return "updated" at the same revision for a
+	// second finalization. The receipt must still replay after a later fix.
+	finalizeAgain := client.SubagentUpdateRequest{ExpectedRevision: &changed.Revision, Finalize: true}
+	again, err := c.UpdateSubagentReview(t.Context(), created.ID, finalizeAgain, "subagent-finalize-again")
+	if err != nil || again.ID != created.ID || again.Revision != changed.Revision {
+		t.Fatal("repeat finalization", again, err)
+	}
+	empty, newSHA := "", strings.Repeat("f", 40)
+	_, err = c.UpdateSubagentReview(t.Context(), created.ID, client.SubagentUpdateRequest{ExpectedRevision: &changed.Revision, Fixes: []client.SubagentFixInput{{Finding: 0, ExpectedSHA: &newSHA, FixSHA: newSHA, ProofNote: "Verified focused proof"}}}, "subagent-actual-fix-wrong-sha")
+	var refusal *client.Error
+	if !errors.As(err, &refusal) || refusal.Code != "subagent_fix_sha_mismatch" || !strings.Contains(refusal.Action, "empty for its first fix") {
+		t.Fatal("wrong expected_sha must name the field, not access", err)
+	}
+	fixed, err := c.UpdateSubagentReview(t.Context(), created.ID, client.SubagentUpdateRequest{ExpectedRevision: &changed.Revision, Fixes: []client.SubagentFixInput{{Finding: 0, ExpectedSHA: &empty, FixSHA: strings.Repeat("f", 40), ProofNote: "Verified focused proof"}}}, "subagent-actual-fix")
+	if err != nil {
+		t.Fatal(err)
+	}
+	replayed, err := c.UpdateSubagentReview(t.Context(), created.ID, finalizeAgain, "subagent-finalize-again")
+	if err != nil || replayed != again || fixed.Revision <= replayed.Revision {
+		t.Fatal("repeat finalization replay", replayed, err)
+	}
+	final, err := c.ReadSubagentReview(t.Context(), created.ID)
+	if err != nil || !final.Run.Finalized || final.Run.Accepted != 1 || final.Run.Fixed != 1 || final.Revision != fixed.Revision || final.Findings[0].FixSHA != strings.Repeat("f", 40) {
+		t.Fatal(final, err)
+	}
+	ordinary, err := c.ReviewRun(t.Context(), created.ID, "")
+	if err != nil || ordinary.Run.Channel != "subagent" || ordinary.Run.Fixed != 1 || ordinary.Findings[0].Detail != "PRIVATE_REPORT_DETAIL" {
+		t.Fatal("ordinary history cannot read report", ordinary, err)
+	}
+	if f.providerCalls.Load() != 1 {
+		t.Fatal("recording contacted a provider", f.providerCalls.Load())
 	}
 }
 

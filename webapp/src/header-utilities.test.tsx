@@ -1,9 +1,39 @@
 import { describe, expect, it } from 'vitest';
 import { MemoryRouter } from 'react-router';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { ProjectHeaderUtilities } from './App';
 import { ProjectIdentityHero } from './project-hero';
 
 describe('project header utilities', () => {
+  it('exposes one attributed status with compact explicit refresh and sign-out controls', () => {
+    const html = renderToStaticMarkup(
+      <ProjectHeaderUtilities status="live" refreshing={false} refresh={() => {}} disconnect={() => {}} />,
+    );
+    expect(html).toContain('role="group" aria-label="Project utilities"');
+    expect(html.match(/role="status"/gu)).toHaveLength(1);
+    expect(html).toContain('aria-label="Project updates: connected"');
+    expect(html).toContain('>Connected</span>');
+    expect(html).toContain('aria-label="Refresh visible data"');
+    expect(html).toContain('aria-busy="false"');
+    expect(html).toContain('>Refresh</span></button>');
+    expect(html).toContain('aria-label="Project menu"');
+    expect(html).toContain('>Sign out</button>');
+    expect(html).not.toContain('disabled');
+    expect(html).not.toMatch(/connection-card|hero-actions|Project updates disconnected/u);
+  });
+  it('preserves attachment attribution and disables repeated refresh while it is active', () => {
+    for (const status of ['connecting', 'reconnecting', 'closed'] as const) {
+      const html = renderToStaticMarkup(
+        <ProjectHeaderUtilities status={status} refreshing refresh={() => {}} disconnect={() => {}} />,
+      );
+      expect(html).toContain(`connection-${status}`);
+      expect(html.match(/role="status"/gu)).toHaveLength(1);
+      expect(html).toContain('aria-busy="true" disabled=""');
+      expect(html).toContain('>Refreshing…</span></button>');
+      expect(html).toContain('>Sign out</button>');
+      expect(html).not.toContain('may be stale');
+    }
+  });
   it('leaves malformed repository labels as literal text without links', () => {
     for (const repository of [
       'owner/../other',

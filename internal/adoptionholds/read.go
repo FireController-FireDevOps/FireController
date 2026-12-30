@@ -4,10 +4,11 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"time"
+
 	m "github.com/FireController-FireDevOps/FireController/internal/adoptionholdsmodel"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
-	"time"
 )
 
 type Query interface {
@@ -54,13 +55,13 @@ func retainedInteger(value any, out *int64) bool {
 	return ok
 }
 func ReadSource(ctx context.Context, q Query, project, namespace string) (m.SourceState, error) {
+	return readSourceWithVersion(ctx, q, project, namespace, nil)
+}
+
+func readSourceWithVersion(ctx context.Context, q Query, project, namespace string, schema *string) (m.SourceState, error) {
 	var out m.SourceState
-	present, err := domainPresent(ctx, q)
-	if err != nil {
-		return out, err
-	}
-	if !present {
-		return out, core.Fail("not_found", "The retained source is unavailable in this project.", 404)
+	if schema != nil {
+		*schema = "2"
 	}
 	out.ProjectID = project
 	out.Source.Namespace = namespace
@@ -68,7 +69,7 @@ func ReadSource(ctx context.Context, q Query, project, namespace string) (m.Sour
 		return out, invalid()
 	}
 	var repositoryValue, snapshotValue, revisionValue any
-	err = q.QueryRowContext(ctx, `SELECT repository_id,snapshot_sha256,revision FROM review_adoption_sources WHERE project_id=? AND namespace=?`, project, namespace).Scan(&repositoryValue, &snapshotValue, &revisionValue)
+	err := q.QueryRowContext(ctx, `SELECT repository_id,snapshot_sha256,revision FROM review_adoption_sources WHERE project_id=? AND namespace=?`, project, namespace).Scan(&repositoryValue, &snapshotValue, &revisionValue)
 	if errors.Is(err, sql.ErrNoRows) {
 		return out, core.Fail("not_found", "The retained source is unavailable in this project.", 404)
 	}
@@ -141,9 +142,32 @@ func ReadDetail(ctx context.Context, q Query, project, id string) (m.Detail, err
 	return readDetail(ctx, q, project, id)
 }
 
-// A facts read may reuse successfully validated namespaces within its current
-// transaction. Originals, target lists and resolutions remain individually checked.
-func readDetailWithSources(ctx context.Context, q Query, project, id string, sources map[string]m.SourceState) (m.Detail, error) {
+// Reuse only validated sources within a single list, facts read or snapshot.
+// The same namespace can occur in different projects. Each original, target
+// list and resolution is still checked independently.
+type sourceCache map[[2]string]cachedSourceState
+
+type cachedSourceState struct {
+	m.SourceState
+	version string
+}
+
+func (sources sourceCache) read(ctx context.Context, q Query, project, namespace string) (cachedSourceState, error) {
+	key := [2]string{project, namespace}
+	if state, ok := sources[key]; ok {
+		return state, nil
+	}
+	var state cachedSourceState
+	var err error
+	state.SourceState, err = readSourceWithVersion(ctx, q, project, namespace, &state.version)
+	// Bound per-read memory. Overflow namespaces are revalidated normally.
+	if err == nil && sources != nil && len(sources) < 64 {
+		sources[key] = state
+	}
+	return state, err
+}
+
+func readDetailWithSources(ctx context.Context, q Query, project, id string, sources sourceCache) (m.Detail, error) {
 	var d m.Detail
 	var namespace, body, sha, key string
 	var idValue, projectValue, namespaceValue, sourceRevisionValue, bodyValue, shaValue, statusValue, revisionValue, actorValue, workerValue, createdValue, keyValue any
@@ -164,16 +188,9 @@ func readDetailWithSources(ctx context.Context, q Query, project, id string, sou
 	if err != nil || string(encode(normalized)) != body {
 		return d, projectStateUnavailable()
 	}
-	state, found := sources[namespace]
-	if !found {
-		state, err = ReadSource(ctx, q, project, namespace)
-		if err != nil {
-			return d, retainedSourceReadError(err)
-		}
-		// Bound per-read memory; overflow namespaces are revalidated normally.
-		if sources != nil && len(sources) < 64 {
-			sources[namespace] = state
-		}
+	state, err := sources.read(ctx, q, project, namespace)
+	if err != nil {
+		return d, retainedSourceReadError(err)
 	}
 	d.Source = state.Source
 	if d.SourceRevision < 1 || d.SourceRevision > state.Revision {
@@ -207,7 +224,7 @@ func readDetailWithSources(ctx context.Context, q Query, project, id string, sou
 		return d, err
 	}
 	d.AffectedPullNumbers = numbers
-	latestRevision, err := readRetargetState(ctx, q, &d)
+	latestRevision, err := readRetargetState(ctx, q, &d, state.version)
 	if err != nil {
 		return d, err
 	}
@@ -246,7 +263,7 @@ func readFacts(ctx context.Context, q Query, project string, number int64, stopA
 		return facts, invalid()
 	}
 	after := ""
-	sources := map[string]m.SourceState{}
+	sources := sourceCache{}
 	for {
 		rows, err := q.QueryContext(ctx, `SELECT obligation_id FROM review_adoption_targets WHERE project_id=? AND pull_number=? AND obligation_id>? ORDER BY obligation_id LIMIT 64`, project, number, after)
 		if err != nil {
@@ -289,13 +306,6 @@ func readFacts(ctx context.Context, q Query, project string, number int64, stopA
 					unassigned = target == 0
 				}
 				if unassigned {
-					// A multi-step native retarget grants an exemption only
-					// after its earlier authority is verified as well.
-					if d.Retarget != nil && d.Retarget.Revision > 2 {
-						if err := validateRetargetHistory(ctx, q, d); err != nil {
-							return facts, retainedSourceReadError(err)
-						}
-					}
 					facts.Unassigned++
 				}
 
@@ -321,13 +331,17 @@ func ReadFacts(ctx context.Context, q Query, project string, number int64) (Fact
 }
 
 func readFactsIfPresent(ctx context.Context, q Query, project string, number int64, stopAtFirstOpen bool) (result Facts, resultErr error) {
+	return readFactsInDomain(ctx, q, project, number, stopAtFirstOpen, func() (bool, error) { return true, nil })
+}
+
+func readFactsInDomain(ctx context.Context, q Query, project string, number int64, stopAtFirstOpen bool, domain func() (bool, error)) (result Facts, resultErr error) {
 	started := time.Now()
 	stats := readCost{}
 	defer func() { observeReadCost(started, stats, resultErr) }()
 	if !identifier.MatchString(project) || !pull(number) {
 		return Facts{}, invalid()
 	}
-	present, err := domainPresent(ctx, q)
+	present, err := domain()
 	if err != nil {
 		return Facts{}, err
 	}
@@ -356,6 +370,26 @@ func retainedSourceReadError(err error) error {
 func HasOpen(ctx context.Context, q Query, project string, number int64) (bool, error) {
 	facts, err := readFactsIfPresent(ctx, q, project, number, true)
 	return facts.Open > facts.Unassigned, err
+}
+
+// OpenInSnapshot returns a reader for multiple pulls in the same SQL snapshot.
+// Validate the optional schema once. Each pull still validates its own retained
+// records, and callers must discard the reader at the end of the transaction.
+func OpenInSnapshot(q *sql.Tx, project string) func(context.Context, int64) (bool, error) {
+	var checked, present bool
+	var schemaErr error
+	return func(ctx context.Context, number int64) (bool, error) {
+		facts, err := readFactsInDomain(ctx, q, project, number, true, func() (bool, error) {
+			if !checked {
+				// A project with no targets has no per-PR facts to
+				// load or validate in this snapshot.
+				schemaErr = q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_adoption_targets WHERE project_id=?)`, project).Scan(&present)
+				checked = true
+			}
+			return present, schemaErr
+		})
+		return facts.Open > facts.Unassigned, err
+	}
 }
 func (s *Service) Detail(ctx context.Context, scope core.Scope, id string) (m.Detail, error) {
 	var out m.Detail
@@ -402,12 +436,13 @@ func (s *Service) List(ctx context.Context, scope core.Scope, number int64, stat
 		if err != nil {
 			return err
 		}
+		sources := sourceCache{}
 		for i, id := range ids {
 			if i == limit {
 				out.NextCursor = s.store.Cursor(scope, filter, ids[i-1])
 				break
 			}
-			d, err := readDetail(ctx, tx, scope.ProjectID, id)
+			d, err := readDetailWithSources(ctx, tx, scope.ProjectID, id, sources)
 			if err != nil {
 				return err
 			}

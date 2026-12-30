@@ -58,7 +58,9 @@ func TestConnectorPictureSessionStaysInItsProjectAndWorker(t *testing.T) {
 	for _, other := range []string{"project-01", "project-02"} {
 		_, err := s.Scope(pictureRead(s, "GET", other, cookie), "read")
 		denied("reading "+other, err)
-		_, _, _, err = s.SwitchBrowserSession(pictureRead(s, "POST", "project-00", cookie), other, strings.Repeat("c", 32))
+		_, _, err = s.AdoptBrowserSession(pictureRequest(s, "POST", other, cookie), other, strings.Repeat("b", 32))
+		denied("adopting "+other, err)
+		_, _, err = s.SwitchBrowserSession(pictureRead(s, "POST", "project-00", cookie), other, strings.Repeat("c", 32))
 		denied("switching to "+other, err)
 	}
 	another := pictureRead(s, "GET", "project-00", cookie)
@@ -66,13 +68,15 @@ func TestConnectorPictureSessionStaysInItsProjectAndWorker(t *testing.T) {
 	_, err := s.Scope(another, "read")
 	denied("acting as an unbound worker", err)
 
-	tab := cookie
-	before := multiConnectorExpiry(t, s, tab)
-	renewed, renewedCookie, err := s.RenewBrowserSession(pictureRead(s, "POST", "project-00", tab))
-	if err != nil || renewed.AllowWrites || multiConnectorExpiry(t, s, renewedCookie) != before || time.Until(time.Unix(before, 0)) > PictureSessionLifetime {
-		t.Fatalf("renewal changed a picture session: %+v %v", renewed, err)
+	adopted, tab, err := s.AdoptBrowserSession(pictureRequest(s, "POST", "project-00", cookie), "project-00", strings.Repeat("d", 32))
+	if err != nil || adopted.AllowWrites || adopted.CanEditPresentation || adopted.Projects != nil {
+		t.Fatalf("adopting its own project: %+v %v", adopted, err)
 	}
-	tab = renewedCookie
+	before := multiConnectorExpiry(t, s, tab)
+	renewed, tab, err := s.RenewBrowserSession(pictureRead(s, "POST", "project-00", tab))
+	if err != nil || renewed.AllowWrites || multiConnectorExpiry(t, s, tab) != before || time.Until(time.Unix(before, 0)) > PictureSessionLifetime {
+		t.Fatalf("renewal extended a picture session: %+v %v", renewed, err)
+	}
 	for _, c := range []*http.Cookie{cookie, tab} {
 		_, err = s.Scope(pictureRead(s, "POST", "project-00", c), "write")
 		denied("writing", err)

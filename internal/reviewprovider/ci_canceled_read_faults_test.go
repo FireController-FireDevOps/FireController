@@ -3,11 +3,19 @@ package reviewprovider
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
 )
+
+type cancelAfterReadBody struct {
+	io.Reader
+	cancel context.CancelFunc
+}
+
+func (b cancelAfterReadBody) Close() error { b.cancel(); return nil }
 
 func TestCICohortClassifiedAuthorityFaultSurvivesCallerCancellation(t *testing.T) {
 	for _, tc := range []struct {

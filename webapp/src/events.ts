@@ -8,11 +8,9 @@ const reconnectDelays = [1_000, 2_000, 4_000, 10_000] as const;
 const stableConnectionMilliseconds = 15_000;
 
 type Frame = { event: string; id?: string; data: string; comment: boolean };
-type OpenStream = {
-  response: Response;
-  close: () => void;
-  signal?: AbortSignal;
-};
+// A replaced transport can settle after its watch has renewed. Its own
+// signal prevents old authorization failures or queued pages reaching the view.
+type OpenStream = { response: Response; close: () => void; signal?: AbortSignal };
 
 export interface MessageWatchSource {
   projectId: string;
@@ -252,12 +250,13 @@ export async function runEventWatch<S, P>(
     let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
     let attachedAt: number | undefined;
     let deliveryFailure: ApiError | undefined;
+    const connectionClosed = () => connection?.signal?.aborted === true;
     const retired = () =>
-      connection?.signal?.aborted &&
-      connection.signal.reason instanceof ApiError &&
+      connectionClosed() &&
+      connection?.signal?.reason instanceof ApiError &&
       connection.signal.reason.code === 'stream_retired';
     const requireCurrent = () => {
-      if (signal.aborted || connection?.signal?.aborted) throw abortError();
+      if (signal.aborted || connectionClosed()) throw abortError();
     };
     try {
       connection = await source.openStream(cursor, signal);
@@ -316,9 +315,8 @@ export async function runEventWatch<S, P>(
             throw deliveryFailure;
           }
           if (signal.aborted) break;
-          // A successfully delivered page owns this cursor even if activity
-          // renewed the connection while its callback was awaiting. Reattach
-          // from the processed cursor rather than replaying it.
+          // A successfully delivered page owns its cursor even if its transport
+          // renewed while the view callback was awaiting.
           cursor = source.pageCursor(page);
           if (source.substantive(page)) attempts = 0;
           requireCurrent();

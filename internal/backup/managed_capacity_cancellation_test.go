@@ -47,11 +47,7 @@ func TestManagedRetainedBudgetPreservesDeployStop(t *testing.T) {
 	if reports := runManaged(t, m, 1); len(reports) != 0 {
 		t.Fatal(reports)
 	}
-	destinations, err := m.capacityDestinationKeys(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if reached, err := m.retainedByteBudgetForDestinations(t.Context(), destinations); err != nil || reached {
+	if reached, err := m.retainedByteBudgetReached(t.Context()); err != nil || reached {
 		t.Fatalf("fixture should have available budget: %v, %v", reached, err)
 	}
 	for _, tc := range []struct {
@@ -65,16 +61,18 @@ func TestManagedRetainedBudgetPreservesDeployStop(t *testing.T) {
 			base, cancel := context.WithCancelCause(t.Context())
 			defer cancel(nil)
 			ctx := &retainedBudgetStopContext{Context: base, cancel: cancel, phase: tc.phase}
-			selected := destinations
 			if tc.empty {
-				selected = "[]"
+				original := m.config.Destination
+				m.config.Destination = t.TempDir()
+				defer func() { m.config.Destination = original }()
 			}
-			reached, err := m.retainedByteBudgetForDestinations(ctx, selected)
+
+			reached, err := m.retainedByteBudgetReached(ctx)
 			if !ctx.fired.Load() || reached || backupphase.RecordedStop(err) != backupphase.DeployStop {
 				t.Fatalf("retained-budget %s did not preserve proven deploy stop: fired=%v reached=%v stop=%v err=%v", tc.name, ctx.fired.Load(), reached, backupphase.RecordedStop(err), err)
 			}
 			backupCode(t, err, "backup_unavailable")
-			if reached, err := m.retainedByteBudgetForDestinations(t.Context(), destinations); err != nil || reached {
+			if reached, err := m.retainedByteBudgetReached(t.Context()); err != nil || reached {
 				t.Fatalf("uncanceled retry failed: %v, %v", reached, err)
 			}
 		})
@@ -86,7 +84,7 @@ func TestManagedRetainedBudgetIndependentReadFailure(t *testing.T) {
 	if _, err := f.store.DB().ExecContext(t.Context(), "DROP TABLE managed_backup_bundles"); err != nil {
 		t.Fatal(err)
 	}
-	reached, err := m.retainedByteBudgetForDestinations(t.Context(), "[]")
+	reached, err := m.retainedByteBudgetReached(t.Context())
 	if reached || backupphase.RecordedStop(err) != backupphase.NoStop {
 		t.Fatalf("independent storage failure became a stop: %v, %v", reached, err)
 	}

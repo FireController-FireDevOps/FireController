@@ -5,11 +5,12 @@ package main
 import (
 	"context"
 	"errors"
-	"github.com/FireController-FireDevOps/FireController/internal/clientupdate"
 	"os"
 	"path/filepath"
 	"runtime"
 	"testing"
+
+	"github.com/FireController-FireDevOps/FireController/internal/clientupdate"
 )
 
 func TestRunningHelperIdentityDoesNotCreditReplacementAtStartup(t *testing.T) {
@@ -80,21 +81,14 @@ func TestInstalledHelperRevisionFallbackDoesNotCreditUnknownOrDifferentImage(t *
 	}
 }
 
-func TestWakeTrialKeysFollowStableProjectConsumer(t *testing.T) {
-	host := "fixture-host"
-	key := wakeHelperKey("instance", "project", host)
-	for _, other := range []string{
-		wakeHelperKey("other-instance", "project", host),
-		wakeHelperKey("instance", "other-project", host),
-		wakeHelperKey("instance", "project", "other-host"),
-		unboundWakeHelperKey("profiles.json", "project", host),
-	} {
-		if key == other {
-			t.Fatal("different stable helpers shared a trial key")
-		}
-	}
-	if key != wakeHelperKey("instance", "project", host) || len(key) != 64 {
+func TestWakeTrialKeysFollowStableLocalConsumer(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "fc-wake")
+	key := wakeHelperKey(path, "fixture-host")
+	if key != wakeHelperKey(path, "FIXTURE-HOST") || key != wakeHelperKey(filepath.Join(path, "."), "fixture-host") || len(key) != 64 {
 		t.Fatal("stable consumer key changed")
+	}
+	if key == wakeHelperKey(path, "other-host") || key == wakeHelperKey(path+"-other", "fixture-host") {
+		t.Fatal("different stable helper consumer shared a trial key")
 	}
 }
 

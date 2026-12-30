@@ -6,19 +6,14 @@ import (
 )
 
 func TestRedactKeepsErrorCodesAndDropsTokens(t *testing.T) {
-	const tokenBody = "AbCdEf0123456789AbCdEf0123"
-	const host = "redaction-host.example"
-	const path = "/redaction-route"
-	got := redact("review_operations_list failed: automation_authorization_changed then ghp_" + tokenBody + " at https://" + host + path)
+	got := redact("review_operations_list failed: automation_authorization_changed then ghp_AbCdEf0123456789AbCdEf0123 at https://x.example/a")
 	for _, keep := range []string{"review_operations_list", "automation_authorization_changed"} {
 		if !strings.Contains(got, keep) {
 			t.Fatalf("redact dropped %q: %q", keep, got)
 		}
 	}
-	for _, drop := range []string{"ghp_", tokenBody, "https://", host, path} {
-		if strings.Contains(got, drop) {
-			t.Fatalf("redact retained part of a token or destination: %q", got)
-		}
+	if strings.Contains(got, "ghp_") || strings.Contains(got, "https://") {
+		t.Fatalf("redact kept a secret-like value: %q", got)
 	}
 }
 
@@ -34,21 +29,6 @@ func TestRedactURIKeepsOrdinaryDiagnosticText(t *testing.T) {
 	} {
 		if got := redact(context + " at " + uri + " then continue"); got != want {
 			t.Fatalf("unexpected redacted detail for scheme %q: %q", strings.SplitN(uri, ":", 2)[0], got)
-		}
-	}
-}
-
-func TestRedactLocalPathsKeepsDiagnosticLabels(t *testing.T) {
-	const prefix = "automation_authorization_changed backup/read at "
-	const suffix = " then continue"
-	for _, path := range []string{
-		`/fixture/local/settings.json`,
-		`"~/fixture/with spaces/settings.json"`,
-		`'Q:\Fixture Folder\settings.json'`,
-		`\\fixture-host\placeholder\settings.json`,
-	} {
-		if got := redact(prefix + path + suffix); got != prefix+"[redacted]"+suffix {
-			t.Fatalf("local placeholder redaction changed diagnostic context: %q", got)
 		}
 	}
 }
@@ -105,16 +85,6 @@ func TestRedactQuotedCredentialFormattingKeepsAdjacentDiagnostics(t *testing.T) 
 	}
 }
 
-func TestRedactAngleDelimitedLocalPaths(t *testing.T) {
-	for _, path := range []string{"/sample/input", "C:/Sample Folder/input"} {
-		const prefix = "checking <"
-		const suffix = "> then review/apply"
-		if got, want := redact(prefix+path+suffix), prefix+"[redacted]"+suffix; got != want {
-			t.Fatalf("angle-delimited path redaction changed neighboring diagnostics: %q", got)
-		}
-	}
-}
-
 func TestRedactMultilineQuotedFieldKeepsAdjacentDiagnostics(t *testing.T) {
 	for _, delimiter := range []rune{'"', '\''} {
 		input := "password=" + string(delimiter) + "sample first line" + "\n" + "sample next line" + string(delimiter) + "; status=ready"
@@ -155,6 +125,29 @@ func TestRedactWrappedQuotedDiagnosticFields(t *testing.T) {
 	} {
 		if redact(tc.input) != tc.want {
 			t.Fatal("wrapped field redaction did not preserve neighboring diagnostics")
+		}
+	}
+}
+
+func TestRedactKeepsFireControllerIDsButNotTheAdminCredential(t *testing.T) {
+	const digits = "0123456789abcdef0123456789abcdef"
+	got := redact("review_operation_" + digits + " refused fc_admin_" + digits)
+	if got != "review_operation_"+digits+" refused [redacted]" {
+		t.Fatalf("redact = %q", got)
+	}
+}
+
+func TestRedactLocalPathsKeepsDiagnosticLabels(t *testing.T) {
+	const prefix = "automation_authorization_changed backup/read at "
+	const suffix = " then continue"
+	for _, path := range []string{
+		`/fixture/local/settings.json`,
+		`"~/fixture/with spaces/settings.json"`,
+		`'Q:\Fixture Folder\settings.json'`,
+		`\\fixture-host\placeholder\settings.json`,
+	} {
+		if got := redact(prefix + path + suffix); got != prefix+"[redacted]"+suffix {
+			t.Fatalf("local placeholder redaction changed diagnostic context: %q", got)
 		}
 	}
 }

@@ -10,14 +10,28 @@ import (
 	"testing/iotest"
 )
 
-func TestBodyLimitBindsUnderlyingCompressionWriter(t *testing.T) {
+type otherBodyLimitWriter struct{ http.ResponseWriter }
+
+func (w *otherBodyLimitWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+func TestBodyLimitResponseWriterUnwrapsOnlyKnownCompressionWriter(t *testing.T) {
 	base := httptest.NewRecorder()
-	compressed := &jsonGzipWriter{ResponseWriter: base}
-	if BodyLimitResponseWriter(compressed) != base {
-		t.Fatal("body limit did not bind the underlying compression writer")
-	}
-	if BodyLimitResponseWriter(base) != base {
-		t.Fatal("unchanged writer was replaced")
+	other := &otherBodyLimitWriter{base}
+	for _, tc := range []struct {
+		name string
+		in   http.ResponseWriter
+		want http.ResponseWriter
+	}{
+		{"direct", base, base},
+		{"compression", &jsonGzipWriter{ResponseWriter: base}, base},
+		{"other wrapper", other, other},
+		{"compression outside other wrapper", &jsonGzipWriter{ResponseWriter: other}, other},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := BodyLimitResponseWriter(tc.in); got != tc.want {
+				t.Fatalf("body limit writer = %T; want %T", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -72,30 +86,5 @@ func TestReadJSONLimitPreservesHTTPKeepAliveContractWithCompressedResponse(t *te
 			resp.Header.Get("Content-Encoding") != "gzip" {
 			t.Fatalf("HTTP response status=%d close=%v encoding=%q read=%v close gzip=%v close body=%v", resp.StatusCode, resp.Close, resp.Header.Get("Content-Encoding"), copyErr, gzipCloseErr, closeErr)
 		}
-	}
-}
-
-type otherBodyLimitWriter struct{ http.ResponseWriter }
-
-func (w *otherBodyLimitWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
-
-func TestBodyLimitResponseWriterUnwrapsOnlyKnownCompressionWriter(t *testing.T) {
-	base := httptest.NewRecorder()
-	other := &otherBodyLimitWriter{base}
-	for _, tc := range []struct {
-		name string
-		in   http.ResponseWriter
-		want http.ResponseWriter
-	}{
-		{"direct", base, base},
-		{"compression", &jsonGzipWriter{ResponseWriter: base}, base},
-		{"other wrapper", other, other},
-		{"compression outside other wrapper", &jsonGzipWriter{ResponseWriter: other}, other},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := BodyLimitResponseWriter(tc.in); got != tc.want {
-				t.Fatalf("body limit writer = %T; want %T", got, tc.want)
-			}
-		})
 	}
 }

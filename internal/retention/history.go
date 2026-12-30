@@ -3,15 +3,16 @@ package retention
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewqueueprojection"
-	"github.com/FireController-FireDevOps/FireController/internal/reviews"
 )
 
 type historyKind struct {
@@ -26,16 +27,12 @@ var historyKinds = []historyKind{
 	{"review_retired_memberships", "review_current_retired", []string{"number"}},
 }
 
-func findingTextOrphan(refs historyReferences, fence string, virtual bool) string {
-	const matchingVersion = `fv.project_id=review_finding_texts.project_id AND fv.run_id=review_finding_texts.run_id AND fv.source_finding_id=review_finding_texts.source_finding_id AND fv.text_revision=review_finding_texts.text_revision`
-	keep := matchingVersion
-	if virtual {
-		keep += " AND NOT " + versionDelete(refs, "review_finding_versions", "fv", fence, true)
-	}
-	return "review_finding_texts.project_id=? AND NOT EXISTS(SELECT 1 FROM review_finding_versions fv WHERE " + keep + ")"
-}
+const findingTextOrphan = `review_finding_texts.project_id=? AND NOT EXISTS(SELECT 1 FROM review_finding_versions v WHERE v.project_id=review_finding_texts.project_id AND v.run_id=review_finding_texts.run_id AND v.source_finding_id=review_finding_texts.source_finding_id AND v.text_revision=review_finding_texts.text_revision)`
 
-var versionTables = []string{"review_finding_versions", "review_run_versions", "review_attempt_versions", "review_pull_versions", "review_retired_versions"}
+// A pull text is shared by any versions of its project.
+const pullTextOrphan = `review_pull_texts.project_id=? AND NOT EXISTS(SELECT 1 FROM review_pull_versions v WHERE v.recent_runs_text=review_pull_texts.id) AND NOT EXISTS(SELECT 1 FROM review_pull_versions v WHERE v.latest_attempts_text=review_pull_texts.id)`
+
+var versionTables = []string{"review_finding_versions", "review_run_versions", "review_attempt_versions", "review_pull_versions"}
 
 type historyReader interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
@@ -43,8 +40,8 @@ type historyReader interface {
 }
 type fkPart struct{ from, to string }
 type inboundLink struct {
-	table   string
-	columns []fkPart
+	table, onDelete string
+	columns         []fkPart
 }
 type historyReferences map[string][]inboundLink
 
@@ -87,16 +84,16 @@ func discoverHistoryReferences(ctx context.Context, q historyReader) (historyRef
 	}
 	r := make(historyReferences)
 	for _, table := range tables {
-		rows, err = q.QueryContext(ctx, `SELECT id,seq,"table","from","to" FROM pragma_foreign_key_list(?) ORDER BY id,seq`, table)
+		rows, err = q.QueryContext(ctx, `SELECT id,seq,"table","from","to",on_delete FROM pragma_foreign_key_list(?) ORDER BY id,seq`, table)
 		if err != nil {
 			return nil, err
 		}
 		prev := -1
 		for rows.Next() {
 			var id, seq int
-			var target, from string
+			var target, from, onDelete string
 			var to sql.NullString
-			if err = rows.Scan(&id, &seq, &target, &from, &to); err != nil {
+			if err = rows.Scan(&id, &seq, &target, &from, &to, &onDelete); err != nil {
 				rows.Close()
 				return nil, err
 			}
@@ -113,7 +110,7 @@ func discoverHistoryReferences(ctx context.Context, q historyReader) (historyRef
 				to.String = columns[seq]
 			}
 			if id != prev {
-				r[target] = append(r[target], inboundLink{table: table})
+				r[target] = append(r[target], inboundLink{table: table, onDelete: onDelete})
 				prev = id
 			}
 			last := len(r[target]) - 1
@@ -180,7 +177,7 @@ func aliveMembership(alias, fence string) string {
 func runDeleteCore(refs historyReferences, a, fence string, virtual bool) string {
 	newer := "z.project_id=" + a + ".project_id AND z.id=" + a + ".id"
 	oldestHosted := "(" + a + ".source<>'github-hosted-observer' OR EXISTS(SELECT 1 FROM review_run_versions z WHERE " + newer + " AND z.version_revision<" + a + ".version_revision))"
-	firstFrozen := "(" + a + ".source NOT IN ('native-executor','worker-subagent') OR " + a + ".finalized=0 OR EXISTS(SELECT 1 FROM review_run_versions z WHERE " + newer + " AND z.finalized=1 AND z.version_revision<" + a + ".version_revision))"
+	firstNative := "(" + a + ".source<>'native-executor' OR " + a + ".finalized=0 OR EXISTS(SELECT 1 FROM review_run_versions z WHERE " + newer + " AND z.finalized=1 AND z.version_revision<" + a + ".version_revision))"
 	lastFinal := "(" + a + ".finalized=0 OR EXISTS(SELECT 1 FROM review_run_versions z WHERE " + newer + " AND z.finalized=1 AND z.version_revision>" + a + ".version_revision))"
 	lastIdentity := "EXISTS(SELECT 1 FROM review_run_versions z WHERE " + newer + " AND z.version_revision>" + a + ".version_revision)"
 	links := noLinks(refs, "review_run_versions", a, func(link inboundLink, child string) string {
@@ -192,25 +189,30 @@ func runDeleteCore(refs historyReferences, a, fence string, virtual bool) string
 		}
 		return ""
 	})
-	return "(" + strings.Join([]string{a + ".version_revision<" + fence, lastIdentity, lastFinal, firstFrozen, oldestHosted, links}, " AND ") + ")"
+	return "(" + strings.Join([]string{a + ".version_revision<" + fence, lastIdentity, lastFinal, firstNative, oldestHosted, links}, " AND ") + ")"
+}
+
+func findingOwner(finding, run string) string {
+	return run + ".project_id=" + finding + ".project_id AND " + run + ".id=" + finding + ".run_id AND " + run + ".version_revision=" + finding + ".run_version_revision"
+}
+
+// A run version and its findings are one unit: nothing may reference any of
+// its findings either, or the whole unit stays.
+func runVersionDelete(refs historyReferences, a, fence string, virtual bool) string {
+	return "(" + runDeleteCore(refs, a, fence, virtual) + " AND " + noLinks(refs, "review_run_versions", a, func(link inboundLink, child string) string {
+		if link.table != "review_finding_versions" {
+			return "0"
+		}
+		return "NOT " + noLinks(refs, "review_finding_versions", child, nil)
+	}) + ")"
 }
 
 func versionDelete(refs historyReferences, table, a, fence string, virtual bool) string {
 	switch table {
 	case "review_finding_versions":
-		owner := "v.project_id=" + a + ".project_id AND v.id=" + a + ".run_id AND v.version_revision=" + a + ".run_version_revision AND v.pull_number=" + a + ".pull_number"
-		return "(EXISTS(SELECT 1 FROM review_run_versions v WHERE " + owner + " AND " + runDeleteCore(refs, "v", fence, virtual) + ") AND " + noLinks(refs, table, a, nil) + ")"
+		return "EXISTS(SELECT 1 FROM review_run_versions v WHERE " + findingOwner(a, "v") + " AND " + runVersionDelete(refs, "v", fence, virtual) + ")"
 	case "review_run_versions":
-		core := runDeleteCore(refs, a, fence, virtual)
-		return "(" + core + " AND " + noLinks(refs, table, a, func(link inboundLink, child string) string {
-			if link.table != "review_finding_versions" {
-				return "0"
-			}
-			if virtual {
-				return "NOT " + noLinks(refs, "review_finding_versions", child, nil)
-			}
-			return ""
-		}) + ")"
+		return runVersionDelete(refs, a, fence, virtual)
 	default:
 		terms := []string{a + ".version_revision<" + fence, noLinks(refs, table, a, func(link inboundLink, child string) string {
 			if virtual && membershipTable(link.table) {
@@ -221,20 +223,20 @@ func versionDelete(refs historyReferences, table, a, fence string, virtual bool)
 		if table == "review_attempt_versions" {
 			terms = append(terms, "EXISTS(SELECT 1 FROM review_attempt_versions z WHERE z.project_id="+a+".project_id AND z.source="+a+".source AND z.source_attempt_id="+a+".source_attempt_id AND z.version_revision>"+a+".version_revision)")
 		}
-		// Historical retirement admission and the latest reason do not rely on
-		// a surviving membership. Retain the greatest version for each pull.
-		if table == "review_retired_versions" {
-			terms = append(terms, "EXISTS(SELECT 1 FROM review_retired_versions z WHERE z.project_id="+a+".project_id AND z.number="+a+".number AND z.version_revision>"+a+".version_revision)")
-		}
 		return "(" + strings.Join(terms, " AND ") + ")"
 	}
 }
 
-func snapshotDelete(refs historyReferences, a, fence string, virtual, projectionEnabled bool) string {
+// A queue snapshot reference only belongs to its parent snapshot. It shares
+// an immutable queue version with other snapshots and execution revisions.
+func ownedQueueSnapshotLink(link inboundLink) bool {
+	return link.table == "review_queue_snapshots" && link.onDelete == "CASCADE" && len(link.columns) == 2 &&
+		link.columns[0] == (fkPart{"project_id", "project_id"}) && link.columns[1] == (fkPart{"snapshot_id", "snapshot_id"})
+}
+
+func snapshotDelete(refs historyReferences, a, fence string, virtual bool) string {
 	return a + ".revision<" + fence + " AND " + noLinks(refs, "review_snapshots", a, func(link inboundLink, child string) string {
-		if link.table == "review_queue_snapshots" {
-			// The immutable membership link is owned by the snapshot and
-			// cascades with it. It cannot keep otherwise expired history alive.
+		if ownedQueueSnapshotLink(link) {
 			return "0"
 		}
 		if !virtual {
@@ -243,11 +245,6 @@ func snapshotDelete(refs historyReferences, a, fence string, virtual, projection
 		if membershipTable(link.table) {
 			return "0"
 		} // surviving interval endpoints after collapse are all >=F
-		if projectionEnabled && link.table == "review_active_queue_snapshots" {
-			// The owner is already constrained below F, exactly the live
-			// projection detachment predicate. Never ignore other links.
-			return "0"
-		}
 		if isPrunedVersion(link.table) {
 			return "NOT " + versionDelete(refs, link.table, child, fence, true)
 		}
@@ -293,21 +290,7 @@ func readProjectFloor(ctx context.Context, q historyReader, project string, cuto
 	var eligible, previous int64
 	key := core.ReviewHistoryFloorPrefix + project
 	var version sql.NullString
-	// recorded_at is wall time, not revision order. Read the prior floor and
-	// first still-protected revision in the same snapshot. Later expired rows
-	// cannot justify skipping that protected revision, and a published floor
-	// remains authoritative even if the wall clock moves backwards.
-	err := q.QueryRowContext(ctx, `WITH prior AS MATERIALIZED (
-	 SELECT (SELECT value FROM metadata WHERE key=?1) AS floor
-	), protected AS MATERIALIZED (
-	 SELECT min(revision) AS revision FROM review_snapshots
-	  WHERE project_id=?2 AND revision>=COALESCE(CAST((SELECT floor FROM prior) AS INTEGER),0)
-	    AND `+legacyTime("recorded_at")+`>?3
-	)
-	SELECT (SELECT max(revision) FROM review_snapshots
-	  WHERE project_id=?2 AND `+legacyTime("recorded_at")+`<=?3
-	    AND ((SELECT revision FROM protected) IS NULL OR revision<(SELECT revision FROM protected))),
-	 (SELECT floor FROM prior)`, key, project, stamp(cutoff)).Scan(&version, &eligibleText{&previous})
+	err := q.QueryRowContext(ctx, `SELECT (SELECT max(revision) FROM review_snapshots WHERE project_id=? AND `+legacyTime("recorded_at")+`<=?),(SELECT value FROM metadata WHERE key=?)`, project, stamp(cutoff), key).Scan(&version, &eligibleText{&previous})
 	// A NULL aggregate means no historical cutoff snapshot, not an error.
 	if err != nil {
 		return 0, err
@@ -346,19 +329,23 @@ func projectFloor(ctx context.Context, p *pass, project string, cutoff time.Time
 	// The retained representation already has a committed immutable snapshot
 	// at each candidate horizon. Do not write a replacement revision that
 	// would change the observable archive at F.
+	// Finding the horizon reads many snapshots; only its record needs the writer.
 	var floor int64
-	err := p.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
+	err := p.store.BackgroundRead(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		var err error
 		floor, err = readProjectFloor(ctx, tx, project, cutoff)
-		if err != nil || floor == 0 {
-			return err
-		}
+		return err
+	})
+	if err != nil || floor == 0 {
+		return 0, err
+	}
+	err = p.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		var persisted int64
-		if err = tx.QueryRowContext(ctx, `SELECT s.revision FROM review_snapshots s JOIN review_workspace w USING(project_id)
+		if err := tx.QueryRowContext(ctx, `SELECT s.revision FROM review_snapshots s JOIN review_workspace w USING(project_id)
  WHERE s.project_id=? AND s.revision=? AND s.revision<=w.revision`, project, floor).Scan(&persisted); err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO metadata(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE metadata.value<>excluded.value`, core.ReviewHistoryFloorPrefix+project, strconv.FormatInt(persisted, 10))
+		_, err := tx.ExecContext(ctx, `INSERT INTO metadata(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE metadata.value<>excluded.value`, core.ReviewHistoryFloorPrefix+project, strconv.FormatInt(persisted, 10))
 		return err
 	})
 	return floor, err
@@ -379,6 +366,15 @@ func pruneHistoryProject(ctx context.Context, p *pass, refs historyReferences, p
 		}
 	}
 	for _, table := range versionTables {
+		if !p.dryRun && table == "review_finding_versions" {
+			continue // Removed with their run versions.
+		}
+		if !p.dryRun && table == "review_run_versions" {
+			if err := pruneRunVersions(ctx, p, refs, project, fence); err != nil {
+				return historyFailure("version_delete", err)
+			}
+			continue
+		}
 		if err := p.delete(ctx, table, table+".project_id=? AND "+versionDelete(refs, table, table, fence, p.dryRun), project); err != nil {
 			return historyFailure("version_delete", err)
 		}
@@ -386,155 +382,162 @@ func pruneHistoryProject(ctx context.Context, p *pass, refs historyReferences, p
 	// After preserving the durable floor, remove its now-inert projection
 	// links before deleting snapshots. A restart between transactions leaves
 	// those links structurally valid, but no old cursor can read through them.
-	if err := pruneReviewProjections(ctx, p, project, floor); err != nil {
-		return historyFailure("projection_retention", err)
+	if err := pruneActiveQueueProjections(ctx, p, project, floor); err != nil {
+		return historyFailure("active_queue_projection", err)
 	}
-	// A finding text row lives while any retained version still names it. A
-	// dry run excludes versions that this same pass would remove.
-	if err := p.delete(ctx, "review_finding_texts", findingTextOrphan(refs, fence, p.dryRun), project); err != nil {
+	// A text row lives while any retained version still names it. A
+	// dry run deletes no versions, so it reports only already orphaned text.
+	if err := p.delete(ctx, "review_finding_texts", findingTextOrphan, project); err != nil {
+		return historyFailure("version_delete", err)
+	}
+	if err := p.delete(ctx, "review_pull_texts", pullTextOrphan, project); err != nil {
 		return historyFailure("version_delete", err)
 	}
 	if err := pruneHistorySnapshots(ctx, p, refs, project, fence); err != nil {
 		return historyFailure("snapshot_batch", err)
 	}
-	return historyFailure("queue_membership", pruneQueueMembershipVersions(ctx, p, refs, project, fence))
+	return historyFailure("version_delete", pruneUnusedQueueVersions(ctx, p, refs, project))
 }
 
-func pruneQueueMembershipVersions(ctx context.Context, p *pass, refs historyReferences, project, fence string) error {
-	var membership, execution bool
-	err := p.store.DB().QueryRowContext(ctx, `SELECT
- EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='review_queue_versions'),
- EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='review_execution_config')`).Scan(&membership, &execution)
-	if err != nil || !membership {
-		return err
-	}
-	const sameVersion = `q.project_id=review_queue_versions.project_id AND q.queue_version=review_queue_versions.id`
-	var retainedSnapshot string
-	if p.dryRun {
-		projectionEnabled, err := reviewqueueprojection.Enabled(ctx, p.store.DB())
-		if err != nil {
-			return err
-		}
-		retainedSnapshot = ` AND EXISTS (SELECT 1 FROM review_snapshots s
- WHERE s.project_id=q.project_id AND s.snapshot_id=q.snapshot_id AND NOT (` +
-			snapshotDelete(refs, "s", fence, true, projectionEnabled) + `))`
-	}
-	where := `review_queue_versions.project_id=? AND NOT EXISTS(
- SELECT 1 FROM review_queue_snapshots q WHERE ` + sameVersion + retainedSnapshot + ")"
-
-	args := []any{project}
-	if execution {
-		// An uncorrelated set scans retained configurations once per batch.
-		// NULL is not a reference; the empty substitute cannot be a version ID.
-		where += ` AND review_queue_versions.id NOT IN (
- SELECT COALESCE(CAST(CASE WHEN json_valid(c.body_json) THEN json_extract(c.body_json,'$.queue') END AS TEXT),'')
- FROM review_execution_config c WHERE c.project_id=?)`
-		args = append(args, project)
-	}
-	return p.delete(ctx, "review_queue_versions", where, args...)
-}
-
-func pruneReviewProjections(ctx context.Context, p *pass, project string, floor int64) error {
-	if p.dryRun {
-		// Estimate link detachments and closed intervals at the planned floor in one
-		// read snapshot. No floor publication or projection GC is authorized.
-		tx, err := p.store.DB().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
-		if err != nil {
-			return err
-		}
-		defer tx.Rollback()
-		size, topology, err := reviewqueueprojection.CountClosedReviewIntervals(ctx, tx, project, floor)
-		if err != nil {
-			return err
-		}
-		links, err := reviewqueueprojection.CountActiveQueueLinksBelowFloor(ctx, tx, project, floor)
-		if err != nil {
-			return err
-		}
-		if links != 0 {
-			p.deleted["review_active_queue_projection"] += links
-		}
-		if size != 0 {
-			p.deleted["review_size_completions"] += size
-		}
-		if topology != 0 {
-			p.deleted["review_topology_claims"] += topology
-		}
-		return nil
-	}
-	steps := []struct {
-		key   string
-		prune func(context.Context, *sql.Tx, string, int64, int) (int, error)
-	}{
-		{"review_active_queue_projection", reviewqueueprojection.PruneActiveQueueProjectionBelowFloor},
-		{"review_size_completions", reviewqueueprojection.PruneReviewSizeCompletionsBelowFloor},
-		{"review_topology_claims", reviewqueueprojection.PruneReviewTopologyBelowFloor},
+// pruneRunVersions removes each superseded run version and all its findings in
+// one transaction. A batch takes whole units up to BatchRows rows; a single
+// larger unit goes alone, because splitting it would lose part of a review.
+func pruneRunVersions(ctx context.Context, p *pass, refs historyReferences, project, fence string) error {
+	where := "review_run_versions.project_id=? AND " + runVersionDelete(refs, "review_run_versions", fence, false)
+	units := "SELECT rowid,(SELECT count(*) FROM review_finding_versions f WHERE " + findingOwner("f", "review_run_versions") + ") FROM review_run_versions NOT INDEXED WHERE rowid IN (SELECT value FROM json_each(?)) AND " + where
+	deletes := []struct{ table, query string }{
+		{"review_finding_versions", "DELETE FROM review_finding_versions WHERE rowid IN (SELECT f.rowid FROM json_each(?) j CROSS JOIN review_run_versions v ON v.rowid=j.value CROSS JOIN review_finding_versions f ON " + findingOwner("f", "v") + ")"},
+		{"review_run_versions", "DELETE FROM review_run_versions WHERE rowid IN (SELECT value FROM json_each(?))"},
 	}
 	for {
-		remaining := BatchRows
-		counts := make([]int, len(steps))
-		err := p.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
-			for i, step := range steps {
-				if remaining == 0 {
-					break
-				}
-				removed, err := step.prune(ctx, tx, project, floor, remaining)
+		rows, err := p.eligible(ctx, "review_run_versions", where, []any{project})
+		if err != nil {
+			return err
+		}
+		for rest := rows; len(rest) > 0; {
+			candidates := rest[:min(len(rest), BatchRows)]
+			taken := 0
+			removed := make([]int64, len(deletes))
+			err := p.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
+				// Recheck and size each unit here, where nothing can change it.
+				findings, err := findingsPerRun(ctx, tx, units, candidates, project)
 				if err != nil {
 					return err
 				}
-				counts[i] = removed
-				remaining -= removed
+				var batch []int64
+				used := 0
+				for _, id := range candidates {
+					if n, eligible := findings[id]; eligible {
+						if len(batch) > 0 && used+n+1 > BatchRows {
+							break
+						}
+						batch = append(batch, id)
+						used += n + 1
+					}
+					taken++
+				}
+				keys, err := json.Marshal(batch)
+				if err != nil || len(batch) == 0 {
+					return err
+				}
+				for i, d := range deletes {
+					res, err := tx.ExecContext(ctx, d.query, string(keys))
+					if err != nil {
+						return err
+					}
+					if removed[i], err = res.RowsAffected(); err != nil {
+						return err
+					}
+				}
+				return nil
+			})
+			if err != nil {
+				return err
 			}
+			for i, d := range deletes {
+				p.deleted[d.table] += removed[i]
+			}
+			rest = rest[taken:]
+			if err = wait(ctx, p.yield); err != nil {
+				return err
+			}
+		}
+		if len(rows) < selectRows {
 			return nil
+		}
+	}
+}
+
+// findingsPerRun maps each candidate row that is still eligible to its number
+// of findings.
+func findingsPerRun(ctx context.Context, tx *sql.Tx, query string, candidates []int64, project string) (map[int64]int, error) {
+	keys, err := json.Marshal(candidates)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := tx.QueryContext(ctx, query, string(keys), project)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[int64]int, len(candidates))
+	for rows.Next() {
+		var id int64
+		var n int
+		if err = rows.Scan(&id, &n); err != nil {
+			return nil, err
+		}
+		out[id] = n
+	}
+	return out, rows.Err()
+}
+
+func pruneUnusedQueueVersions(ctx context.Context, p *pass, refs historyReferences, project string) error {
+	if !slices.ContainsFunc(refs["review_snapshots"], ownedQueueSnapshotLink) {
+		return nil
+	}
+	// Execution revisions retain their exact order even after the associated
+	// workspace snapshots age out. Dry-run counts only versions already unused.
+	return p.delete(ctx, "review_queue_versions", `review_queue_versions.project_id=? AND NOT EXISTS(
+ SELECT 1 FROM review_queue_snapshots s WHERE s.project_id=review_queue_versions.project_id AND s.queue_version=review_queue_versions.id)
+ AND review_queue_versions.id NOT IN (SELECT json_extract(body_json,'$.queue') FROM review_execution_config WHERE project_id=?)`, project, project)
+}
+
+func pruneActiveQueueProjections(ctx context.Context, p *pass, project string, floor int64) error {
+	if p.dryRun {
+		// A planned (not committed) visibility-floor advance cannot
+		// authorize removing projection links.
+		return nil
+	}
+	for {
+		var removed int
+		err := p.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
+			var err error
+			removed, err = reviewqueueprojection.PruneActiveQueueProjectionBelowFloor(ctx, tx, project, floor, BatchRows)
+			return err
 		})
-		if err != nil {
+		if err != nil || removed == 0 {
 			return err
 		}
-		if remaining == BatchRows {
-			return nil
-		}
-		for i, count := range counts {
-			if count != 0 {
-				p.deleted[steps[i].key] += int64(count)
-			}
-		}
+		p.deleted["review_active_queue_projection"] += int64(removed)
 		if err = wait(ctx, p.yield); err != nil {
 			return err
 		}
 	}
 }
 
-func historyMembershipShiftSQL(k historyKind) string {
-	return "SELECT rowid,start_revision," + strings.Join(k.keys, ",") + " FROM " + ident(k.members) + " WHERE project_id=? AND start_revision<? ORDER BY start_revision,rowid LIMIT ?"
-}
-
 func shiftHistoryMemberships(ctx context.Context, p *pass, k historyKind, project string, floor int64) error {
-	// Count the membership, current pointer and any installed fronts against
-	// one transaction budget. Move all matching references atomically.
+	// One membership plus at most one current reference: count both against
+	// the transaction budget. Deferred FK checking validates the atomic pair.
+	limit := BatchRows / 2
 	for {
-		limit := BatchRows / 2
 		var n int64
 		err := p.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
-			var fronts []string
-			if k.current == "review_current_runs" {
-				for _, front := range []struct{ domain, table string }{
-					{reviews.RunOrderBasisDomain, "review_worker_run_front"},
-					{reviews.CurrentNonworkerFrontDomain, "review_nonworker_run_front"},
-				} {
-					var installed bool
-					if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM metadata WHERE key='schema:'||? AND value='1')`, front.domain).Scan(&installed); err != nil {
-						return err
-					}
-					if installed {
-						fronts = append(fronts, front.table)
-					}
-				}
-				limit = BatchRows / (2 + len(fronts))
-			}
 			if _, err := tx.ExecContext(ctx, `PRAGMA defer_foreign_keys=ON`); err != nil {
 				return err
 			}
-			rows, err := tx.QueryContext(ctx, historyMembershipShiftSQL(k), project, floor, limit)
+			keys := strings.Join(k.keys, ",")
+			rows, err := tx.QueryContext(ctx, "SELECT rowid,start_revision,"+keys+" FROM "+ident(k.members)+" WHERE project_id=? AND start_revision<? ORDER BY rowid LIMIT ?", project, floor, limit)
 			if err != nil {
 				return err
 			}
@@ -566,22 +569,8 @@ func shiftHistoryMemberships(ctx context.Context, p *pass, k historyKind, projec
 			for _, row := range candidates {
 				condition := "project_id=? AND start_revision=? AND " + strings.Join(eq, " AND ")
 				args := append([]any{floor, project, row.start}, row.key...)
-				updated, err := tx.ExecContext(ctx, "UPDATE "+ident(k.current)+" SET start_revision=? WHERE "+condition, args...)
-				if err != nil {
+				if _, err = tx.ExecContext(ctx, "UPDATE "+ident(k.current)+" SET start_revision=? WHERE "+condition, args...); err != nil {
 					return err
-				}
-				if len(fronts) != 0 {
-					changed, err := updated.RowsAffected()
-					if err != nil {
-						return err
-					}
-					if changed == 1 {
-						for _, front := range fronts {
-							if _, err := tx.ExecContext(ctx, "UPDATE "+ident(front)+" SET start_revision=? WHERE "+condition, args...); err != nil {
-								return err
-							}
-						}
-					}
 				}
 				if _, err = tx.ExecContext(ctx, "UPDATE "+ident(k.members)+" SET start_revision=? WHERE rowid=?", floor, row.id); err != nil {
 					return err
@@ -603,56 +592,96 @@ func shiftHistoryMemberships(ctx context.Context, p *pass, k historyKind, projec
 }
 
 func pruneHistorySnapshots(ctx context.Context, p *pass, refs historyReferences, project, fence string) error {
-	var projectionEnabled bool
-	if p.dryRun {
-		var err error
-		projectionEnabled, err = reviewqueueprojection.Enabled(ctx, p.store.DB())
-		if err != nil {
-			return err
-		}
+	where := "s.project_id=? AND " + snapshotDelete(refs, "s", fence, p.dryRun)
+	eventJoin := "e.project_id=s.project_id AND e.event_type='review.observed' AND e.resource_id=s.snapshot_id AND e.revision=s.revision"
+	rowsPerSnapshot := 1
+	if slices.ContainsFunc(refs["review_snapshots"], ownedQueueSnapshotLink) {
+		rowsPerSnapshot++ // Count the owned reference removed by SQLite's cascade.
 	}
-	where := "s.project_id=? AND " + snapshotDelete(refs, "s", fence, p.dryRun, projectionEnabled)
-	// Snapshot history and the project event feed have different retention
-	// contracts. The event must survive even when its snapshot is no longer
-	// readable: replay uses it for delivery and for detecting expired cursors.
 	if p.dryRun {
-		var n int64
-		if err := p.store.DB().QueryRowContext(ctx, "SELECT count(*) FROM review_snapshots s WHERE "+where, project).Scan(&n); err != nil {
-			return err
-		}
-		p.deleted["review_snapshots"] += n
-		return nil
-	}
-	// Seek by the per-project unique revision before checking references.
-	// Advance past every examined row, even if the whole page stays pinned.
-	var after int64
-	for {
-		var examined, snapshots int64
-		var through sql.NullInt64
-		err := p.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
-			page := "SELECT count(*),max(revision) FROM (SELECT revision FROM review_snapshots WHERE project_id=? AND revision>? AND revision<" + fence + " ORDER BY revision LIMIT ?)"
-			if err := tx.QueryRowContext(ctx, page, project, after, BatchRows).Scan(&examined, &through); err != nil {
+		for table, q := range map[string]string{
+			"review_snapshots": "SELECT count(*) FROM review_snapshots s WHERE " + where,
+			"events":           "SELECT count(*) FROM events e CROSS JOIN review_snapshots s ON " + eventJoin + " WHERE " + where,
+		} {
+			var n int64
+			if err := p.store.DB().QueryRowContext(ctx, q, project).Scan(&n); err != nil {
 				return err
 			}
-			if !through.Valid {
-				return nil
-			}
-			q := "DELETE FROM review_snapshots WHERE rowid IN (SELECT s.rowid FROM review_snapshots s WHERE " + where + " AND s.revision>? AND s.revision<=?)"
-			result, err := tx.ExecContext(ctx, q, project, after, through.Int64)
+			p.deleted[table] += n
+		}
+		return nil
+	}
+	for {
+		var snapshots, events int64
+		err := p.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
+			// Materialize the bounded owners, then scan the project's event
+			// index once and probe the small owner set. A nested LEFT JOIN
+			// would rescan the full project event range for every snapshot.
+			q := "WITH batch AS MATERIALIZED (SELECT s.rowid AS row_id,s.project_id,s.snapshot_id,s.revision FROM review_snapshots s WHERE " + where + ` ORDER BY s.rowid LIMIT ?),
+ matching AS MATERIALIZED (
+   SELECT b.row_id,e.sequence FROM events e CROSS JOIN batch b
+   ON e.resource_id=b.snapshot_id AND e.revision=b.revision
+   WHERE e.project_id=? AND e.event_type='review.observed'
+ )
+ SELECT b.row_id,e.sequence FROM batch b LEFT JOIN matching e ON e.row_id=b.row_id ORDER BY b.row_id,e.sequence`
+			rows, err := tx.QueryContext(ctx, q, project, BatchRows, project)
 			if err != nil {
 				return err
 			}
-			snapshots, err = result.RowsAffected()
-			return err
+			type owner struct {
+				rowid  int64
+				events []int64
+			}
+			var owners []owner
+			used := 0
+			for rows.Next() {
+				var id int64
+				var seq sql.NullInt64
+				if err = rows.Scan(&id, &seq); err != nil {
+					rows.Close()
+					return err
+				}
+				if len(owners) == 0 || owners[len(owners)-1].rowid != id {
+					owners = append(owners, owner{rowid: id})
+					used += rowsPerSnapshot
+				}
+				if seq.Valid {
+					owners[len(owners)-1].events = append(owners[len(owners)-1].events, seq.Int64)
+					used++
+				}
+				if used > BatchRows {
+					owners = owners[:len(owners)-1]
+					break
+				}
+			}
+			if err = errors.Join(rows.Err(), rows.Close()); err != nil {
+				return err
+			}
+			if used > BatchRows && len(owners) == 0 {
+				return errors.New("one history snapshot exceeds retention event batch limit")
+			}
+			for _, o := range owners {
+				for _, seq := range o.events {
+					if _, err = tx.ExecContext(ctx, "DELETE FROM events WHERE sequence=?", seq); err != nil {
+						return err
+					}
+					events++
+				}
+				if _, err = tx.ExecContext(ctx, "DELETE FROM review_snapshots WHERE rowid=?", o.rowid); err != nil {
+					return err
+				}
+				snapshots++
+			}
+			return nil
 		})
 		if err != nil {
 			return fmt.Errorf("history snapshot removal: %w", err)
 		}
 		p.deleted["review_snapshots"] += snapshots
-		if examined < BatchRows {
+		p.deleted["events"] += events
+		if snapshots == 0 {
 			return nil
 		}
-		after = through.Int64
 		if err = wait(ctx, p.yield); err != nil {
 			return err
 		}

@@ -9,7 +9,9 @@ import (
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/opvars"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
 )
 
 func checkpointURL(repo string, number, id int64) string {
@@ -99,9 +101,11 @@ func (e *Engine) StartCheckpointPublications(ctx context.Context, providers map[
 	}
 	done := make(chan error, 1)
 	go func() {
-		defer e.checkpointRunning.Store(false)
-		defer close(done)
-		done <- e.checkpointLoop(ctx, owned)
+		err := e.checkpointLoop(ctx, owned)
+		// Release ownership before reporting, so an owner may restart it at once.
+		e.checkpointRunning.Store(false)
+		done <- err
+		close(done)
 	}()
 	return done, nil
 }
@@ -131,15 +135,36 @@ func (e *Engine) checkpointLoop(ctx context.Context, providers map[string]Checkp
 		}
 	}
 }
+
+// Automatic summaries have no admission cap. Skip a held project's entire
+// backlog before choosing the oldest available summary in this snapshot.
+func nextQueuedCheckpoint(ctx context.Context, tx *sql.Tx) (string, string, error) {
+	held := []string{}
+	for {
+		var project, id string
+		err := tx.QueryRowContext(ctx, `SELECT project_id,id FROM review_checkpoint_publications
+ WHERE state IN ('queued','recover_queued') AND project_id NOT IN (SELECT value FROM json_each(?))
+ ORDER BY created_at,id LIMIT 1`, encoded(held)).Scan(&project, &id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", "", nil
+		}
+		if err != nil {
+			return "", "", err
+		}
+		if !opvars.Held(ctx, tx, project, settingsmodel.SummaryPosts) {
+			return project, id, nil
+		}
+		held = append(held, project)
+	}
+}
+
 func (e *Engine) checkpointNext(ctx context.Context, providers map[string]CheckpointProvider) (bool, error) {
 	var project, id string
 	err := retrySourceRefreshLocal(ctx, func() error {
 		project, id = "", ""
 		return e.readAdmission(ctx, func(ctx context.Context, tx *sql.Tx) error {
-			err := tx.QueryRowContext(ctx, `SELECT project_id,id FROM review_checkpoint_publications WHERE state IN ('queued','recover_queued') ORDER BY created_at,id LIMIT 1`).Scan(&project, &id)
-			if errors.Is(err, sql.ErrNoRows) {
-				return nil
-			}
+			var err error
+			project, id, err = nextQueuedCheckpoint(ctx, tx)
 			return err
 		})
 	})
@@ -219,6 +244,19 @@ func (e *Engine) checkpointNext(ctx context.Context, providers map[string]Checkp
 			if current.View.Revision != r.View.Revision || current.View.State != "preparing" {
 				return conflict()
 			}
+			// A hold can arrive during the provider reads. Keep the summary
+			// queued without ever recording permission to post.
+			if opvars.Held(ctx, tx, project, settingsmodel.SummaryPosts) {
+				current.View.State = "queued"
+				current.View.Revision++
+				current.View.UpdatedAt = e.checkpointStamp(current.View.UpdatedAt)
+				if err := persistCheckpoint(ctx, tx, current, r.View.Revision); err != nil {
+					return err
+				}
+				posting = current
+				completed = true
+				return nil
+			}
 			allowed, err := actorAllowed(ctx, tx, project, r.ActorID, r.WorkerID)
 			if err != nil {
 				return err
@@ -293,6 +331,9 @@ func (e *Engine) checkpointNext(ctx context.Context, providers map[string]Checkp
 	}
 	r = posting
 	e.notifyCheckpoint(id)
+	if r.View.State == "queued" {
+		return true, nil
+	}
 	comment, err := provider.PostIssueComment(action, repo.FullName, r.Payload.PullNumber, r.Intent.Body)
 	if ctx.Err() != nil {
 		return true, nil

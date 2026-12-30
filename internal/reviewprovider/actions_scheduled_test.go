@@ -182,10 +182,6 @@ func TestScheduleSettledExplicitWorkflowLifecycle(t *testing.T) {
 					_ = json.NewEncoder(w).Encode(map[string]any{"state": state})
 				case "/repos/owner/repo":
 					repos.Add(1)
-					if r.Header.Get("If-None-Match") != "" {
-						t.Error("identity was conditional")
-					}
-					w.Header().Set("ETag", `"identity"`)
 					_, _ = w.Write([]byte(`{"id":20,"full_name":"owner/repo","default_branch":"develop"}`))
 				default:
 					t.Error("unexpected call", r.URL)
@@ -286,10 +282,6 @@ func TestScheduleSettledMissingWorkflowRequiresLiveAccess(t *testing.T) {
 					http.NotFound(w, r)
 					return
 				}
-				if r.Header.Get("If-None-Match") != "" {
-					t.Error("cached permission witness", r.URL)
-				}
-				w.Header().Set("ETag", `"witness"`)
 				switch r.URL.Path {
 				case "/repos/owner/repo":
 					repos.Add(1)
@@ -345,10 +337,6 @@ func TestScheduledEmptyRunsRequireFreshRepositoryIdentity(t *testing.T) {
 					switch r.URL.Path {
 					case "/repos/owner/repo":
 						repos.Add(1)
-						if r.Header.Get("If-None-Match") != "" {
-							t.Error("identity was conditional")
-						}
-						w.Header().Set("ETag", `"identity"`)
 						w.WriteHeader(tc.status)
 						_, _ = w.Write([]byte(tc.body))
 					case "/repos/owner/repo/actions/workflows/nightly.yml":

@@ -202,7 +202,7 @@ func TestAgentCIWatchNamesOpenIncomingRoutesWithoutChangingTheVerdict(t *testing
 func TestAgentCIWatchNamesOwnPendingFixesWithoutChangingTheVerdict(t *testing.T) {
 	ev := "review_evidence_" + strings.Repeat("a", 32)
 	out := client.AgentCIWatch(client.CIWatchResult{Targets: []client.CIWatchTargetResult{{PullNumber: 7, State: "passed", OwnUndecidedFindings: 1, OwnUndecidedItems: []client.OwnFindingRef{{EvidenceID: ev, Finding: 3}}, OwnPendingFixes: 6, OwnPendingFixItems: []client.OwnFindingRef{{EvidenceID: ev, Finding: 21}}}, {PullNumber: 8, State: "passed"}}})
-	if !out.AllTargetsPassed || !strings.Contains(out.Targets[0].OwnPendingFixesAction, "6 accepted findings have no fix recorded on PR #7: "+ev+" finding 21 (first 1 listed)") || out.Targets[1].OwnPendingFixesAction != "" || out.Targets[1].OwnUndecidedFindingsAction != "" || !strings.Contains(out.Targets[0].OwnUndecidedFindingsAction, "1 of PR #7's own review findings has no decision yet: "+ev+" finding 3.") {
+	if !out.AllTargetsPassed || !strings.Contains(out.Targets[0].OwnPendingFixesAction, "6 accepted findings have no fix recorded on PR #7: "+ev+" finding 21 (first 1 listed)") || out.Targets[1].OwnPendingFixesAction != "" || out.Targets[1].OwnUndecidedFindingsAction != "" || !strings.Contains(out.Targets[0].OwnUndecidedFindingsAction, "1 of PR #7's own review finding has no decision yet: "+ev+" finding 3.") {
 		t.Fatalf("%+v", out)
 	}
 }
@@ -259,11 +259,11 @@ func TestCIWatchExactJobV4AcknowledgementAndStarted(t *testing.T) {
 			}
 			if wantOK {
 				out := client.AgentCIWatch(got)
-				if out.AllTargetsPassed || out.Targets[0].Phase != "main_job_running" || got.Targets[0].State != "pending" {
+				if out.AllTargetsPassed || out.Targets[0].Phase != "running" || got.Targets[0].State != "pending" {
 					t.Fatal(out)
 				}
 				if diagnostic := out.Targets[0].Diagnostic; diagnostic == nil ||
-					strings.Contains(diagnostic.Explanation, "attribution to the pinned PR comparison was not established") != (mode != "exact association") {
+					strings.Contains(diagnostic.Explanation, "association with the current PR comparison is unproven") != (mode != "exact association") {
 					t.Fatalf("named job diagnostic lost attribution qualification: %+v", diagnostic)
 				}
 			}

@@ -8,5 +8,5 @@
   "remote": "encrypted:firecontroller",
   "keep": 24,
   "timeout": "15m",
-  "max_bundle_bytes": 1073741824
+  "max_bundle_bytes": 17179869184
 }

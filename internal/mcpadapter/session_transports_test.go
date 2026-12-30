@@ -15,7 +15,7 @@ import (
 )
 
 func TestSessionTransportReuseFreshAuthorityIsolationAndCleanup(t *testing.T) {
-	var connections, instances, pauses, roles, posts atomic.Int64
+	var connections, instances, pauses, posts atomic.Int64
 	var token, instance atomic.Value
 	token.Store("first-private-token")
 	instance.Store("instance-one")
@@ -39,7 +39,6 @@ func TestSessionTransportReuseFreshAuthorityIsolationAndCleanup(t *testing.T) {
 			pauses.Add(1)
 			_ = json.NewEncoder(w).Encode(map[string]any{"worker_id": "worker-one", "revision": 0, "paused": false, "reason": ""})
 		} else if r.URL.Path == "/api/v1/projects/project-one/workers/worker-one/role-brief" {
-			roles.Add(1)
 			_ = json.NewEncoder(w).Encode(map[string]any{"worker_id": "worker-one", "revision": 0, "body": ""})
 		} else {
 			t.Errorf("unexpected doctor read %s", r.URL.Path)
@@ -75,7 +74,7 @@ func TestSessionTransportReuseFreshAuthorityIsolationAndCleanup(t *testing.T) {
 			t.Fatal("doctor failed")
 		}
 	}
-	if connections.Load() != 1 || instances.Load() != 2 || pauses.Load() != 2 || roles.Load() != 2 {
+	if connections.Load() != 1 || instances.Load() != 2 || pauses.Load() != 2 {
 		t.Fatal("calls did not reuse connection with fresh instance verification", connections.Load(), instances.Load(), pauses.Load())
 	}
 	second := connect(t, server, "")

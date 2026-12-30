@@ -39,25 +39,13 @@ func (a *testAPI) callWorker(method, path, token, worker, key string, body any) 
 	request.Header.Set("X-FC-Instance", a.store.InstanceID())
 	request.Header.Set("X-FC-Worker", worker)
 	request.Header.Set("Idempotency-Key", key)
+	if a.askNotice {
+		request.Header.Set("X-FC-Worker-Notice", "1")
+	}
 	if body != nil {
 		request.Header.Set("Content-Type", "application/json")
 	}
 	response := httptest.NewRecorder()
 	a.mux.ServeHTTP(response, request)
 	return response
-}
-
-type checkpointAPIValue struct {
-	ID          string   `json:"id"`
-	ProjectID   string   `json:"project_id"`
-	JobID       string   `json:"job_id"`
-	JobRevision int64    `json:"job_revision"`
-	Sequence    int64    `json:"sequence"`
-	ActorID     string   `json:"actor_id"`
-	WorkerID    string   `json:"worker_id"`
-	Done        string   `json:"done"`
-	Next        string   `json:"next"`
-	Blocker     string   `json:"blocker"`
-	Evidence    []string `json:"evidence"`
-	CreatedAt   string   `json:"created_at"`
 }

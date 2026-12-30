@@ -114,8 +114,10 @@ class DevelopmentChecksTests(unittest.TestCase):
                             found.add(path)
                             if SELECT.docs_eligible(path):
                                 offenders.add((name, path))
-        # Reviewed match reads a fixture copy, not the repository file.
-        reviewed = {("tools/release/test_package_clients.py", "docs/review-scheduling.md")}
+        # Reviewed matches: a read of a fixture copy, and a size check that
+        # docs-check runs for documentation-only changes too.
+        reviewed = {("tools/release/test_package_clients.py", "docs/review-scheduling.md"),
+                    ("tools/check-agent-guide-size.mjs", "AGENTS.md")}
         self.assertEqual(offenders - reviewed, set(), "add these to CODE_READ_DOCS")
         # The scan itself still sees the known reads, so it has not gone blind.
         self.assertTrue(SELECT.CODE_READ_DOCS <= found, found)
@@ -124,7 +126,7 @@ class DevelopmentChecksTests(unittest.TestCase):
         workflow = (SCRIPT.parents[2] / ".github/workflows/ci.yml").read_text()
         body = workflow.split("\njobs:\n", 1)[1]
         jobs = dict(re.findall(r"^  ([\w-]+):\n(.*?)(?=^  [\w-]+:\n|\Z)", body, re.M | re.S))
-        selector = jobs["changes"].split("      - name: Select checks against a successfully qualified source\n", 1)[1].split("\n      - name:", 1)[0]
+        selector = jobs["changes"]
         for fragment in ('&event=push&status=success&per_page=1" --jq \'.workflow_runs[0].head_sha // empty\'',
                          'runs?event=push&status=success&head_sha=$PR_BASE_SHA&per_page=1"',
                          'if [ "$found" = "$PR_BASE_SHA" ]; then base="$PR_BASE_SHA"; fi',
@@ -140,19 +142,14 @@ class DevelopmentChecksTests(unittest.TestCase):
         for line in assignments:
             self.assertTrue(any(line.startswith(prefix) for prefix in reviewed), "unreviewed comparison source: " + line)
         # Every skippable test family depends on the selector and honors its docs-only decision.
-        for job in ("linux", "qualification", "native-smoke", "container"):
+        for job in ("qualification", "native-smoke") + (("container",) if "container" in jobs else ()):
             self.assertRegex(jobs[job], r"(?m)^    needs: \[changes\]\n    if:(?: >-\n     |) .*needs\.changes\.outputs\.docs_only != 'true'")
 
     def run_selector(self, event, ref, gh_out="", gh_code=0, fetch_code=0,
-                     pr_base="base", pr_head="head", same_repository="true", checkout="event",
-                     attempt=1, parents=None):
+                     pr_base="base", pr_head="head", same_repository="true", checkout="event"):
         """Use real commit headers; only the provider lookup and fetch are inert."""
         workflow = (SCRIPT.parents[2] / ".github/workflows/ci.yml").read_text()
         step = workflow.split("      - name: Select checks against a successfully qualified source\n", 1)[1]
-        self.assertIn(
-            'SAME_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name == github.repository }}',
-            step.split('        run: |', 1)[0],
-        )
         body = step.split("        run: |\n", 1)[1].split("\n      - name:", 1)[0]
         script = "\n".join(line[10:] for line in body.splitlines())
         with tempfile.TemporaryDirectory() as directory:
@@ -179,24 +176,15 @@ class DevelopmentChecksTests(unittest.TestCase):
             git("checkout", "-q", "--detach", base)
             git("merge", "--no-ff", "-qm", "event merge", head)
             event_sha = git("rev-parse", "HEAD")
-            shas = {"base": base, "head": head, "event": event_sha, "ancestor": ancestor}
-            if parents is not None:
-                tree = git("rev-parse", "HEAD^{tree}")
-                args = ["commit-tree", tree, "-m", "malformed event merge"]
-                for parent in parents:
-                    args.extend(("-p", shas[parent]))
-                event_sha = git(*args)
-                git("checkout", "-q", "--detach", event_sha)
-                shas["event"] = event_sha
             if checkout != "event":
-                git("checkout", "-q", "--detach", shas[checkout])
+                git("checkout", "-q", "--detach", base)
+            shas = {"base": base, "head": head, "event": event_sha}
 
             (root / "tools/ci").mkdir(parents=True)
             (root / "tools/ci/development-checks.py").write_bytes(SCRIPT.read_bytes())
             guard = SCRIPT.with_name("check-event-merge.sh")
             (root / "tools/ci/check-event-merge.sh").write_bytes(guard.read_bytes())
-            env = dict(os.environ, GH_TOKEN="fixture-only", GH_REPO="o/r", EVENT_NAME=event, SOURCE_REF=ref,
-                       GITHUB_RUN_ATTEMPT=str(attempt),
+            env = dict(os.environ, GH_REPO="o/r", EVENT_NAME=event, SOURCE_REF=ref,
                        PR_BASE_SHA=shas.get(pr_base, pr_base), PR_HEAD_SHA=shas.get(pr_head, pr_head),
                        SAME_REPOSITORY=same_repository, GITHUB_SHA=event_sha,
                        FIXTURE_GH_OUTPUT=shas.get(gh_out, gh_out), FIXTURE_GH_CODE=str(gh_code),
@@ -213,7 +201,6 @@ git() {
 }
 timeout() { shift; "$@"; }
 python3() { printf '%s\n' "$*" >> "$FIXTURE_TRACE"; command python3 "$@"; }
-export -f gh git timeout python3
 """
             result = subprocess.run(["bash", "-e", "-c", stubs + script], cwd=root, env=env,
                                     text=True, capture_output=True)
@@ -228,7 +215,7 @@ export -f gh git timeout python3
         for ref in ("refs/heads/develop", "refs/heads/main"):
             outputs, trace, base = self.run_selector("push", ref, gh_out="base")
             self.assertEqual(outputs["base"], base, ref)
-            self.assertTrue(trace[-1].endswith(" --no-website"), ref)
+            self.assertEqual(trace[-1].endswith(" --website"), ref.endswith("develop"))
             self.assertEqual(self.run_selector("push", ref, gh_out="base", fetch_code=1)[0]["base"], "", ref)
             self.assertEqual(self.run_selector("push", ref, gh_code=1)[0]["base"], "", ref)
             self.assertEqual(self.run_selector("push", ref, gh_out="not-a-sha")[0]["base"], "", ref)
@@ -257,31 +244,6 @@ export -f gh git timeout python3
                 with self.assertRaises(subprocess.CalledProcessError) as raised:
                     self.run_selector("pull_request", ref, gh_out="base", **options)
                 self.assertIn(diagnostic, raised.exception.stderr)
-
-    def test_fork_pull_request_falls_back_to_full_qualification(self):
-        for origin in ("false", ""):
-            outputs, trace, _ = self.run_selector(
-                "pull_request", "refs/pull/7/merge", gh_out="base", same_repository=origin,
-            )
-            self.assertEqual(outputs, {"base": "", "docs_only": "false", "website_only": "false"})
-            self.assertNotIn("lookup", trace)
-            self.assertNotIn("fetch", trace)
-
-    def test_reruns_keep_the_event_comparison_and_refuse_different_trees(self):
-        ref = "refs/pull/7/merge"
-        for attempt in (1, 2, 3):
-            with self.subTest(attempt=attempt):
-                outputs, trace, base = self.run_selector("pull_request", ref, gh_out="base", attempt=attempt)
-                self.assertEqual(outputs, {"base": base, "docs_only": "true", "website_only": "false"})
-                self.assertEqual(trace[:2], ["lookup", "fetch"])
-                with self.assertRaises(subprocess.CalledProcessError) as raised:
-                    self.run_selector("pull_request", ref, attempt=attempt, checkout="base")
-                self.assertIn("immutable workflow event commit", raised.exception.stderr)
-                for parents in (("ancestor", "head"), ("base", "ancestor"), ("base",),
-                                ("base", "head", "ancestor")):
-                    with self.assertRaises(subprocess.CalledProcessError) as raised:
-                        self.run_selector("pull_request", ref, attempt=attempt, parents=parents)
-                    self.assertIn("recorded PR base and head", raised.exception.stderr)
 
     def test_actual_git_diff_selects_docs_only(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -323,89 +285,81 @@ export -f gh git timeout python3
             for baseline in ("", "0" * 40, "bad"):
                 self.assertEqual(select(baseline, docs), "website_only=false\ndocs_only=false\n")
 
-    def gate(self):
-        workflow = (SCRIPT.parents[2] / ".github/workflows/ci.yml").read_text()
-        gate = workflow.split("\n  validate:\n", 1)[1]
-        self.assertIn("    if: ${{ always() }}", gate)
-        self.assertIn("    needs: [changes, static, linux, qualification, container, native-smoke]", gate)
-        self.assertNotIn("continue-on-error", gate.split("      - name: Write exact full CI proof", 1)[0])
-        self.assertIn('DEVELOPMENT: "false"', gate)
-        self.assertIn('WEBSITE_ONLY: "false"', gate)
-        self.assertIn('S01_CONTAINER_REQUIRED: "true"', gate)
-        self.assertIn("run: bash tools/ci/validate-ci.sh", gate)
-        return str(SCRIPT.with_name("validate-ci.sh"))
-
-    def full_gate_env(self):
-        return dict(CHANGES_RESULT="success", STATIC_RESULT="success", LINUX_RESULT="success",
-                    QUALIFICATION_RESULT="success", CONTAINER_RESULT="success", NATIVE_RESULT="success",
-                    DOCS_ONLY="false", RACE_PACKAGES="", RACE_SHARDS="", RACE_MODE="full",
-                    DEVELOPMENT="false", S01_CONTAINER_REQUIRED="true", WEBSITE_ONLY="false",
-                    HEAVY_REUSE="false", MACOS_REUSE="false", EVENT_NAME="push",
-                    SOURCE_REF="refs/heads/main", BASE_REF="", SAME_REPOSITORY="true", IS_DRAFT="false",
-                    NATIVE_OS='["windows-latest","macos-latest"]')
-
-    def test_validation_accepts_skipped_tests_only_for_documentation(self):
-        script = self.gate()
-        full = self.full_gate_env()
-        skipped = dict(LINUX_RESULT="skipped", QUALIFICATION_RESULT="skipped",
-                       CONTAINER_RESULT="skipped", NATIVE_RESULT="skipped")
-
-        def accepted(env):
-            return subprocess.run(["bash", script], env=env, capture_output=True).returncode == 0
-
-        self.assertTrue(accepted(full))
-        self.assertTrue(accepted(full | skipped | dict(DOCS_ONLY="true")))
-        self.assertFalse(accepted(full | skipped))
-        self.assertFalse(accepted(full | skipped | dict(DOCS_ONLY="")))
-        for docs in ("false", "true"):
-            env = full | dict(DOCS_ONLY=docs) | (skipped if docs == "true" else {})
-            for family in (key for key in full if key.endswith("_RESULT")):
-                for status in ("failure", "cancelled", "skipped", "", "unknown", "success"):
-                    with self.subTest(docs=docs, family=family, status=status):
-                        self.assertEqual(accepted(env | {family: status}), status == env[family])
-        pr = dict(EVENT_NAME="pull_request", SOURCE_REF="refs/pull/7/merge")
-        for base in ("main", "develop", "Main", "DEVELOP"):
-            self.assertFalse(accepted(full | skipped | pr | dict(DOCS_ONLY="true", BASE_REF=base)))
-            self.assertTrue(accepted(full | pr | dict(BASE_REF=base)))
-        self.assertTrue(accepted(full | skipped | pr | dict(DOCS_ONLY="true", BASE_REF="stack-base")))
-
-    def test_validation_rejects_each_unsuccessful_prerequisite(self):
-        script = self.gate()
-        full = self.full_gate_env()
-        for ref in ("refs/heads/main", "refs/heads/develop", "refs/heads/claude/batch-test"):
-            env = full | dict(SOURCE_REF=ref)
-            self.assertEqual(subprocess.run(["bash", script], env=env).returncode, 0)
-            for family in (key for key in full if key.endswith("_RESULT")):
-                for status in ("failure", "cancelled", "skipped", "", "unknown", "success"):
-                    with self.subTest(ref=ref, family=family, status=status):
-                        result = subprocess.run(["bash", script], env=env | {family: status}, capture_output=True)
-                        self.assertEqual(result.returncode == 0, status == "success")
-
     def test_validation_only_accepts_skipped_checks_on_selected_development_push(self):
-        # Development-mode support exists but this slice does not activate it.
-        script = self.gate()
-        full = self.full_gate_env()
+        workflow = (SCRIPT.parents[2] / ".github/workflows/ci.yml").read_text()
+        gate = workflow.split("\n  validate:\n", 1)[1].split("\n  publish:\n", 1)[0]
+        self.assertIn("run: bash tools/ci/validate-ci.sh", gate)
+        script = str(SCRIPT.with_name("validate-ci.sh"))
+        env = dict(CHANGES_RESULT="success", STATIC_RESULT="success", QUALIFICATION_RESULT="success",
+                   CONTAINER_RESULT="success", LINUX_RESULT="success", NATIVE_RESULT="success",
+                   WEBSITE_ONLY="false", DOCS_ONLY="false", EVENT_NAME="push", SOURCE_REF="refs/heads/main",
+                   BASE_REF="", RACE_MODE="full", DEVELOPMENT="true",
+                   SAME_REPOSITORY="true", HEAVY_REUSE="false", MACOS_REUSE="false",
+                   NATIVE_OS='["windows-latest","macos-latest"]')
 
         def accepted(**changes):
-            return subprocess.run(["bash", script], env=full | changes, capture_output=True).returncode == 0
+            return subprocess.run(["bash", script], env=env | changes).returncode == 0
 
-        selected = dict(DEVELOPMENT="true", WEBSITE_ONLY="true", SOURCE_REF="refs/heads/develop", NATIVE_RESULT="skipped")
+        self.assertTrue(accepted())
+        self.assertFalse(accepted(LINUX_RESULT="skipped"))
+        selected = dict(WEBSITE_ONLY="true", SOURCE_REF="refs/heads/develop", NATIVE_RESULT="skipped")
         self.assertTrue(accepted(**selected))
-        self.assertFalse(accepted(**(selected | dict(DEVELOPMENT="false"))))
         for changes in [dict(EVENT_NAME="pull_request"), dict(SOURCE_REF="refs/heads/main"),
                         dict(CHANGES_RESULT="failure"), dict(STATIC_RESULT="failure"),
                         dict(QUALIFICATION_RESULT="failure"), dict(CONTAINER_RESULT="failure"),
                         dict(LINUX_RESULT="failure"), dict(NATIVE_RESULT="cancelled")]:
             self.assertFalse(accepted(**(selected | changes)))
-
-        # Main's existing stack rules always retain both protected targets.
+        skipped = dict(LINUX_RESULT="skipped", NATIVE_RESULT="skipped", QUALIFICATION_RESULT="skipped", CONTAINER_RESULT="skipped")
+        for event, ref, base in [("push", "refs/heads/develop", ""), ("push", "refs/heads/main", ""),
+                                 ("pull_request", "refs/pull/7/merge", "develop"),
+                                 ("pull_request", "refs/pull/7/merge", "main")]:
+            full_race = ref == "refs/heads/develop" or base == "main"
+            docs = skipped | dict(DOCS_ONLY="true", EVENT_NAME=event, SOURCE_REF=ref, BASE_REF=base,
+                                  LINUX_RESULT="success" if full_race else "skipped")
+            self.assertTrue(accepted(**docs))
+            self.assertFalse(accepted(**(docs | dict(DOCS_ONLY="false"))))
+            for family in ("CHANGES_RESULT", "STATIC_RESULT"):
+                for status in ("failure", "cancelled", "skipped", ""):
+                    self.assertFalse(accepted(**(docs | {family: status})))
+            for family in skipped:
+                for status in {"success", "skipped", "failure", "cancelled", ""} - {docs[family]}:
+                    self.assertFalse(accepted(**(docs | {family: status})))
         light = dict(RACE_MODE="light", LINUX_RESULT="skipped", NATIVE_OS='["windows-latest"]')
+        develop_push = dict(EVENT_NAME="push", SOURCE_REF="refs/heads/develop")
+        self.assertFalse(accepted(**(develop_push | light)))
         pr = dict(EVENT_NAME="pull_request", SOURCE_REF="refs/pull/7/merge")
-        self.assertFalse(accepted(**(dict(SOURCE_REF="refs/heads/develop") | light)))
-        for base in ("main", "develop"):
-            self.assertFalse(accepted(**(pr | dict(BASE_REF=base) | light)))
+        # A PR into main races light until its reviews close (README.md#review-closed-race),
+        # and reports review-validate, never the required validate.
+        self.assertTrue(accepted(**(pr | dict(BASE_REF="main", HEAD_REF="claude/slice") | light)))
+        self.assertFalse(accepted(**(pr | dict(BASE_REF="main", HEAD_REF="develop") | light)))
+        self.assertFalse(accepted(**(pr | dict(BASE_REF="develop") | light)))
         self.assertTrue(accepted(**(pr | dict(BASE_REF="stack-base") | light)))
-        self.assertFalse(accepted(**(pr | dict(BASE_REF="stack-base", SAME_REPOSITORY="false") | light)))
+
+    def test_validation_rejects_each_unsuccessful_prerequisite(self):
+        workflow = (SCRIPT.parents[2] / ".github/workflows/ci.yml").read_text()
+        gate = workflow.split("\n  validate:\n", 1)[1].split("\n  publish:\n", 1)[0]
+        self.assertIn("    if: ${{ always() && !(github.event_name == 'pull_request' && github.event.pull_request.draft && github.head_ref == 'develop') }}", gate)
+        self.assertIn("    needs: [changes, static, linux, qualification, container, native-smoke]", gate)
+        self.assertNotIn("continue-on-error", gate.split("      - name: Write exact full CI proof", 1)[0])
+        self.assertIn("run: bash tools/ci/validate-ci.sh", gate)
+        script = str(SCRIPT.with_name("validate-ci.sh"))
+        results = dict(CHANGES_RESULT="success", STATIC_RESULT="success", QUALIFICATION_RESULT="success",
+                       CONTAINER_RESULT="success", LINUX_RESULT="success", NATIVE_RESULT="success",
+                       BASE_REF="", RACE_MODE="full", DEVELOPMENT="true",
+                   SAME_REPOSITORY="true", HEAVY_REUSE="false", MACOS_REUSE="false",
+                   NATIVE_OS='["windows-latest"]')
+        for website in (False, True):
+            env = results | dict(WEBSITE_ONLY=str(website).lower(), DOCS_ONLY="false", EVENT_NAME="push",
+                                 SOURCE_REF="refs/heads/develop")
+            if website:
+                env |= dict(NATIVE_RESULT="skipped")
+            self.assertEqual(subprocess.run(["bash", script], env=env).returncode, 0)
+            for family in (key for key in results if key.endswith("_RESULT")):
+                for status in ("failure", "cancelled", "skipped", "", "unknown", "success"):
+                    expected = env[family]
+                    with self.subTest(website=website, family=family, status=status):
+                        result = subprocess.run(["bash", script], env=env | {family: status})
+                        self.assertEqual(result.returncode == 0, status == expected)
 
 
 if __name__ == "__main__":

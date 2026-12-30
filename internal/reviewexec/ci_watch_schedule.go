@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"sort"
 	"strings"
@@ -18,6 +19,19 @@ import (
 
 type ciGateReader interface {
 	ObserveCIGate(context.Context, reviewprovider.CITarget, string) (reviewprovider.CIObservation, error)
+}
+
+// advertisedCIGateReader preserves legacy readers while honoring adapters whose
+// method set is wider than the capabilities of their underlying provider.
+func advertisedCIGateReader(reader TargetReader) (ciGateReader, bool) {
+	gate, ok := reader.(ciGateReader)
+	if !ok {
+		return nil, false
+	}
+	if available, known := gate.(interface{ SupportsCIGate() bool }); known && !available.SupportsCIGate() {
+		return nil, false
+	}
+	return gate, true
 }
 
 type ciGateWorkflowReader interface {
@@ -36,6 +50,7 @@ type ciGateMainJobReader interface {
 
 type ciWatchClaim struct {
 	mainJobs              []reviewprovider.CIMainJobSelector
+	lifecycleShared       bool
 	entry                 *ciWatchEntry
 	generation            uint64
 	metadataGeneration    uint64
@@ -49,11 +64,7 @@ type ciWatchClaim struct {
 func (s *lifecycleSchedule) registerCIWatch(scope core.Scope, binding ciWatchBinding, targets []CIWatchTarget) (*ciWatchSubscription, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	reader, ok := s.readers[binding.capability].(ciGateReader)
-	if !ok {
-		return nil, ciWatchUnavailable()
-	}
-	if available, known := reader.(interface{ SupportsCIGate() bool }); known && !available.SupportsCIGate() {
+	if _, ok := advertisedCIGateReader(s.readers[binding.capability]); !ok {
 		return nil, ciWatchUnavailable()
 	}
 	if len(s.watchers) >= 64 || s.watchPrincipals[scope.PrincipalID] >= 8 {
@@ -226,6 +237,14 @@ func (s *lifecycleSchedule) ciWatchResult(sub *ciWatchSubscription) CIWatchResul
 			item.Checks = []SourceCIContext{}
 		}
 		item.CIWatchTarget = target
+		if !target.IncludeFailedTests && !target.IncludeFailedJobs || item.State != "failed" {
+			item.FailedJobTests = nil
+			item.FailureDetailState = ""
+		}
+		item.FailedJobTests = ciWatchFailedJobRows(item.FailedJobTests, target, item.failedJobRepository)
+		if target.IncludeFailedJobs && !target.IncludeFailedTests && len(item.FailedJobTests) > 0 {
+			item.FailureDetailState = "unavailable"
+		}
 		if item.State != "pending" || item.Reason != "ci_merge_base_mismatch" {
 			item.MergeBaseMismatch = nil
 		}
@@ -386,74 +405,11 @@ func (e *Engine) claimCIWatch(ctx context.Context, readers map[string]TargetRead
 
 func (e *Engine) observeCIWatch(ctx context.Context, target lifecycleTarget, s *lifecycleSchedule) error {
 	claim := target.watch
-	ctx = claim.ctx
+	ctx = reviewprovider.WithGitHubCaller(claim.ctx, "ci_watch")
+	ctx = reviewprovider.WithGitHubTarget(ctx, target.repository, target.number)
 	item := CIWatchItem{State: "pending", Reason: "ci_watch_source_unavailable", Checks: []SourceCIContext{}}
 	var providerErr error
-	defer func() {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		entry := claim.entry
-		if ctx.Err() != nil {
-			var limit *reviewprovider.Error
-			if !errors.As(providerErr, &limit) || limit.RetryAfterSeconds <= 0 {
-				providerErr = nil
-			}
-		}
-		s.finishAccountLocked(target, providerErr, s.options.Now())
-		canceled := ctx.Err() != nil
-		entry.cancel()
-		entry.cancel, entry.inflight = nil, false
-		// The selected test merge may not have been known when a status hint
-		// arrived. Reconcile under the publication lock, including hints that
-		// arrived during the final repository read. Overflow is conservative,
-		// bounded refresh demand, never CI evidence.
-		if canceled && len(entry.owners) > 0 && (len(entry.inflightSHAHints) > 0 || entry.inflightSHAOverflow) {
-			// A hint may arrive after the last freshness-only owner cancels
-			// this read. Without a completed comparison to reconcile it,
-			// retain one bounded refresh for the remaining owners.
-			entry.wanted++
-		} else if !canceled && item.CICommitSHA != "" {
-			refresh := entry.inflightSHAOverflow
-			for _, head := range entry.inflightSHAHints {
-				refresh = refresh || head == item.CICommitSHA
-			}
-			if refresh {
-				entry.wanted++
-			}
-		}
-		entry.inflightSHAHints, entry.inflightSHAOverflow = nil, false
-		if canceled {
-			// Cancellation releases capacity without replacing completed facts
-			// or consuming demand from hints/subscribers that arrived meanwhile.
-			return
-		}
-		entry.done, entry.version = claim.generation, claim.version
-		entry.metadataDone = claim.metadataGeneration
-		entry.next = s.options.Now().Add(ciWatchFallbackInterval)
-		entry.result = item
-		for sub := range entry.owners {
-			// Pin the first eligible fresh source observation before another
-			// completion can replace it, even if this subscriber reads late.
-			for i, owned := range sub.entries {
-				if owned != entry || claim.version < sub.minimum[i] {
-					continue
-				}
-				if sub.bases[i] == "" && item.ObservedHeadSHA == sub.targets[i].HeadSHA && sha.MatchString(item.ObservedBaseSHA) {
-					sub.bases[i] = item.ObservedBaseSHA
-				}
-				// Source movement is terminal for this subscriber's immutable
-				// pins, even if authorization delays delivery across later reads.
-				// Retain only bounded source proof, never another owner's CI facts.
-				if sub.superseded[i] == nil && item.State != "closed" && sha.MatchString(item.ObservedHeadSHA) && sha.MatchString(item.ObservedBaseSHA) && (item.ObservedHeadSHA != sub.targets[i].HeadSHA || sub.bases[i] != "" && item.ObservedBaseSHA != sub.bases[i]) {
-					sub.superseded[i] = &CIWatchItem{State: "superseded", Reason: "ci_watch_source_changed", ObservedHeadSHA: item.ObservedHeadSHA, ObservedBaseSHA: item.ObservedBaseSHA, BaseRef: item.BaseRef, GateRef: item.GateRef, ObservedAt: item.ObservedAt, Checks: []SourceCIContext{}}
-				}
-			}
-			select {
-			case sub.changed <- struct{}{}:
-			default:
-			}
-		}
-	}()
+	defer func() { s.finishCIWatch(ctx, target, claim, item, providerErr, true) }()
 	readCtx, cancel := context.WithTimeout(ctx, reviewprovider.CIObservationTimeout+15*time.Second)
 	defer cancel()
 	repo, err := target.reader.Repository(readCtx, target.repository)
@@ -486,7 +442,7 @@ func (e *Engine) observeCIWatch(ctx context.Context, target lifecycleTarget, s *
 	interested := false
 	for sub := range claim.entry.owners {
 		for i, expected := range sub.targets {
-			if expected.PullNumber == target.number && expected.HeadSHA == pull.HeadSHA && (sub.bases[i] == "" || sub.bases[i] == pull.BaseSHA) {
+			if expected.PullNumber == target.number && (expected.HeadSHA == "" || expected.HeadSHA == pull.HeadSHA) && (sub.bases[i] == "" || sub.bases[i] == pull.BaseSHA) {
 				interested = true
 			}
 		}
@@ -548,6 +504,19 @@ func (e *Engine) observeCIWatch(ctx context.Context, target lifecycleTarget, s *
 		item.Reason = "ci_watch_gate_changed"
 		return nil
 	}
+	if reader, ok := target.reader.(scopedStackCIReader); ok && pull.HeadRepositoryID == repo.ID &&
+		reviewprovider.ScopedStackCIEligible(repo.ID, pull.BaseRef) &&
+		(observation.State == "pending" || observation.State == "unproven") && (!ciWatchRequiredFailure(observation) || onlyReportsFailed(observation)) {
+		proof, scopedErr := reader.ObserveScopedStackCI(readCtx, observation)
+		if scopedErr != nil {
+			if providerErr == nil || lifecycleProviderDelay(scopedErr, 0) > lifecycleProviderDelay(providerErr, 0) {
+				providerErr = scopedErr
+			}
+		} else if applyScopedStackCI(target.project, observation, &item, proof) {
+			item.FailedWithoutCodeChange = item.State == "failed" && observation.Actions != nil && rerunsWithoutChange(observation.Actions.Runs, []int64{proof.RunID})
+			return nil
+		}
+	}
 	summary := summarizeSourceCI(observation)
 	if observation.Reason == "ci_merge_base_mismatch" && observation.Candidate != nil && observation.Candidate.MergeBaseMismatch != nil {
 		facts := *observation.Candidate.MergeBaseMismatch
@@ -573,7 +542,16 @@ func (e *Engine) observeCIWatch(ctx context.Context, target lifecycleTarget, s *
 	if ciWatchRequiredFailure(observation) {
 		item.State, item.Reason = "failed", "ci_required_checks_failed"
 	}
+	if item.State == "failed" && ciWatchHoldsEarlyReport(observation) {
+		item.State, item.Reason = "pending", "ci_watch_check_pending"
+	}
 	item.ObservationKey = ciWatchObservationKey(target.project, observation, item)
+	if item.State == "failed" {
+		item.FailedWithoutCodeChange = requiredFailuresWithoutChange(observation)
+		item.FailedJobTests = ciWatchFailedJobDetails(observation, item.Checks)
+		item.failedJobRepository = observation.Target.Repository
+	}
+
 	if item.State == "pending" {
 		item.WorkflowFailures = ciWatchValidatedWorkflowFailures(observation, claim.workflowIDs, workflowFailures)
 		if len(item.WorkflowFailures) > 0 {
@@ -682,6 +660,72 @@ func ciWatchValidatedWorkflowFailures(o reviewprovider.CIObservation, ids []int6
 // A change key describes relevant proof, not its collection time or scheduling.
 // It cannot authorize CI or provider work; an equal eligible verdict only keeps
 // a reader subscribed to the same shared observer while preserving its facts.
+type scopedStackCIReader interface {
+	ObserveScopedStackCI(context.Context, reviewprovider.CIObservation) (*reviewprovider.ScopedStackCI, error)
+}
+
+// applyScopedStackCI projects the watch-only result without changing the
+// default branch's provider authority or any retained merge-gate evidence.
+func applyScopedStackCI(project string, observation reviewprovider.CIObservation, item *CIWatchItem, proof *reviewprovider.ScopedStackCI) bool {
+	if proof == nil || observation.Candidate == nil || observation.Candidate.MergeSHA != proof.MergeSHA ||
+		observation.Candidate.MergeState != "verified" || !sha.MatchString(proof.MergeSHA) ||
+		proof.Check.Name != reviewprovider.ScopedStackCIContext || proof.Check.HeadSHA != item.ObservedHeadSHA ||
+		proof.Check.ID <= 0 || proof.Check.AppID <= 0 || proof.Check.Status != "completed" ||
+		proof.RunID <= 0 || proof.RunAttempt <= 0 || proof.ObservedAt.Before(observation.ObservedAt) {
+		return false
+	}
+	detail := SourceCIContext{
+		Context:  proof.Check.Name,
+		AppID:    proof.Check.AppID,
+		CheckRun: &SourceCICheckRun{ID: proof.Check.ID, Status: proof.Check.Status, Conclusion: proof.Check.Conclusion},
+	}
+	switch proof.Check.Conclusion {
+	case "success":
+		detail.State = "satisfied"
+	case "failure", "timed_out", "startup_failure":
+		detail.State, detail.Reason = "failed", "ci_required_checks_failed"
+	default:
+		return false
+	}
+	// The default branch's other required checks keep their own verdicts.
+	others := reviewprovider.CIObservation{Assessment: reviewprovider.RequiredCIAssessment{Checks: proof.Others}, Results: observation.Results}
+	rest, err := sourceCIContextDetails(&others)
+	if err != nil {
+		return false
+	}
+	checks := append([]SourceCIContext{detail}, rest...)
+	item.Satisfied, item.Failed, item.Pending, item.Unproven = 0, 0, 0, 0
+	for _, check := range checks {
+		switch check.State {
+		case "satisfied":
+			item.Satisfied++
+		case "failed":
+			item.Failed++
+		case "pending":
+			item.Pending++
+		default:
+			item.Unproven++
+		}
+	}
+	switch {
+	case item.Failed > 0:
+		item.State, item.Reason = "failed", "ci_required_checks_failed"
+	case item.Unproven > 0:
+		item.State, item.Reason = "pending", "ci_required_checks_unproven"
+	case item.Pending > 0:
+		item.State, item.Reason = "pending", "ci_watch_check_pending"
+	default:
+		item.State, item.Reason = "passed", ""
+	}
+	item.GateRef, item.CICommitSHA, item.Selection = item.BaseRef, proof.MergeSHA, "test_merge"
+	item.ObservedAt = proof.ObservedAt.UTC().Format(time.RFC3339Nano)
+	item.Required, item.Checks = int64(len(checks)), checks
+	key := ciWatchObservationKey(project, observation, *item)
+	digest := sha256.Sum256([]byte(fmt.Sprintf("stack-ci-v1 %s %d %d", key, proof.RunID, proof.RunAttempt)))
+	item.ObservationKey = hex.EncodeToString(digest[:])
+	return true
+}
+
 func ciWatchObservationKey(project string, observation reviewprovider.CIObservation, item CIWatchItem) string {
 	type check struct {
 		SourceCIContext
@@ -717,14 +761,6 @@ func ciWatchObservationKey(project string, observation reviewprovider.CIObservat
 	return hex.EncodeToString(digest[:])
 }
 
-// Webhooks wake only active subscriptions; no unobserved repository inventory
-// is synthesized and no watch survives its last caller.
-func (s *lifecycleSchedule) hintCIWatches(hint githubhook.Hint) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.hintCIWatchesLocked(hint)
-}
-
 func (s *lifecycleSchedule) hintCIWatchesLocked(hint githubhook.Hint) {
 	for _, entry := range s.watches {
 		if entry.key.binding.repository != hint.RepositoryID {
@@ -745,6 +781,9 @@ func (s *lifecycleSchedule) hintCIWatchesLocked(hint githubhook.Hint) {
 		}
 		branch := hint.BranchRef != "" && (entry.result.BaseRef == "" || hint.BranchRef == entry.result.BaseRef || hint.BranchRef == entry.result.GateRef)
 		knownCI := hint.HeadSHA != "" && hint.HeadSHA == entry.result.CICommitSHA
+		if !hint.Metadata && !branch && ciWatchHintIrrelevant(entry.result, hint) {
+			continue
+		}
 		if hint.Metadata && explicit || hint.CI && (sameHead || branch || knownCI || explicit) {
 			entry.wanted++
 			if hint.Metadata && explicit {
@@ -769,7 +808,38 @@ func (s *lifecycleSchedule) hintCIWatchesLocked(hint githubhook.Hint) {
 	}
 }
 
-// Caller holds the scheduler lock; selection remains per admitted subscriber.
+// ciWatchHintIrrelevant reports a check event that cannot move the watch's
+// current verdict: a run or suite that is only starting, or a check outside
+// the complete required set the verdict was judged on. The same rule as
+// lifecycle hint admission.
+func ciWatchHintIrrelevant(result CIWatchItem, hint githubhook.Hint) bool {
+	if result.State != "pending" && result.State != "passed" && result.State != "failed" {
+		return false
+	}
+	if hint.Progress || hint.Started && result.State == "pending" {
+		return true
+	}
+	if hint.CheckName == "" || result.Required <= 0 || int64(len(result.Checks)) != result.Required {
+		return false
+	}
+	for _, check := range result.Checks {
+		if check.Context == hint.CheckName {
+			return false
+		}
+	}
+	return true
+}
+
+// Webhooks wake only active subscriptions; no unobserved repository inventory
+// is synthesized and no watch survives its last caller.
+func (s *lifecycleSchedule) hintCIWatches(hint githubhook.Hint) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.hintCIWatchesLocked(hint)
+}
+
+// Called under the scheduler lock, with exactly the same owner membership as
+// workflow attention. The set is bounded at subscription admission.
 func ciWatchMainJobUnion(entry *ciWatchEntry, additional *ciWatchMainJobRequest) []reviewprovider.CIMainJobSelector {
 	wanted := map[reviewprovider.CIMainJobSelector]bool{}
 	if additional != nil {

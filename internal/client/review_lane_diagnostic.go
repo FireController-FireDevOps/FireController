@@ -2,7 +2,9 @@ package client
 
 import (
 	"context"
+	"errors"
 	"net/http"
+	"net/url"
 	"time"
 )
 
@@ -51,7 +53,16 @@ func (c *Client) ReviewLaneDiagnostic(ctx context.Context, channel string) (Revi
 	}
 	var out ReviewLaneDiagnostic
 	path := c.projectPath("reviews", "lanes", channel, "diagnostics")
-	err := c.requestBounded(ctx, http.MethodGet, path, nil, true, "", nil, http.StatusOK, false, &out, maxResponseBytes, decodeReviewResponse)
+	// Older clients decode strictly and would reject an unknown field, so the
+	// service adds selection only on this explicit opt-in.
+	err := c.requestBounded(ctx, http.MethodGet, path, url.Values{"include_selection": {"true"}}, true, "", nil, http.StatusOK, false, &out, maxResponseBytes, decodeReviewResponse)
+	var failure *Error
+	if errors.As(err, &failure) && failure.Status == http.StatusBadRequest && failure.Code == "validation_failed" {
+		// A service that predates the opt-in refuses the unknown query field.
+		// The channel is already valid, so read the original shape instead.
+		out = ReviewLaneDiagnostic{}
+		err = c.requestBounded(ctx, http.MethodGet, path, nil, true, "", nil, http.StatusOK, false, &out, maxResponseBytes, decodeReviewResponse)
+	}
 	if err != nil {
 		return ReviewLaneDiagnostic{}, err
 	}

@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"regexp"
+	"slices"
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/publicsitemodel"
@@ -19,19 +20,50 @@ func manifestForContent(content Content) Manifest {
 }
 
 func canonicalJobStatus(value string) bool {
-	return value == "active" || value == "parked" || value == "blocked" || value == "completed"
+	return value == "active" || value == "parked" || value == "blocked" || value == "completed" || value == "dropped"
 }
 
-func orderedTitleSubsequence(values, enrolled []string) bool {
+// Match the historical headline and status to one retained progress card.
+// Later milestones carry only a title and must follow the headline in order.
+func orderedLaneSubsequence(lane WorkerLane, enrolled []Card) bool {
 	position := 0
-	for _, value := range values {
-		for position < len(enrolled) && enrolled[position] != value {
+	for i, title := range lane.Milestones {
+		for position < len(enrolled) && (enrolled[position].Title != title ||
+			i == 0 && enrolled[position].Status != lane.Status) {
 			position++
 		}
 		if position == len(enrolled) {
 			return false
 		}
 		position++
+	}
+	return true
+}
+
+// Historical snapshots omit the worker IDs of selected progress cards. Each
+// selected occurrence still belongs to at most one linked worker lane.
+func retainedLaneTitlesFit(lanes []WorkerLane, enrolled []Card) bool {
+	type headline struct{ title, status string }
+	remaining := make(map[string]int, len(enrolled))
+	heads := make(map[headline]int, len(enrolled))
+	for _, card := range enrolled {
+		remaining[card.Title]++
+		heads[headline{card.Title, card.Status}]++
+	}
+	for _, lane := range lanes {
+		if len(lane.Milestones) != 0 {
+			key := headline{lane.Milestones[0], lane.Status}
+			if heads[key] == 0 {
+				return false
+			}
+			heads[key]--
+		}
+		for _, title := range lane.Milestones {
+			if remaining[title] == 0 {
+				return false
+			}
+			remaining[title]--
+		}
 	}
 	return true
 }
@@ -53,13 +85,12 @@ func validateCurrentEditorial(ctx context.Context, tx *sql.Tx, r record, stored 
 		for i := range expected.Progress {
 			progress[expected.Progress[i].Key] = i
 		}
-		selectedTitles := make([]string, 0, len(stored.JobRefs))
+		selectedCards := make([]Card, 0, len(stored.JobRefs))
 		for _, ref := range stored.JobRefs {
 			i, found := progress[ref.Key]
 			if !found {
 				return unavailable()
 			}
-			selectedTitles = append(selectedTitles, expected.Progress[i].Title)
 			var status string
 			for _, card := range observed.Progress {
 				if card.Key == ref.Key {
@@ -71,11 +102,14 @@ func validateCurrentEditorial(ctx context.Context, tx *sql.Tx, r record, stored 
 				return unavailable()
 			}
 			expected.Progress[i].Status = status
+			selectedCards = append(selectedCards, expected.Progress[i])
 		}
 		lanes := make(map[string]int, len(expected.WorkerLanes))
 		for i := range expected.WorkerLanes {
 			lanes[expected.WorkerLanes[i].Key] = i
 		}
+		linkedLanes := make([]WorkerLane, 0, len(stored.WorkerRefs))
+		byWorker := make(map[string]*WorkerLane, len(stored.WorkerRefs))
 		for _, ref := range stored.WorkerRefs {
 			i, found := lanes[ref.Key]
 			if !found {
@@ -88,7 +122,7 @@ func validateCurrentEditorial(ctx context.Context, tx *sql.Tx, r record, stored 
 					break
 				}
 			}
-			if lane == nil || lane.Label != ref.Label || len(lane.Milestones) > MaxMilestones || !orderedTitleSubsequence(lane.Milestones, selectedTitles) {
+			if lane == nil || lane.Label != ref.Label || len(lane.Milestones) > MaxMilestones || !orderedLaneSubsequence(*lane, selectedCards) {
 				return unavailable()
 			}
 			if len(lane.Milestones) == 0 {
@@ -98,11 +132,24 @@ func validateCurrentEditorial(ctx context.Context, tx *sql.Tx, r record, stored 
 			} else if lane.Headline != lane.Milestones[0] || !canonicalJobStatus(lane.Status) {
 				return unavailable()
 			}
+			// Multiple labelled references to one worker project the same
+			// selected jobs. Count that worker once and require identical facts.
+			if prior := byWorker[ref.WorkerID]; prior == nil {
+				byWorker[ref.WorkerID] = lane
+				linkedLanes = append(linkedLanes, *lane)
+			} else if prior.Status != lane.Status || !slices.Equal(prior.Milestones, lane.Milestones) {
+				return unavailable()
+			}
 			expected.WorkerLanes[i].Headline = lane.Headline
 			expected.WorkerLanes[i].Status = lane.Status
 			expected.WorkerLanes[i].Milestones = append([]string{}, lane.Milestones...)
 		}
+		if !retainedLaneTitlesFit(linkedLanes, selectedCards) {
+			return unavailable()
+		}
 	}
+	// Which pages visitors may open is a setting; the public page never says it.
+	expected.Visitors = nil
 	expectedJSON, err := json.Marshal(expected)
 	if err != nil {
 		return unavailable()
@@ -135,7 +182,7 @@ func validPublicationTime(value string) bool {
 // source observations or fabricate missing public history.
 func ValidateSnapshot(ctx context.Context, tx *sql.Tx) error {
 	var malformed bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM project_publications WHERE length(CAST(project_id AS BLOB))>128 OR length(CAST(slug AS BLOB))>64 OR length(CAST(round_salt AS BLOB))<>44 OR length(CAST(generation AS BLOB)) NOT IN (0,50) OR length(CAST(public_updated_at AS BLOB))>64 OR length(CAST(refresh_error AS BLOB))>64)`).Scan(&malformed); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM project_publications WHERE length(CAST(project_id AS BLOB))>128 OR length(CAST(slug AS BLOB))>64 OR length(CAST(round_salt AS BLOB))<>44 OR length(CAST(generation AS BLOB)) NOT IN (0,50) OR length(CAST(public_updated_at AS BLOB))>64 OR length(CAST(refresh_error AS BLOB))>64 OR length(CAST(text_confirmed_at AS BLOB))>64)`).Scan(&malformed); err != nil {
 		return err
 	}
 	if malformed {
@@ -171,6 +218,9 @@ func ValidateSnapshot(ctx context.Context, tx *sql.Tx) error {
 				return unavailable()
 			}
 		} else if r.publicRevision < 0 || !publicGenerationPattern.MatchString(r.generation) || !validPublicationTime(r.updated) {
+			return unavailable()
+		}
+		if r.confirmed != "" && !validPublicationTime(r.confirmed) {
 			return unavailable()
 		}
 		if err = validatePublicHistory(ctx, tx, r, manifest); err != nil {

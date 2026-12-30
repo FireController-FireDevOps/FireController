@@ -48,17 +48,7 @@ func (d *HostedDriver) checkReplyWaits(ctx context.Context) {
 			if ctx.Err() != nil {
 				return
 			}
-			// Keep the normal bounded backoff, but a failed source read is
-			// not a successful observation of silence.
-			seen = reviewexec.HostedReplyObservation{SourceReadFailed: true}
-			var failure *reviewprovider.Error
-			if errors.As(err, &failure) && failure.Code == "provider_rate_limited" &&
-				(failure.Status == http.StatusTooManyRequests || failure.Status == http.StatusForbidden) &&
-				!failure.OutcomeUnknown && failure.RetryTiming.State == "proven" &&
-				!failure.RetryTiming.ObservedAt.IsZero() && failure.RetryTiming.NotBefore.After(failure.RetryTiming.ObservedAt) &&
-				failure.RetryTiming.NotBefore.Sub(failure.RetryTiming.ObservedAt) <= 24*time.Hour {
-				seen.SourceRetryNotBefore = failure.RetryTiming.NotBefore
-			}
+			seen = hostedReplyReadFailure(err)
 		}
 		if _, err := d.engine.RecordHostedReplyCheck(ctx, check, seen); err != nil && ctx.Err() == nil {
 			slog.Warn("hosted reply wait update failed", "operation_id", check.OperationID, "error", err)
@@ -73,10 +63,13 @@ func (d *HostedDriver) checkReplyWaits(ctx context.Context) {
 // attributed to this query is ignored, so a late answer to another query never
 // drives this wait.
 func (d *HostedDriver) observeReply(ctx context.Context, check reviewexec.HostedReplyCheck) (reviewexec.HostedReplyObservation, error) {
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	ctx, cancel := context.WithTimeout(reviewprovider.WithGitHubCaller(ctx, "hosted_recovery"), reviewexec.HostedReplyCallTimeout)
 	defer cancel()
 	query := check.Query
-	repository := query.Anchor.Repository
+	repository := check.Repository
+	if repository == "" {
+		return reviewexec.HostedReplyObservation{}, errors.New("current hosted reply repository binding unavailable")
+	}
 	pull, err := d.provider.Pull(ctx, repository, check.PullNumber)
 	if err != nil {
 		return reviewexec.HostedReplyObservation{}, err
@@ -90,6 +83,22 @@ func (d *HostedDriver) observeReply(ctx context.Context, check reviewexec.Hosted
 		return reviewexec.HostedReplyObservation{}, err
 	}
 	return attributeHostedReply(seen, query, comments, time.Now().UTC())
+}
+
+// An unavailable GitHub read is neither observed silence nor proof that the
+// target moved. Apply only the existing typed, proven rate-limit floor.
+func hostedReplyReadFailure(err error) reviewexec.HostedReplyObservation {
+	seen := reviewexec.HostedReplyObservation{SourceReadFailed: true}
+	var failure *reviewprovider.Error
+	if errors.As(err, &failure) && failure.Code == "provider_rate_limited" &&
+		(failure.Status == http.StatusTooManyRequests || failure.Status == http.StatusForbidden) &&
+		!failure.OutcomeUnknown && failure.RetryTiming.State == "proven" &&
+		!failure.RetryTiming.ObservedAt.IsZero() &&
+		failure.RetryTiming.NotBefore.After(failure.RetryTiming.ObservedAt) &&
+		failure.RetryTiming.NotBefore.Sub(failure.RetryTiming.ObservedAt) <= 24*time.Hour {
+		seen.SourceRetryNotBefore = failure.RetryTiming.NotBefore
+	}
+	return seen
 }
 
 func attributeHostedReply(seen reviewexec.HostedReplyObservation, query reviewexec.HostedAllowanceQuery, comments []reviewprovider.IssueComment, observedAt time.Time) (reviewexec.HostedReplyObservation, error) {

@@ -33,15 +33,14 @@ func TestProjectHandleAssignmentExplicitAndAutomaticCollisions(t *testing.T) {
 	if handle, err := assign("project_one", "chosen"); err != nil || handle != "chosen" {
 		t.Fatalf("explicit handle failed: %q %v", handle, err)
 	}
-	assertHandleConflict := func(err error) {
-		t.Helper()
+	if _, err = assign("project_two", "chosen"); err == nil {
+		t.Fatal("explicit collision accepted")
+	} else {
 		var failure *Error
 		if !errors.As(err, &failure) || failure.Code != "project_handle_conflict" || failure.Status != 409 {
-			t.Fatalf("expected project_handle_conflict (409), got %v", err)
+			t.Fatalf("incorrect collision refusal: %v", err)
 		}
 	}
-	_, err = assign("project_two", "chosen")
-	assertHandleConflict(err)
 	handle, err := assign("project_two", "")
 	if err != nil || handle != "shared-name" {
 		t.Fatalf("automatic base handle failed: %q %v", handle, err)
@@ -59,15 +58,17 @@ func TestProjectHandleAssignmentExplicitAndAutomaticCollisions(t *testing.T) {
 	if _, err = s.DB().Exec(`INSERT INTO projects(id,name,github_repository_id,repository) VALUES('reserved','Reserved ID',4,'owner/four'),('project_four','Other',5,'owner/five')`); err != nil {
 		t.Fatal(err)
 	}
-	_, err = assign("project_four", "reserved")
-	assertHandleConflict(err)
-	if _, err = s.DB().Exec(`CREATE TABLE project_publications(project_id TEXT PRIMARY KEY REFERENCES projects(id),slug TEXT NOT NULL UNIQUE,enabled INTEGER NOT NULL CHECK(enabled IN (0,1)));
+	if _, err = assign("project_four", "reserved"); err == nil {
+		t.Fatal("handle colliding with another opaque project identity was accepted")
+	}
+	if _, err = s.DB().Exec(`DROP TABLE project_publications; CREATE TABLE project_publications(project_id TEXT PRIMARY KEY REFERENCES projects(id),slug TEXT NOT NULL UNIQUE,enabled INTEGER NOT NULL CHECK(enabled IN (0,1)));
 		INSERT INTO project_publications(project_id,slug,enabled) VALUES('project_one','reserved-pub',1);
 		INSERT INTO projects(id,name,github_repository_id,repository) VALUES('project_five','Reserved Pub',6,'owner/six')`); err != nil {
 		t.Fatal(err)
 	}
-	_, err = assign("project_five", "reserved-pub")
-	assertHandleConflict(err)
+	if _, err = assign("project_five", "reserved-pub"); err == nil {
+		t.Fatal("explicit handle colliding with another project's publication slug was accepted")
+	}
 	if automatic, err := assignName("project_five", "Reserved Pub", ""); err != nil || automatic == "reserved-pub" || !strings.HasPrefix(automatic, "reserved-pub-") {
 		t.Fatalf("automatic publication collision did not receive a stable suffix: %q %v", automatic, err)
 	}
@@ -79,7 +80,7 @@ func TestProjectHandleSyntax(t *testing.T) {
 			t.Fatalf("valid handle refused: %q", value)
 		}
 	}
-	for _, value := range []string{"", "FireMUD", "-start", "end-", "two words", "under_score", "é›ª"} {
+	for _, value := range []string{"", "FireMUD", "-start", "end-", "two words", "under_score", "雪"} {
 		if ValidProjectHandle(value) {
 			t.Fatalf("invalid handle accepted: %q", value)
 		}

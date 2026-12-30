@@ -2,6 +2,7 @@ package cli_test
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -10,28 +11,36 @@ import (
 
 	"github.com/FireController-FireDevOps/FireController/internal/cli"
 	"github.com/FireController-FireDevOps/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/opvars"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
 	"github.com/FireController-FireDevOps/FireController/internal/reviews"
 )
 
-func reviewExecutionFixture(t *testing.T) (*serviceFixture, string, string) {
-	f, project, worker, enroll := reviewExecutionBeforeEnrollmentFixture(t)
+func reviewExecutionFixture(t *testing.T, native ...bool) (*serviceFixture, string, string) {
+	t.Helper()
+	f, project, worker, enroll := reviewExecutionBeforeEnrollmentFixture(t, native...)
 	enroll()
 	return f, project, worker
 }
 
-func reviewExecutionBeforeEnrollmentFixture(t *testing.T) (*serviceFixture, string, string, func()) {
+// Adoption is naturally applied before queue enrollment. Keep the public
+// handlers available at that boundary without deleting product-created defaults.
+func reviewExecutionBeforeEnrollmentFixture(t *testing.T, native ...bool) (*serviceFixture, string, string, func()) {
 	t.Helper()
 	f := setupServiceFixture(t)
 	project := f.project(t, "execution-fixture")
 	worker := f.worker(t, project, "Builder")
-	if err := reviews.EnsureSchema(t.Context(), f.store); err != nil {
-		t.Fatal(err)
-	}
 	if err := reviewexec.EnsureSchema(t.Context(), f.store); err != nil {
 		t.Fatal(err)
 	}
-	engine, err := reviewexec.New(f.store, []reviewexec.Capability{{ID: "fixture", Provider: "synthetic", Account: "fixture", Channels: []string{"cli", "hosted"}}})
+	if err := reviews.EnsureSchema(t.Context(), f.store); err != nil {
+		t.Fatal(err)
+	}
+	var options []reviewexec.EngineOption
+	if len(native) > 0 && native[0] {
+		options = append(options, reviewexec.WithNativeProjection())
+	}
+	engine, err := reviewexec.New(f.store, []reviewexec.Capability{{ID: "fixture", Provider: "synthetic", Account: "fixture", Channels: []string{"cli", "hosted"}}}, options...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,7 +52,7 @@ func reviewExecutionBeforeEnrollmentFixture(t *testing.T) (*serviceFixture, stri
 		t.Fatal(err)
 	}
 	zero := int64(0)
-	if _, err := engine.ConfigurePolicy(t.Context(), scope, "policy", reviewexec.PolicyConfiguration{ExpectedRevision: &zero, RequiredChannels: []string{"cli"}, PausedChannels: []string{}, MaxReviewFiles: 0}); err != nil {
+	if _, err := engine.ConfigurePolicy(t.Context(), scope, "policy", reviewexec.PolicyConfiguration{ExpectedRevision: &zero, RequiredChannels: []string{"cli"}, MaxReviewFiles: 0}); err != nil {
 		t.Fatal(err)
 	}
 	enroll := func() {
@@ -56,12 +65,21 @@ func reviewExecutionBeforeEnrollmentFixture(t *testing.T) (*serviceFixture, stri
 	mux := http.NewServeMux()
 	mux.Handle("/", f.handler)
 	engine.Register(mux)
+	opvars.Register(mux, f.store, engine.SettingStores()...)
 	f.handler = mux
 	return f, project, worker, enroll
 }
 
 func reviewRequestArgs() []string {
 	return []string{"reviews", "request", "2", "--key", "explicit-review-key", "--expect-config", "1", "--channel", "cli", "--head", strings.Repeat("a", 40), "--wait-seconds", "0"}
+}
+
+func TestReviewExecutionCLIExplicitOrderWire(t *testing.T) {
+	testReviewExecutionCLIBypassWire(t, "--out-of-order", "allow_out_of_order")
+}
+
+func TestReviewExecutionCLIFileLimitOverrideWire(t *testing.T) {
+	testReviewExecutionCLIBypassWire(t, "--override-file-limit", "override_file_limit")
 }
 
 const (
@@ -77,6 +95,46 @@ func wireCLIProfile(t *testing.T, service string) string {
 	return fixture(t, encode(t, map[string]any{"version": 1, "profiles": map[string]any{
 		"chosen": map[string]any{"server_url": service, "instance_id": wireInstance, "project_id": wireProject, "worker_id": wireWorker, "credential_file": credential},
 	}}))
+}
+
+func testReviewExecutionCLIBypassWire(t *testing.T, flag, wire string) {
+	for _, choice := range []struct {
+		name, argument string
+		enabled        bool
+	}{{"default", "", false}, {"bare", flag, true}, {"true", flag + "=true", true}, {"false", flag + "=false", false}} {
+		t.Run(choice.name, func(t *testing.T) {
+			var posts atomic.Int64
+			want := `{"expected_configuration_revision":1,"pull_number":2,"channel":"cli","head_sha":"` + strings.Repeat("a", 40) + `"`
+			if choice.enabled {
+				want += `,"` + wire + `":true`
+			}
+			want += `}`
+			service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if r.URL.Path == "/api/v1/instance" {
+					_ = json.NewEncoder(w).Encode(map[string]string{"instance_id": wireInstance})
+					return
+				}
+				posts.Add(1)
+				body, err := io.ReadAll(r.Body)
+				if err != nil || string(body) != want || r.Method != http.MethodPost || r.URL.Path != "/api/v1/projects/"+wireProject+"/reviews/requests" || r.Header.Get("X-FC-Worker") != wireWorker || r.Header.Get("X-FC-Instance") != wireInstance || r.Header.Get("Authorization") != "Bearer "+wireToken || r.Header.Get("Idempotency-Key") != "explicit-review-key" || r.Header.Get("Prefer") != "wait=0" {
+					t.Error("CLI changed exact action or binding", string(body), err)
+				}
+				w.WriteHeader(http.StatusAccepted)
+				_ = json.NewEncoder(w).Encode(client.ReviewRequestReceipt{ID: "review_operation_" + strings.Repeat("a", 32), State: "queued", Revision: 1})
+			}))
+			defer service.Close()
+			args := reviewRequestArgs()
+			if choice.argument != "" {
+				// Place a bare boolean immediately before --key to check that it does not consume the key.
+				args = append(append(append([]string{}, args[:3]...), choice.argument), args[3:]...)
+			}
+			receipt := mutationSuccess(t, wireCLIProfile(t, service.URL), "chosen", args...)
+			if receipt["state"] != "queued" || receipt["revision"] != float64(1) || posts.Load() != 1 {
+				t.Fatal("CLI did not return one queued receipt", receipt)
+			}
+		})
+	}
 }
 
 func TestReviewExecutionCLIReadsAndQueuedReceiptRemainBound(t *testing.T) {
@@ -125,6 +183,46 @@ func TestReviewExecutionCLIReadsAndQueuedReceiptRemainBound(t *testing.T) {
 	}
 }
 
+func TestReviewExecutionCLIRecoversLostQueuedReceipt(t *testing.T) {
+	f, project, worker := reviewExecutionFixture(t)
+	var writes atomic.Int64
+	service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/api/v1/projects/"+project+"/reviews/requests" && writes.Add(1) == 1 {
+			committed := httptest.NewRecorder()
+			f.handler.ServeHTTP(committed, r)
+			if committed.Code != http.StatusAccepted {
+				t.Errorf("fixture review request did not commit: HTTP %d", committed.Code)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(committed.Code)
+			_, _ = io.WriteString(w, "{")
+			return
+		}
+		f.handler.ServeHTTP(w, r)
+	}))
+	defer service.Close()
+	path := mutationProfiles(t, f, service.URL, map[string][2]string{"builder": {project, worker}})
+	args := reviewRequestArgs()
+	code, stdout, stderr := mutationInvoke(t, path, "builder", args...)
+	if code != cli.ExitService || stdout != "" || writes.Load() != 1 ||
+		!strings.Contains(stderr, `"outcome_unknown":true`) ||
+		!strings.Contains(stderr, "exact same idempotency key") {
+		t.Fatalf("lost queued receipt was not reported as a single uncertain write: code=%d writes=%d stdout=%s stderr=%s", code, writes.Load(), stdout, stderr)
+	}
+	var id string
+	if err := f.store.DB().QueryRow(`SELECT id FROM review_operations`).Scan(&id); err != nil || id == "" {
+		t.Fatalf("review request was not durable before retry: id=%q err=%v", id, err)
+	}
+	receipt := mutationSuccess(t, path, "builder", args...)
+	if receipt["id"] != id || receipt["state"] != "queued" || receipt["revision"] != float64(1) || writes.Load() != 2 {
+		t.Fatalf("same-key retry did not return original queued receipt: writes=%d receipt=%+v", writes.Load(), receipt)
+	}
+	var count int
+	if err := f.store.DB().QueryRow(`SELECT count(*) FROM review_operations`).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("expected one durable operation after retry: count=%d err=%v", count, err)
+	}
+}
+
 func TestReviewExecutionCLIInvalidArgumentsPrecedeCredentialAndHTTP(t *testing.T) {
 	var requests atomic.Int64
 	service := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { requests.Add(1) }))
@@ -141,6 +239,15 @@ func TestReviewExecutionCLIInvalidArgumentsPrecedeCredentialAndHTTP(t *testing.T
 		{"reviews", "operation", "review_operation_" + strings.Repeat("a", 32), "--worker", "other"},
 		base[:3], replace(2, "0"), replace(2, "2147483648"), replace(2, "+2"), replace(2, "02"), replace(2, "2.0"), replace(4, ""), replace(4, " padded"), replace(4, "bad\nkey"), replace(6, "0"), replace(6, "-1"), replace(6, "01"), replace(6, "1.5"), replace(6, "9223372036854775808"), replace(8, "CLI"), replace(8, "manual"), replace(10, strings.Repeat("A", 40)), replace(10, strings.Repeat("a", 39)), replace(10, string([]byte{255})),
 		append(append([]string(nil), base...), "--head", strings.Repeat("a", 40)), append(append([]string(nil), base...), "--project", "other"), append(append([]string(nil), base...), "extra"),
+	}
+	for _, suffix := range [][]string{{"--out-of-order", "--out-of-order"}, {"--out-of-order=false", "--out-of-order"}, {"--out-of-order="}, {"--out-of-order=1"}, {"--out-of-order=TRUE"}, {"--out-of-order=null"}, {"--out-of-order", "false"}, {"--allow-out-of-order"}} {
+		invalid = append(invalid, append(append([]string{}, base...), suffix...))
+	}
+	for _, suffix := range [][]string{{"--override-file-limit", "--override-file-limit"}, {"--override-file-limit=null"}, {"--override-file-limit=1"}, {"--override-file-limit", "false"}} {
+		invalid = append(invalid, append(append([]string{}, base...), suffix...))
+	}
+	for _, flag := range []string{"--out-of-order", "--out-of-order=true", "--out-of-order=false", "--override-file-limit", "--override-file-limit=false"} {
+		invalid = append(invalid, []string{"reviews", "start", "--channel", "cli", "--key", "automatic", flag})
 	}
 	for _, args := range invalid {
 		code, out, stderr := mutationInvoke(t, path, "chosen", args...)

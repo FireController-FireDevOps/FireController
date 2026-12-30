@@ -63,9 +63,9 @@ func TestManagedSummaryBudgetEscapedDestinationBoundary(t *testing.T) {
 			destination := managedSummaryBudgetDestination(t, root, size)
 			cfg := ScheduleConfig{Destination: destination, Interval: time.Minute, Timeout: 5 * time.Minute, Keep: 1}
 			probe := managedSummaryBudgetProbe(destination)
-			// Even two such summaries fit the larger operator status. Rejection
+			// Such a summary fits the larger operator status. Rejection
 			// must therefore enforce the individual creation-summary boundary.
-			status := Status{State: "scheduled", Destination: destination, Interval: cfg.Interval.String(), Timeout: cfg.Timeout.String(), Keep: cfg.Keep, LastSuccess: &probe, UnregisteredBundle: &probe}
+			status := Status{State: "scheduled", Destination: destination, Interval: cfg.Interval.String(), Timeout: cfg.Timeout.String(), Keep: cfg.Keep, LastSuccess: &probe}
 			body, err := json.Marshal(status)
 			if err != nil || len(body)+1 > maxManagedStatusBytes {
 				t.Fatal("fixture must remain within the larger status budget", len(body), err)
@@ -87,7 +87,7 @@ func TestManagedSummaryBudgetEscapedDestinationBoundary(t *testing.T) {
 			if err != nil || len(entries) != 0 {
 				t.Fatal("configuration validation created filesystem state", len(entries), err)
 			}
-			t.Logf("maximal summary bytes=%d; normalized path bytes=%d; two-summary status bytes=%d", size, len(destination), len(body)+1)
+			t.Logf("maximal summary bytes=%d; normalized path bytes=%d; status bytes=%d", size, len(destination), len(body)+1)
 		})
 	}
 }

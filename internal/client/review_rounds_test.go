@@ -17,6 +17,38 @@ func roundInt(n int64) *int64 { return &n }
 func roundControlSample() client.ReviewRoundControl {
 	return client.ReviewRoundControl{ProjectID: "project-one", PullNumber: 2, Channel: "cli", Configured: true, Revision: 4, Epoch: 2, Closed: true, Minimum: 2, Maximum: 8, Taper: 3, Used: 4, Dry: 1, ActorID: "principal-one", CreatedAt: "2026-10-18T01:00:00Z", UpdatedAt: "2026-10-18T00:59:00Z"}
 }
+
+// Agents read one lane state; used-up rounds and a met clean streak win over a
+// recorded close, as in the web UI (#153: closed=false with 23/23 used).
+func TestReviewRoundsReadDerivesOneLaneState(t *testing.T) {
+	for _, tc := range []struct {
+		edit func(*client.ReviewRoundControl)
+		want string
+	}{
+		{func(v *client.ReviewRoundControl) { v.Closed = false }, client.RoundStateOpen},
+		{func(v *client.ReviewRoundControl) { v.Closed, v.Used, v.Maximum, v.Minimum = false, 23, 23, 0 }, client.RoundStateRoundsUsedUp},
+		{func(v *client.ReviewRoundControl) { v.Used, v.Maximum = 8, 8 }, client.RoundStateRoundsUsedUp},
+		{func(v *client.ReviewRoundControl) { v.Dry, v.Tapered = 3, true }, client.RoundStateCleanStreakMet},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasSuffix(r.URL.Path, "/instance") {
+				handshake(w)
+				return
+			}
+			value := roundControlSample()
+			tc.edit(&value)
+			raw, _ := json.Marshal(value)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(raw)
+		}))
+		got, err := newClient(t, srv).ReviewRoundControl(context.Background(), 2, "cli")
+		srv.Close()
+		if err != nil || got.State != tc.want {
+			t.Fatal(tc.want, got.State, got.StateDetail, err)
+		}
+	}
+}
+
 func TestReviewRoundsReadStrictBindingAndShape(t *testing.T) {
 	for _, mode := range []string{"configured", "unconfigured", "foreign", "wrong-pull", "wrong-channel", "missing", "unknown", "null", "invalid-taper", "invalid-counts", "unconfigured-progress", "invalid-latch", "oversized"} {
 		t.Run(mode, func(t *testing.T) {
@@ -71,6 +103,10 @@ func TestReviewRoundsReadStrictBindingAndShape(t *testing.T) {
 			if mode == "configured" || mode == "unconfigured" {
 				if err != nil || got.Configured != (mode == "configured") {
 					t.Fatal(got, err)
+				}
+				// The sample is closed with 4 of 8 used: a manual close.
+				if want := map[bool]string{true: client.RoundStateClosed, false: client.RoundStateNotConfigured}[mode == "configured"]; got.State != want || got.StateDetail == "" {
+					t.Fatal(got.State, got.StateDetail)
 				}
 			} else {
 				checkError(t, err, "invalid_response")
@@ -251,7 +287,7 @@ func TestReviewRoundsReadCurrentAndHistoricalTaperWithoutInventingOrigin(t *test
 			got, err := newClient(t, server).ReviewRoundControl(context.Background(), 2, channel)
 			server.Close()
 			if threshold >= 1 && threshold <= 1000 {
-				if err != nil || got != value {
+				if got.State, got.StateDetail = "", ""; err != nil || got != value {
 					t.Fatal("current/historical threshold altered or refused", channel, threshold, got, err)
 				}
 			} else {
@@ -352,74 +388,11 @@ func TestReviewRoundsCumulativeFiniteBoundsAndAcceptedReset(t *testing.T) {
 			got, err := newClient(t, server).ReviewRoundControl(context.Background(), 2, "cli")
 			switch mode {
 			case "cumulative", "safe-edge", "accepted-reset", "legacy-carried", "changed-origin-taper":
-				if err != nil || got != value {
+				if got.State, got.StateDetail = "", ""; err != nil || got != value {
 					t.Fatal("lost valid cumulative or carried control", got, err)
 				}
 			default:
 				checkError(t, err, "invalid_response")
-			}
-		})
-	}
-}
-
-func TestReviewRoundsReadDerivesOneLaneState(t *testing.T) {
-	for _, tc := range []struct {
-		edit func(*client.ReviewRoundControl)
-		want string
-	}{
-		{func(v *client.ReviewRoundControl) { v.Closed = false }, client.RoundStateOpen},
-		{func(v *client.ReviewRoundControl) { v.Closed, v.Used, v.Maximum, v.Minimum = false, 23, 23, 0 }, client.RoundStateRoundsUsedUp},
-		{func(v *client.ReviewRoundControl) { v.Used, v.Maximum = 8, 8 }, client.RoundStateRoundsUsedUp},
-		{func(v *client.ReviewRoundControl) { v.Dry, v.Tapered = 3, true }, client.RoundStateCleanStreakMet},
-	} {
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if strings.HasSuffix(r.URL.Path, "/instance") {
-				handshake(w)
-				return
-			}
-			value := roundControlSample()
-			tc.edit(&value)
-			raw, _ := json.Marshal(value)
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write(raw)
-		}))
-		got, err := newClient(t, srv).ReviewRoundControl(context.Background(), 2, "cli")
-		srv.Close()
-		view := client.AgentReviewRounds(got)
-		if err != nil || view.ReviewRoundControl != got || view.State != tc.want || view.StateDetail == "" {
-			t.Fatal(tc.want, view, err)
-		}
-	}
-}
-
-func TestAgentReviewRoundsDisplayGuidanceRespectsIndependentStops(t *testing.T) {
-	for _, tc := range []struct {
-		name      string
-		closed    bool
-		used      int64
-		unbounded bool
-		wantGrant bool
-	}{
-		{"clean streak only", false, 1, false, false},
-		{"also closed", true, 1, false, true},
-		{"also exhausted", false, 3, false, true},
-		{"both stops", true, 3, false, true},
-		{"unbounded count", false, 3, true, false},
-		{"unbounded but closed", true, 3, true, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			input := client.ReviewRoundControl{
-				Configured: true, Tapered: true, Dry: 2, Taper: 2,
-				Closed: tc.closed, Used: tc.used, Maximum: 3, MaximumUnbounded: tc.unbounded,
-			}
-			view := client.AgentReviewRounds(input)
-			if view.ReviewRoundControl != input || view.State != client.RoundStateCleanStreakMet {
-				t.Fatal("display changed retained state or counters", view)
-			}
-			if !strings.Contains(view.StateDetail, "Clean streak met (target 2") ||
-				strings.Contains(view.StateDetail, "authorized grant") != tc.wantGrant ||
-				strings.Contains(view.StateDetail, "raise the target") == tc.wantGrant {
-				t.Fatal("misleading display detail", view.StateDetail)
 			}
 		})
 	}

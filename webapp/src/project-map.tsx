@@ -1,19 +1,20 @@
-import { historyPages, records, useHistoryPage, useRecord } from './project-reads';
+import { TryAgain } from './recovery-notice';
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
-import type { InfiniteData } from '@tanstack/react-query';
+import { historyPages, useHistoryPage, records, useRecord } from './project-reads';
 import { Link, useParams } from 'react-router';
 import { replaceEqualDeep, useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
+import type { InfiniteData } from '@tanstack/react-query';
 import { Pager, ReadState, signalFor, usePaging, useWorkspace } from './workspace';
 import { useProjectHeading } from './presentation-context';
+import { ProjectLanding } from './project-landing';
+import { ProjectNow } from './project-now';
 import { ApiError, projectMapURL } from './api';
 import { terminalBrowserSession } from './browser-session';
+import { DetailGap } from './detail-separator';
 import { EditorialMarkdown } from './editorial-markdown';
+import { RelativeTime } from './relative-time';
 import { notifyReadingNavigation } from './reading-position';
-import {
-  isEditorialChainInvalidated,
-  refreshEditorialFirstPage,
-  subscribeEditorialInvalidation,
-} from './project-metadata';
+import { isMetadataEditorialStale, refreshMetadataEditorial, subscribeMetadataEditorial } from './project-metadata';
 import type {
   JobWorkstream,
   Page,
@@ -25,8 +26,7 @@ import type {
 } from './types';
 
 const pageSize = 20;
-const entryPath = (home: string, id: string) => `${home}/map/entries/${encodeURIComponent(id)}`;
-const date = (value: string) => new Date(value).toLocaleString();
+const entryPath = (home: string, id: string) => `${home}/project/entries/${encodeURIComponent(id)}`;
 
 export function ProjectMap({ headerActions }: { headerActions?: ReactNode }) {
   const label = useProjectHeading('map');
@@ -35,42 +35,48 @@ export function ProjectMap({ headerActions }: { headerActions?: ReactNode }) {
   const [catalogueOpen, setCatalogueOpen] = useState(false);
   return (
     <section className="project-editorial">
-      <header className="project-editorial-heading tab-heading">
+      <header className="page-heading tab-heading">
         <h2>{label}</h2>
         {headerActions}
       </header>
-      <div className="panel project-map-body">
-        <ProjectEditorial />
-        <details className="editorial-catalogue" onToggle={(event) => setCatalogueOpen(event.currentTarget.open)}>
-          <summary>Browse the entry catalogue and archive</summary>
-          <div className="editorial-catalogue-content">
-            <p className="muted">
-              The Project page above follows editorial order. This catalogue is for locating individual entries and
-              archived history.
-            </p>
-            <div className="filters">
-              <label>
-                Kind
-                <select
-                  aria-label="Map entry kind"
-                  value={kind}
-                  onChange={(event) => setKind(event.target.value as ProjectMapKind | '')}
-                >
-                  <option value="">All kinds</option>
-                  <option value="section">Sections</option>
-                  <option value="workstream">Workstreams</option>
-                  <option value="return_point">Return points</option>
-                </select>
-              </label>
-              <label className="checkbox-label">
-                <input type="checkbox" checked={archived} onChange={(event) => setArchived(event.target.checked)} />
-                Archived entries
-              </label>
-            </div>
-            {catalogueOpen && <MapList key={`${kind}/${archived}`} kind={kind} archived={archived} />}
+      <ProjectLanding
+        plain={
+          <>
+            <ProjectEditorial />
+            <ProjectNow />
+          </>
+        }
+        rest={<ProjectEditorial optional />}
+      />
+      <details className="fold editorial-catalogue" onToggle={(event) => setCatalogueOpen(event.currentTarget.open)}>
+        <summary>Browse the entry catalogue and archive</summary>
+        <div className="editorial-catalogue-content">
+          <p className="muted">
+            The Project page above follows editorial order. This catalogue is for locating individual entries and
+            archived history.
+          </p>
+          <div className="filters">
+            <label>
+              Kind
+              <select
+                aria-label="Map entry kind"
+                value={kind}
+                onChange={(event) => setKind(event.target.value as ProjectMapKind | '')}
+              >
+                <option value="">All kinds</option>
+                <option value="section">Sections</option>
+                <option value="workstream">Workstreams</option>
+                <option value="return_point">Return points</option>
+              </select>
+            </label>
+            <label className="checkbox-label">
+              <input type="checkbox" checked={archived} onChange={(event) => setArchived(event.target.checked)} />
+              Archived entries
+            </label>
           </div>
-        </details>
-      </div>
+          {catalogueOpen && <MapList key={`${kind}/${archived}`} kind={kind} archived={archived} />}
+        </div>
+      </details>
     </section>
   );
 }
@@ -78,17 +84,17 @@ export function ProjectMap({ headerActions }: { headerActions?: ReactNode }) {
 type EditorialPage = Page<ProjectMapEntry> & { restartCursor?: string };
 type EditorialData = InfiniteData<EditorialPage, string | undefined>;
 
-function ProjectEditorial() {
+/** The project's own words. Below a page's handwritten top they are optional, so nothing says when there are none. */
+export function ProjectEditorial({ optional = false }: { optional?: boolean }) {
   const { session, key, fail } = useWorkspace();
   const client = useQueryClient();
   const queryKey = [...key, 'map-editorial'];
-  const isInvalidated = () => isEditorialChainInvalidated(client, queryKey);
+  const isStale = () => isMetadataEditorialStale(client, key);
   const invalidated = useSyncExternalStore(
-    (listener) => subscribeEditorialInvalidation(client, listener),
-    isInvalidated,
-    isInvalidated,
+    (listener) => subscribeMetadataEditorial(client, listener),
+    isStale,
+    isStale,
   );
-  const refreshOnReturn = useRef(invalidated);
   const query = useInfiniteQuery({
     queryKey,
     refetchOnMount: false,
@@ -124,60 +130,60 @@ function ProjectEditorial() {
     },
     staleTime: Infinity,
   });
-  // A later page can repeat an entry that moved after the cursor. Keep its
-  // first position and title until the query refreshes, without changing cursors.
+  const resumeInvalidatedOnMount = useRef(invalidated);
   const restartCursor = query.data?.pages.at(-1)?.restartCursor;
   const attemptedRestart = useRef<string | undefined>(undefined);
   const seen = new Set<string>();
-  const entries = (query.data?.pages ?? []).flatMap((page) =>
-    page.items.filter((entry) => {
-      if (seen.has(entry.id)) return false;
-      seen.add(entry.id);
-      return true;
-    }),
-  );
+  const entries =
+    query.data?.pages.flatMap((page) =>
+      page.items.filter((entry) => {
+        if (seen.has(entry.id)) return false;
+        seen.add(entry.id);
+        return true;
+      }),
+    ) ?? [];
   const cachedQueryError = query.isFetchNextPageError || query.isRefetchError ? query.error : undefined;
   const terminalCachedQueryError =
     entries.length > 0 && cachedQueryError instanceof ApiError && terminalBrowserSession(cachedQueryError);
+  const stale = invalidated || restartCursor !== undefined || (query.isRefetchError && !query.isFetchNextPageError);
   const terminalInitialError =
     query.isLoadingError && query.error instanceof ApiError && terminalBrowserSession(query.error);
-  const stale =
-    invalidated ||
-    restartCursor !== undefined ||
-    query.isLoadingError ||
-    (query.isRefetchError && !query.isFetchNextPageError);
-  const idle = () => client.getQueryState(queryKey)?.fetchStatus === 'idle';
+  const retryInitial = query.isLoadingError && !terminalInitialError;
   useEffect(() => {
-    if (terminalCachedQueryError) fail(cachedQueryError);
-  }, [fail, cachedQueryError, terminalCachedQueryError]);
-  useEffect(() => {
+    if (!invalidated) resumeInvalidatedOnMount.current = false;
     if (restartCursor === undefined) attemptedRestart.current = undefined;
     if (query.fetchStatus !== 'idle' || terminalCachedQueryError || terminalInitialError) return;
-    const restart = restartCursor !== undefined && attemptedRestart.current !== restartCursor;
-    const returning = refreshOnReturn.current && isEditorialChainInvalidated(client, queryKey);
-    refreshOnReturn.current = false;
-    if (restartCursor !== undefined ? !restart : !returning) return;
-    if (restart) attemptedRestart.current = restartCursor;
+    const resume = invalidated && resumeInvalidatedOnMount.current;
+    // Active feed invalidation owns its refresh. Only an independent cursor
+    // fault (or the initial return to a retained invalidation) starts a read here.
+    const restart = !invalidated && restartCursor !== undefined && attemptedRestart.current !== restartCursor;
+    if (!resume && !restart) return;
+    if (resume && !isMetadataEditorialStale(client, key)) return;
+    resumeInvalidatedOnMount.current = false;
+    if (restartCursor !== undefined) attemptedRestart.current = restartCursor;
     const signal = session.projectController.signal;
-    void refreshEditorialFirstPage(client, queryKey, signal).catch((error) => {
+    void refreshMetadataEditorial(client, key, signal).catch((error) => {
       if (!signal.aborted) fail(error);
     });
   }, [
     client,
     fail,
+    invalidated,
+    key,
     query.fetchStatus,
-    queryKey,
     restartCursor,
-    session,
+    session.projectController,
     terminalCachedQueryError,
     terminalInitialError,
   ]);
-  // Keep the existing workspace teardown effect, but do not render a
-  // cached private view once its read has been classified terminal.
+  useEffect(() => {
+    if (terminalCachedQueryError) fail(cachedQueryError);
+  }, [fail, cachedQueryError, terminalCachedQueryError]);
   if (terminalCachedQueryError) return null;
   const refreshFailed = query.isRefetchError && !query.isFetchNextPageError && !query.isFetching;
+  if (optional && !entries.length && !query.isError) return null;
   return (
-    <>
+    <div className="panel project-map-body">
       {entries.length > 1 && (
         <nav className="project-editorial-nav" aria-label="Project sections">
           {entries.map((entry) => (
@@ -201,13 +207,6 @@ function ProjectEditorial() {
           ))}
         </nav>
       )}
-      {entries.length > 0 && stale && (
-        <p className="notice" role={refreshFailed ? 'alert' : 'status'}>
-          {refreshFailed
-            ? 'Project content could not be refreshed. The entries below may be out of date.'
-            : 'Showing previously loaded Project content.'}
-        </p>
-      )}
       <ReadState error={entries.length ? undefined : query.error} loading={query.isPending} empty={false}>
         {entries.length ? (
           <div className="project-editorial-body" data-browser-window-unsafe={(query.data?.pages.length ?? 0) > 1}>
@@ -216,33 +215,42 @@ function ProjectEditorial() {
             ))}
           </div>
         ) : (
-          <p className="editorial-empty">No Project content has been added yet.</p>
+          <p className="empty-line">No Project content has been added yet.</p>
         )}
       </ReadState>
-      {!terminalCachedQueryError && !terminalInitialError && stale && (
+      {(stale || retryInitial) && !terminalCachedQueryError && !terminalInitialError && (
         <div className="editorial-more">
-          <button
-            type="button"
+          {stale && (
+            <p className="notice" role={refreshFailed ? 'alert' : 'status'}>
+              {refreshFailed ? 'Project content could not be refreshed.' : 'Showing previously loaded Project content.'}
+            </p>
+          )}
+          <TryAgain
             disabled={query.isFetching}
             onClick={() => {
-              if (idle())
-                void refreshEditorialFirstPage(client, queryKey, session.projectController.signal).catch((error) => {
-                  if (!session.projectController.signal.aborted) fail(error);
-                });
+              if (client.getQueryState(queryKey)?.fetchStatus !== 'idle') return;
+              const signal = session.projectController.signal;
+              void refreshMetadataEditorial(client, key, signal).catch((error) => {
+                if (!signal.aborted) fail(error);
+              });
             }}
-          >
-            Retry refreshing Project content
-          </button>
+          />
         </div>
       )}
-      {!terminalCachedQueryError && !stale && query.hasNextPage && (
+      {!stale && !terminalCachedQueryError && query.hasNextPage && (
         <div className="editorial-more">
           <button
             type="button"
             disabled={query.isFetching}
             onClick={() => {
-              const current = client.getQueryState(queryKey);
-              if (current?.fetchStatus !== 'idle' || current.data !== query.data || isInvalidated()) return;
+              const current = client.getQueryState<EditorialData>(queryKey);
+              if (
+                current?.fetchStatus !== 'idle' ||
+                current.data !== query.data ||
+                current.data?.pages.at(-1)?.restartCursor !== undefined ||
+                isStale()
+              )
+                return;
               void query.fetchNextPage({ cancelRefetch: false });
             }}
           >
@@ -255,7 +263,7 @@ function ProjectEditorial() {
           More Project content could not be loaded. Try again.
         </p>
       )}
-    </>
+    </div>
   );
 }
 
@@ -320,8 +328,8 @@ export function ProjectEditorialEntry({ entry }: { entry: ProjectMapEntry }) {
           </section>
         )}
         {entry.links.length > 0 && (
-          <section className="editorial-links">
-            <h4>References</h4>
+          <section className="editorial-links" aria-label="References">
+            {entry.kind !== 'section' && <h4>References</h4>}
             <ul className="editorial-link-list">
               {entry.links.map((link, index) => (
                 <li key={`${index}-${link.url}`}>
@@ -350,7 +358,12 @@ export function MapSummaryRows({ rows, home }: { rows: ProjectMapSummary[]; home
           <div>
             <span className="badge neutral">
               {kindLabel(entry.kind)}
-              {entry.archived ? ' · Archived' : ''}
+              {entry.archived && (
+                <>
+                  <DetailGap />
+                  Archived
+                </>
+              )}
             </span>
             <Link className="job-title" to={entryPath(home, entry.id)}>
               {entry.title}
@@ -374,19 +387,14 @@ function MapList({ kind, archived }: { kind: ProjectMapKind | ''; archived: bool
     queryKey: [...key, 'map', kind, archived, paging.cursor],
     queryFn: ({ signal }) =>
       session.api.projectMapEntries(
-        {
-          limit: pageSize,
-          archived,
-          ...(kind ? { kind } : {}),
-          ...(paging.cursor ? { cursor: paging.cursor } : {}),
-        },
+        { limit: pageSize, archived, ...(kind ? { kind } : {}), ...(paging.cursor ? { cursor: paging.cursor } : {}) },
         signalFor(session, signal),
       ),
     staleTime: Infinity,
   });
   return (
     <section className="panel">
-      <ReadState error={query.error} loading={query.isPending} empty={!query.data?.items.length}>
+      <ReadState read={query} error={query.error} loading={query.isPending} empty={!query.data?.items.length}>
         <MapSummaryRows rows={query.data?.items ?? []} home={home} />
       </ReadState>
       <Pager paging={paging} page={query.data} label="map entries" busy={query.isFetching} />
@@ -399,7 +407,12 @@ export function MapEntryContent({ entry }: { entry: ProjectMapEntry }) {
     <section className="panel brief">
       <span className="badge neutral">
         {kindLabel(entry.kind)}
-        {entry.archived ? ' · Archived' : ''}
+        {entry.archived && (
+          <>
+            <DetailGap />
+            Archived
+          </>
+        )}
       </span>
       <h2 className="map-entry-title">{entry.title}</h2>
       <p className="item-meta">Revision {entry.revision}</p>
@@ -469,13 +482,13 @@ export function MapEntryContent({ entry }: { entry: ProjectMapEntry }) {
         <div>
           <dt>Created</dt>
           <dd>
-            <time dateTime={entry.created_at}>{date(entry.created_at)}</time>
+            <RelativeTime value={entry.created_at} />
           </dd>
         </div>
         <div>
           <dt>Updated</dt>
           <dd>
-            <time dateTime={entry.updated_at}>{date(entry.updated_at)}</time>
+            <RelativeTime value={entry.updated_at} />
           </dd>
         </div>
       </dl>
@@ -490,14 +503,14 @@ export function ProjectMapEntryView() {
   const query = useRecord(records.mapEntry, entryId);
   return (
     <>
-      <Link className="back-link" to={`${home}/map`}>
+      <Link className="back-link" to={`${home}/project`}>
         ← Project
       </Link>
-      <ReadState error={query.error} loading={query.isPending} empty={false}>
+      <ReadState read={query} error={query.error} loading={query.isPending} empty={false}>
         {query.data && (
           <>
             <MapEntryContent entry={query.data} />
-            <section className="panel">
+            <section className="panel panel-padded">
               <button type="button" aria-expanded={history} onClick={() => setHistory((value) => !value)}>
                 {history ? 'Close map history' : 'Show map history'}
               </button>
@@ -515,7 +528,7 @@ function MapHistory({ entryId }: { entryId: string }) {
   return (
     <div className="brief">
       <h3>Map revision history</h3>
-      <ReadState error={query.error} loading={query.isPending} empty={!query.data?.items.length}>
+      <ReadState read={query} error={query.error} loading={query.isPending} empty={!query.data?.items.length}>
         <MapHistoryRows rows={query.data?.items ?? []} home={home} entryId={entryId} />
       </ReadState>
       <Pager paging={paging} page={query.data} label="map history" busy={query.isFetching} />
@@ -538,7 +551,9 @@ export function MapHistoryRows({
         <li key={row.revision}>
           <Link to={`${entryPath(home, entryId)}/history/${row.revision}`}>Read revision {row.revision}</Link>
           <p className="item-meta">
-            Recorded by {row.actor_id} · <time dateTime={row.created_at}>{date(row.created_at)}</time>
+            Recorded by {row.actor_id}
+            <DetailGap />
+            <RelativeTime value={row.created_at} />
           </p>
         </li>
       ))}
@@ -553,7 +568,9 @@ export function MapRevisionContent({ value }: { value: ProjectMapRevision }) {
         Captured revision {value.revision}. This historical snapshot does not describe current state.
       </div>
       <p className="item-meta">
-        Recorded by {value.actor_id} · <time dateTime={value.created_at}>{date(value.created_at)}</time>
+        Recorded by {value.actor_id}
+        <DetailGap />
+        <RelativeTime value={value.created_at} />
       </p>
       <MapEntryContent entry={value.state} />
     </>
@@ -574,7 +591,7 @@ export function ProjectMapRevisionView() {
       <Link className="back-link" to={entryPath(home, entryId)}>
         ← Current map entry
       </Link>
-      <ReadState error={query.error} loading={query.isPending} empty={false}>
+      <ReadState read={query} error={query.error} loading={query.isPending} empty={false}>
         {query.data && <MapRevisionContent value={query.data} />}
       </ReadState>
     </>
@@ -613,7 +630,7 @@ function JobWorkstreamRead({ jobId }: { jobId: string }) {
   const { home } = useWorkspace();
   const query = useRecord(records.workstream, jobId, { gcTime: 0, refetchOnMount: 'always' });
   return (
-    <ReadState error={query.error} loading={query.isPending} empty={false}>
+    <ReadState read={query} error={query.error} loading={query.isPending} empty={false}>
       {query.data && <WorkstreamReferenceContent value={query.data} home={home} />}
     </ReadState>
   );

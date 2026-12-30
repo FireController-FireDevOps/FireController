@@ -14,6 +14,12 @@ func TestCurrentSummaryBulkObservationReplacement(t *testing.T) {
 	checkCurrentSummaryObservationReplacement(t, 4)
 }
 
+// Use the ordinary write deadline at the aggregate run and attempt limits
+// spread across 100 PRs.
+func TestCurrentSummaryBulkObservationReplacementUsesOrdinaryWriteBudget(t *testing.T) {
+	checkCurrentSummaryObservationReplacement(t, 100)
+}
+
 func bulkSummaryObservationQueue(pullCount int) []PullInput {
 	queue := make([]PullInput, pullCount)
 	for i := range queue {
@@ -54,8 +60,7 @@ func checkCurrentSummaryObservationReplacement(t *testing.T, pullCount int) {
 	t.Helper()
 	f := newAPIFixture(t)
 	queue := bulkSummaryObservationQueue(pullCount)
-	// Scheduler time is not part of this fixture. Pin provider observations
-	// in sequence so wall-clock adjustments cannot make a later one stale.
+	// Pin the provider observation order independently of scheduler time.
 	anchor := time.Now().UTC().Truncate(time.Second).Add(-time.Minute)
 	request := func(revision int64, pulls []PullInput) ObservationRequest {
 		req := reviewRequest(revision, pulls)

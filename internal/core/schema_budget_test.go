@@ -1,13 +1,10 @@
 package core
 
 import (
-	"context"
-	"database/sql"
 	"errors"
 	"os"
 	"path/filepath"
 	"testing"
-	"testing/synctest"
 	"time"
 )
 
@@ -27,114 +24,81 @@ func TestSchemaMigrationOptionRejectsBeforeFilesystemWork(t *testing.T) {
 	}
 }
 
-func TestSchemaMigrationBudgetDefaultAndPerDomain(t *testing.T) {
-	for _, test := range []struct {
+func TestSchemaMigrationBudgetKeepsCurrentDomainsUsable(t *testing.T) {
+	for _, tc := range []struct {
 		name    string
-		timeout time.Duration
+		want    time.Duration
 		options []OpenOption
 	}{
-		{"default", 30 * time.Second, nil},
+		{"default", DefaultSchemaMigrationTimeout, nil},
 		{"explicit", time.Minute, []OpenOption{WithSchemaMigrationTimeout(time.Minute)}},
 		{"maximum", 24 * time.Hour, []OpenOption{WithSchemaMigrationTimeout(24 * time.Hour)}},
 	} {
-		t.Run(test.name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				s, err := Open(t.Context(), filepath.Join(t.TempDir(), "private"), test.options...)
-				if err != nil {
-					t.Fatal(err)
+		t.Run(tc.name, func(t *testing.T) {
+			store, err := Open(t.Context(), filepath.Join(t.TempDir(), "private"), tc.options...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer store.Close()
+			if got := store.schemaMigrationTimeout; got != tc.want {
+				t.Fatalf("startup domain budget = %s, want %s", got, tc.want)
+			}
+			for _, domain := range []string{"job_progress_retention", "project_presentation"} {
+				if err := store.EnsureSchema(t.Context(), domain); err != nil {
+					t.Fatalf("current %s schema was not accepted: %v", domain, err)
 				}
-				defer s.Close()
-				for _, domain := range []string{"first", "second"} {
-					err := s.EnsureSchemaVersion(t.Context(), domain, 1, nil, func(ctx context.Context, _ *sql.Conn) error {
-						deadline, ok := ctx.Deadline()
-						if !ok || deadline.Sub(time.Now()) != test.timeout {
-							t.Fatalf("domain %s did not receive its full budget: %v", domain, deadline.Sub(time.Now()))
-						}
-						time.Sleep(test.timeout / 2)
-						return nil
-					})
-					if err != nil {
-						t.Fatal(err)
-					}
-				}
-				if writeTimeout != 2*time.Second {
-					t.Fatal("startup option changed the live write budget")
-				}
-			})
+			}
+			if writeTimeout != 2*time.Second {
+				t.Fatal("startup option changed the ordinary foreground write budget")
+			}
 		})
 	}
 }
 
-func TestSchemaMigrationBudgetAtomicTimeoutAndLongerRetry(t *testing.T) {
-	// Fake time tests actual default/explicit deadlines without using machine
-	// throughput or a sleep-versus-SQL-speed race as the correctness oracle.
-	synctest.Test(t, func(t *testing.T) {
-		dir := filepath.Join(t.TempDir(), "private")
-		s, err := Open(t.Context(), dir)
-		if err != nil {
+// Upgrade steps come and go with the schema, so this checks the runner itself.
+func TestEnsureSchemaRunsOnlyTheMissingSteps(t *testing.T) {
+	store, err := Open(t.Context(), filepath.Join(t.TempDir(), "private"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	const domain = "project_tracking"
+	base := baselineDomainVersions[domain]
+	set := func(version int) {
+		t.Helper()
+		if _, err := store.DB().Exec(`INSERT OR REPLACE INTO metadata(key,value) VALUES('schema:'||?,CAST(? AS TEXT))`, domain, version); err != nil {
 			t.Fatal(err)
 		}
-		defer func() { _ = s.Close() }()
-		if _, err := s.DB().Exec(`CREATE TABLE retained_source(id INTEGER PRIMARY KEY,body TEXT); INSERT INTO retained_source VALUES(1,'retained'),(2,'also retained')`); err != nil {
+	}
+	version := func() (got int) {
+		t.Helper()
+		if err := store.DB().QueryRow(`SELECT value FROM metadata WHERE key='schema:'||?`, domain).Scan(&got); err != nil {
 			t.Fatal(err)
 		}
-		objects := []SchemaObject{{Type: "table", Name: "budget_probe", Table: "budget_probe",
-			SQL: `CREATE TABLE budget_probe(id INTEGER PRIMARY KEY,body TEXT)`}}
-		calls := 0
-		backfill := func(ctx context.Context, conn *sql.Conn) error {
-			calls++
-			if _, err := conn.ExecContext(ctx, `INSERT INTO budget_probe SELECT * FROM retained_source WHERE id=1`); err != nil {
-				return err
-			}
-			// Verify partial work exists inside the exclusive transaction.
-			var count int
-			if err := conn.QueryRowContext(ctx, `SELECT count(*) FROM budget_probe`).Scan(&count); err != nil || count != 1 {
-				t.Fatalf("partial callback did not execute: %d %v", count, err)
-			}
-			time.Sleep(31 * time.Second)
-			_, err := conn.ExecContext(ctx, `INSERT INTO budget_probe SELECT * FROM retained_source WHERE id=2`)
-			return err
-		}
-		err = s.EnsureCurrentSchemaWithInstall(t.Context(), "budget_probe", 1, objects, exactSchemaDDL, backfill, nil)
+		return got
+	}
+	refused := func(steps ...[]string) {
+		t.Helper()
+		before := version()
 		var failure *Error
-		if !errors.As(err, &failure) || failure.Code != "schema_migration_timeout" || calls != 1 {
-			t.Fatalf("default deadline did not abort partial backfill: calls%d err%v", calls, err)
+		if err := store.EnsureSchema(t.Context(), domain, steps...); !errors.As(err, &failure) || failure.Code != "schema_unsupported" || version() != before {
+			t.Fatalf("version %d with %d steps: %v, now %d", before, len(steps), err, version())
 		}
-		for _, query := range []string{`SELECT count(*) FROM sqlite_master WHERE name='budget_probe'`, `SELECT count(*) FROM metadata WHERE key='schema:budget_probe'`} {
-			var count int
-			if err := s.DB().QueryRow(query).Scan(&count); err != nil || count != 0 {
-				t.Fatal("timeout retained partial schema or metadata", count, err)
-			}
+	}
+	older, newer := []string{`CREATE TABLE step_older(x)`}, []string{`CREATE TABLE step_newer(x)`}
+	set(base - 1)
+	refused()
+	for range 2 {
+		if err := store.EnsureSchema(t.Context(), domain, older, newer); err != nil || version() != base {
+			t.Fatalf("upgrade ended at %d, want %d: %v", version(), base, err)
 		}
-		assertSource := func() {
-			t.Helper()
-			var count int
-			if err := s.DB().QueryRow(`SELECT count(*) FROM retained_source WHERE (id=1 AND body='retained') OR (id=2 AND body='also retained')`).Scan(&count); err != nil || count != 2 {
-				t.Fatal("migration changed retained source", count, err)
-			}
-		}
-		assertSource()
-		if err := s.Close(); err != nil {
-			t.Fatal(err)
-		}
-		s, err = Open(t.Context(), dir, WithSchemaMigrationTimeout(time.Minute))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := s.EnsureCurrentSchemaWithInstall(t.Context(), "budget_probe", 1, objects, exactSchemaDDL, backfill, nil); err != nil || calls != 2 {
-			t.Fatal("explicit longer budget did not complete identical backfill", calls, err)
-		}
-		assertSource()
-		var count int
-		if err := s.DB().QueryRow(`SELECT count(*) FROM budget_probe b JOIN retained_source s ON b.id=s.id AND b.body=s.body`).Scan(&count); err != nil || count != 2 {
-			t.Fatal("longer budget published incomplete backfill", count, err)
-		}
-		var version string
-		if err := s.DB().QueryRow(`SELECT value FROM metadata WHERE key='schema:budget_probe'`).Scan(&version); err != nil || version != "1" {
-			t.Fatal("longer budget did not publish version atomically", version, err)
-		}
-		if err := s.EnsureCurrentSchemaWithInstall(t.Context(), "budget_probe", 1, objects, exactSchemaDDL, backfill, nil); err != nil || calls != 2 {
-			t.Fatal("repeat startup reran backfill", calls, err)
-		}
-	})
+	}
+	var made string
+	if err := store.DB().QueryRow(`SELECT group_concat(name) FROM sqlite_schema WHERE name LIKE 'step_%'`).Scan(&made); err != nil || made != "step_newer" {
+		t.Fatalf("one version behind ran %q: %v", made, err)
+	}
+	set(base - 3)
+	refused(older, newer)
+	set(base + 1)
+	refused(older, newer)
 }

@@ -1,7 +1,9 @@
 package client
 
+import "math"
+
 // JobFinish says what done means for a job, what was delivered and whether a
-// check confirmed that the two match.
+// check confirmed that the two match. See docs/job-finish.md.
 type JobFinish struct {
 	DoneWhen   string     `json:"done_when"`
 	NeedsCheck bool       `json:"needs_check"`
@@ -48,6 +50,35 @@ func (d JobDropInput) valid() bool {
 		return false
 	}
 	return checkpointText(d.Note, 1000, d.Reason == "other")
+}
+
+func (w WhatChanged) valid() bool {
+	if w.ExpectedRevision != nil && (*w.ExpectedRevision < 0 || *w.ExpectedRevision == math.MaxInt64) {
+		return false
+	}
+	switch w.Size {
+	case "":
+		return validSummaryText(w.Title, w.Body)
+	case "none":
+		return w.Title == "" && w.Body == ""
+	case "big", "small":
+		// A small change needs no body, and neither does a change of size.
+		body := w.Body
+		if body == "" {
+			body = w.Title
+		}
+		return w.Title != "" && validSummaryText(w.Title, body)
+	}
+	return false
+}
+
+// A drop closes the job by itself and has no result, check or entry.
+func validClosing(p UpdateJobRequest) bool {
+	if p.WhatChanged != nil && !p.WhatChanged.valid() {
+		return false
+	}
+	return p.Dropped == nil || p.Dropped.valid() && p.Result == nil && p.Check == nil &&
+		(p.Status == nil || *p.Status == "completed") && (p.WhatChanged == nil || p.WhatChanged.Size == "none")
 }
 
 func validClosedAs(closed, reason string) bool {

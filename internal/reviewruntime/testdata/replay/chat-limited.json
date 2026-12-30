@@ -1,0 +1,95 @@
+{
+ "note": "CodeRabbit refused the review request because of its hourly chat limit.",
+ "query_at": "2026-12-08T09:09:02Z",
+ "trigger_at": "2026-12-08T09:09:28Z",
+ "query_id": 1000,
+ "trigger_id": 1002,
+ "comments": [
+  {
+   "ID": 1000,
+   "Body": "@coderabbitai rate limit\n\n<!-- firecontroller-allowance-query v1 operation={{operation}} attempt={{attempt}} head={{head}} -->",
+   "Author": {
+    "ID": 10,
+    "Login": "synthetic-poster",
+    "Kind": "User"
+   },
+   "CreatedAt": "2026-12-08T09:09:02Z",
+   "UpdatedAt": "2026-12-08T09:09:02Z"
+  },
+  {
+   "ID": 1001,
+   "Body": "<!-- coderabbit-ai-generated:v1 -->\n\n<!-- This is an auto-generated reply by CodeRabbit -->\n@synthetic-zghlahbb I’ll zmigbacg zpmdmild zmgfhbnd Zgoikkja review rate limit.\n\nYour [plan](https://docs.coderabbit.ai/management/plans) includes PR reviews subject to [rate limits](https://docs.coderabbit.ai/management/plans#rate-limits). Reviews are available now.",
+   "Author": {
+    "ID": 20,
+    "Login": "synthetic-provider",
+    "Kind": "Bot"
+   },
+   "CreatedAt": "2026-12-08T09:09:19Z",
+   "UpdatedAt": "2026-12-08T09:09:19Z"
+  },
+  {
+   "ID": 1002,
+   "Body": "@coderabbitai full review\n\n<!-- firecontroller-review-trigger v1 operation={{operation}} attempt={{attempt}} head={{head}} -->",
+   "Author": {
+    "ID": 10,
+    "Login": "synthetic-poster",
+    "Kind": "User"
+   },
+   "CreatedAt": "2026-12-08T09:09:28Z",
+   "UpdatedAt": "2026-12-08T09:09:28Z"
+  },
+  {
+   "ID": 1003,
+   "Body": "<!-- coderabbit-ai-generated:v1 -->\n\n<!-- This is an auto-generated reply by CodeRabbit -->\n### Rate Limit Exceeded\n\n`@synthetic-zghlahbb` zkfncjik exceeded the limit zablfbdn zdlmlkdm zpcmajab of zhpoaaoa zjpblhgp ziodkjok zncobeda. Zipmaoab zpnennof **36 minutes and 58 seconds** before zjplppan zohjkphf message.\n\nCodeRabbit didn't process this message and won't process it later. Send it again after **2026-12-08 09:46:33 UTC**.\n\nYou can send 25 chat messages an hour in repositories owned by `zhcfbokb`. The whole allowance comes back at once each hour, and a burst of messages within a few seconds pauses chat for about a minute. [Chat rate limits](https://docs.coderabbit.ai/guide/chat#chat-rate-limits)",
+   "Author": {
+    "ID": 20,
+    "Login": "synthetic-provider",
+    "Kind": "Bot"
+   },
+   "CreatedAt": "2026-12-08T09:09:33Z",
+   "UpdatedAt": "2026-12-08T09:09:33Z"
+  }
+ ],
+ "reviews": null,
+ "roots": null,
+ "frames": [
+  {
+   "at": "2026-12-08T09:09:04.651017763Z",
+   "comments": [
+    0
+   ]
+  },
+  {
+   "at": "2026-12-08T09:09:21.76126319Z",
+   "comments": [
+    0,
+    1
+   ]
+  },
+  {
+   "at": "2026-12-08T09:09:34.21607259Z",
+   "comments": [
+    0,
+    1,
+    2
+   ]
+  },
+  {
+   "at": "2026-12-08T09:09:43.130519215Z",
+   "comments": [
+    0,
+    1,
+    2,
+    3
+   ]
+  }
+ ],
+ "expect": {
+  "course": [
+   "uncertain hosted_observation_pending",
+   "active publication_not_proven",
+   "rate_limited hosted_review_rate_limited"
+  ],
+  "findings": []
+ }
+}

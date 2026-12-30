@@ -2,53 +2,64 @@ package client
 
 import (
 	"context"
-	"github.com/FireController-FireDevOps/FireController/internal/computers"
 	"net/http"
 	"net/url"
 	"strconv"
 	"time"
+
+	"github.com/FireController-FireDevOps/FireController/internal/computers"
 )
 
-// JobChange is one What changed entry, written with a job's shareable summary.
-type JobChange struct {
-	JobID                   string `json:"job_id"`
-	Title                   string `json:"title"`
-	Body                    string `json:"body"`
-	At                      string `json:"at"`
-	AtIsLatestPossibleStart bool   `json:"at_is_latest_possible_start,omitempty"`
+// StuckWork is one of this project's own waits that needs someone: a blocked
+// PR nobody has moved, a PR with no review owner, a quiet job, a missing worker
+// startup or a stalled review.
+type StuckWork struct {
+	ProjectID       string   `json:"project_id"`
+	ProjectName     string   `json:"project_name"`
+	PullNumber      int64    `json:"pull_number,omitempty"`
+	JobID           string   `json:"job_id,omitempty"`
+	Kind            string   `json:"kind,omitempty"`
+	Detail          string   `json:"detail"`
+	Since           string   `json:"since"`
+	Reminders       int      `json:"reminders"`
+	Unowned         bool     `json:"unowned,omitempty"`
+	Channel         string   `json:"channel,omitempty"`
+	OperationID     string   `json:"operation_id,omitempty"`
+	IssueID         string   `json:"issue_id,omitempty"`
+	RelatedIssueIDs []string `json:"related_issue_ids,omitempty"`
 }
 
-type JobChanges struct {
+type StuckWorkList struct {
 	ProjectID string      `json:"project_id"`
-	Days      int         `json:"days"`
-	Items     []JobChange `json:"items"`
-	Truncated bool        `json:"truncated,omitempty"`
+	Items     []StuckWork `json:"items"`
 }
 
-// JobChanges lists the What changed page, newest first. Zero days uses the
-// page's own default.
-func (c *Client) JobChanges(ctx context.Context, days int) (JobChanges, error) {
-	if days < 0 || days > 30 {
-		return JobChanges{}, validation()
+// StuckWork lists the project's stuck work, which the website shows as a banner.
+// Any reader of the project may read it; it needs no instance health access.
+func (c *Client) StuckWork(ctx context.Context) (StuckWorkList, error) {
+	var result HealthIssueList
+	if err := c.get(ctx, c.projectPath("health", "issues"), url.Values{"stuck_work": {"true"}}, true, &result); err != nil {
+		return StuckWorkList{}, err
 	}
-	query := url.Values{}
-	if days != 0 {
-		query.Set("days", strconv.Itoa(days))
-	}
-	var out JobChanges
-	if err := c.requestBounded(ctx, http.MethodGet, c.projectPath("changes"), query, true, "", nil, http.StatusOK, false, &out, 5<<20, decodeReviewResponse); err != nil {
-		return JobChanges{}, err
-	}
-	if out.ProjectID != c.identity.ProjectID || out.Days < 1 || out.Days > 30 || (days == 0 && out.Days != 14) || days != 0 && out.Days != days || out.Items == nil || len(out.Items) > 300 || out.Truncated && len(out.Items) != 300 {
-		return JobChanges{}, invalidResponse()
-	}
-	var previous time.Time
-	for _, item := range out.Items {
-		at, err := time.Parse(time.RFC3339Nano, item.At)
-		if !validID(item.JobID) || !validTimestamp(item.At) || err != nil || !previous.IsZero() && at.After(previous) || item.Title == "" || !validSummaryText(item.Title, item.Body) {
-			return JobChanges{}, invalidResponse()
+	// A local profile may store the handle. Resolve it once for this list
+	// through the selected project, never from a row in the response.
+	projectID := c.identity.ProjectID
+	if c.credentialFile != "" && handlePattern.MatchString(projectID) {
+		var project ProjectSummary
+		if err := c.requestBounded(ctx, http.MethodGet, c.projectPath(), nil, true, "", nil, http.StatusOK, false, &project, 8<<10, decodeResponse); err != nil {
+			return StuckWorkList{}, err
 		}
-		previous = at
+		if !validID(project.ID) || (project.ID != projectID && project.Handle != projectID) {
+			return StuckWorkList{}, invalidResponse()
+		}
+		projectID = project.ID
+	}
+	out := StuckWorkList{ProjectID: projectID, Items: []StuckWork{}}
+	for _, item := range result.StuckWork {
+		if item.ProjectID != projectID || item.Reminders < 0 || item.Detail == "" || !validTimestamp(item.Since) || item.PullNumber != 0 && !validPullNumber(item.PullNumber) {
+			return StuckWorkList{}, invalidResponse()
+		}
+		out.Items = append(out.Items, item)
 	}
 	return out, nil
 }
@@ -74,7 +85,7 @@ type BackupHealth struct {
 
 func (c *Client) BackupHealth(ctx context.Context) (BackupHealth, error) {
 	var out BackupHealth
-	if err := c.get(ctx, c.projectPath("health", "backups"), nil, true, &out); err != nil {
+	if err := c.get(ctx, c.projectPath("backup-health"), nil, true, &out); err != nil {
 		return BackupHealth{}, err
 	}
 	if out.Version != 1 || !validTimestamp(out.CheckedAt) || !validBackupHealthRow(out.Local) || out.Offsite == nil {
@@ -122,65 +133,48 @@ func (c *Client) Computers(ctx context.Context) (computers.List, error) {
 	return out, nil
 }
 
-// StuckWork is one of this project's own waits that needs someone: a blocked
-// PR nobody has moved, a PR with no review owner, a quiet job, a missing worker
-// startup or a stalled review.
-type StuckWork struct {
-	ProjectID       string   `json:"project_id"`
-	ProjectName     string   `json:"project_name"`
-	PullNumber      int64    `json:"pull_number,omitempty"`
-	JobID           string   `json:"job_id,omitempty"`
-	Kind            string   `json:"kind,omitempty"`
-	Detail          string   `json:"detail"`
-	Since           string   `json:"since"`
-	Reminders       int      `json:"reminders"`
-	Unowned         bool     `json:"unowned,omitempty"`
-	Channel         string   `json:"channel,omitempty"`
-	OperationID     string   `json:"operation_id,omitempty"`
-	IssueID         string   `json:"issue_id,omitempty"`
-	RelatedIssueIDs []string `json:"related_issue_ids,omitempty"`
+// JobChange is one What changed entry, written with a job's shareable summary.
+type JobChange struct {
+	JobID                   string `json:"job_id"`
+	Title                   string `json:"title"`
+	Body                    string `json:"body"`
+	At                      string `json:"at"`
+	AtIsLatestPossibleStart bool   `json:"at_is_latest_possible_start,omitempty"`
+	// Size is big, or small for a one-liner under Smaller changes.
+	Size string `json:"size,omitempty"`
 }
 
-type StuckWorkList struct {
-	MayBeIncomplete bool        `json:"may_be_incomplete,omitempty"`
-	ProjectID       string      `json:"project_id"`
-	Items           []StuckWork `json:"items"`
+type JobChanges struct {
+	ProjectID string      `json:"project_id"`
+	Days      int         `json:"days"`
+	Items     []JobChange `json:"items"`
+	Truncated bool        `json:"truncated,omitempty"`
 }
 
-// StuckWork lists the project's stuck work, which the website shows as a banner.
-// The current service requires instance visibility. Only return this project.
-func (c *Client) StuckWork(ctx context.Context) (StuckWorkList, error) {
-	var result HealthIssueList
-	if err := c.get(ctx, c.projectPath("health", "issues"), url.Values{"stuck_work": {"true"}}, true, &result); err != nil {
-		return StuckWorkList{}, err
+// JobChanges lists the What changed page, newest first. Zero days uses the
+// page's own default.
+func (c *Client) JobChanges(ctx context.Context, days int) (JobChanges, error) {
+	if days < 0 || days > 30 {
+		return JobChanges{}, validation()
 	}
-	if !result.Visible {
-		return StuckWorkList{}, fail("forbidden", "The issue list is not visible.", "Check the project and your health access.", 403)
+	query := url.Values{}
+	if days != 0 {
+		query.Set("days", strconv.Itoa(days))
 	}
-	// A local profile may store the handle. Resolve it once for this list
-	// through the selected project, never from a row in the response.
-	projectID := c.identity.ProjectID
-	if c.credentialFile != "" && handlePattern.MatchString(projectID) {
-		var project ProjectSummary
-		if err := c.requestBounded(ctx, http.MethodGet, c.projectPath(), nil, true, "", nil, http.StatusOK, false, &project, 8<<10, decodeResponse); err != nil {
-			return StuckWorkList{}, err
-		}
-		if !validID(project.ID) || (project.ID != projectID && project.Handle != projectID) {
-			return StuckWorkList{}, invalidResponse()
-		}
-		projectID = project.ID
+	var out JobChanges
+	if err := c.requestBounded(ctx, http.MethodGet, c.projectPath("changes"), query, true, "", nil, http.StatusOK, false, &out, 5<<20, decodeReviewResponse); err != nil {
+		return JobChanges{}, err
 	}
-	// readStuckReviewOperations limits the instance-wide result before
-	// project filtering. A full page can hide even the first match.
-	out := StuckWorkList{ProjectID: projectID, Items: []StuckWork{}, MayBeIncomplete: len(result.StuckWork) >= 50}
-	for _, item := range result.StuckWork {
-		if item.ProjectID != "" && item.ProjectID != projectID {
-			continue
+	if out.ProjectID != c.identity.ProjectID || out.Days < 1 || out.Days > 30 || (days == 0 && out.Days != 14) || days != 0 && out.Days != days || out.Items == nil || len(out.Items) > 300 || out.Truncated && len(out.Items) != 300 {
+		return JobChanges{}, invalidResponse()
+	}
+	var previous time.Time
+	for _, item := range out.Items {
+		at, err := time.Parse(time.RFC3339Nano, item.At)
+		if !validID(item.JobID) || !validTimestamp(item.At) || err != nil || !previous.IsZero() && at.After(previous) || item.Title == "" || !validSummaryText(item.Title, item.Body) {
+			return JobChanges{}, invalidResponse()
 		}
-		if item.ProjectID != projectID || item.Reminders < 0 || item.Detail == "" || !validTimestamp(item.Since) || item.PullNumber != 0 && !validPullNumber(item.PullNumber) {
-			return StuckWorkList{}, invalidResponse()
-		}
-		out.Items = append(out.Items, item)
+		previous = at
 	}
 	return out, nil
 }

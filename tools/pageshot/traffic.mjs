@@ -1,0 +1,488 @@
+// One browser, one page at a time. Never print request headers, paths, query
+// strings, response values or library errors (some contain login details).
+import { readFile } from 'node:fs/promises';
+import { randomBytes } from 'node:crypto';
+import { installFont, launch } from './capture.mjs';
+import { measurePopup, slowPhone, warmPreviousBuild } from './first-visit.mjs';
+import { loadProfile, signIn } from './pageshot.mjs';
+
+const local = process.argv[2] === '--fixture';
+const phone = local && !!process.env.FC_TRAFFIC_PRIOR;
+let phase = 'setup';
+const need = (ok) => {
+  if (!ok) throw new Error();
+};
+
+async function fixture() {
+  // Only the disposable packaged-smoke daemon may receive fixture writes.
+  const { origin, instance, project, worker, credential, adminFile, observation } = JSON.parse(
+    await readFile(process.argv[3], 'utf8'),
+  );
+  need(/^http:\/\/127\.0\.0\.1:\d+$/.test(origin));
+  const token = (await readFile(credential, 'utf8')).trim();
+  const admin = (await readFile(adminFile, 'utf8')).trim();
+  const prefix = origin + '/api/v1/projects/' + encodeURIComponent(project);
+  async function write(route, body, method = 'POST') {
+    const response = await fetch(prefix + route, {
+      method,
+      redirect: 'error',
+      signal: AbortSignal.timeout(5000),
+      headers: {
+        Authorization: 'Bearer ' + (route === '/reviews/observations' ? admin : token),
+        'X-FC-Instance': instance,
+        'X-FC-Worker': worker,
+        'Idempotency-Key': randomBytes(16).toString('hex'),
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(body),
+    });
+    if (!response.ok) phase += ' HTTP ' + response.status;
+    need(response.ok);
+    return response;
+  }
+  // Use the real observation handler to advance the snapshot so the
+  // benchmark exercises changed queue and archive reads as well as 304s.
+  async function observe() {
+    observation.observed_at = new Date().toISOString();
+    const response = await write('/reviews/observations', observation);
+    const receipt = await response.json();
+    need(receipt.revision === observation.expected_revision + 1);
+    observation.expected_revision = receipt.revision;
+    return receipt.id;
+  }
+  phase = 'fixture queue';
+  await observe();
+  phase = 'fixture jobs and changes';
+  for (let n = 1; n <= 25; ++n) {
+    const created = await write('/jobs', { title: 'Example job ' + n, brief: 'A synthetic brief.', worker_id: worker });
+    const { id, revision } = await created.json();
+    const changed = await write(
+      '/jobs/' + encodeURIComponent(id),
+      {
+        expected_revision: revision,
+        progress: { summary: 'Progress on example job ' + n, next: 'Check the next step.' },
+        what_changed: {
+          size: 'big',
+          title: 'Change ' + n,
+          body: ('The details of example change ' + n + '. ').repeat(8),
+        },
+      },
+      'PATCH',
+    );
+    await changed.body.cancel();
+  }
+  phase = 'fixture sign-in';
+  const id = randomBytes(16).toString('hex');
+  const response = await write('/browser-session', { session_id: id, project_switching: true });
+  const name = 'fc-local-browser-' + id;
+  const pair = response.headers.getSetCookie().find((line) => line.startsWith(name + '='));
+  return { origin, project, observe, cookie: { name, value: pair.split(';')[0].slice(name.length + 1) } };
+}
+
+async function live() {
+  need(process.argv[2] === '--live');
+  const profile = await loadProfile();
+  const cookie = await signIn(profile);
+  return { origin: profile.origin, project: profile.project, cookie };
+}
+
+// Navigation/resource timing gives compressed body bytes, independent of
+// HTTP version. A cache hit has a decoded size but transfers no response body.
+async function meter(page, pageName) {
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Network.enable');
+  if (phone) await slowPhone(page, cdp, pageName);
+  const streams = new Set();
+  let streamBytes = 0,
+    starts = 0;
+  cdp.on('Network.responseReceived', ({ requestId, response }) => {
+    if (response.mimeType === 'text/event-stream') {
+      streams.add(requestId);
+      starts++;
+    }
+  });
+  cdp.on('Network.dataReceived', ({ requestId, dataLength }) => {
+    if (streams.has(requestId)) streamBytes += dataLength;
+  });
+  // Playwright's simulated clock stubs performance.getEntriesByType().
+  // Observe actual completed requests independently of that clock.
+  await page.addInitScript(() => {
+    const rows = [];
+    const observer = new PerformanceObserver((list) => rows.push(...list.getEntries()));
+    for (const type of ['resource', 'navigation']) observer.observe({ type, buffered: true });
+    window.takeTraffic = () => [...rows.splice(0), ...observer.takeRecords()];
+  });
+  // Sum only known field names. Never emit free-form object keys or values.
+  const fields = {},
+    analyses = [];
+  const names = [
+    'recent_runs',
+    'latest_attempts',
+    'observation',
+    'progress_summary',
+    'progress',
+    'work',
+    'body',
+    'findings',
+    'title',
+    'areas',
+    'worker_id',
+  ];
+  page.on('response', (response) => {
+    const url = new URL(response.url());
+    if (
+      url.origin !== new URL(page.url()).origin ||
+      !url.pathname.startsWith('/api/') ||
+      response.status() !== 200 ||
+      !response.headers()['content-type']?.includes('application/json')
+    )
+      return;
+    analyses.push(
+      response
+        .json()
+        .then((answer) => {
+          for (const row of [answer, ...(answer?.items ?? []), ...(answer?.jobs?.items ?? [])]) {
+            for (const field of names) {
+              if (row?.[field] !== undefined)
+                fields[field] = (fields[field] ?? 0) + Buffer.byteLength(JSON.stringify(row[field]));
+            }
+          }
+        })
+        .catch(() => {}),
+    );
+  });
+  const pending = new Set();
+  page.on('request', (request) => {
+    if (!new URL(request.url()).pathname.endsWith('/stream')) pending.add(request);
+  });
+  page.on('requestfinished', (request) => pending.delete(request));
+  page.on('requestfailed', (request) => pending.delete(request));
+  return async (name, visit) => {
+    for (let i = 0; pending.size && i < 100; ++i) await page.waitForTimeout(50);
+    need(!pending.size);
+    const entries = await page.evaluate(
+      (documentRead) => {
+        // Chromium can report a navigation more than once as timing fields
+        // settle. Only one top-level document belongs to this page load.
+        const entries = window.takeTraffic();
+        const navigation = entries.findLastIndex((x) => x.entryType === 'navigation');
+        return entries
+          .filter((x, i) => x.entryType !== 'navigation' || (documentRead && i === navigation))
+          .filter((x) => !new URL(x.name).pathname.endsWith('/stream'))
+          .filter((x) => x.name.startsWith(location.origin + '/'))
+          .map((x) => {
+            const path = new URL(x.name).pathname;
+            const kind =
+              path === '/browser-build.json'
+                ? 'build'
+                : path.endsWith('.js')
+                  ? 'code'
+                  : path.endsWith('.css')
+                    ? 'styles'
+                    : /\.woff2?$/.test(path)
+                      ? 'fonts'
+                      : /\.(png|svg|ico|webp)$/.test(path)
+                        ? 'images'
+                        : path.startsWith('/api/')
+                          ? 'data'
+                          : 'document';
+            const route =
+              kind === 'data'
+                ? path.replace(/^\/api\/v1\/projects\/[^/]+/, '').replace(/\/(?:[\w-]+_[\w-]+|\d+)(?=\/|$)/g, '/:id') ||
+                  'project'
+                : kind;
+            return [
+              kind,
+              route,
+              x.transferSize ? x.encodedBodySize : 0,
+              x.transferSize ? x.decodedBodySize : 0,
+              x.responseStatus,
+              x.transferSize > 0,
+              Math.round(x.startTime),
+              Math.round(x.responseStart),
+              Math.round(x.responseEnd),
+            ];
+          });
+      },
+      visit === 'first' ||
+        visit === 'return' ||
+        visit === 'after-deploy' ||
+        visit === 'navigation-base' ||
+        (name !== 'rounds' && visit === 'replay-base'),
+    );
+    const groups = {},
+      routes = {};
+    function count(table, key, n, compressed, decoded) {
+      const v = (table[key] ??= [0, 0, 0]);
+      v[0] += n;
+      v[1] += compressed;
+      v[2] += decoded;
+    }
+    const errors = [];
+    for (const [kind, route, compressed, decoded, status, network] of entries) {
+      if (status >= 400) errors.push([route, status]);
+      if (!network) continue;
+      count(groups, kind, 1, compressed, decoded);
+      if (kind === 'data') count(routes, route, 1, compressed, decoded);
+    }
+    if (starts || streamBytes) count(groups, 'stream', starts, streamBytes, streamBytes);
+    starts = streamBytes = 0;
+    if (visit === 'first' || visit === 'return' || visit === 'after-deploy') need(groups.document && groups.data);
+    let timing;
+    if (phone) {
+      const [usefulMS, offset] = await page.evaluate(
+        (popup) =>
+          popup ? [Math.round(window.popupMS), Math.round(window.popupStart)] : [Math.round(window.usefulAt), 0],
+        name === 'rounds',
+      );
+      need(usefulMS > 0);
+      const timeline = entries
+        .filter((entry) => entry[5])
+        .map(([, route, bytes, , , , start, response, end]) => [
+          route,
+          bytes,
+          start - offset,
+          response - offset,
+          end - offset,
+        ]);
+      timing = { usefulMS, timeline };
+    }
+    await Promise.all(analyses.splice(0));
+    console.log(JSON.stringify({ name, visit, groups, routes, fields, errors, timing }));
+    for (const field of Object.keys(fields)) delete fields[field];
+    if (local && process.env.FC_TRAFFIC_PICTURES && (visit === 'first' || visit === 'open')) {
+      await page.screenshot({ path: process.env.FC_TRAFFIC_PICTURES + '/' + name + '.png' });
+    }
+  };
+}
+
+async function settled(page) {
+  await page.waitForSelector('nav.navigation', { state: 'attached' });
+  await page.locator('.page-skeleton:visible').first().waitFor({ state: 'hidden' });
+  await page.waitForTimeout(700);
+}
+
+// Exercise the real browser timers and real API reads, without generating
+// review work. Only the disposable daemon gets an artificial event source.
+async function replaySetup(page) {
+  await page.clock.install();
+  await page.addInitScript(() => {
+    const original = window.fetch;
+    window.fetch = async (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : input, location.href);
+      if (!url.pathname.endsWith('/project-events/stream')) return original(input, init);
+      const stream = new ReadableStream({
+        start(controller) {
+          let sequence = 0;
+          window.feedTraffic = ({ busy, snapshot }) => {
+            const event_cursor = 'sample_' + ++sequence;
+            const event_type = snapshot ? 'review.observed' : 'review.activity_observed';
+            const resource_id = snapshot ?? 'review_attempt_' + 'a'.repeat(32);
+            const data = {
+              items: [{ event_type, resource_id, revision: sequence, event_cursor }],
+              event_cursor,
+              has_more: false,
+            };
+            const frame = busy
+              ? 'event: project-events\nid: ' + event_cursor + '\ndata: ' + JSON.stringify(data) + '\n\n'
+              : ': keepalive\n\n';
+            controller.enqueue(new TextEncoder().encode(frame));
+          };
+          init.signal.addEventListener('abort', () => controller.close(), { once: true });
+        },
+      });
+      return new Response(stream, { headers: { 'Content-Type': 'text/event-stream' } });
+    };
+  });
+}
+
+async function replay(page, name, record, observe) {
+  await page.waitForFunction(() => typeof window.feedTraffic === 'function');
+  const pending = new Set();
+  const start = (request) => pending.add(request);
+  const finish = (request) => pending.delete(request);
+  page.on('request', start);
+  page.on('requestfinished', finish);
+  page.on('requestfailed', finish);
+  for (const busy of [false, true]) {
+    for (let tick = 0; tick < 20; ++tick) {
+      const snapshot = busy && tick % 2 === 0 ? await observe() : undefined;
+      await page.evaluate((event) => window.feedTraffic(event), { busy, snapshot });
+      await page.clock.fastForward(500);
+      await page.waitForTimeout(60);
+      await page.clock.fastForward(29500);
+      await page.waitForTimeout(100);
+      for (let i = 0; pending.size && i < 100; ++i) await page.waitForTimeout(50);
+      need(!pending.size);
+    }
+    await record(name, busy ? 'review-replay-600s' : 'idle-replay-600s');
+  }
+  page.off('request', start);
+  page.off('requestfinished', finish);
+  page.off('requestfailed', finish);
+}
+
+async function measure(browser, { origin, project, cookie, observe }, afterDeploy = false) {
+  const simulate = local && process.env.FC_TRAFFIC_REPLAY === '1';
+  const pull = local ? 123 : Number(process.argv[3]);
+  need(Number.isSafeInteger(pull) && pull > 0);
+  const paths = {
+    start: '',
+    project: '/project',
+    queue: '/reviews',
+    pull: '/reviews/pulls/' + pull,
+    review: null,
+    jobs: '/jobs',
+    job: null,
+    workers: '/workers',
+    inbox: '/inbox',
+    health: '/health',
+  };
+  const dwell = Number(process.env.FC_TRAFFIC_SECONDS || 0);
+  need(Number.isInteger(dwell) && dwell >= 0 && dwell <= 600);
+  const open = async (name, url) => {
+    const context = await browser.newContext({
+      viewport: phone ? { width: 390, height: 844 } : { width: 1440, height: 900 },
+      isMobile: phone,
+      hasTouch: phone,
+      serviceWorkers: 'block',
+    });
+    await installFont(context, Date.now() + 10000);
+    await context.addCookies([
+      { ...cookie, url: origin, secure: origin.startsWith('https:'), httpOnly: true, sameSite: 'Strict' },
+    ]);
+    if (afterDeploy) await warmPreviousBuild(context, url);
+    const page = await context.newPage();
+    page.setDefaultTimeout(15000);
+    return { page, record: await meter(page, name) };
+  };
+  const rounds = async (page, record, visit) => {
+    phase = 'rounds popup ' + visit;
+    if (phone) await measurePopup(page);
+    await page
+      .locator('summary[aria-label="CLI rounds"]:visible, summary[aria-label="Hosted rounds"]:visible')
+      .first()
+      .click();
+    phase += ' dialog';
+    await page.locator('.review-rounds-editor:visible').waitFor();
+    await page.waitForTimeout(600);
+    await record('rounds', visit);
+    if (visit === 'replay-base') {
+      await replay(page, 'rounds', record, observe);
+      await page.locator('.review-rounds-editor:visible').waitFor();
+    }
+    phase += ' close';
+    await page.keyboard.press('Escape');
+    await page.locator('.review-rounds-editor:visible').waitFor({ state: 'hidden' });
+  };
+  const base = origin + '/projects/' + encodeURIComponent(project);
+  const visits = Object.keys(paths);
+  // Resume after completed visits without repeating live reads.
+  const from = visits.indexOf(process.env.FC_TRAFFIC_FROM ?? 'start');
+  need(from >= 0);
+  for (const name of visits.slice(from)) {
+    phase = name + ' first';
+    if (paths[name] === null) continue;
+    const { page, record } = await open(name, base + paths[name]);
+    await page.goto(base + paths[name]);
+    if (phone) {
+      phase = name + ' useful content';
+      await page.waitForFunction(() => window.usefulAt > 0);
+    }
+    await settled(page);
+    if (local) {
+      // The empty personal inbox on this fixture is larger than its badge.
+      const questions = await page.evaluate(() =>
+        performance
+          .getEntriesByType('resource')
+          .filter((entry) => new URL(entry.name).pathname.endsWith('/my-questions'))
+          .map((entry) => new URL(entry.name).search),
+      );
+      need(questions.length === 1 && questions[0] === (['jobs', 'job', 'inbox'].includes(name) ? '' : '?view=count'));
+    }
+    if (local && name === 'health') {
+      // Opening Health directly must load both its board and the accompanying stylesheet.
+      const board = page.locator('.health-board');
+      await board.waitFor();
+      need(await board.evaluate((element) => getComputedStyle(element).display === 'grid'));
+    }
+    await record(name, afterDeploy ? 'after-deploy' : 'first');
+    if (local && name === 'queue') await rounds(page, record, afterDeploy ? 'open-after-deploy' : 'open');
+    if (name === 'pull' || name === 'jobs') {
+      const target = name === 'pull' ? 'reviews/runs' : 'jobs';
+      const href = await page
+        .locator('.main-content a[href*="/' + target + '/"]')
+        .first()
+        .getAttribute('href');
+      const link = new URL(href, origin);
+      need(link.origin === origin && link.pathname.includes('/' + target + '/'));
+      paths[name === 'pull' ? 'review' : 'job'] =
+        link.pathname.slice(link.pathname.indexOf('/' + target + '/')) + link.search;
+    }
+    if (phone) {
+      await page.context().close();
+      continue;
+    }
+    phase = name + ' return';
+    await page.reload();
+    await settled(page);
+    await record(name, 'return');
+    if (local && name === 'queue') await rounds(page, record, 'reopen');
+    if (simulate) {
+      phase = name + ' local replay';
+      await replaySetup(page);
+      await page.reload();
+      await settled(page);
+      await record(name, 'replay-base');
+      await replay(page, name, record, observe);
+      if (name === 'queue') await rounds(page, record, 'replay-base');
+    }
+    if (dwell && (!process.env.FC_TRAFFIC_PAGE || process.env.FC_TRAFFIC_PAGE === name)) {
+      await page.waitForTimeout(dwell * 1000);
+      await record(name, 'open-' + dwell + 's');
+    }
+    await page.context().close();
+  }
+  if (phone) return;
+  const { page, record } = await open();
+  await page.goto(base);
+  await settled(page);
+  await record('start', 'navigation-base');
+  const home = new URL(page.url()).pathname;
+  for (const name of [...Object.keys(paths).slice(1), 'start']) {
+    if (paths[name] === null) continue;
+    phase = name + ' navigation';
+    const target = home + paths[name];
+    const link = page.locator('a').filter({ visible: true });
+    const index = await link.evaluateAll(
+      (links, path) => links.findIndex((a) => a.origin === location.origin && a.pathname + a.search === path),
+      target,
+    );
+    if (index < 0) {
+      // Use the same router's history listener for pages reached via a menu.
+      await page.evaluate((path) => {
+        history.pushState({}, '', path);
+        dispatchEvent(new PopStateEvent('popstate'));
+      }, target);
+    } else await link.nth(index).click();
+    await page.waitForURL((url) => url.pathname === target.split('?')[0]);
+    await settled(page);
+    await record(name, 'navigate');
+    if (local && name === 'queue') await rounds(page, record, 'navigate');
+  }
+  await page.context().close();
+}
+
+let browser;
+try {
+  const source = await (local ? fixture() : live());
+  phase = 'launch';
+  browser = await launch();
+  await measure(browser, source);
+  if (phone) await measure(browser, source, true);
+} catch (error) {
+  console.error('Traffic measurement failed during ' + phase + (error.name === 'TimeoutError' ? ' (timeout)' : ''));
+  process.exitCode = 1;
+} finally {
+  await browser?.close();
+}

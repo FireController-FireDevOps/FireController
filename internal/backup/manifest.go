@@ -38,11 +38,19 @@ type Summary struct {
 	DatabaseBytes      int64  `json:"database_bytes"`
 	ArtifactCount      int64  `json:"artifact_count"`
 	ArtifactBytes      int64  `json:"artifact_bytes"`
+	// UnreadableReviews lists the PRs, as project/pull, with a damaged review
+	// record that this copy still holds and that was already reported.
+	UnreadableReviews string `json:"unreadable_reviews,omitempty"`
 }
 
 // These are finite first-slice safety bounds, not deployment capacity claims.
 const (
-	maxArtifacts           = 100000
+	maxArtifacts = 100000
+	// maxReviewRows bounds the evidence and observation rows one validation
+	// streams. They are database rows checked one at a time, not files, so they
+	// do not share the artifact bound (5 Dec 2026: 12.8k observations, growing
+	// ~2-3k a week, would have reached 100k around mid-2027).
+	maxReviewRows          = 5000000
 	maxManifestBytes       = 64 << 20
 	maxDatabaseBytes int64 = math.MaxInt64
 
@@ -73,6 +81,21 @@ func checkContext(ctx context.Context) error {
 func canonicalTime(s string) (time.Time, bool) {
 	t, err := time.Parse(time.RFC3339Nano, s)
 	return t, err == nil && !t.IsZero() && t.Year() >= 1 && t.Year() <= 9999 && s == t.UTC().Format(time.RFC3339Nano)
+}
+
+// checkedSummary is summary for a copy whose database in dataDir has passed
+// its checks, so it can also name the reported damage the copy holds.
+func checkedSummary(ctx context.Context, m Manifest, dataDir, path, state string) (Summary, error) {
+	s, err := summary(m, path, state)
+	if err != nil {
+		return s, err
+	}
+	s.UnreadableReviews, err = unreadableReviews(ctx, dataDir, func(list string) bool {
+		s.UnreadableReviews = list
+		b, err := json.Marshal(s)
+		return err == nil && len(b)+1 <= 4096
+	})
+	return s, err
 }
 func summary(m Manifest, path, state string) (Summary, error) {
 	s := Summary{ID: m.ID, State: state, SourceInstanceID: m.SourceInstanceID, Path: path, SnapshotStartedAt: m.SnapshotStartedAt, SnapshotFinishedAt: m.SnapshotFinishedAt, EventSequence: m.EventSequence, DatabaseBytes: m.Database.Bytes, ArtifactCount: int64(len(m.Artifacts))}

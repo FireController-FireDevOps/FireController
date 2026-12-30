@@ -11,7 +11,7 @@ from unittest.mock import MagicMock, Mock
 class DeployCiSeamTest(unittest.TestCase):
     def test_older_ci_fallback_cannot_start_a_non_skip_rollout(self):
         path = Path(__file__).with_name("deploy.py")
-        names = {"run_pinned", "require_forward_ci_fallback"}
+        names = {"run_pinned", "require_forward_ci_fallback", "already_live"}
         functions = [node for node in ast.parse(path.read_text()).body
                      if isinstance(node, ast.FunctionDef) and node.name in names]
         live_source, selected, requested = "a" * 40, "b" * 40, "c" * 40
@@ -31,12 +31,12 @@ class DeployCiSeamTest(unittest.TestCase):
                         may_skip_rollout=lambda _: False,
                         develop_after_wait=lambda head: head,
                         read_live_source=Mock(return_value=live),
-                        already_live=lambda *_: False,
+                        read_interrupted_sources=lambda _: None,
                         tempfile=SimpleNamespace(TemporaryDirectory=lambda **_: Scratch(), gettempdir=lambda: "/tmp"),
                         Path=Path, REPO=Path(directory), re=__import__("re"),
                         subprocess=SimpleNamespace(run=ancestor, DEVNULL=None),
                         local_machine_lock=lambda: SimpleNamespace(held=lambda _: nullcontext()),
-                        require_develop_ci=lambda _: selected,
+                        require_develop_ci=lambda *_: selected,
                         run=run, run_phase=phase,
                     )
                     exec(compile(ast.Module(body=functions, type_ignores=[]), str(path), "exec"), scope)
@@ -56,14 +56,14 @@ class DeployCiSeamTest(unittest.TestCase):
         fn = next(node for node in ast.parse(path.read_text()).body
                   if isinstance(node, ast.FunctionDef) and node.name == "run_pinned")
         source = "a" * 40
-        for recover, confirm in ((False, False), (True, False), (False, True), (True, True)):
-            with self.subTest(recover_crashloop=recover, confirm_prior_outcome=confirm):
+        for recover in (False, True):
+            with self.subTest(recover_crashloop=recover):
                 verify = Mock(side_effect=SystemExit("required CI pending or missing"))
                 run = Mock()
                 phase = Mock()
                 ensure_queued = Mock()
                 scope = dict(
-                    may_skip_rollout=lambda a: not (a.recover_crashloop or a.confirm_prior_outcome),
+                    may_skip_rollout=lambda a: not a.recover_crashloop,
                     develop_after_wait=lambda head: head,
                     read_live_source=lambda _: None,
                     already_live=lambda *_: False,
@@ -77,10 +77,11 @@ class DeployCiSeamTest(unittest.TestCase):
                 exec(compile(ast.Module(body=[fn], type_ignores=[]), str(path), "exec"), scope)
                 with self.assertRaisesRegex(SystemExit, "pending or missing"):
                     scope["run_pinned"](
-                        SimpleNamespace(dry_run=False, recover_crashloop=recover, confirm_prior_outcome=confirm),
+                        SimpleNamespace(dry_run=False, recover_crashloop=recover),
                         source, [], ensure_queued,
                     )
-                verify.assert_called_once_with(source)
+                verify.assert_called_once()
+                self.assertEqual(verify.call_args.args[0], source)
                 run.assert_not_called()
                 phase.assert_not_called()
                 ensure_queued.assert_not_called()
@@ -93,11 +94,8 @@ class DeployCiSeamTest(unittest.TestCase):
                      if isinstance(node, ast.FunctionDef) and node.name in names]
         code = compile(ast.Module(body=functions, type_ignores=[]), str(path), "exec")
         source = "a" * 40
-        for recover, confirm, managed, page_picture_mode in (
-                (False, False, False, None), (True, False, False, None), (False, True, False, None),
-                (True, True, False, None), (False, False, True, None),
-                (False, False, False, "enable"), (False, False, False, "disable")):
-            with self.subTest(recover=recover, confirm=confirm, managed=managed, page_picture_mode=page_picture_mode):
+        for recover, redeploy in ((False, False), (True, False), (False, True)):
+            with self.subTest(recover=recover, redeploy=redeploy):
                 verify = Mock(side_effect=SystemExit("required CI pending or missing"))
                 read_live = Mock(return_value=source)
                 run, phase, ensure_queued = Mock(), Mock(), Mock()
@@ -116,16 +114,17 @@ class DeployCiSeamTest(unittest.TestCase):
                 )
                 exec(code, scope)
                 options = SimpleNamespace(
-                    dry_run=False, recover_crashloop=recover, confirm_prior_outcome=confirm,
-                    managed_coderabbit_cli=managed, retention_mode=None, backup_max_bytes=None,
-                    remote_mcp_mode=None, page_picture_mode=page_picture_mode, instance_health_mode=None, merge_gate_mode=None,
+                    dry_run=False, recover_crashloop=recover,
+                    redeploy=redeploy, retention_mode=None, backup_max_bytes=None, backup_keep=None,
+                    remote_mcp_mode=None, instance_health_mode=None, merge_gate_mode=None,
+                    page_picture_mode=None,
                     tmp_size_limit=None, detach_coderabbit_mount=None,
                 )
-                if recover or confirm or managed or page_picture_mode is not None:
+                if recover or redeploy:
                     with self.assertRaisesRegex(SystemExit, "pending or missing"):
                         scope["run_pinned"](options, source, [], ensure_queued)
                     read_live.assert_not_called()
-                    verify.assert_called_once_with(source)
+                    verify.assert_called_once_with(source, options)
                     ensure_queued.assert_not_called()
                 else:
                     self.assertEqual(scope["run_pinned"](options, source, [], ensure_queued), 0)
@@ -186,6 +185,7 @@ class DeployCiSeamTest(unittest.TestCase):
                         Path=MagicMock(),
                         local_machine_lock=lambda: SimpleNamespace(held=held),
                         require_develop_ci=verify,
+                        require_gate_for_noop=Mock(),
                         postflight_complete=inspect_receipts,
                         run_postflight=postflight,
                         run=deploy_worktree,
@@ -196,7 +196,7 @@ class DeployCiSeamTest(unittest.TestCase):
                     inspect_receipts.assert_called_once_with(options, live)
                     queued.assert_called_once_with()
                     if ci_selects_live:
-                        verify.assert_called_once_with(proposed)
+                        verify.assert_called_once_with(proposed, options)
                     else:
                         verify.assert_not_called()
                     if complete:

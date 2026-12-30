@@ -73,26 +73,16 @@ class CohortIntegrationGateTests(unittest.TestCase):
             source = path.read_text()
             if has_cohort_build_tag(source):
                 names.extend(re.findall(r'^func (Test\w+)\(', source, re.M))
+        self.assertTrue(names)
         self.assertEqual(len(names), len(set(names)))
         make = (ROOT / 'Makefile').read_text()
         selected = re.search(r'^COHORT_INTEGRATION_TESTS := (.+)$', make, re.M)
-        if not names:
-            # S01 precedes the tagged test source. Do not name nonexistent tests.
-            self.assertIsNone(selected)
-            self.assertNotIn("test-cohort-integration:", make)
-            self.assertNotIn("run: make test-cohort-integration", (ROOT / '.github/workflows/ci.yml').read_text())
-            return
         self.assertIsNotNone(selected)
         self.assertEqual(selected[1].split('|'), sorted(names))
         self.assertIn("\t$(GO) test -v -race -tags=cohortintegration -count=1 -p=2 -timeout=5m -run '^($(COHORT_INTEGRATION_TESTS))$$' ./internal/reviewexec\n", make)
 
     def test_existing_qualification_job_runs_mandatory_gate(self):
         workflow = (ROOT / '.github/workflows/ci.yml').read_text()
-        names = [path for path in (ROOT / 'internal/reviewexec').glob('*_test.go')
-                 if has_cohort_build_tag(path.read_text())]
-        if not names:
-            self.assertNotIn('run: make test-cohort-integration', workflow)
-            return
         qualification = workflow.split('\n  qualification:\n', 1)[1].split('\n  container:\n', 1)[0]
         expected = ('      - name: Check tagged provider-publication integration\n'
                     '        timeout-minutes: 10\n'

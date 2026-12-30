@@ -28,7 +28,6 @@ type readerPoolReport struct {
 
 type readerPoolLogEntry struct {
 	logger                  *slog.Logger
-	observedAt              time.Time
 	window, waits, waitTime int64
 	maxOpen, open, inUse    int
 }
@@ -41,7 +40,6 @@ func init() {
 	go func() {
 		for entry := range readerPoolLog {
 			entry.logger.LogAttrs(context.Background(), slog.LevelInfo, "SQLite reader pool waits",
-				slog.Time("observed_at", entry.observedAt),
 				slog.Int64("window_ms", entry.window), slog.Int64("waits", entry.waits),
 				slog.Int64("wait_ms_total", entry.waitTime), slog.Int("max_open", entry.maxOpen),
 				slog.Int("open", entry.open), slog.Int("in_use", entry.inUse))
@@ -49,33 +47,28 @@ func init() {
 	}()
 }
 
-func (r *readerPoolReport) observe(db *sql.DB, clock func() time.Time) {
+func (r *readerPoolReport) observe(db *sql.DB, now time.Time) {
 	if !r.mu.TryLock() {
 		return
 	}
 	defer r.mu.Unlock()
-	if !r.started.IsZero() && clock().Sub(r.started) < readerPoolReportWindow {
-		return
-	}
-	stats := db.Stats()
-	// window_ms is the interval between observations. Stats samples counters
-	// independently, so neither delta is an exact count within that window.
-	now := clock()
 	if r.started.IsZero() {
+		stats := db.Stats()
 		r.started, r.waits, r.waitTime = now, stats.WaitCount, stats.WaitDuration
 		return
 	}
+	if now.Sub(r.started) < readerPoolReportWindow {
+		return
+	}
+	stats := db.Stats()
 	waits, waitTime := stats.WaitCount-r.waits, stats.WaitDuration-r.waitTime
 	window := now.Sub(r.started)
 	r.started, r.waits, r.waitTime = now, stats.WaitCount, stats.WaitDuration
 	if waits <= 0 && waitTime <= 0 {
 		return
 	}
-	entry := readerPoolLogEntry{
-		logger: slog.Default(), observedAt: now, window: window.Milliseconds(),
-		waits: waits, waitTime: waitTime.Milliseconds(),
-		maxOpen: stats.MaxOpenConnections, open: stats.OpenConnections, inUse: stats.InUse,
-	}
+	entry := readerPoolLogEntry{slog.Default(), window.Milliseconds(), waits, waitTime.Milliseconds(),
+		stats.MaxOpenConnections, stats.OpenConnections, stats.InUse}
 	select {
 	case readerPoolLog <- entry:
 	default:

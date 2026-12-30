@@ -1,10 +1,8 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"log"
-	"net"
 	"net/http"
 	"sync"
 	"sync/atomic"
@@ -144,65 +142,4 @@ func (s *shutdownTimes) report() {
 		PhasesMS map[string]int64 `json:"phases_ms"`
 	}{time.Since(s.started).Milliseconds(), s.phases})
 	log.Printf("INFO daemon_shutdown %s", line)
-}
-
-type connectionKey struct{}
-
-// unusedConnections serializes the close decision with ConnState's synchronous
-// transition to active. Once StateActive returns, the request may start running.
-type unusedConnections struct {
-	mu    sync.Mutex
-	conns map[net.Conn]struct{}
-}
-
-func (u *unusedConnections) state(conn net.Conn, state http.ConnState) {
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	if state == http.StateNew {
-		if u.conns == nil {
-			u.conns = make(map[net.Conn]struct{})
-		}
-		u.conns[conn] = struct{}{}
-	} else {
-		delete(u.conns, conn)
-	}
-}
-
-func (u *unusedConnections) closeUnused() {
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	for conn := range u.conns {
-		// Keep the decision and close together: a snapshot of the map would
-		// allow StateActive to return and the handler to begin before Close.
-		_ = conn.Close()
-		delete(u.conns, conn)
-	}
-}
-
-func newHandoverServer(signalContext context.Context, handler http.Handler) *http.Server {
-	srv := newHTTPServer(signalContext, handler)
-	track := srv.ConnState
-	// Go keeps serving a connection whose context was canceled, by a passed read
-	// deadline for example, and every later request on it starts canceled. A
-	// proxy reuses its connections, so close such a one after its response.
-	var canceled sync.Map
-	replies := wholeReplies(handler)
-	srv.ConnContext = func(ctx context.Context, conn net.Conn) context.Context {
-		return context.WithValue(ctx, connectionKey{}, conn)
-	}
-	srv.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		replies.ServeHTTP(w, r)
-		if r.Context().Err() != nil {
-			canceled.Store(r.Context().Value(connectionKey{}), nil)
-		}
-	})
-	srv.ConnState = func(conn net.Conn, state http.ConnState) {
-		if state == http.StateIdle || state == http.StateClosed {
-			if _, found := canceled.LoadAndDelete(conn); found && state == http.StateIdle {
-				_ = conn.Close()
-			}
-		}
-		track(conn, state)
-	}
-	return srv
 }

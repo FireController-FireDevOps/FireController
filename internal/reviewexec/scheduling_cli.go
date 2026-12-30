@@ -24,18 +24,7 @@ func (e *Engine) generateAutomaticCLI(ctx context.Context, readers map[string]Ta
 	}); err != nil {
 		return false, err
 	}
-	for _, project := range projects {
-		e.automaticCLICursor = project
-		worked, err := e.generateAutomaticProject(ctx, project, "cli", readers)
-		if automaticProjectRefused(err) {
-			continue
-		}
-		if err != nil {
-			return false, err
-		}
-		if worked {
-			return true, nil
-		}
-	}
-	return false, nil
+	return scanAutomaticProjects(ctx, projects, &e.automaticCLICursor, func(project string) (bool, error) {
+		return e.generateAutomaticProject(ctx, project, "cli", readers)
+	})
 }

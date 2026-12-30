@@ -58,7 +58,7 @@ func (q admissionObligationFailure) QueryContext(ctx context.Context, query stri
 
 func TestAdmissionObligationTransientRetriesWithoutFalseHold(t *testing.T) {
 	for _, failure := range []error{admissionStorageCode(5), admissionStorageCode(6), core.Fail("overloaded", "Safe transient failure.", 503)} {
-		f := selectionFixture(t)
+		f := nextReviewFixture(t)
 		retainObligationSource(t, f, attemptProject, "transient-importer", "transient-source", strings.Repeat("c", 64), 0)
 		// Resolve normally, then retry against the complete retained graph for
 		// that same PR rather than relying on an empty unrelated target list.
@@ -99,7 +99,7 @@ func TestAdmissionObligationTransientRetriesWithoutFalseHold(t *testing.T) {
 				if facts.Open != 0 {
 					t.Fatal("resolved target acquired a hold", facts)
 				}
-				front, err := f.e.evaluateFront(ctx, tx, Run{ProjectID: attemptProject, Channel: "cli"}, 801, []SourcePlan{plan}, false)
+				front, err := f.e.evaluateNextReview(ctx, tx, Run{ProjectID: attemptProject, Channel: "cli"}, 801, []SourcePlan{plan}, false)
 				if err != nil {
 					return err
 				}
@@ -129,8 +129,8 @@ func TestAdmissionObligationTransientRetriesWithoutFalseHold(t *testing.T) {
 	}
 }
 
-func TestFrontOperationalQueryFailureDoesNotBecomeHeld(t *testing.T) {
-	f := selectionFixture(t)
+func TestNextReviewOperationalQueryFailureDoesNotBecomeHeld(t *testing.T) {
+	f := nextReviewFixture(t)
 	var beforeVersion string
 	if err := f.store.DB().QueryRow(`SELECT value FROM metadata WHERE key='schema:review_adoption_obligations'`).Scan(&beforeVersion); err != nil {
 		t.Fatal(err)
@@ -139,11 +139,11 @@ func TestFrontOperationalQueryFailureDoesNotBecomeHeld(t *testing.T) {
 	err := f.e.readAdmission(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
 		// Remove the queried table only inside this disposable transaction. The
 		// real evaluator must return the SQL failure, not a nil-error held result.
-		if _, err := tx.ExecContext(ctx, `DROP TABLE metadata`); err != nil {
+		if _, err := tx.ExecContext(ctx, `DROP TABLE review_adoption_obligations`); err != nil {
 			return err
 		}
 		plan := SourcePlan{Repository: reviewprovider.Repository{ID: 801}, Pull: reviewprovider.Pull{RepositoryID: 801, Number: 2, State: "open", HeadSHA: strings.Repeat("a", 40), BaseSHA: strings.Repeat("b", 40), BaseRef: "main"}, ParentSHA: strings.Repeat("b", 40)}
-		front, err := f.e.evaluateFront(ctx, tx, Run{ProjectID: attemptProject, Channel: "cli"}, 801, []SourcePlan{plan}, false)
+		front, err := f.e.evaluateNextReview(ctx, tx, Run{ProjectID: attemptProject, Channel: "cli"}, 801, []SourcePlan{plan}, false)
 		var failure *core.Error
 		if err == nil || front.state != "" || errors.As(err, &failure) {
 			t.Fatal("query failure became a successful/protective front", front, err)
@@ -166,12 +166,16 @@ type observedReadDeadline struct {
 }
 
 func newObservedReadDeadline(parent context.Context) (*observedReadDeadline, func() bool) {
+	return newObservedReadDeadlineWithAfterFunc(parent, context.AfterFunc)
+}
+
+func newObservedReadDeadlineWithAfterFunc(parent context.Context, afterFunc func(context.Context, func()) func() bool) (*observedReadDeadline, func() bool) {
 	c := &observedReadDeadline{Context: parent, done: make(chan struct{})}
 	propagate := func() { c.finish(parent.Err()) }
 	if parent.Err() != nil {
 		propagate()
 	}
-	return c, context.AfterFunc(parent, propagate)
+	return c, afterFunc(parent, propagate)
 }
 
 func (c *observedReadDeadline) finish(err error) {
@@ -181,7 +185,13 @@ func (c *observedReadDeadline) finish(err error) {
 	})
 }
 
-func (c *observedReadDeadline) expire() { c.finish(context.DeadlineExceeded) }
+func (c *observedReadDeadline) expire() {
+	if err := c.Context.Err(); err != nil {
+		c.finish(err)
+		return
+	}
+	c.finish(context.DeadlineExceeded)
+}
 
 func (c *observedReadDeadline) Done() <-chan struct{} { return c.done }
 
@@ -206,28 +216,33 @@ func TestObservedReadDeadlineLatchesFirstError(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			parent, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			ctx, stop := newObservedReadDeadline(parent)
-			defer stop()
-			if err := ctx.Err(); err != nil {
-				t.Fatal("unsettled context has an error", err)
-			}
-			awaitDone := func() {
-				t.Helper()
-				select {
-				case <-ctx.Done():
-				case <-time.After(time.Second):
-					t.Fatal("context did not settle")
+			var propagate func()
+			ctx, stop := newObservedReadDeadlineWithAfterFunc(parent, func(observed context.Context, callback func()) func() bool {
+				if observed != parent || propagate != nil {
+					t.Fatal("wrong parent propagation subscription")
 				}
+				propagate = callback
+				return func() bool { return false }
+			})
+			defer stop()
+			if propagate == nil || ctx.Err() != nil {
+				t.Fatal("missing propagation or unsettled context has an error", ctx.Err())
 			}
 			if tc.deadlineFirst {
 				ctx.expire()
-				awaitDone()
+				if err := ctx.Err(); err != context.DeadlineExceeded {
+					t.Fatal("explicit expiry did not latch before cancellation", err)
+				}
 				cancel()
 			} else {
 				cancel()
-				awaitDone()
+				if err := ctx.Err(); err != nil {
+					t.Fatal("test unexpectedly ran the asynchronous callback", err)
+				}
 				ctx.expire()
 			}
+			// Run the queued callback synchronously, then read the final state.
+			propagate()
 			if err := ctx.Err(); err != tc.want {
 				t.Fatalf("Err after both signals = %v, want %v", err, tc.want)
 			}
@@ -253,7 +268,12 @@ func TestExecutionContextOverloadRetriesOnlyLocalPreparationRead(t *testing.T) {
 					waitCount int64
 					expire    func()
 				}
+				type readOutcome struct {
+					readError   error
+					callerError error
+				}
 				entered := make(chan readStart, 1)
+				deadlineOutcome := make(chan readOutcome, 1)
 				var providerPreparation atomic.Int32
 				driver := &controlledDriver{prepare: func(ctx context.Context, operation Operation, _ Configuration, attempt Attempt) (Preparation, error) {
 					conn, err := f.store.DB().Conn(ctx)
@@ -272,6 +292,9 @@ func TestExecutionContextOverloadRetriesOnlyLocalPreparationRead(t *testing.T) {
 					// its connection and immediately before the read starts.
 					entered <- readStart{conn, f.store.DB().Stats().WaitCount, expire}
 					current, err := f.e.ExecutionContext(ctx, operation.ProjectID, operation.ID)
+					if expire != nil {
+						deadlineOutcome <- readOutcome{readError: err, callerError: ctx.Err()}
+					}
 					if err != nil {
 						return Preparation{}, err
 					}
@@ -362,6 +385,20 @@ func TestExecutionContextOverloadRetriesOnlyLocalPreparationRead(t *testing.T) {
 				case <-time.After(completionBudget):
 					t.Fatal("supervisor did not record the local-read outcome within the test budget")
 				}
+				if outcome == "deadline" {
+					select {
+					case observed := <-deadlineOutcome:
+						if observed.callerError != context.DeadlineExceeded {
+							t.Fatalf("local read did not observe synthetic caller expiry: %v", observed.callerError)
+						}
+						var failure *core.Error
+						if !errors.As(observed.readError, &failure) || failure.Code != "overloaded" || failure.Status != 503 {
+							t.Fatalf("local read = %v, want normalized overloaded (503)", observed.readError)
+						}
+					default:
+						t.Fatal("supervisor settled without a local-read outcome")
+					}
+				}
 				// The retry primitive counts actual callback entries on cancellation
 				// in TestRunSelectionContentionBackoffCancellationAndFatalBoundary.
 				conn.Close()
@@ -369,16 +406,16 @@ func TestExecutionContextOverloadRetriesOnlyLocalPreparationRead(t *testing.T) {
 				if err := f.store.DB().QueryRow(`SELECT state,reason FROM review_operations WHERE id=?`, receipt.ID).Scan(&state, &reason); err != nil {
 					t.Fatal(err)
 				}
-				wantState, wantReason, wantProvider := "held", "preparation_failed", int32(0)
+				wantState, wantReason, wantProvider, wantReservations := "held", "preparation_failed", int32(0), 0
 				if outcome == "recovered" {
 					wantState, wantReason, wantProvider = "completed", "synthetic_capture", 1
 				} else if outcome == "cancelled" {
-					wantState, wantReason = "cancelled", "supervisor_stopping"
+					wantState, wantReason, wantReservations = "preparing", "", 1
 				}
 				if state != wantState || reason != wantReason || driver.prepares.Load() != 1 || providerPreparation.Load() != wantProvider || driver.calls.Load() != wantProvider {
 					t.Fatal("retry changed preparation or terminal semantics", state, reason, driver.prepares.Load(), providerPreparation.Load(), driver.calls.Load())
 				}
-				if attemptCount(t, f.store, `SELECT count(*) FROM review_operations`) != 1 || attemptCount(t, f.store, `SELECT count(*) FROM review_execution_attempts`) != 1 || attemptCount(t, f.store, `SELECT count(*) FROM review_execution_reservations`) != 0 {
+				if attemptCount(t, f.store, `SELECT count(*) FROM review_operations`) != 1 || attemptCount(t, f.store, `SELECT count(*) FROM review_execution_attempts`) != 1 || attemptCount(t, f.store, `SELECT count(*) FROM review_execution_reservations`) != wantReservations {
 					t.Fatal("retry duplicated retained work or leaked the reservation")
 				}
 			})
@@ -393,7 +430,7 @@ func TestExecutionContextNonOverloadFailureRemainsUnchanged(t *testing.T) {
 			a := f.start(t, attemptProject, f.enqueue(t, attemptProject, "execution-read-error", "cli", 2, 1))
 			want := "review_conflict"
 			if failure == "policy" {
-				admissionPolicy(t, f, 1, "cli")
+				admissionPolicy(t, f, 1)
 			} else {
 				if err := f.store.DB().Close(); err != nil {
 					t.Fatal(err)

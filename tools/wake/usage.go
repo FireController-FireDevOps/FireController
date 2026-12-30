@@ -503,7 +503,7 @@ func (g *usageGate) tell(ctx context.Context, chat outageChat, text string) bool
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
-	err := g.send(ctx, g.config, client.WakeLocation{WakeLocationClaim: client.WakeLocationClaim{Kind: chat.Kind, Host: chat.Host, Target: chat.Target}}, text)
+	err := g.send(ctx, g.config, client.WakeLocation{Kind: chat.Kind, Host: chat.Host, Target: chat.Target}, text)
 	if err != nil {
 		if permanent(err) || errors.Is(err, errNoChat) || errors.Is(err, errElsewhere) {
 			g.gaveUp[chat] = true

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/backup"
+
 	"github.com/FireController-FireDevOps/FireController/internal/backupphase"
 )
 
@@ -23,19 +24,7 @@ func TestOffsiteUploadAbsenceExitIsTransportFailure(t *testing.T) {
 		t.Run(fmt.Sprint(code), func(t *testing.T) {
 			f := newFixture(t)
 			f.bundle(t)
-			// A missing-file exit is not proof of absence; the configured fixture
-			// answers only the exact archive inspection with a successful empty list.
-			script := fmt.Sprintf(`#!/bin/sh
-while [ "$#" -gt 0 ] && [ "$1" != lsjson ]; do shift; done
-if [ "$#" = 9 ] && [ "$2" = 'cloud:fixture' ] && [ "$3" = --max-depth ] && [ "$4" = 1 ] &&
-   [ "$5" = --ignore-case ] && [ "$6" = --include ] && [ "$7" = '/archive.tar.gz' ] &&
-   [ "$8" = --include ] && [ "$9" = '/archive.tar.gz/' ]; then
-  printf '[]'
-  exit 0
-fi
-printf 'PRIVATE_UPLOAD_ERROR' >&2
-exit %d
-`, code)
+			script := fmt.Sprintf("#!/bin/sh\nprintf 'PRIVATE_UPLOAD_ERROR' >&2\nexit %d\n", code)
 			if err := os.WriteFile(f.c.RcloneBinary, []byte(script), 0700); err != nil {
 				t.Fatal(err)
 			}
@@ -76,7 +65,7 @@ func TestOffsiteDeployRequestDoesNotMaskTransferFailure(t *testing.T) {
 	if deployInterrupted(ctx, failure("offsite_transport_failed")) || deployInterrupted(ctx, failure("offsite_storage_unavailable")) || deployInterrupted(ctx, nil) {
 		t.Fatal("unrelated failure classified as cancellation")
 	}
-	if !deployInterrupted(ctx, context.Canceled) || !deployInterrupted(ctx, failure("offsite_cancelled")) {
+	if !deployInterrupted(ctx, context.Canceled) || !deployInterrupted(ctx, stoppedTransfer(ctx)) {
 		t.Fatal("deploy cancellation not recognized")
 	}
 	if deployInterrupted(t.Context(), context.Canceled) {

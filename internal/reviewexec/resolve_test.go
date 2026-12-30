@@ -120,6 +120,12 @@ func requireSourceError(t *testing.T, plan reviewexec.SourcePlan, err error, cod
 
 func TestResolveSourceIndependentReadsOnlyAssertedTargetAndSharesFreshnessBudget(t *testing.T) {
 	reader, configuration, request := sourceFixture()
+	// The 100-item page boundary is not a limit on configured PRs.
+	configuration.Queue = make([]int64, 101)
+	for i := range configuration.Queue {
+		configuration.Queue[i] = int64(i + 1)
+	}
+	configuration.Queue[8], configuration.Queue[100] = configuration.Queue[100], configuration.Queue[8]
 	before := time.Now()
 	plan, err := reviewexec.ResolveSource(context.Background(), reader, 701, configuration, request)
 	after := time.Now()
@@ -216,7 +222,6 @@ func TestResolveSourceRejectsInvalidInputsBeforeProviderDispatch(t *testing.T) {
 		change func(*reviewexec.Configuration, *reviewexec.Request)
 	}{
 		{"empty queue", func(c *reviewexec.Configuration, _ *reviewexec.Request) { c.Queue = nil }},
-		{"oversized queue", func(c *reviewexec.Configuration, _ *reviewexec.Request) { c.Queue = make([]int64, 101) }},
 		{"duplicate queue", func(c *reviewexec.Configuration, _ *reviewexec.Request) { c.Queue = []int64{9, 9} }},
 		{"zero queue number", func(c *reviewexec.Configuration, _ *reviewexec.Request) { c.Queue = []int64{0, 9} }},
 		{"negative queue number", func(c *reviewexec.Configuration, _ *reviewexec.Request) { c.Queue = []int64{-1, 9} }},
@@ -507,5 +512,134 @@ func TestResolveSourceObservationPreservesStackScopeAndAssertions(t *testing.T) 
 	requireSourceError(t, plan, err, "validation_failed", "")
 	if len(reader.calls) != 0 {
 		t.Fatal("nil observation context made provider calls")
+	}
+}
+
+type refreshingSourceReader struct {
+	*sourceReader
+	attempted bool
+}
+
+func (r *refreshingSourceReader) RefreshParentMismatch(ctx context.Context, old reviewexec.SourcePlan) (reviewexec.SourcePlan, bool, error) {
+	if r.attempted {
+		return old, false, nil
+	}
+	r.attempted = true
+	return reviewexec.ReadParentMismatchRefresh(ctx, r.sourceReader, old)
+}
+
+func TestParentMismatchRefreshUsesOnlyFreshExactPair(t *testing.T) {
+	for _, variant := range []string{"aligned", "recovers", "persists", "changed-head", "changed-parent", "unavailable", "old-head-no-opt-in"} {
+		t.Run(variant, func(t *testing.T) {
+			raw, config, request := sourceFixture()
+			config.Mode = "stacked"
+			sourceBaseBranch(raw, 9, 1)
+			child := raw.pulls[9]
+			parent := reviewprovider.Pull{Number: 1, RepositoryID: 701, State: "open", HeadSHA: strings.Repeat("c", 40), BaseSHA: strings.Repeat("d", 40), HeadRef: child.BaseRef, BaseRef: "main", ChangedFiles: 1}
+			raw.pulls[1] = parent
+			if variant == "aligned" {
+				child.BaseSHA = parent.HeadSHA
+				raw.pulls[9] = child
+			}
+			var seenChild int
+			raw.onCall = func(_ context.Context, name string) error {
+				if name != "pull:owner/canonical#9" {
+					return nil
+				}
+				seenChild++
+				if seenChild != 2 {
+					return nil
+				}
+				switch variant {
+				case "recovers":
+					child.BaseSHA = parent.HeadSHA
+					raw.pulls[9] = child
+				case "changed-head":
+					child.HeadSHA = strings.Repeat("e", 40)
+					raw.pulls[9] = child
+				case "changed-parent":
+					parent.HeadSHA = strings.Repeat("f", 40)
+					child.BaseSHA = parent.HeadSHA
+					raw.pulls[9], raw.pulls[1] = child, parent
+				case "unavailable":
+					return errors.New("synthetic provider failure")
+				}
+				return nil
+			}
+			reader := &refreshingSourceReader{sourceReader: raw}
+			var boundary reviewexec.TargetReader = reader
+			if variant == "old-head-no-opt-in" {
+				boundary = raw
+			}
+			plan, err := reviewexec.ResolveSource(t.Context(), boundary, 701, config, request)
+			if variant == "aligned" || variant == "recovers" {
+				if err != nil || plan.Pull.BaseSHA != parent.HeadSHA || plan.ParentPullNumber != 1 {
+					t.Fatalf("exact comparison not recovered: %+v %v", plan, err)
+				}
+			} else if err == nil {
+				t.Fatal("unproven or changed comparison was accepted")
+			}
+			want := map[string]int{"aligned": 3, "recovers": 5, "persists": 5, "changed-head": 4, "changed-parent": 5, "unavailable": 4, "old-head-no-opt-in": 3}[variant]
+			if len(raw.calls) != want {
+				t.Fatalf("calls = %v, want %d", raw.calls, want)
+			}
+		})
+	}
+}
+
+type resyncingSourceReader struct {
+	*sourceReader
+	contains bool
+	fixes    bool
+	writes   int
+}
+
+func (r *resyncingSourceReader) ContainsCommit(ctx context.Context, repository, ancestor, head string) (bool, error) {
+	return r.contains, r.record(ctx, "compare:"+ancestor[:1]+"..."+head[:1])
+}
+
+func (r *resyncingSourceReader) ResyncPullBase(ctx context.Context, repository string, number int64, baseRef, head, parentHead string) (reviewprovider.Pull, bool, error) {
+	r.writes++
+	if err := r.record(ctx, fmt.Sprintf("resync:#%d:%s", number, baseRef)); err != nil {
+		return reviewprovider.Pull{}, false, err
+	}
+	pull := r.pulls[number]
+	if r.fixes {
+		pull.BaseSHA = parentHead
+		r.pulls[number] = pull
+	}
+	return pull, true, nil
+}
+
+// A stale GitHub base commit is repaired by reapplying the same base branch,
+// but only when the child already contains its parent's head; otherwise the
+// hold stands with no write.
+func TestParentMismatchRefreshResyncsOnlyContainedStaleBase(t *testing.T) {
+	for name, c := range map[string]struct {
+		contains, fixes, verified bool
+		writes                    int
+	}{
+		"stale base repaired":     {true, true, true, 1},
+		"write leaves it stale":   {true, false, false, 1},
+		"child lacks parent head": {false, true, false, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			raw, _, _ := sourceFixture()
+			sourceBaseBranch(raw, 9, 1)
+			parent := reviewprovider.Pull{Number: 1, RepositoryID: 701, State: "open", HeadSHA: strings.Repeat("c", 40), BaseSHA: strings.Repeat("d", 40), HeadRef: "branch-1", BaseRef: "main", ChangedFiles: 1}
+			raw.pulls[1] = parent
+			reader := &resyncingSourceReader{sourceReader: raw, contains: c.contains, fixes: c.fixes}
+			old := reviewexec.SourcePlan{Repository: raw.repository, Pull: raw.pulls[9], ParentPullNumber: 1, ParentSHA: parent.HeadSHA}
+			fresh, verified, err := reviewexec.ReadParentMismatchRefresh(t.Context(), reader, old)
+			if err != nil || verified != c.verified || reader.writes != c.writes {
+				t.Fatalf("verified=%v err=%v writes=%d calls=%v", verified, err, reader.writes, raw.calls)
+			}
+			if c.verified && fresh.Pull.BaseSHA != parent.HeadSHA {
+				t.Fatalf("repaired base not adopted: %+v", fresh.Pull)
+			}
+			if !c.verified && fresh.Pull.BaseSHA != old.Pull.BaseSHA {
+				t.Fatalf("unrepaired plan changed: %+v", fresh.Pull)
+			}
+		})
 	}
 }

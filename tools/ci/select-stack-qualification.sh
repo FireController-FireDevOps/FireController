@@ -3,38 +3,52 @@ set -euo pipefail
 
 case "${1:-}" in
     topology)
+        # Front-full, middle-light: a same-repository PR whose base is another
+        # PR branch runs no race. It reports stack-validate, which can never
+        # satisfy main's required validate; the PR gets full CI on the next
+        # event after it is retargeted to main or develop.
         policy=full
-        # Only ordinary same-repository comparisons behind a non-protected base are light.
-        # Match Actions check naming for case-insensitive protected names.
         if [[ "$GITHUB_EVENT_NAME" == pull_request && "$SAME_REPOSITORY" == true &&
-              -n "$BASE_REF" && "$BASE_REF" != [Mm][Aa][Ii][Nn] &&
-              "$BASE_REF" != [Dd][Ee][Vv][Ee][Ll][Oo][Pp] ]]; then
-            policy=light
+              -n "$BASE_REF" && "$BASE_REF" != main && "$BASE_REF" != develop ]]; then
+            policy=scoped
+        fi
+        printf 'policy=%s\n' "$policy" >> "$GITHUB_OUTPUT"
+        ;;
+    review)
+        # Full race once reviews close (README.md#review-closed-race): a code
+        # PR into main runs light until the FireController review gate on this
+        # exact merge says reviews closed, then the gate reruns this run in
+        # full. A light run reports review-validate, which never satisfies
+        # main's required validate. Off until the repository variable
+        # FC_REVIEW_RACE is "on"; the full-ci label always runs full.
+        policy=full
+        if [[ "$REVIEW_RACE" == on && "$GITHUB_EVENT_NAME" == pull_request &&
+              "$SAME_REPOSITORY" == true && "$BASE_REF" == main &&
+              "$HEAD_REF" != develop && "$DOCS_ONLY" != true && "$FULL_LABEL" != true ]]; then
+            policy=review
+            gate="$(timeout 20s gh api "repos/$GH_REPO/commits/$GITHUB_SHA/statuses?per_page=100" \
+                --jq '[.[] | select(.context == "FireController review gate")][0] | "\(.state) \(.description)"' \
+                2>/dev/null || true)"
+            if [[ "$gate" == "success "* || "${gate#* }" == "Reviews closed."* ]]; then
+                policy=full
+            fi
+            printf 'Review gate on this merge: %s\n' "${gate:-none}" >> "$GITHUB_STEP_SUMMARY"
         fi
         printf 'policy=%s\n' "$policy" >> "$GITHUB_OUTPUT"
         ;;
     race)
+        # See tools/ci/scheduling.md.
         mode=full
-        if [[ "$STACK_POLICY" == light ]]; then
+        if [[ "$STACK_POLICY" == scoped || "${REVIEW_POLICY:-full}" == review ]]; then
             mode=light
-        elif [[ "$STACK_POLICY" == scoped ]]; then
-            if [[ "$IS_DRAFT" == true ]]; then
-                mode=draft
-            elif [[ "$GO_READY" == success ]] &&
-                timeout 30s git fetch --no-tags --depth=1 origin "$PR_BASE" &&
-                plan="$(timeout 170s python3 tools/ci/go-tests.py pr-race-scope --base "$PR_BASE" --head "$GITHUB_SHA" --pr-head "$PR_HEAD")"; then
-                mode=scoped
-                printf '%s\n' "$plan" >> "$GITHUB_OUTPUT"
-                printf 'Scoped stack race plan:\n\n```\n%s\n```\n' "$plan" >> "$GITHUB_STEP_SUMMARY"
-            else
-                echo 'Full race selected because the changed-package plan could not be proved.' >> "$GITHUB_STEP_SUMMARY"
-            fi
         fi
         printf 'mode=%s\n' "$mode" >> "$GITHUB_OUTPUT"
         printf 'Race policy: %s\n' "$mode" >> "$GITHUB_STEP_SUMMARY"
         ;;
     native)
-        if [[ "$RACE_MODE" == full && "$MACOS_REUSE" != true ]]; then
+        # Develop pushes skip macOS to save scarce hosted Macs; PRs into main still run it.
+        if [[ "$RACE_MODE" == full && "$MACOS_REUSE" != true &&
+              ! ( "$EVENT_NAME" == push && "$SOURCE_REF" == refs/heads/develop ) ]]; then
             printf '%s\n' 'os=["windows-latest","macos-latest"]' >> "$GITHUB_OUTPUT"
         else
             printf '%s\n' 'os=["windows-latest"]' >> "$GITHUB_OUTPUT"

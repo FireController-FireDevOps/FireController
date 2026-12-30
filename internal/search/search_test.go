@@ -370,9 +370,7 @@ func TestIndexNeverShowsRemovedTextAndRepairsItself(t *testing.T) {
 func TestRunFollowsCommits(t *testing.T) {
 	f := newFixture(t)
 	f.index.close()
-	ctx, cancel := context.WithCancel(t.Context())
-	done := f.index.Run(ctx)
-	defer func() { cancel(); <-done }()
+	done := f.index.Run(t.Context())
 	f.job("one", "Echidna", "Arrives while running")
 	deadline := time.Now().Add(30 * time.Second)
 	for {
@@ -714,13 +712,13 @@ func TestSearchStaysSmallAtRealSize(t *testing.T) {
 		sql  string
 	}{
 		{400_000, `INSERT INTO events(project_id,event_type,resource_id,revision,actor_id,payload_json,created_at) SELECT 'project_one',CASE i%%3 WHEN 0 THEN 'message.sent' ELSE 'review.capture_observed' END,'past_'||i,1,'actor','{}','2026-01-01T00:00:00Z' FROM n`},
-		{1_500, `INSERT INTO jobs(project_id,id,title,brief,worker_id,status,revision,created_at,updated_at) SELECT 'project_one','past_job_'||i,'Past job '||i,` + words + `,'worker_one','completed',1,'2026-01-01T00:00:00Z','2026-01-01T00:00:00Z' FROM n`},
+		{1_500, `INSERT INTO jobs SELECT 'project_one','past_job_'||i,'Past job '||i,` + words + `,'worker_one','completed',1,'2026-01-01T00:00:00Z','2026-01-01T00:00:00Z' FROM n`},
 		{15_000, `INSERT INTO job_progress_history(id,project_id,job_id,job_revision,actor_id,worker_id,summary,next,blocker,evidence_json,created_at) SELECT 'past_progress_'||i,'project_one','past_job_'||(1+i%%1500),1+i/1500,'actor','worker_one',` + words + `,'','','[]','2026-01-01T00:00:00Z' FROM n`},
-		{2_000, `INSERT INTO notes(project_id,id,worker_id,job_id,phase,kind,body,status,status_reason,revision,created_at,updated_at) SELECT 'project_one','past_note_'||i,'worker_one',NULL,'','source',` + words + `,'pending','',1,'2026-01-01T00:00:00Z','2026-01-01T00:00:00Z' FROM n`},
-		{5_000, `INSERT INTO review_run_versions(project_id,id,version_revision,pull_number,source,source_run_id,channel,head_sha,reviewer,scope,outcome,attributable,complete,started_at,finished_at,found,accepted,routed,finalized,fixed,coverage_limits_json) SELECT project_id,'past_run_'||i,version_revision,pull_number,source,'past_source_'||i,channel,head_sha,reviewer,scope,outcome,attributable,complete,started_at,finished_at,found,accepted,routed,finalized,fixed,coverage_limits_json FROM review_run_versions,n WHERE source_run_id='run'`},
-		{5_000, `INSERT INTO review_run_memberships(project_id,id,start_revision,end_revision,version_revision,pull_number,run_order) SELECT project_id,'past_run_'||i,start_revision,NULL,version_revision,pull_number,run_order+i FROM review_run_memberships,n WHERE id=(SELECT id FROM review_run_versions WHERE source_run_id='run')`},
-		{5_000, `INSERT INTO review_current_runs(project_id,id,start_revision,pull_number,run_order) SELECT project_id,'past_run_'||i,start_revision,pull_number,run_order+i FROM review_current_runs,n WHERE id=(SELECT id FROM review_run_versions WHERE source_run_id='run')`},
-		{35_000, `INSERT INTO review_finding_texts(project_id,run_id,source_finding_id,text_revision,title,detail,severity) SELECT 'project_one','past_run_'||(1+i%%5000),'finding_'||i,1,'Past finding '||i,` + words + `,'low' FROM n`},
+		{2_000, `INSERT INTO notes SELECT 'project_one','past_note_'||i,'worker_one',NULL,'','source',` + words + `,'pending','',1,'2026-01-01T00:00:00Z','2026-01-01T00:00:00Z' FROM n`},
+		{5_000, `INSERT INTO review_run_versions SELECT project_id,'past_run_'||i,version_revision,pull_number,source,'past_source_'||i,channel,head_sha,reviewer,scope,outcome,attributable,complete,started_at,finished_at,found,accepted,routed,finalized,fixed,coverage_limits_json FROM review_run_versions,n WHERE source_run_id='run'`},
+		{5_000, `INSERT INTO review_run_memberships SELECT project_id,'past_run_'||i,start_revision,NULL,version_revision,pull_number,run_order+i FROM review_run_memberships,n WHERE id=(SELECT id FROM review_run_versions WHERE source_run_id='run')`},
+		{5_000, `INSERT INTO review_current_runs SELECT project_id,'past_run_'||i,start_revision,pull_number,run_order+i FROM review_current_runs,n WHERE id=(SELECT id FROM review_run_versions WHERE source_run_id='run')`},
+		{35_000, `INSERT INTO review_finding_texts SELECT 'project_one','past_run_'||(1+i%%5000),'finding_'||i,1,'Past finding '||i,` + words + `,'low' FROM n`},
 		{35_000, `INSERT INTO review_finding_versions(project_id,run_id,run_version_revision,pull_number,position,source_finding_id,text_revision,disposition,decision_reason,actor,decided_at,fix_sha,proof_note,resolved_at) SELECT 'project_one','past_run_'||(1+i%%5000),1,3438,i/5000,'finding_'||i,1,'rejected','No','actor','','','','' FROM n`},
 	} {
 		if _, err = tx.Exec(fmt.Sprintf(series+step.sql, step.rows)); err != nil {
@@ -773,8 +771,6 @@ func TestSearchStaysSmallAtRealSize(t *testing.T) {
 	}
 }
 
-// A side file may be disposable only after its custody is proved, never merely
-// because an open operation failed.
 func TestIndexRefusesUnsafeFiles(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Unix mode and symlink test")

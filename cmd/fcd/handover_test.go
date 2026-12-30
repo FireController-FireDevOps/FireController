@@ -2,14 +2,24 @@ package main
 
 import (
 	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/FireController-FireDevOps/FireController/internal/backup"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
 func TestHandoverGateReportsReadyOnlyAfterPreflightAndHoldsRequests(t *testing.T) {
@@ -64,7 +74,7 @@ func TestHandoverExpiredHoldRespondsBeforeIncompleteUpload(t *testing.T) {
 	gate := newHandoverGate(30 * time.Millisecond)
 	gate.budget = 200 * time.Millisecond
 	server := httptest.NewUnstartedServer(nil)
-	server.Config = newHandoverServer(t.Context(), gate)
+	server.Config = newHTTPServer(t.Context(), gate)
 	server.Start()
 	defer server.Close()
 
@@ -119,7 +129,7 @@ func TestHeldRequestLeavesItsConnectionUsable(t *testing.T) {
 	server := httptest.NewUnstartedServer(nil)
 	held := make(chan struct{})
 	var once sync.Once
-	server.Config = newHandoverServer(t.Context(), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server.Config = newHTTPServer(t.Context(), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gate.ServeHTTP(holdDeadlineWriter{ResponseWriter: w, observed: func() { once.Do(func() { close(held) }) }}, r)
 	}))
 	server.Start()
@@ -147,7 +157,7 @@ func TestHeldRequestLeavesItsConnectionUsable(t *testing.T) {
 
 func TestCanceledConnectionIsNotReused(t *testing.T) {
 	server := httptest.NewUnstartedServer(nil)
-	server.Config = newHandoverServer(t.Context(), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server.Config = newHTTPServer(t.Context(), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Context().Err() != nil {
 			w.WriteHeader(503)
 		}
@@ -178,6 +188,222 @@ func getBody(t *testing.T, server *httptest.Server, path string) string {
 		t.Fatal(path, response.StatusCode, string(body), err)
 	}
 	return string(body)
+}
+
+// A successor started on the same data directory reports ready, holds
+// requests and opens nothing until the serving daemon exits; then it serves
+// the held request (docs/hosting.md#zero-gap-handover).
+func TestSuccessorWaitsForDaemonLockAndServesHeldRequests(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("daemon lock needs flock")
+	}
+	dir := filepath.Join(t.TempDir(), "private")
+	start := func(ctx context.Context, listen string) (*output, *output, chan int) {
+		stdout := &output{ready: make(chan struct{})}
+		stderr := &output{ready: make(chan struct{})}
+		done := make(chan int, 1)
+		go func() { done <- run(ctx, []string{"--data-dir", dir, "--listen", listen}, stdout, stderr) }()
+		return stdout, stderr, done
+	}
+	oldCtx, stopOld := context.WithCancel(t.Context())
+	defer stopOld()
+	oldOut, oldErr, oldDone := start(oldCtx, "127.0.0.1:0")
+	select {
+	case <-oldOut.ready:
+	case code := <-oldDone:
+		t.Fatalf("first daemon stopped: %d %s", code, oldErr.String())
+	case <-time.After(15 * time.Second):
+		t.Fatal("first daemon did not start", oldErr.String())
+	}
+
+	free, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := free.Addr().String()
+	_ = free.Close()
+	newCtx, stopNew := context.WithCancel(t.Context())
+	newOut, newErr, newDone := start(newCtx, address)
+	defer func() {
+		stopNew()
+		<-newDone
+	}()
+	client := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		response, err := client.Get("http://" + address + "/readyz")
+		if err == nil {
+			_ = response.Body.Close()
+			if response.StatusCode == 200 {
+				break
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("successor never reported standby ready", newErr.String())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	held := make(chan int, 1)
+	go func() {
+		response, err := client.Get("http://" + address + "/healthz?held")
+		if err != nil {
+			held <- -1
+			return
+		}
+		_, _ = io.Copy(io.Discard, response.Body)
+		_ = response.Body.Close()
+		held <- response.StatusCode
+	}()
+	instance := make(chan int, 1)
+	go func() {
+		response, err := client.Get("http://" + address + "/api/v1/instance")
+		if err != nil {
+			instance <- -1
+			return
+		}
+		_ = response.Body.Close()
+		instance <- response.StatusCode
+	}()
+	select {
+	case <-newOut.ready:
+		t.Fatal("successor served while the first daemon held the lock")
+	case code := <-newDone:
+		t.Fatalf("successor stopped while waiting: %d %s", code, newErr.String())
+	case <-instance:
+		t.Fatal("successor answered an API request before the handover")
+	case <-time.After(300 * time.Millisecond):
+	}
+	<-held // liveness is answered by the gate itself
+
+	handover := time.Now()
+	stopOld()
+	if code := <-oldDone; code != 0 {
+		t.Fatalf("first daemon exit %d: %s", code, oldErr.String())
+	}
+	select {
+	case code := <-instance:
+		// Unauthenticated, so the daemon itself answers with a refusal.
+		if code != 401 {
+			t.Fatal("held request was not served by the successor", code)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("held request not released after the handover", newErr.String())
+	}
+	t.Logf("handover after first daemon exit: %s", time.Since(handover))
+	var first, second map[string]string
+	if json.Unmarshal([]byte(oldOut.String()), &first) != nil || json.Unmarshal([]byte(newOut.String()), &second) != nil || first["instance_id"] != second["instance_id"] {
+		t.Fatal("successor did not open the same installation", oldOut.String(), newOut.String())
+	}
+}
+
+func TestSuccessorWithUnusableOperatorFileLeavesPredecessorServing(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("daemon lock needs flock")
+	}
+	dir := filepath.Join(t.TempDir(), "private")
+	ctx, stop := context.WithCancel(t.Context())
+	stdout := &output{ready: make(chan struct{})}
+	stderr := &output{ready: make(chan struct{})}
+	done := make(chan int, 1)
+	go func() { done <- run(ctx, []string{"--data-dir", dir, "--listen", "127.0.0.1:0"}, stdout, stderr) }()
+	select {
+	case <-stdout.ready:
+	case code := <-done:
+		t.Fatalf("first daemon stopped: %d %s", code, stderr.String())
+	case <-time.After(15 * time.Second):
+		t.Fatal("first daemon did not start", stderr.String())
+	}
+	// Missing files, and files the successor's own user may not open.
+	denied := filepath.Join(t.TempDir(), "denied")
+	if err := os.WriteFile(denied, []byte("synthetic"), 0); err != nil {
+		t.Fatal(err)
+	}
+	attempts := [][2]string{}
+	for _, option := range []string{"--review-catalog", "--github-token-file", "--github-webhook-secret-file"} {
+		attempts = append(attempts, [2]string{option, filepath.Join(t.TempDir(), "missing")})
+		if os.Geteuid() != 0 {
+			attempts = append(attempts, [2]string{option, denied})
+		}
+	}
+	for _, unusable := range attempts {
+		option := unusable[0]
+		out := &output{ready: make(chan struct{})}
+		diagnostics := &output{ready: make(chan struct{})}
+		attempt, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		code := run(attempt, []string{"--data-dir", dir, "--listen", "127.0.0.1:0", option, unusable[1]}, out, diagnostics)
+		if code != 3 || attempt.Err() != nil || diagnostics.String() == "" {
+			t.Errorf("%s: successor did not refuse before the handover: %d %s", option, code, diagnostics.String())
+		}
+		cancel()
+	}
+	select {
+	case code := <-done:
+		t.Fatalf("first daemon stopped: %d %s", code, stderr.String())
+	default:
+	}
+	stop()
+	if code := <-done; code != 0 {
+		t.Fatalf("first daemon exit %d: %s", code, stderr.String())
+	}
+}
+
+// The deploy helper runs `fcd daemon-lock-v1` in a disposable pod; an image
+// that answers takes the daemon lock, an older one refuses the argument.
+func TestDaemonLockCapabilityAnswersWithoutState(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	if code := run(t.Context(), []string{daemonLockCapability}, &stdout, &stderr); code != 0 || stdout.String() != daemonLockCapability+"\n" {
+		t.Fatalf("capability not reported: code=%d out=%q err=%q", code, stdout.String(), stderr.String())
+	}
+}
+
+// After a schema change the source scan cannot run beside the predecessor;
+// the daemon migrates, serves, then scans, and keeps serving when it passes.
+func TestSchemaChangeValidatesSourceAfterServing(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "private")
+	store, err := core.Open(t.Context(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = ensureDaemonSchemas(t.Context(), store); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = store.DB().Exec(`UPDATE metadata SET value='12' WHERE key='schema:instance_health'`); err != nil {
+		t.Fatal(err)
+	}
+	_ = store.Close()
+	if err = backup.ValidateSource(t.Context(), dir); !errors.Is(err, backup.ErrSnapshotSchemaOutdated) {
+		t.Fatal("fixture is not an outdated source", err)
+	}
+	backups := filepath.Join(t.TempDir(), "backups")
+	if err = os.Mkdir(backups, 0700); err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithCancel(t.Context())
+	stdout := &output{ready: make(chan struct{})}
+	stderr := &output{ready: make(chan struct{})}
+	done := make(chan int, 1)
+	go func() {
+		done <- run(ctx, []string{"--data-dir", dir, "--listen", "127.0.0.1:0", "--backup-destination", backups, "--backup-interval", "1h", "--backup-keep", "1"}, stdout, stderr)
+	}()
+	select {
+	case <-stdout.ready:
+	case code := <-done:
+		t.Fatalf("daemon stopped: %d %s", code, stderr.String())
+	case <-time.After(15 * time.Second):
+		t.Fatal("daemon did not serve", stderr.String())
+	}
+	select {
+	case code := <-done:
+		t.Fatalf("migrated source was refused after serving: %d %s", code, stderr.String())
+	case <-time.After(1500 * time.Millisecond):
+	}
+	stop()
+	if code := <-done; code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr.String())
+	}
+	if err = backup.ValidateSource(t.Context(), dir); err != nil {
+		t.Fatal("daemon did not migrate the source", err)
+	}
 }
 
 // A controlled Close observes that the same mutex still guards the decision;
@@ -234,7 +460,7 @@ func TestHandoverShutdownClosesSpareButDrainsActiveRequest(t *testing.T) {
 	release := make(chan struct{})
 	var releaseOnce sync.Once
 	server := httptest.NewUnstartedServer(nil)
-	server.Config = newHandoverServer(t.Context(), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server.Config = newHTTPServer(t.Context(), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		close(entered)
 		<-release
 		_, _ = io.WriteString(w, "drained")

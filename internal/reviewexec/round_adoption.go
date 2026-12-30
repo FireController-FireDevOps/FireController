@@ -83,22 +83,22 @@ func (e *Engine) admitRoundAdoption(ctx context.Context, tx *sql.Tx, scope core.
 	return nil
 }
 func (e *Engine) PreviewRoundAdoption(ctx context.Context, scope core.Scope, input roundadoptionmodel.Prepared) (roundadoptionmodel.Preview, error) {
-	if !scope.Administrative() || scope.WorkerID == "" {
-		return roundadoptionmodel.Preview{}, core.Fail("forbidden", "Administrative worker permission is required.", 403)
+	if scope.WorkerID == "" {
+		return roundadoptionmodel.Preview{}, core.Fail("forbidden", "Project worker attribution is required.", 403)
 	}
 	p, body, err := normalizeRoundAdoption(input)
 	if err != nil {
 		return roundadoptionmodel.Preview{}, err
 	}
-	err = e.store.Read(ctx, scope, func(ctx context.Context, tx *sql.Tx) error { return e.admitRoundAdoption(ctx, tx, scope, p) })
+	err = e.store.ReadForWrite(ctx, scope, func(ctx context.Context, tx *sql.Tx) error { return e.admitRoundAdoption(ctx, tx, scope, p) })
 	if err != nil {
 		return roundadoptionmodel.Preview{}, err
 	}
 	return e.roundAdoptionPreview(scope, p, body), nil
 }
 func (e *Engine) ApplyRoundAdoption(ctx context.Context, scope core.Scope, key string, input roundadoptionmodel.ApplyRequest) (json.RawMessage, error) {
-	if !scope.Administrative() || scope.WorkerID == "" {
-		return nil, core.Fail("forbidden", "Administrative worker permission is required.", 403)
+	if scope.WorkerID == "" {
+		return nil, core.Fail("forbidden", "Project worker attribution is required.", 403)
 	}
 	p, body, err := normalizeRoundAdoption(input.Control)
 	if err != nil {
@@ -109,7 +109,7 @@ func (e *Engine) ApplyRoundAdoption(ctx context.Context, scope core.Scope, key s
 		return nil, core.Fail("import_preview_mismatch", "The prepared rule or destination differs from its preview.", 409)
 	}
 	input.Control = p
-	return e.store.Mutate(ctx, scope, core.Mutation{Operation: "reviews.rounds.adopt", Target: encoded([]any{p.PullNumber, p.Channel}), Key: key, Request: input}, func(ctx context.Context, tx *sql.Tx) (any, error) {
+	result, err := e.store.Mutate(ctx, scope, core.Mutation{Operation: "reviews.rounds.adopt", Target: encoded([]any{p.PullNumber, p.Channel}), Key: key, Request: input}, func(ctx context.Context, tx *sql.Tx) (any, error) {
 		if err := e.admitRoundAdoption(ctx, tx, scope, p); err != nil {
 			return nil, err
 		}
@@ -132,4 +132,8 @@ func (e *Engine) ApplyRoundAdoption(ctx context.Context, scope core.Scope, key s
 		}
 		return RoundControlReceipt{PullNumber: p.PullNumber, Channel: p.Channel, Revision: 1, Epoch: 1, Outcome: "adopted"}, nil
 	})
+	if err == nil {
+		e.wakeMergeGate()
+	}
+	return result, err
 }

@@ -2,6 +2,9 @@ package reviewexec
 
 import (
 	"context"
+	"slices"
+
+	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
 
 // advanceRoundReplay follows immutable completion ordinals, not timestamps or
@@ -58,17 +61,21 @@ func advanceRoundReplayMode(ctx context.Context, q EvidenceQuery, c *roundRecord
 				return roundUnavailable()
 			}
 			if v.batch != "" {
-				late := isInstalledV7LateHostedCredit(v.batch)
-				if !identifier.MatchString(v.batch) || !late && validatePolicy && (v.revision != c.Revision || checkRoundOpen(c.RoundControl) != nil) {
+				if !identifier.MatchString(v.batch) || validatePolicy && (v.revision != c.Revision || !isLateHostedCredit(v.batch) && checkRoundOpen(c.RoundControl) != nil) {
 					return roundUnavailable()
 				}
 				members, err := externalRoundMembers(ctx, q, c.ProjectID, v.batch)
 				if err != nil {
 					return err
 				}
-				if late {
-					err = validateInstalledV7LateHostedCredit(ctx, q, c, v.batch, v.revision, v.ordinal, v.accepted, members)
+				if isLateHostedCredit(v.batch) {
+					err = validateLateHostedRound(ctx, q, c.ProjectID, c.PullNumber, c.Epoch, v.batch, members, v.accepted)
 				} else {
+					if validatePolicy {
+						if err := validateExternalRoundSettlementEvent(ctx, q, c.ProjectID, c.PullNumber, v.batch, members); err != nil {
+							return err
+						}
+					}
 					err = validateExternalRoundAccepted(ctx, q, c.ProjectID, c.PullNumber, members, v.accepted)
 				}
 				if err != nil {
@@ -106,15 +113,23 @@ func advanceRoundReplayMode(ctx context.Context, q EvidenceQuery, c *roundRecord
 func sameRoundBaseline(a, b RoundControl) bool {
 	return a.ProjectID == b.ProjectID && a.PullNumber == b.PullNumber && a.Channel == b.Channel && a.Epoch == b.Epoch && a.CreatedAt == b.CreatedAt && a.Taper == b.Taper && a.InitialDry == b.InitialDry && a.InitiallyTapered == b.InitiallyTapered && a.OriginSource == b.OriginSource && a.OriginKey == b.OriginKey && a.OriginSHA256 == b.OriginSHA256
 }
-func validateCumulativeRoundHistory(ctx context.Context, q EvidenceQuery, project string, pull int64, channel string) error {
-	current, err := readRoundRecord(ctx, q, project, pull, channel)
+func validateCumulativeRoundHistory(ctx context.Context, q EvidenceQuery, project string, pull int64, channel string, version int) error {
+	current, err := readRoundRecordVersion(ctx, q, project, pull, channel, version)
 	if err != nil {
 		return err
 	}
 	var previous roundRecord
 	var activeGrant RoundControl
+	fixed, err := fixedRoundRevision(ctx, q, project, pull, channel)
+	if err != nil {
+		return err
+	}
 	var revision int64
+	if fixed > 0 {
+		revision = fixed - 1
+	}
 	cumulativeSeen := false
+	first := true
 	for {
 		rows, err := q.QueryContext(ctx, `SELECT revision,epoch,action,body_json,worker_id FROM review_round_changes WHERE project_id=? AND pull_number=? AND channel=? AND revision>? ORDER BY revision LIMIT 64`, project, pull, channel, revision)
 		if err != nil {
@@ -144,10 +159,22 @@ func validateCumulativeRoundHistory(ctx context.Context, q EvidenceQuery, projec
 			if err != nil || v.revision != revision+1 || c.ProjectID != project || c.PullNumber != pull || c.Channel != channel || c.Revision != v.revision || c.Epoch != v.epoch || v.worker != "" && !identifier.MatchString(v.worker) {
 				return roundUnavailable()
 			}
-			record := roundRecord{RoundControl: c, cumulative: cumulative, grantRevision: previous.grantRevision, taperSet: previous.taperSet, external: true}
-			first := revision == 0
+			record := roundRecord{RoundControl: c, cumulative: cumulative, grantRevision: previous.grantRevision, taperSet: previous.taperSet, external: version >= 6}
 			newEpoch := !first && c.Epoch != previous.Epoch
-			if first || newEpoch {
+			if first && fixed > 0 {
+				// The rule starts again here, with every counted review as used.
+				var counted int64
+				if err := q.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM review_round_completions WHERE project_id=?1 AND pull_number=?2 AND channel=?3 AND epoch=?4 AND ordinal<=?5)+(SELECT count(*) FROM review_round_external_credits WHERE project_id=?1 AND pull_number=?2 AND channel=?3 AND epoch=?4 AND ordinal<=?5)`, project, pull, channel, c.Epoch, c.Used).Scan(&counted); err != nil {
+					return err
+				}
+				if v.action != "grant" || !cumulative || c.Closed || counted != c.Used {
+					return roundUnavailable()
+				}
+				if err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_round_changes WHERE project_id=? AND pull_number=? AND channel=? AND epoch=? AND action='taper' AND revision<?)`, project, pull, channel, c.Epoch, fixed).Scan(&record.taperSet); err != nil {
+					return err
+				}
+				record.grantRevision, activeGrant = c.Revision, c
+			} else if first || newEpoch {
 				if first && c.Epoch != 1 || newEpoch && (c.Epoch != previous.Epoch+1 || c.CreatedAt != previous.CreatedAt || cumulative || cumulativeSeen) {
 					return roundUnavailable()
 				}
@@ -197,7 +224,7 @@ func validateCumulativeRoundHistory(ctx context.Context, q EvidenceQuery, projec
 					}
 				} else if v.action == "taper" {
 					record.taperSet = true
-					if !cumulative || c.Closed != previous.Closed || c.Minimum != previous.Minimum || c.Maximum != previous.Maximum || c.MaximumUnbounded != previous.MaximumUnbounded || c.Tapered != (effectiveRoundTapered(record) && roundTaperBoundary(activeGrant, c.Used)) {
+					if version < 5 || !cumulative || c.Closed != previous.Closed || c.Minimum != previous.Minimum || c.Maximum != previous.Maximum || c.MaximumUnbounded != previous.MaximumUnbounded || c.Tapered != (effectiveRoundTapered(record) && roundTaperBoundary(activeGrant, c.Used)) {
 						return roundUnavailable()
 					}
 				} else if v.action == "grant" {
@@ -212,19 +239,57 @@ func validateCumulativeRoundHistory(ctx context.Context, q EvidenceQuery, projec
 			}
 			cumulativeSeen = cumulativeSeen || cumulative
 			previous = record
-			revision = c.Revision
+			revision, first = c.Revision, false
 		}
 		if len(page) < 64 {
 			break
 		}
 	}
-	if revision == 0 {
+	if first {
 		return roundUnavailable()
 	}
 	if err = advanceRoundReplayMode(ctx, q, &previous, -1, true); err != nil {
 		return err
 	}
 	if current.RoundControl != previous.RoundControl || current.grantRevision != previous.grantRevision || current.cumulative != previous.cumulative {
+		return roundUnavailable()
+	}
+	return nil
+}
+
+// Validate the independent settlement witness on maintenance replay only.
+func validateExternalRoundSettlementEvent(ctx context.Context, q EvidenceQuery, project string, pull int64, batch string, members []string) error {
+	rows, err := q.QueryContext(ctx, `SELECT payload_json FROM events WHERE project_id=? AND resource_id=? AND revision=1 AND event_type='reviews.external_hosted_settled' LIMIT 2`, project, batch)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		return roundUnavailable()
+	}
+	var body string
+	if err := rows.Scan(&body); err != nil {
+		return err
+	}
+	if rows.Next() {
+		return roundUnavailable()
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	var event struct {
+		PullNumber   int64    `json:"pull_number"`
+		RunIDs       []string `json:"run_ids"`
+		RoundCounted bool     `json:"round_counted"`
+	}
+	if len(body) > 4096 || strictjson.Decode([]byte(body), &event) != nil || event.PullNumber != pull || !event.RoundCounted || len(event.RunIDs) != len(members) {
+		return roundUnavailable()
+	}
+	slices.Sort(event.RunIDs)
+	if !slices.Equal(event.RunIDs, members) {
 		return roundUnavailable()
 	}
 	return nil

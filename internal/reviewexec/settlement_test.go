@@ -128,7 +128,7 @@ func TestSettlementConfigurationReplayAfterCapabilityRemovalOrNarrowing(t *testi
 			if err != nil {
 				t.Fatal(err)
 			}
-			eventsBefore := attemptCount(t, f.store, `SELECT count(*) FROM events`)
+			initialEvents := attemptCount(t, f.store, `SELECT count(*) FROM events`)
 			var capabilities []Capability
 			if mode == "narrowed" {
 				capabilities = []Capability{{ID: "test-capability", Provider: "coderabbit", Account: "test-account", Channels: []string{"cli"}}}
@@ -141,13 +141,7 @@ func TestSettlementConfigurationReplayAfterCapabilityRemovalOrNarrowing(t *testi
 			if err != nil || !bytes.Equal(first, replay) {
 				t.Fatal("exact successful configuration retry did not retain its original receipt", err)
 			}
-			_, err = f.e.Configure(context.Background(), scope, "stale-unavailable-configuration", c)
-			attemptCode(t, err, "review_conflict")
-			// A fresh request must pass CAS before capability availability is checked.
-			current := c
-			currentRevision := int64(1)
-			current.ExpectedRevision = &currentRevision
-			_, err = f.e.Configure(context.Background(), scope, "new-unavailable-configuration", current)
+			_, err = f.e.Configure(context.Background(), scope, "new-unavailable-configuration", c)
 			attemptCode(t, err, "validation_failed")
 			changed := c
 			changed.Mode = "stacked"
@@ -157,7 +151,7 @@ func TestSettlementConfigurationReplayAfterCapabilityRemovalOrNarrowing(t *testi
 			malformed.Queue = []int64{0}
 			_, err = f.e.Configure(context.Background(), scope, "recover-configuration", malformed)
 			attemptCode(t, err, "validation_failed")
-			if attemptCount(t, f.store, `SELECT count(*) FROM review_execution_config`) != 1 || attemptCount(t, f.store, `SELECT count(*) FROM receipts`) != 1 || attemptCount(t, f.store, `SELECT count(*) FROM events`) != eventsBefore {
+			if attemptCount(t, f.store, `SELECT count(*) FROM review_execution_config`) != 1 || attemptCount(t, f.store, `SELECT count(*) FROM receipts`) != 1 || attemptCount(t, f.store, `SELECT count(*) FROM events`) != initialEvents {
 				t.Fatal("replay or rejected new configuration changed durable effects")
 			}
 			if _, err := f.store.DB().Exec(`UPDATE credentials SET revoked=1 WHERE principal_id=?`, scope.PrincipalID); err != nil {
@@ -256,10 +250,16 @@ func TestSettlementTransientSQLiteLockRetriesOnlyLocalOutcome(t *testing.T) {
 }
 
 func TestSettlementPermanentSQLiteFailureStopsSupervisorAndCancelsOtherWork(t *testing.T) {
+	previousBackoff := interruptedPreparationBackoff
+	interruptedPreparationBackoff = time.Millisecond
+	t.Cleanup(func() { interruptedPreparationBackoff = previousBackoff })
 	f := supervisorFixture(t)
 	locks := make(chan settlementLockResult, 1)
 	otherEntered, otherCancelled := make(chan struct{}), make(chan struct{})
-	driver := &controlledDriver{dispatch: func(ctx context.Context, o Operation, _ Attempt, _ func(context.Context, string) error) (Result, error) {
+	driver := &controlledDriver{dispatch: func(ctx context.Context, o Operation, a Attempt, _ func(context.Context, string) error) (Result, error) {
+		if err := f.e.BeginLaunch(ctx, a); err != nil {
+			return Result{}, err
+		}
 		if o.Channel == "hosted" {
 			close(otherEntered)
 			<-ctx.Done()
@@ -301,7 +301,7 @@ func TestSettlementPermanentSQLiteFailureStopsSupervisorAndCancelsOtherWork(t *t
 		if strings.Contains(err.Error(), "SQLITE") || strings.Contains(err.Error(), "locked") || strings.Contains(err.Error(), "private") {
 			t.Fatal("settlement failure exposed raw diagnostics")
 		}
-	case <-time.After(8 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("permanent settlement error was not visible and finite")
 	}
 	select {

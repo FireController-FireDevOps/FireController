@@ -5,7 +5,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"sync"
 	"testing"
 	"time"
 
@@ -13,29 +12,23 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
-func managedTestLeasePath(t *testing.T) string {
-	t.Helper()
+func TestManagedPhaseLeaseBlocksGrowthAndReleases(t *testing.T) {
+	f, m := newManagedFixture(t, 1)
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	// TempDir's numbered child inherits the process umask. The lease
-	// requires a parent that cannot be replaced by another group member.
-	if err := os.Chmod(dir, 0700); err != nil {
+	// The lease needs a private directory; TempDir's mode follows the umask.
+	if err := os.Chmod(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	return filepath.Join(dir, "phase.lock")
-}
-
-func TestManagedPhaseLeaseBlocksGrowthAndReleases(t *testing.T) {
-	f, m := newManagedFixture(t, 1)
-	p := managedTestLeasePath(t)
+	p := filepath.Join(dir, "phase.lock")
 	if e := os.WriteFile(p, nil, 0600); e != nil {
 		t.Fatal(e)
 	}
 	cfg := m.config
 	cfg.PhaseLease = p
-	m, err := NewManager(f.store, f.dir, cfg)
+	m, err = NewManager(f.store, f.dir, cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,19 +41,10 @@ func TestManagedPhaseLeaseBlocksGrowthAndReleases(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	release = sync.OnceFunc(release)
-	t.Cleanup(release)
 	called := false
 	original := m.create
 	m.create = func(ctx context.Context, s *core.Store, a, b string) (createdBundle, error) {
 		called = true
-		probe, err := backupphase.TryAcquire(ctx, p)
-		if probe != nil {
-			probe()
-		}
-		if !errors.Is(err, backupphase.ErrBusy) {
-			t.Fatalf("expected lease held during creation: %v", err)
-		}
 		return original(ctx, s, a, b)
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
@@ -75,17 +59,15 @@ func TestManagedPhaseLeaseBlocksGrowthAndReleases(t *testing.T) {
 	removed := false
 	originalRemove := m.remove
 	m.remove = func(ctx context.Context, path string, manifest Manifest) error {
-		r, err := backupphase.TryAcquire(ctx, p)
-		if r != nil {
+		wait, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
+		defer cancel()
+		if r, e := backupphase.Acquire(wait, p); e == nil {
 			r()
-		}
-		if !errors.Is(err, backupphase.ErrBusy) {
-			t.Fatalf("expected lease to be busy during removal: %v", err)
+			t.Fatal("lease released before retention")
 		}
 		removed = true
 		return originalRemove(ctx, path, manifest)
 	}
-	called = false
 	if e = m.attempt(phaseCtx); e != nil {
 		t.Fatal(e)
 	}
@@ -102,6 +84,20 @@ func TestManagedPhaseLeaseBlocksGrowthAndReleases(t *testing.T) {
 		t.Fatal(e)
 	}
 	r()
+}
+
+func managedTestLeasePath(t *testing.T) string {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// TempDir's numbered child inherits the process umask. The lease
+	// requires a parent that cannot be replaced by another group member.
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	return filepath.Join(dir, "phase.lock")
 }
 
 func TestManagedPhaseCancelledBeforeCustodyNeverStartsCreation(t *testing.T) {

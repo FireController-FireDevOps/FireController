@@ -4,8 +4,8 @@
 `make batch-gate` runs this from a checkout with no tracked changes or untracked files. It passes when
 CI's newest full run on a claude/batch-test-* branch is green for exactly this commit.
 `make batch-gate-local` runs the local checks in a private detached candidate checkout and records their result.
-These receipts track candidate qualification; normal deploy.py independently
-requires exact successful canonical develop CI and does not read this receipt.
+Normal deploy.py reads these receipts and independently requires successful
+canonical develop CI for the same commit.
 """
 import contextlib
 import importlib.util
