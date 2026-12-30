@@ -81,7 +81,7 @@ func readClaudeState(path string) (claudeState, error) {
 		return state, err
 	}
 	// Only replace invalid cache data from a readable private regular file.
-	if len(data) > 32768 || json.Unmarshal(data, &state) != nil {
+	if len(data) > 32768 || json.Unmarshal(data, &state) != nil || !state.Latest.Valid() {
 		return claudeState{}, errCorruptClaudeCache
 	}
 	return state, nil

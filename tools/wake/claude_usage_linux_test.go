@@ -130,3 +130,15 @@ func TestFreshClaudeReadingReplacesCorruptPrivateCache(t *testing.T) {
 		t.Fatal("older sample displaced newer reading")
 	}
 }
+
+func TestClaudeInvalidLatestCannotBlockNewReading(t *testing.T) {
+	home := t.TempDir()
+	now := time.Unix(1800000000, 0)
+	if err := savePrivateJSON(claudeUsagePath(home), claudeState{Latest: computers.ClaudeUsage{Sampled: 253402300799}}); err != nil {
+		t.Fatal(err)
+	}
+	observeClaude(home, strings.NewReader(`{"session_id":"test","cost":{"total_api_duration_ms":1},"rate_limits":{"five_hour":{"used_percentage":8,"resets_at":1800001000}}}`), now)
+	if got := lastClaudeUsage(home, now); got == nil || got.Sampled != now.Unix() {
+		t.Fatal("valid reading blocked by unusable timestamp")
+	}
+}
