@@ -151,6 +151,7 @@ describe('worker client contact', () => {
     const dispatch = (type: string, target: TestNode, key?: string) => {
       const event = new Event(type, { cancelable: true });
       Object.defineProperties(event, { target: { value: target }, key: { value: key } });
+      Object.defineProperty(document, 'activeElement', { value: target, configurable: true });
       document.dispatchEvent(event);
       return event;
     };
@@ -174,6 +175,10 @@ describe('worker client contact', () => {
       expect(dispatch('keydown', content, 'Enter').defaultPrevented).toBe(false);
       expect(details.open).toBe(true);
       expect(dispatch('keydown', content, 'Escape').defaultPrevented).toBe(true);
+      expect(details.open).toBe(false);
+      expect(focus).toHaveBeenCalledOnce();
+      details.open = true;
+      expect(dispatch('keydown', outside, 'Escape').defaultPrevented).toBe(false);
       expect(details.open).toBe(false);
       expect(focus).toHaveBeenCalledOnce();
       cleanup();

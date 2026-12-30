@@ -34,9 +34,11 @@ export function dismissWorkerPresence(details: HTMLDetailsElement) {
   };
   const escape = (event: KeyboardEvent) => {
     if (event.key !== 'Escape' || !details.open) return;
-    details.querySelector('summary')?.focus();
+    if (details.contains(document.activeElement)) {
+      details.querySelector('summary')?.focus();
+      event.preventDefault();
+    }
     details.open = false;
-    event.preventDefault();
   };
   document.addEventListener('pointerdown', outside, capture);
   document.addEventListener('click', outside, capture);
