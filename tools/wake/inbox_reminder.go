@@ -39,8 +39,18 @@ func (n *notifier) recordReminder() {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	n.lastReminder = n.now()
-	if n.state != nil {
-		n.state.set(inboxReminderKey(n.worker.key), n.lastReminder.Format(time.RFC3339Nano))
+	n.saveReminderLocked()
+}
+
+// Only retry the checkpoint. The wake already went out.
+func (n *notifier) saveReminderLocked() {
+	n.reminderRetry = nil
+	if n.state == nil {
+		return
+	}
+	if err := n.state.replace(inboxReminderKey(n.worker.key), n.lastReminder.Format(time.RFC3339Nano)); err != nil {
+		log.Printf("worker %s: reminder time not saved, retrying: %v", n.worker.name(), err)
+		n.reminderRetry = time.After(inboxReminderCheck)
 	}
 }
 
