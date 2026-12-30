@@ -52,7 +52,8 @@ func TestMissingWakeChatTellsTheCoordinatorOncePerClaim(t *testing.T) {
 	report("first", typo, "reported")
 	report("restarted-helper", typo, "reported")
 	got := notices()
-	if len(got) != 1 || !strings.Contains(got[0], "Builder ("+w+")") || !strings.Contains(got[0], typo) || !strings.Contains(got[0], real) || !strings.Contains(got[0], "current approval") {
+	if len(got) != 1 || !strings.Contains(got[0], "Builder ("+w+")") || !strings.Contains(got[0], typo) || !strings.Contains(got[0], real) || !strings.Contains(got[0], "current approval of the original claim") ||
+		!strings.Contains(got[0], "The wake reached the last working chat, "+real+".") {
 		t.Fatalf("notices = %q", got)
 	}
 	claim("fixed", real)
