@@ -196,7 +196,8 @@ func projectCheckoutSetting(project string) string {
 
 // A lost acknowledgement is neither a confirmed start nor a safe retry.
 func launchStarted(err error) any {
-	if errors.Is(err, errLaunchUnknown) {
+	// The command may have exited successfully before its pipes drained.
+	if errors.Is(err, errLaunchUnknown) || errors.Is(err, exec.ErrWaitDelay) {
 		return nil
 	}
 	return err == nil

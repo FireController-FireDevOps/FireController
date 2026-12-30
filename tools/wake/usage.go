@@ -195,14 +195,15 @@ type usageWaiter struct {
 // usageState is saved, so a restart neither repeats a notice nor loses the
 // order in which held chats are woken.
 type usageState struct {
-	Warned    []outageChat  `json:"warned,omitempty"`
-	HeldSince time.Time     `json:"held_since,omitzero"`
-	ResetsAt  time.Time     `json:"resets_at,omitzero"`
-	Told      []outageChat  `json:"told,omitempty"` // told Codex is out, not yet that it is back
-	WarnedFor time.Time     `json:"warned_for,omitzero"`
-	BackSince time.Time     `json:"back_since,omitzero"` // the staged release started
-	Released  []string      `json:"released,omitempty"`
-	Waiting   []usageWaiter `json:"waiting,omitempty"`
+	Warned      []outageChat  `json:"warned,omitempty"`
+	HeldSince   time.Time     `json:"held_since,omitzero"`
+	ResetsAt    time.Time     `json:"resets_at,omitzero"`
+	Told        []outageChat  `json:"told,omitempty"`         // told Codex is out, not yet that it is back
+	PendingBack []outageChat  `json:"pending_back,omitempty"` // still owed a recovery from a previous hold
+	WarnedFor   time.Time     `json:"warned_for,omitzero"`
+	BackSince   time.Time     `json:"back_since,omitzero"` // the staged release started
+	Released    []string      `json:"released,omitempty"`
+	Waiting     []usageWaiter `json:"waiting,omitempty"`
 }
 
 // usageGate is shared by every notifier on this machine: there is one Codex
@@ -342,17 +343,22 @@ func (g *usageGate) heldWait(now time.Time) time.Duration {
 	return max(wait, time.Second)
 }
 
+// A new hold can start before all recipients heard about the recovery.
+// Defer those notices until usage is actually available again.
+func (g *usageGate) startHold(now time.Time) {
+	g.state.HeldSince = now
+	g.state.PendingBack, g.state.Told = g.state.Told, nil
+	clear(g.gaveUp)
+}
+
 // hold starts or continues a hold and tells coordinators once.
 func (g *usageGate) hold(ctx context.Context, u codexUsage, now time.Time) {
 	if g.state.HeldSince.IsZero() {
-		g.state.HeldSince = now
-		g.state.Told = nil
-		clear(g.gaveUp)
+		g.startHold(now)
 		log.Printf("codex usage: out of usage until %s, holding Codex wakes", whenText(u.resetsAt))
 	}
-	if !u.resetsAt.IsZero() {
-		g.state.ResetsAt = u.resetsAt
-	}
+	// Even an unknown reset replaces the previous reading's estimate.
+	g.state.ResetsAt = u.resetsAt
 	// A hold during a staged release stops it; the order is kept.
 	g.state.BackSince, g.state.Released = time.Time{}, nil
 	for _, chat := range g.coordinators(ctx) {
@@ -370,6 +376,12 @@ func (g *usageGate) hold(ctx context.Context, u codexUsage, now time.Time) {
 // staged release.
 func (g *usageGate) back(ctx context.Context, now time.Time) {
 	log.Printf("codex usage: back, held since %s; waking %d held Codex chats a few at a time", g.state.HeldSince.UTC().Format(time.RFC3339), len(g.state.Waiting))
+	for _, chat := range g.state.PendingBack {
+		if !slices.Contains(g.state.Told, chat) {
+			g.state.Told = append(g.state.Told, chat)
+		}
+	}
+	g.state.PendingBack = nil
 	g.retryRecovery(ctx)
 	g.state.HeldSince, g.state.ResetsAt = time.Time{}, time.Time{}
 	g.state.BackSince, g.state.Released = now, nil
@@ -393,6 +405,7 @@ func (g *usageGate) retryRecovery(ctx context.Context) {
 	}
 	g.chats, g.chatsAt = current, g.now()
 	g.state.Told = slices.DeleteFunc(g.state.Told, func(chat outageChat) bool {
+		delete(g.gaveUp, chat) // Only a permanent failure of this recovery ends its retries.
 		return !slices.Contains(current, chat) || g.tell(ctx, chat, usageBackText()) || g.gaveUp[chat]
 	})
 }
@@ -473,9 +486,7 @@ func (g *usageGate) limitHit(chat string) {
 	g.reading.out = true
 	g.reporter.latest.Store(nil)
 	if g.state.HeldSince.IsZero() {
-		g.state.HeldSince = now
-		g.state.Told = nil
-		clear(g.gaveUp)
+		g.startHold(now)
 		log.Printf("codex usage: a wake's turn in Codex chat %s ran out of usage, holding Codex wakes", chat)
 	}
 	g.state.BackSince, g.state.Released = time.Time{}, nil
@@ -500,6 +511,9 @@ func (g *usageGate) tell(ctx context.Context, chat outageChat, text string) bool
 	// /run here would wake it a second time without the reason.
 	if chat.Kind == "routine" && len(g.config.hostWakeSources) > 0 && g.config.storedPrompt(chat.Target) {
 		return true
+	}
+	if g.config.QuietHours != nil && !g.config.quietUntil(g.now()).IsZero() {
+		return false
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()

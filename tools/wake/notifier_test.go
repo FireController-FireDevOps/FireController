@@ -1015,7 +1015,6 @@ func TestQuietHoursBeforeFallbackAndRoutine(t *testing.T) {
 	n.now = func() time.Time { return now }
 	n.config.QuietHours = &QuietHours{Start: "22:00", End: "08:00"}
 	store.set(lastChatKey(n.worker.key), "codex previous")
-	approveFallback(n, "previous")
 	n.signal(1, 0)
 	n.fire(t.Context())
 	if calls != 1 || !n.outstanding() {
