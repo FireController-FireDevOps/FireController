@@ -43,7 +43,7 @@ func (c *Client) StuckWork(ctx context.Context) (StuckWorkList, error) {
 	}
 	out := StuckWorkList{ProjectID: c.identity.ProjectID, Items: []StuckWork{}}
 	for _, item := range result.StuckWork {
-		if item.ProjectID != c.identity.ProjectID || item.Detail == "" || !validTimestamp(item.Since) || item.PullNumber != 0 && !validPullNumber(item.PullNumber) {
+		if item.ProjectID != c.identity.ProjectID || item.Reminders < 0 || item.Detail == "" || !validTimestamp(item.Since) || item.PullNumber != 0 && !validPullNumber(item.PullNumber) {
 			return StuckWorkList{}, invalidResponse()
 		}
 		out.Items = append(out.Items, item)

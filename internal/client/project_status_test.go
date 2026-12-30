@@ -276,3 +276,37 @@ func TestWorkStyleViewBasisLength(t *testing.T) {
 		})
 	}
 }
+
+func TestStuckWorkKeepsOnlyTheBoundProject(t *testing.T) {
+
+	item := client.StuckWork{ProjectID: "project-one", PullNumber: 41, Detail: "stalled", Since: "2026-12-24T10:30:00Z"}
+	other := item
+	other.ProjectID = "project-two"
+	reply := client.HealthIssueList{Visible: false, Issues: []client.HealthIssue{}, StuckWork: []client.StuckWork{item}}
+	c := statusClient(t, "health/issues?stuck_work=true", &reply)
+	got, err := c.StuckWork(t.Context())
+	if err != nil || len(got.Items) != 1 || got.Items[0].ProjectID != "project-one" {
+		t.Fatal(got, err)
+	}
+	reply.StuckWork = append(reply.StuckWork, other)
+	if _, err := c.StuckWork(t.Context()); err == nil {
+		t.Fatal("cross-project result was accepted")
+	}
+
+}
+
+func statusClient(t *testing.T, suffix string, reply any) *client.Client {
+	t.Helper()
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/instance" {
+			handshake(w)
+			return
+		}
+		if r.Method != "GET" || r.URL.RequestURI() != "/api/v1/projects/project-one/"+suffix || r.Header.Get("X-FC-Worker") != "worker-one" {
+			t.Error(r.Method, r.URL)
+		}
+		write(w, 200, reply)
+	}))
+	t.Cleanup(s.Close)
+	return newClient(t, s)
+}

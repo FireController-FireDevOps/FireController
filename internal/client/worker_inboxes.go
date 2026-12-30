@@ -40,7 +40,12 @@ func (c *Client) WorkerInboxes(ctx context.Context) (WorkerInboxes, error) {
 	}
 	time := func(value string) bool { return value == "" || validJobProgressTime(value) }
 	valid := value.ProjectID == c.identity.ProjectID && value.Items != nil
+	seen := map[string]bool{}
 	for _, item := range value.Items {
+		if seen[item.WorkerID] {
+			return WorkerInboxes{}, invalidResponse()
+		}
+		seen[item.WorkerID] = true
 		valid = valid && validID(item.WorkerID) && strings.TrimSpace(item.Name) != "" && item.Roles != nil &&
 			min(item.Questions, item.Messages, item.Notices, item.ActiveJobs) >= 0 && time(item.WaitingSince) && time(item.JobsMovedAt)
 	}

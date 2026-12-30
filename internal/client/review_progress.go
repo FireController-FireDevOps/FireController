@@ -68,6 +68,9 @@ func (c *Client) NextReviews(ctx context.Context) (NextReviews, error) {
 	if out.ProjectID != c.identity.ProjectID || out.Configured != (out.ConfigurationRevision > 0) || len(out.Channels) > 2 {
 		return NextReviews{}, invalidResponse()
 	}
+	if len(out.Channels) == 2 && out.Channels[0].Channel == out.Channels[1].Channel {
+		return NextReviews{}, invalidResponse()
+	}
 	for _, v := range out.Channels {
 		if !oneReviewOf(v.Channel, "cli", "hosted") || !oneReviewOf(v.State, "ready", "held", "complete", "unknown") ||
 			v.State == "ready" && !validPullNumber(v.PullNumber) || v.Selection != "" && v.State != "ready" ||

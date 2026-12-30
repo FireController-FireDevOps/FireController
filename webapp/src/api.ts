@@ -87,6 +87,7 @@ import { sameRetainedRun } from './review-history-identity';
 import type { NextReviews } from './next-reviews';
 import type { PresentationSnapshot, PresentationRevision, ProjectMetadataPage } from './types';
 import { newSessionID, sessionExpiry, sessionIdentity, sessionSelector } from './browser-session';
+import { validManagement, managementView } from './managed-workers';
 import { validBackupHealth, type BackupHealth } from './backup-health-model';
 import type { Publication, PublicationInput, PublicationPreview, PublicationReceipt } from './publication-model';
 import type { Computers, PhoneAlertList } from './generated/api-types';
@@ -967,6 +968,8 @@ function validWakeLocation(value: unknown, worker: string): value is WorkerWakeL
   return (
     conforms(value, 'WorkerWakeLocation') &&
     value.worker_id === worker &&
+    value.revision >= 0 &&
+    (value.claim_generation === undefined || value.claim_generation >= 0) &&
     (value.kind === undefined || ['codex', 'claude', 'routine'].includes(value.kind))
   );
 }
@@ -2790,7 +2793,11 @@ export class Api {
 
   async computers(signal?: AbortSignal): Promise<Computers> {
     const value = await this.finiteGet(this.projectRoute('health/computers'), signal);
-    if (!conforms(value, 'Computers') || value.project_id !== this.projectId)
+    if (
+      !conforms(value, 'Computers') ||
+      value.project_id !== this.projectId ||
+      !value.items.every((item) => ['quiet', 'worse', 'tight', 'ok', 'off'].includes(item.state))
+    )
       throw new ApiError('invalid_response', 'Computer readings are unavailable.');
     return value;
   }
@@ -2801,7 +2808,7 @@ export class Api {
     const query = pageOptions(options);
     if (options.include_retired) query.set('include_retired', 'true');
     if (options.view !== undefined) {
-      if (!options.view || options.include_retired)
+      if (!managementView(options.view) || options.include_retired)
         throw new ApiError('invalid_request', 'Choose an active worker view.');
       query.set('view', options.view);
     }
@@ -2811,11 +2818,7 @@ export class Api {
       !value.items.every(
         (item) =>
           validWorker(item, this.projectId) &&
-          (options.view
-            ? !item.retired &&
-              item.management &&
-              (options.view === 'management' || item.management.group === options.view)
-            : !item.management),
+          (options.view ? !item.retired && validManagement(item.management, options.view) : !item.management),
       )
     )
       throw new ApiError('invalid_response', 'The service returned an invalid worker page.');
@@ -4214,9 +4217,21 @@ export class Api {
   }
   async workerInboxes(signal?: AbortSignal): Promise<WorkerInboxes> {
     const value = await this.finiteGet(this.projectRoute('worker-inboxes'), signal);
-    if (!conforms(value, 'WorkerInboxes') || value.project_id !== this.projectId)
+    if (
+      !conforms(value, 'WorkerInboxes') ||
+      value.project_id !== this.projectId ||
+      new Set(value.items.map((item) => item.worker_id)).size !== value.items.length ||
+      !value.items.every(
+        (item) =>
+          id(item.worker_id) &&
+          displayName(item.name) &&
+          Math.min(item.questions, item.messages, item.notices, item.active_jobs) >= 0 &&
+          (item.waiting_since === undefined || timestamp(item.waiting_since)) &&
+          (item.jobs_moved_at === undefined || timestamp(item.jobs_moved_at)),
+      )
+    )
       throw new ApiError('invalid_response', 'The service returned an invalid list of workers.');
-    return value as unknown as WorkerInboxes;
+    return value;
   }
   async inbox(worker: string, options: InboxOptions = {}, signal?: AbortSignal): Promise<Page<InboxItem>> {
     if (!id(worker)) throw new ApiError('invalid_request', 'The inbox worker is invalid.');

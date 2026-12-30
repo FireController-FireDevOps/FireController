@@ -109,6 +109,9 @@ func (c *Client) healthIssues(ctx context.Context, all bool, limit int, paged bo
 		q.Set("limit", strconv.Itoa(limit))
 	}
 	if paged {
+		if len(cursor) > 4096 {
+			return HealthIssueList{}, validation()
+		}
 		q.Set("pagination", "cursor-v1")
 		if cursor != "" {
 			q.Set("cursor", cursor)
@@ -124,7 +127,7 @@ func (c *Client) healthIssues(ctx context.Context, all bool, limit int, paged bo
 	if !result.Visible {
 		return HealthIssueList{}, fail("forbidden", "Instance health is visible to instance administrators and the operations home project's managers from any project, and in that project to its operator workers.", "Use an operator worker or a manager credential of the operations home project.", 403)
 	}
-	if paged && (result.Page == nil || result.Page.HasMore != (result.Page.NextCursor != "") || result.Page.HasMore && len(result.Issues) == 0) {
+	if paged && (result.Page == nil || len(result.Page.NextCursor) > 4096 || result.Page.NextCursor != "" && result.Page.NextCursor == cursor || limit > 0 && len(result.Issues) > limit || result.Page.HasMore != (result.Page.NextCursor != "") || result.Page.HasMore && len(result.Issues) == 0) {
 		return HealthIssueList{}, invalidResponse()
 	}
 	for _, issue := range result.Issues {
@@ -210,7 +213,7 @@ func (c *Client) HealthPhoneAlerts(ctx context.Context, limit int) (HealthPhoneA
 	if err := c.get(ctx, c.projectPath("health", "phone-alerts"), q, true, &result); err != nil {
 		return HealthPhoneAlertList{}, err
 	}
-	if result.Items == nil {
+	if result.Items == nil || len(result.Items) > 200 || limit > 0 && len(result.Items) > limit {
 		return HealthPhoneAlertList{}, invalidResponse()
 	}
 	for _, alert := range result.Items {
