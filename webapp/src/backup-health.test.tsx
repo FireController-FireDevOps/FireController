@@ -52,6 +52,9 @@ describe('private recorded backup status', () => {
     expect(backupHeadline({ ...health, local: { state: 'unconfigured' }, offsite: [] }, now).text).toBe('Not set up');
   });
   it('never displays a stale or missing report as healthy', () => {
+    for (const at of [now + 121000, now - 31000]) {
+      expect(card({ ...health, offsite: [] }, at)).not.toContain('No copies away from the server are set up.');
+    }
     for (const [value, at] of [
       [undefined, now],
       [health, now + 121000],

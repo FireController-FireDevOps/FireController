@@ -72,29 +72,31 @@ export function BackupCard({
       {backupStatusStale(health, now) ? (
         !loading && <p>FireController couldn’t check the backups just now.</p>
       ) : (
-        <ul className="health-rows">
-          <Copy name="On the server" row={health.local}>
-            {when(health.local.state === 'failed' ? 'Last worked' : 'Last run', health.local.last_success_at) ??
-              'Hasn’t run yet'}
-          </Copy>
-          {health.offsite.map((row, index) => (
-            <Copy key={index} name={row.label} row={row}>
-              <DetailJoin
-                parts={[
-                  when('Last reached it', row.last_transfer_at),
-                  when('Holds everything up to', row.last_success_at) ?? 'No copy there yet',
-                ]}
-              />
+        <>
+          <ul className="health-rows">
+            <Copy name="On the server" row={health.local}>
+              {when(health.local.state === 'failed' ? 'Last worked' : 'Last run', health.local.last_success_at) ??
+                'Hasn’t run yet'}
             </Copy>
-          ))}
-          {health.restore && (
-            <Copy name="Restore test" row={health.restore} healthy="Passed">
-              {when('Last passed', health.restore.last_success_at) ?? 'Hasn’t passed yet'}
-            </Copy>
-          )}
-        </ul>
+            {health.offsite.map((row, index) => (
+              <Copy key={index} name={row.label} row={row}>
+                <DetailJoin
+                  parts={[
+                    when('Last reached it', row.last_transfer_at),
+                    when('Holds everything up to', row.last_success_at) ?? 'No copy there yet',
+                  ]}
+                />
+              </Copy>
+            ))}
+            {health.restore && (
+              <Copy name="Restore test" row={health.restore} healthy="Passed">
+                {when('Last passed', health.restore.last_success_at) ?? 'Hasn’t passed yet'}
+              </Copy>
+            )}
+          </ul>
+          {health.offsite.length === 0 && <p className="computer-line">No copies away from the server are set up.</p>}
+        </>
       )}
-      {health?.offsite.length === 0 && <p className="computer-line">No copies away from the server are set up.</p>}
     </section>
   );
 }
