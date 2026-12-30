@@ -92,6 +92,15 @@ func (g *GitHub) ChangePullMerge(ctx context.Context, target PullMergeTarget, ac
 			Pull *metadataPairPull `json:"pullRequest"`
 		} `json:"result"`
 	}
+	// GitHub can pin the head but not the base. Narrow the retarget
+	// window without dropping the post-write comparison below.
+	fresh, err := g.ReadPullMergeTarget(ctx, target.Repository.FullName, target.Repository.ID, target.Pull.Number)
+	if err != nil {
+		return Pull{}, err
+	}
+	if fresh.nodeID != target.nodeID || fresh.Pull.HeadSHA != target.Pull.HeadSHA || fresh.Pull.BaseRef != target.Pull.BaseRef {
+		return Pull{}, providerError("github_merge_target_changed", "The pull request changed. Refresh it before trying again.", http.StatusConflict, 0, false)
+	}
 	if err := g.pullMergeGraphQL(ctx, query, map[string]any{"input": input}, true, &data); err != nil {
 		return Pull{}, err
 	}
@@ -130,8 +139,27 @@ func (g *GitHub) pullMergeGraphQL(ctx context.Context, query string, variables m
 		Data   *map[string]json.RawMessage `json:"data"`
 		Errors []githubGraphQLError        `json:"errors"`
 	}
-	if err := g.requestJSON(ctx, http.MethodPost, "/graphql", nil, body, http.StatusOK, &response); err != nil {
-		return err
+	if mutation {
+		if err := g.requestJSON(ctx, http.MethodPost, "/graphql", nil, body, http.StatusOK, &response); err != nil {
+			return err
+		}
+	} else {
+		if ctx == nil || ctx.Err() != nil {
+			return providerTransportError(ctx, nil, false)
+		}
+		if g == nil || g.httpClient == nil || !validBaseURL(g.baseURL) {
+			return providerError("provider_unavailable", "The provider adapter is unavailable.", 0, 0, false)
+		}
+		data, headers, status, err := g.pullReviewPage(ctx, body)
+		if err != nil {
+			return err
+		}
+		if status != http.StatusOK {
+			return statusError(&http.Response{StatusCode: status, Header: headers}, false)
+		}
+		if decodeProviderJSON(data, &response) != nil {
+			return invalidResponse(false, status)
+		}
 	}
 	if len(response.Errors) > 0 {
 		// A partial mutation response cannot authorize a second mutation.

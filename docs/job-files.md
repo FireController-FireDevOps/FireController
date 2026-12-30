@@ -13,7 +13,7 @@ To ask about files, add them first, then pass their IDs with the question: `jobs
 
 A 1.5 MiB picture takes 2,097,152 base64 characters. Send standard base64 without line breaks. The API accepts 2,052 KiB including the caption and JSON. MCP accepts 2,064 KiB for the whole call, including any JSON escapes in HTML. If an escaped page is too large, use `jobs file-add` with the original file.
 
-After authentication the API gives the upload 30 seconds to arrive. A service refusal for size (HTTP 413) or a body timeout (HTTP 408) saves nothing on that attempt. If the client reports `outcome_unknown`, check the job's files. To recover the receipt, retry with the same file, caption, key and binding. A new key could add another copy.
+After authentication the API gives the upload 30 seconds to arrive. Only a validated service refusal for size (HTTP 413) or a body timeout (HTTP 408) confirms that this attempt saved nothing. A proxy can return either status and leave the outcome unknown. If the client reports `outcome_unknown`, check the job's files. To recover the receipt, retry with the same file, caption, key and binding. A new key could add another copy.
 
 ## Comparing files
 
