@@ -89,7 +89,7 @@ With the computer owner’s agreement, set `"claude_usage": true` in the [wake h
 
 Before enabling scheduled readings, check the [startup hooks](https://code.claude.com/docs/en/headless) that run under the computer owner’s login in their home directory. A hook can make its own model call outside the usage report. If that could happen, leave scheduled readings off and use the status line.
 
-The command can be rate limited. Missing reports, unsuccessful results and timeouts do not trigger immediate retries. A field with an unexpected type invalidates the reading. The helper still checks the remaining events for charges and retries at the usual interval if none are reported. If a run reports tokens or a charge, the helper logs a warning and stops the timer across restarts. Check the installed Claude Code version and confirm the command is free before removing `~/.local/state/fc-wake/claude-usage-stopped` and restarting. Set `claude_usage` to false to disable the timer.
+The command can be rate limited. Missing reports, unsuccessful results and timeouts do not trigger immediate retries. A field with an unexpected type invalidates the reading. The helper still checks the remaining events for charges and retries at the usual interval if none are reported. If a run reports tokens or a charge, or its output exceeds 1 MiB and could hide a charge, the helper logs a warning and stops the timer across restarts. Check the installed Claude Code version and confirm the command is free before removing `~/.local/state/fc-wake/claude-usage-stopped` and restarting. Set `claude_usage` to false to disable the timer.
 
 ### Optional status line on Linux or WSL
 

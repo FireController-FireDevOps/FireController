@@ -19,9 +19,11 @@ import (
 	"time"
 )
 
+// errSteerUnknown means the chat may have received the text. Do not queue a duplicate.
+var errSteerUnknown = errors.New("steer outcome unknown")
+
 // errNotSteered means the chat is not running a turn on the shared Codex
 // app-server, so the wake falls back to the queue.
-var errSteerUnknown = errors.New("steer outcome unknown")
 var errNotSteered = errors.New("not steered")
 
 // codexControlSocket is the managed Codex app-server ("codex app-server
