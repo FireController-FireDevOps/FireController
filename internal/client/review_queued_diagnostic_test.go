@@ -140,12 +140,21 @@ func TestQueuedSchedulingHintPreservesPauseAndDrainPriority(t *testing.T) {
 				if draining {
 					w.Header().Set("X-FC-Deployment-Draining", "true")
 				}
-				write(w, 200, state)
+				response := state
+				child := *state.Operation
+				if r.Header.Get("X-FC-Operation-Wait") != "7" {
+					child.Wait = nil
+				}
+				response.Operation = &child
+				write(w, 200, response)
 			}))
 			defer selectedServer.Close()
 			selected, err := newClient(t, selectedServer).WaitReviewSelection(t.Context(), state.Selection.ID, 0)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if selected.Operation == nil || selected.Operation.Wait == nil || !selected.Operation.Wait.Paused {
+				t.Fatal("selected child lost its negotiated pause detail")
 			}
 			selectedOut := client.AgentReviewSelection(selected)
 			if selectedOut.Operation == nil || selectedOut.Operation.Diagnostic == nil ||
