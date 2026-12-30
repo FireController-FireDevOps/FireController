@@ -69,7 +69,7 @@ func TestAskToPauseTellsAWorkingChatOnce(t *testing.T) {
 }
 
 func TestDeliverIfWorkingNeverStartsAChat(t *testing.T) {
-	home := t.TempDir()
+	home := shortWakeSocketTempDir(t)
 	t.Setenv("CLAUDE_CONFIG_DIR", home)
 	t.Setenv("CODEX_HOME", home)
 	t.Setenv("PATH", "") // queueing a Codex message or restarting a session would fail

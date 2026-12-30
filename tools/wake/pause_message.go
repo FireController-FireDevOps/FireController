@@ -35,11 +35,11 @@ func deliverIfWorking(ctx context.Context, config *Config, location client.WakeL
 		}
 		return err == nil, err
 	case "claude":
-		session, _, err := findClaudeSession(location.Target)
+		session, key, err := findClaudeSession(location.Target)
 		if err != nil || session.Status == "" || session.Status == "idle" {
 			return false, nil
 		}
-		err = deliverClaude(ctx, location.Target, text)
+		err = sendClaudeSession(ctx, session, key, text)
 		return err == nil, err
 	}
 	return false, nil

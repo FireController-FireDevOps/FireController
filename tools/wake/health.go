@@ -56,7 +56,7 @@ func newProblems() *problems {
 var openProblems = newProblems()
 
 // wakeFailed counts a failed wake. It raises wake_failed once wakes have failed
-// for wakeFailureAlert, or at once when no retry is coming.
+// for wakeFailureAlert, or at once for a permanent error even if a routine will retry.
 func (p *problems) wakeFailed(w *Worker, now time.Time, retrying bool, detail string) {
 	p.mu.Lock()
 	since, ok := p.failing[w.problemKey()]
@@ -111,7 +111,7 @@ func (p *problems) raise(w *Worker, kind, detail string) {
 // resolve clears an open problem. The first resolve for a worker after the
 // helper starts is always sent, so an issue left open by an earlier helper run
 // is closed too.
-func (p *problems) resolve(w *Worker, kind string) {
+func (p *problems) resolve(w *Worker, kind string) bool {
 	p.mu.Lock()
 	key := w.problemKey() + "/" + kind
 	wasOpen, synced := p.open[key], p.synced[key]
@@ -119,7 +119,7 @@ func (p *problems) resolve(w *Worker, kind string) {
 	p.synced[key] = true
 	p.mu.Unlock()
 	if !wasOpen && synced {
-		return
+		return true
 	}
 	if wasOpen {
 		log.Printf("PROBLEM resolved: worker %s %s", w.name(), kind)
@@ -128,7 +128,9 @@ func (p *problems) resolve(w *Worker, kind string) {
 		p.mu.Lock()
 		delete(p.synced, key)
 		p.mu.Unlock()
+		return false
 	}
+	return true
 }
 
 // report says whether FireController recorded the problem's state.

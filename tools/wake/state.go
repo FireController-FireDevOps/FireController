@@ -6,6 +6,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 )
 
@@ -18,8 +19,9 @@ type cursorStore struct {
 	cursors map[string]string
 	// existed is false when no state file was found: the helper then only
 	// records positions and skips the first-seen unread backlog wake.
-	existed bool
-	loadErr error
+	existed     bool
+	loadErr     error
+	syncPending bool
 }
 
 func openCursorStore(path string) *cursorStore {
@@ -49,18 +51,48 @@ func (s *cursorStore) get(key string) string {
 
 func (s *cursorStore) set(key, cursor string) { _ = s.replace(key, cursor) }
 
-// replace persists a complete state-file update before publishing it in memory.
+// A rename is visible even if the directory sync then fails. Keep memory
+// consistent with that file and retry the barrier even on an identical write.
 func (s *cursorStore) replace(key, value string) error {
+	return s.replaceWithSync(key, value, syncCursorDirectory)
+}
+
+func syncCursorDirectory(dir string) error {
+	if runtime.GOOS == "windows" {
+		return nil // Windows does not support File.Sync on directories.
+	}
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	return errors.Join(d.Sync(), d.Close())
+}
+
+func (s *cursorStore) replaceWithSync(key, value string, syncDir func(string) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.loadErr != nil {
 		return s.loadErr
 	}
-	if s.cursors[key] == value {
-		return nil
+	if s.cursors[key] != value {
+		next := maps.Clone(s.cursors)
+		next[key] = value
+		if err := s.save(next); err != nil {
+			return err
+		}
+		s.cursors = next
+		s.syncPending = true
 	}
-	next := maps.Clone(s.cursors)
-	next[key] = value
+	if s.syncPending {
+		if err := syncDir(filepath.Dir(s.path)); err != nil {
+			return err
+		}
+		s.syncPending = false
+	}
+	return nil
+}
+
+func (s *cursorStore) save(next map[string]string) error {
 	data, err := json.Marshal(next)
 	if err != nil {
 		return err
@@ -87,6 +119,5 @@ func (s *cursorStore) replace(key, value string) error {
 	if err := os.Rename(tmp.Name(), s.path); err != nil {
 		return err
 	}
-	s.cursors = next
 	return nil
 }

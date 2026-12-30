@@ -294,6 +294,12 @@ func deliverClaude(ctx context.Context, sessionID, text string) error {
 		}
 		return err
 	}
+	return sendClaudeSession(ctx, session, key, text)
+}
+
+// Send only to the registration that was checked. Pause notices must never
+// try to restart a session if that registration disappears.
+func sendClaudeSession(ctx context.Context, session claudeRegistration, key, text string) error {
 	// A busy session is woken anyway: Claude Code hands an incoming message to
 	// the running turn at its next step, so the message steers that turn.
 	var dialer net.Dialer
