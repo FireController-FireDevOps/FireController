@@ -76,6 +76,7 @@ export function BackupCard({
           <ul className="health-rows">
             <Copy name="On the server" row={health.local}>
               {when(health.local.state === 'failed' ? 'Last worked' : 'Last run', health.local.last_success_at) ??
+                when('Last attempt', health.local.last_attempt_at) ??
                 'Hasn’t run yet'}
             </Copy>
             {health.offsite.map((row, index) => (

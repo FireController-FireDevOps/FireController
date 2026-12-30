@@ -29,6 +29,15 @@ function UsageReading({
   old: boolean;
   children?: ReactNode;
 }) {
+  // Codex may report two windows of the same duration. Disambiguate
+  // identical resets in source order before sorting by remaining usage.
+  const seen = new Map<string, number>();
+  const readings = windows.map((w) => {
+    const id = w.minutes + ':' + w.reset;
+    const ordinal = seen.get(id) ?? 0;
+    seen.set(id, ordinal + 1);
+    return { w, key: id + ':' + ordinal };
+  });
   return (
     <section className="computer-line usage-reading" aria-label={provider + ' usage'}>
       <div className="usage-heading">
@@ -39,10 +48,10 @@ function UsageReading({
           </span>
         )}
       </div>
-      {[...windows]
-        .sort((a, b) => a.left - b.left)
-        .map((w, i) => (
-          <div key={i} className="usage-window">
+      {readings
+        .sort((a, b) => a.w.left - b.w.left)
+        .map(({ w, key }) => (
+          <div key={key} className="usage-window">
             <span>
               <strong>{w.left}% left</strong> {windowName(w.minutes)}
             </span>
