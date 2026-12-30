@@ -40,6 +40,12 @@ it('uses one bounded scoped GET for backup status and refuses unknown fields', a
     expect(call.init?.method).toBe('GET');
     expect(call.url.search).toBe('');
     expect(new Headers(call.init?.headers).get('x-fc-instance')).toBe('instance_one');
+    const earlier = { version: 1, checked_at: '2026-10-23T10:00:00Z', local: { state: 'healthy' }, offsite: [] };
+    value = earlier;
+    await expect(api.backupHealthReport()).resolves.toEqual(earlier);
+    await expect(api.backupHealth()).rejects.toMatchObject({ code: 'invalid_response' });
+    value = { ...earlier, restore: { state: 'not-a-status' } };
+    await expect(api.backupHealthReport()).rejects.toMatchObject({ code: 'invalid_response' });
     value = {
       version: 1,
       checked_at: '2026-10-23T10:00:00Z',

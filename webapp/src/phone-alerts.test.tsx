@@ -35,6 +35,7 @@ describe('phone alerts', () => {
 
   it('folds all but the newest five away', () => {
     const page = html([9, 8, 7, 6, 5, 4].map(alert));
+    expect(page).toContain('Reason 5.');
     expect(page.indexOf('Reason 5.')).toBeLessThan(page.indexOf('Earlier'));
     expect(page.indexOf('Reason 4.')).toBeGreaterThan(page.indexOf('Earlier'));
   });

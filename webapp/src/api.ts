@@ -97,6 +97,7 @@ import {
   sessionSelector,
   workerIdentity,
 } from './browser-session';
+import { validBackupHealth, type BackupHealth } from './backup-health-model';
 import { decodeBackupStatus, type BackupStatus } from './backup-status-model';
 
 const maxBytes = 1 << 20;
@@ -4451,6 +4452,13 @@ export class Api {
     );
     if (!validWakeLocation(value, workerId))
       throw new ApiError('invalid_response', 'The service returned an invalid wake location.');
+    return value;
+  }
+  // The staged card can display reports from before restore monitoring.
+  // Keep the existing page's strict five-field decoder separate.
+  async backupHealthReport(signal?: AbortSignal): Promise<BackupHealth> {
+    const value = await this.finiteGet(this.projectRoute('health/backups'), signal, undefined, 16 << 10);
+    if (!validBackupHealth(value)) throw new ApiError('invalid_response', 'Backup status is unavailable.');
     return value;
   }
   async backupHealth(signal?: AbortSignal, worker?: string): Promise<BackupStatus> {

@@ -1,13 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { DetailJoin } from './detail-separator';
-import {
-  validBackupHealth,
-  backupStatusStale,
-  type BackupHealth,
-  type BackupHealthRow,
-  type BackupState,
-} from './backup-health-model';
+import { backupStatusStale, type BackupHealth, type BackupHealthRow, type BackupState } from './backup-health-model';
 import { refreshEvery, retryOverloaded } from './read-retry';
 import { RelativeTime } from './relative-time';
 import { useWorkspace } from './workspace';
@@ -120,11 +114,7 @@ export function useBackups(): { health?: BackupHealth; now: number; loading: boo
   }, []);
   const query = useQuery({
     queryKey: ['fc', session.nonce, session.instanceId, session.project.id, 'backup-health'],
-    queryFn: async ({ signal }) => {
-      const value = await session.api.backupHealth(signal);
-      if (!validBackupHealth(value)) throw new Error('Invalid backup status.');
-      return value;
-    },
+    queryFn: ({ signal }) => session.api.backupHealthReport(signal),
     staleTime: 30000,
     refetchInterval: refreshEvery(60000),
     retry: retryOverloaded,
