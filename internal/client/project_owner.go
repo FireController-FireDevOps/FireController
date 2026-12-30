@@ -157,30 +157,30 @@ func (c *Client) ReviewPolicy(ctx context.Context) (ReviewPolicyRecord, error) {
 	return v, nil
 }
 func (c *Client) ConfigureReviewPolicy(ctx context.Context, key string, r ConfigureReviewPolicyRequest) (ReviewRequestReceipt, error) {
-	var v ReviewRequestReceipt
+	var v reviewRequestReceiptWithoutSize
 	if !validMutationKey(key) || ValidateConfigureReviewPolicy(r) != nil {
-		return v, mutationValidation()
+		return v.receipt(), mutationValidation()
 	}
 	if err := c.mutate(ctx, http.MethodPost, c.projectPath("reviews", "policy"), key, r, http.StatusOK, &v); err != nil {
-		return v, err
+		return v.receipt(), err
 	}
 	if v.ID != c.identity.ProjectID || v.State != "policy_configured" || v.Revision != r.ExpectedRevision+1 {
 		return ReviewRequestReceipt{}, unknownMutation("invalid_response", "The policy receipt was invalid; retain the original key and request.", 200)
 	}
-	return v, nil
+	return v.receipt(), nil
 }
 func (c *Client) ConfigureReviewExecution(ctx context.Context, key string, r ConfigureReviewExecutionRequest) (ReviewRequestReceipt, error) {
-	var v ReviewRequestReceipt
+	var v reviewRequestReceiptWithoutSize
 	if !validMutationKey(key) || ValidateConfigureReviewExecution(r) != nil {
-		return v, mutationValidation()
+		return v.receipt(), mutationValidation()
 	}
 	if err := c.mutate(ctx, http.MethodPost, c.projectPath("reviews", "execution", "configuration"), key, r, http.StatusCreated, &v); err != nil {
-		return v, err
+		return v.receipt(), err
 	}
 	if v.ID != c.identity.ProjectID || v.State != "configured" || v.Revision != r.ExpectedRevision+1 {
 		return ReviewRequestReceipt{}, unknownMutation("invalid_response", "The execution receipt was invalid; retain the original key and request.", 201)
 	}
-	return v, nil
+	return v.receipt(), nil
 }
 
 func (c *Client) CreateWorker(ctx context.Context, key string, r CreateWorkerRequest) (WorkerCreateReceipt, error) {

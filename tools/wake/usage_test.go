@@ -405,7 +405,7 @@ func TestWakeTurnJobSurvivesUsageHoldRestart(t *testing.T) {
 	worker := &Worker{key: "test/job-only"}
 	n := newNotifier(r.config, worker, r.gate.store)
 	n.usage = r.gate
-	n.watchTurn("chat", wakeBatch{jobs: 1})
+	n.watchTurn(t.Context(), "chat", wakeBatch{jobs: 1})
 	deadline := time.Now().Add(5 * time.Second)
 	for !n.outstanding() && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)
@@ -562,65 +562,71 @@ func TestTransientNoticeFailuresRetryOnlyMissingRecipients(t *testing.T) {
 }
 
 func TestOverlappingTurnWatchesKeepBothJobsAndIgnoreLateResult(t *testing.T) {
-	r, _ := newUsageRig(t)
-	g := r.gate
-	g.every = time.Millisecond
-	target := "chat"
-	n := hostNotifier(t, nil, &fakeReporter{}, &target, nil)
-	n.usage = g
-	n.lastWake = time.Now()
-	restored := make(chan wakeBatch, 2)
-	n.hostRetryJobs = func(batch wakeBatch) error { restored <- batch; return nil }
-	var mu sync.Mutex
-	attempts := 0
-	g.queued = func(context.Context, string) (bool, error) {
-		mu.Lock()
-		defer mu.Unlock()
-		attempts++
-		if attempts == 1 {
-			return false, errors.New("temporary")
-		}
-		return attempts == 2, nil
-	}
-	first, release := make(chan struct{}), make(chan struct{})
-	calls := 0
-	g.turn = func(ctx context.Context, _ string, _ int64) (codexTurn, error) {
-		mu.Lock()
-		calls++
-		call, probes := calls, attempts
-		mu.Unlock()
-		if probes < 3 {
-			t.Error("turn read before queue cleared")
-		}
-		if call == 1 {
-			close(first)
-			select {
-			case <-release:
-			case <-ctx.Done():
-				return codexTurn{}, ctx.Err()
+	synctest.Test(t, func(t *testing.T) {
+		r, _ := newUsageRig(t)
+		g := r.gate
+		g.every = time.Millisecond
+		target := "chat"
+		n := hostNotifier(t, nil, &fakeReporter{}, &target, nil)
+		n.usage = g
+		n.lastWake = time.Now()
+		restored := make(chan wakeBatch, 2)
+		n.hostRetryJobs = func(batch wakeBatch) error { restored <- batch; return nil }
+		var mu sync.Mutex
+		attempts := 0
+		g.queued = func(context.Context, string) (bool, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			attempts++
+			if attempts == 1 {
+				return false, errors.New("temporary")
 			}
+			return attempts == 2, nil
 		}
-		done := time.Now().Unix() + 1
-		turn := codexTurn{Status: "failed", CompletedAt: &done}
-		_ = json.Unmarshal([]byte(`{"codexErrorInfo":"usageLimitExceeded"}`), &turn.Error)
-		return turn, nil
-	}
-	n.watchTurn(target, wakeBatch{jobs: 1, hostSequence: 1, hostJobs: map[string]int64{"one": 1}})
-	select {
-	case <-first:
-	case <-time.After(3 * time.Second):
-		t.Fatal("no first probe")
-	}
-	n.watchTurn(target, wakeBatch{jobs: 1, hostSequence: 2, hostJobs: map[string]int64{"two": 2}})
-	close(release)
-	select {
-	case b := <-restored:
-		if b.jobs != 2 || b.hostJobs["one"] != 1 || b.hostJobs["two"] != 2 {
-			t.Fatal(b)
+		first, release := make(chan struct{}), make(chan struct{})
+		calls := 0
+		g.turn = func(ctx context.Context, _ string, _ int64) (codexTurn, error) {
+			mu.Lock()
+			calls++
+			call, probes := calls, attempts
+			mu.Unlock()
+			if probes < 3 {
+				t.Error("turn read before queue cleared")
+			}
+			if call == 1 {
+				close(first)
+				<-release
+				if ctx.Err() == nil {
+					t.Error("replacement did not cancel first watch")
+				}
+				// Simulate an RPC returning its actual failure despite cancellation.
+			}
+			done := time.Now().Unix() + 1
+			turn := codexTurn{Status: "failed", CompletedAt: &done}
+			_ = json.Unmarshal([]byte(`{"codexErrorInfo":"usageLimitExceeded"}`), &turn.Error)
+			return turn, nil
 		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("jobs lost")
-	}
+		n.watchTurn(t.Context(), target, wakeBatch{jobs: 1, hostSequence: 1, hostJobs: map[string]int64{"one": 1}})
+		select {
+		case <-first:
+		case <-time.After(3 * time.Second):
+			t.Fatal("no first probe")
+		}
+		n.watchTurn(t.Context(), target, wakeBatch{jobs: 1, hostSequence: 2, hostJobs: map[string]int64{"two": 2}})
+		close(release)
+		select {
+		case b := <-restored:
+			if b.jobs != 2 || b.hostJobs["one"] != 1 || b.hostJobs["two"] != 2 {
+				t.Fatal(b)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("jobs lost")
+		}
+		synctest.Wait()
+		if len(restored) != 0 {
+			t.Fatal("obsolete probe restored jobs again")
+		}
+	})
 }
 
 func TestResetBeforeFirstPollKeepsUsageFailure(t *testing.T) {
@@ -746,4 +752,42 @@ func TestTurnCheckpointFailureRetainsJobAndCursor(t *testing.T) {
 	if n.fire(t.Context()) <= 0 || !n.outstanding() || store.get(n.worker.key) != "prior" || n.turnWatch != 0 {
 		t.Fatal("checkpoint failure released the job or advanced the cursor")
 	}
+}
+
+func TestStoppedNotifierLeavesUnsettledJobsForRestart(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r, _ := newUsageRig(t)
+		target := "chat"
+		n := hostNotifier(t, r.gate.store, &fakeReporter{}, &target, nil)
+		n.usage = r.gate
+		n.config.StuckMinutes = 5
+		entered, release := make(chan struct{}), make(chan struct{})
+		n.usage.turn = func(ctx context.Context, _ string, _ int64) (codexTurn, error) {
+			close(entered)
+			<-release
+			if ctx.Err() == nil {
+				t.Error("probe not canceled")
+			}
+			done := time.Now().Unix()
+			return codexTurn{Status: "completed", CompletedAt: &done}, nil
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		n.watchCodex(target)
+		timer := n.stuckTimer
+		if err := n.watchTurn(ctx, target, wakeBatch{jobs: 1}); err != nil {
+			t.Fatal(err)
+		}
+		go n.run(ctx)
+		<-entered
+		cancel()
+		synctest.Wait()
+		close(release)
+		synctest.Wait()
+		if n.stuckTimer != nil || timer.Stop() {
+			t.Error("stuck timer not stopped")
+		}
+		if got := newNotifier(n.config, n.worker, openCursorStore(n.state.path)).take(); got.jobs != 1 {
+			t.Fatal("late result erased restart job")
+		}
+	})
 }

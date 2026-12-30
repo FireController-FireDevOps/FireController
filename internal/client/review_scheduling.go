@@ -148,15 +148,15 @@ func (c *Client) ConfigureReviewPullScheduling(ctx context.Context, key string, 
 	if !validMutationKey(key) || ValidateConfigureReviewPullScheduling(pull, input) != nil {
 		return ReviewRequestReceipt{}, mutationValidation()
 	}
-	var receipt ReviewRequestReceipt
+	var receipt reviewRequestReceiptWithoutSize
 	id := strconv.FormatInt(pull, 10)
 	if err := c.mutate(ctx, http.MethodPost, c.projectPath("reviews", "pulls", id, "scheduling"), key, input, http.StatusOK, &receipt); err != nil {
-		return receipt, schedulingConflictGuidance(err, "scheduling", "reviews scheduling read --pr "+id+" / review_pull_scheduling_read")
+		return receipt.receipt(), schedulingConflictGuidance(err, "scheduling", "reviews scheduling read --pr "+id+" / review_pull_scheduling_read")
 	}
 	if receipt.ID != id || receipt.State != "pull_scheduling_updated" || receipt.Revision != input.ExpectedRevision+1 {
 		return ReviewRequestReceipt{}, unknownMutation("invalid_response", "The PR scheduling receipt was invalid; retain the original key and request.", http.StatusOK)
 	}
-	return receipt, nil
+	return receipt.receipt(), nil
 }
 
 // Rewrite only a confirmed stale revision. Preserve original replay guidance

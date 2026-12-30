@@ -88,3 +88,15 @@ func TestEarlierReadingFromNewLoginReplacesPreviousHold(t *testing.T) {
 		t.Fatal("stale account retained")
 	}
 }
+
+func TestClaudeSampleClockSkew(t *testing.T) {
+	now := time.Unix(1800000000, 0)
+	u := &ClaudeUsage{Sampled: now.Unix() + 60, Windows: []ClaudeWindow{{Minutes: 300, Left: 10, Reset: now.Unix() + 3600}}}
+	if got := u.Unexpired(now); got == nil || got.Sampled != u.Sampled {
+		t.Fatal("skew changed or hid the reading")
+	}
+	u.Sampled++
+	if u.Unexpired(now) != nil {
+		t.Fatal("accepted a sample beyond the skew limit")
+	}
+}

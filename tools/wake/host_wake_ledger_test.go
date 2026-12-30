@@ -133,8 +133,8 @@ func TestHostWakeBatchSeparatesReadyStaleAndUncertainFromMessage(t *testing.T) {
 		}
 	}}
 	handled, held := n.recheckHostBatch(t.Context(), wakeBatch{messages: 1, jobs: 3, hostSequence: 5, hostJobs: map[string]int64{"ready": 3, "stale": 4, "uncertain": 5}})
-	if handled.messages != 1 || handled.jobs != 1 || len(handled.hostJobs) != 2 || handled.hostJobs["stale"] != 4 ||
-		held.messages != 0 || held.jobs != 1 || held.hostJobs["uncertain"] != 5 {
+	if handled.messages != 1 || handled.jobs != 1 || len(handled.hostJobs) != 2 || handled.hostJobs["ready"] != 3 || handled.hostJobs["stale"] != 4 ||
+		held.messages != 0 || held.jobs != 1 || len(held.hostJobs) != 1 || held.hostJobs["uncertain"] != 5 {
 		t.Fatalf("message should proceed, only uncertain hint retained: handled %+v, held %+v", handled, held)
 	}
 }
