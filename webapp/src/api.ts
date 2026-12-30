@@ -969,7 +969,6 @@ function validWakeLocation(value: unknown, worker: string): value is WorkerWakeL
     conforms(value, 'WorkerWakeLocation') &&
     value.worker_id === worker &&
     value.revision >= 0 &&
-    (value.claim_generation === undefined || value.claim_generation >= 0) &&
     (value.kind === undefined || ['codex', 'claude', 'routine'].includes(value.kind))
   );
 }
