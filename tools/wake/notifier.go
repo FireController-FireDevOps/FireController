@@ -74,6 +74,8 @@ type notifier struct {
 	stuckVersion   uint64
 	turnMu         sync.Mutex
 	turnWatch      int
+	stopTurn       context.CancelFunc
+	stopStuck      context.CancelFunc
 	watchThread    string
 	watched        wakeBatch
 	watchSince     int64
@@ -211,7 +213,27 @@ func (n *notifier) finish(batch wakeBatch, retry bool) {
 	}
 }
 
+func (n *notifier) stopWatches() {
+	n.turnMu.Lock()
+	n.turnWatch++
+	if n.stopTurn != nil {
+		n.stopTurn()
+	}
+	n.turnMu.Unlock()
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.stuckVersion++
+	if n.stuckTimer != nil {
+		n.stuckTimer.Stop()
+		n.stuckTimer = nil
+	}
+	if n.stopStuck != nil {
+		n.stopStuck()
+	}
+}
+
 func (n *notifier) run(ctx context.Context) {
+	defer n.stopWatches()
 	for ctx.Err() == nil {
 		wait, ok := n.due(n.hostLookup != nil)
 		kick := n.kick
@@ -382,7 +404,7 @@ func (n *notifier) fire(ctx context.Context) time.Duration {
 			// Save the direct count before advancing the cursor. The host
 			// ledger already holds the exact IDs. Only acknowledge messages
 			// until the watcher settles the jobs.
-			if saveErr := n.watchTurn(location.Target, deliveredBatch); saveErr != nil {
+			if saveErr := n.watchTurn(ctx, location.Target, deliveredBatch); saveErr != nil {
 				log.Printf("worker %s: turn checkpoint failed, retaining wake: %v", n.worker.name(), saveErr)
 				n.finish(batch, true)
 				return max(n.localInterval(), routineWakeRecheck)
@@ -549,16 +571,21 @@ func (n *notifier) watchCodex(thread string) {
 		n.stuckTimer.Stop()
 		openProblems.resolve(n.worker, "wake_stuck")
 	}
+	if n.stopStuck != nil {
+		n.stopStuck()
+	}
+	lifetime, stop := context.WithCancel(context.Background())
+	n.stopStuck = stop
 	n.stuckThread = thread
 	n.stuckVersion++
 	version := n.stuckVersion
 	var check func()
 	check = func() {
-		if err := activity.RLock(context.Background()); err != nil {
+		if err := activity.RLock(lifetime); err != nil {
 			return
 		}
 		defer activity.RUnlock()
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		ctx, cancel := context.WithTimeout(lifetime, 10*time.Second)
 		waiting, err := codexWakeWaiting(ctx, thread)
 		cancel()
 		n.mu.Lock()

@@ -7,7 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
+	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -319,5 +322,42 @@ func TestMissingLaunchArgumentsAndUnknownSession(t *testing.T) {
 	cancel()
 	if id := claudeSessionID(ctx, "short"); id != "" {
 		t.Fatal("unconfirmed session", id)
+	}
+}
+
+func TestInterruptedClaudeLaunchNeedsConfirmation(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("uses a local Linux shell fixture")
+	}
+	dir := t.TempDir()
+	script := filepath.Join(dir, "claude")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\n: > started\nexec /bin/sleep 10\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	if claudeBinary() != script {
+		t.Fatal("missing local launch fixture")
+	}
+	req := launchRequest{Directory: dir, Name: "test", Permission: "default", Message: "test"}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { _, err := launchClaude(ctx, req); done <- err }()
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "started")); err == nil {
+			break
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("fixture never started: %v", err)
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	cancel()
+	if err := <-done; !errors.Is(err, errLaunchUnknown) || !errors.Is(err, context.Canceled) {
+		t.Fatalf("lost confirmation after start: %v", err)
+	}
+	if _, err := launchClaude(ctx, req); !errors.Is(err, context.Canceled) || errors.Is(err, errLaunchUnknown) {
+		t.Fatalf("cancelled before start: %v", err)
 	}
 }

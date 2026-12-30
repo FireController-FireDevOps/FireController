@@ -156,12 +156,12 @@ func waitForReading(ctx context.Context, wait time.Duration, source computerSour
 
 // passOnAsks tells the chats that are working. An idle chat is not started.
 func passOnAsks(ctx context.Context, config *Config, asks []computers.Ask) []computers.Answer {
-	if err := activity.RLock(ctx); err != nil {
-		return nil
-	}
-	defer activity.RUnlock()
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
+	if err := activity.RLock(ctx); err != nil {
+		return []computers.Answer{}
+	}
+	defer activity.RUnlock()
 	answers := make([]computers.Answer, len(asks))
 	var wg sync.WaitGroup
 	for i, ask := range asks {

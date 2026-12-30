@@ -112,3 +112,17 @@ func TestCodexScheduleStaysWithLocalAccount(t *testing.T) {
 		t.Fatal("wrong account")
 	}
 }
+
+func TestExtraRefillAfterManualWeeklyBoundary(t *testing.T) {
+	const base = 1800000000
+	s := resetSchedule{Manual: base, Observed: base - 100, Left: 1, Extra: []int64{base + 3600}}
+	s.observe(base+1, 0, 90)
+	if len(s.Extra) != 1 {
+		t.Fatal("ordinary weekly refill consumed an extra")
+	}
+	s.observe(base+2, 0, 20)
+	s.observe(base+3, 0, 90)
+	if len(s.Extra) != 0 || s.expected(base+4, true).Weekly != base+weekSeconds {
+		t.Fatal(s)
+	}
+}

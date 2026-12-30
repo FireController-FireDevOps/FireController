@@ -77,7 +77,7 @@ The helper keeps up to 90 days of quarter-hour readings in `~/.local/state/fc-wa
 
 ## Claude usage
 
-When Claude Code reports a limit, Health shows how much is left, when it resets and how old the reading is. The CLI and MCP computer list include the same figures under `claude`, with times in Unix seconds. A window disappears at its reset. If neither window is available, the Claude section disappears. A low or zero reading never pauses work or produces a worker warning.
+When Claude Code reports a limit, Health shows how much is left, when it resets and how old the reading is. The CLI and MCP computer list include the same figures under `claude`, with times in Unix seconds. The server accepts a reading up to one minute ahead of its clock, as it does for Codex. A window disappears at its reset. If neither window is available, the Claude section disappears. A low or zero reading never pauses work or produces a worker warning.
 
 Both readers use the default local Claude Code login. They never read the sign-in token. Use them on a computer with one Claude account. A failed read leaves the previous reading to age and expire.
 
@@ -123,6 +123,6 @@ helper="$HOME/.local/lib/firecontroller/current/bin/fc-wake"
 "$helper" -usage-reset claude extra clear
 ```
 
-The optional number is the total number of days, starting with the date given. A single extra needs no count. Up to 31 upcoming times are kept, repeating at the same local time on the computer. Each disappears when it passes or a new weekly reading shows an early refill. Use `clear` in place of a date to clear that kind. For a weekly fallback choose a time within the next seven days.
+The optional number is the total number of days, starting with the date given. A single extra needs no count. Up to 31 upcoming times are kept, repeating at the same local time on the computer. Each disappears when it passes or a new weekly reading shows an early refill. When the weekly fallback repeats, a refill across the regular weekly boundary leaves the next extra in place. Use `clear` in place of a date to clear that kind. For a weekly fallback choose a time within the next seven days.
 
 Settings stay in private files in `~/.local/state/fc-wake` and apply across projects. Codex uses the account of the last saved reading, which must be less than 20 minutes old. After switching accounts wait for that login’s reading before editing. Claude uses this computer’s single default login. Only the upcoming times travel with the computer report. No restart, new chat or web search is needed.

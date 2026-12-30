@@ -55,6 +55,7 @@ type outageWatch struct {
 	send     func(context.Context, *Config, client.WakeLocation, string) error
 
 	state     outageState
+	unsaved   bool
 	misses    int
 	firstMiss time.Time
 	answers   int
@@ -136,6 +137,7 @@ func (o *outageWatch) save() {
 	if err == nil {
 		err = o.store.replace(o.key(), string(data))
 	}
+	o.unsaved = err != nil
 	if err != nil {
 		log.Printf("outage notice: state not saved: %v", err)
 	}
@@ -151,6 +153,9 @@ func (o *outageWatch) run(ctx context.Context) {
 }
 
 func (o *outageWatch) check(ctx context.Context) {
+	if o.unsaved {
+		o.save()
+	}
 	if o.ready(ctx) {
 		o.misses = 0
 		o.firstMiss = time.Time{}

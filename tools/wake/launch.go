@@ -126,6 +126,9 @@ func launchClaude(ctx context.Context, req launchRequest) (launchedChat, error) 
 	cmd := wakeCommand(ctx, claudeBinary(), args...)
 	cmd.Dir = req.Directory
 	out, err := cmd.CombinedOutput()
+	if err != nil && cmd.Process != nil && ctx.Err() != nil {
+		return launchedChat{}, fmt.Errorf("%w: %w", errLaunchUnknown, ctx.Err())
+	}
 	text := strings.TrimSpace(string(out))
 	// "backgrounded · <id> · <name>" on success; Claude Code refuses folders
 	// whose trust prompt was never accepted.

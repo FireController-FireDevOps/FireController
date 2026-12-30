@@ -609,3 +609,17 @@ func linuxPIDDomain(machineIDFile, pidNamespacePath string) string {
 	}
 	return "linux:" + id + ":" + namespace
 }
+
+// A reused PID can still pass signal zero. Only treat a registration as
+// stale when we can compare its process start in the same PID domain.
+func replacedClaudeProcess(r claudeRegistration) bool {
+	if r.ProcStart == "" || r.PIDDomain == "" || r.PIDDomain != linuxPIDDomain("/etc/machine-id", "/proc/self/ns/pid") {
+		return false
+	}
+	stat, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(r.PID), "stat"))
+	if err != nil {
+		return false
+	}
+	started := startTime(stat)
+	return started != "" && started != r.ProcStart
+}

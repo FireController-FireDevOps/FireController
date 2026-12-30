@@ -292,3 +292,21 @@ func TestOutageStartIgnoresOfflineGaps(t *testing.T) {
 		t.Fatalf("got %v, want %v", r.watch.state.DownSince, first)
 	}
 }
+
+func TestOutageRetriesCheckpointWithoutRepeatingNotice(t *testing.T) {
+	r, restart := newOutageRig(t)
+	r.minutes(t, 1)
+	r.up = false
+	r.watch.store.loadErr = errors.New("disk unavailable")
+	if r.minutes(t, 3) == "" || !r.watch.unsaved {
+		t.Fatal("expected notice with failed save")
+	}
+	r.watch.store.loadErr = nil
+	if r.minutes(t, 1) != "" || r.watch.unsaved {
+		t.Fatal("failed to save quietly")
+	}
+	restart()
+	if len(r.watch.state.Told) != 2 || r.minutes(t, 3) != "" {
+		t.Fatal("repeated a saved notice")
+	}
+}

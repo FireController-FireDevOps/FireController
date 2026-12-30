@@ -555,7 +555,7 @@ func (n *notifier) retryTurn(batch wakeBatch) {
 // fails because Codex is out of usage did not deliver the wake: its counts go
 // back into the pending wake and Codex wakes are held. A newer wake for
 // this worker takes over its job hints and starts a fresh watch if the chat changes.
-func (n *notifier) watchTurn(thread string, batch wakeBatch) error {
+func (n *notifier) watchTurn(parent context.Context, thread string, batch wakeBatch) error {
 	g := n.usage
 	if g == nil {
 		return nil
@@ -568,6 +568,11 @@ func (n *notifier) watchTurn(thread string, batch wakeBatch) error {
 			return err
 		}
 	}
+	if n.stopTurn != nil {
+		n.stopTurn()
+	}
+	lifetime, stop := context.WithCancel(parent)
+	n.stopTurn = stop
 	n.turnWatch++
 	watch := n.turnWatch
 	if n.watchThread != thread || n.watched.empty() {
@@ -581,15 +586,18 @@ func (n *notifier) watchTurn(thread string, batch wakeBatch) error {
 	// cursor or reporting delivery. Use the start of this send attempt.
 	sent := n.lastWake.Unix()
 	go func() {
+		defer stop()
 		for range int(turnWatchFor / max(g.every, time.Millisecond)) {
-			time.Sleep(g.every)
+			if !hostWakeWait(lifetime, g.every) {
+				return
+			}
 			n.turnMu.Lock()
 			current := n.turnWatch == watch
 			n.turnMu.Unlock()
 			if !current {
 				return
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			ctx, cancel := context.WithTimeout(lifetime, 20*time.Second)
 			// Read the queue first. A turn observed before a pending wake
 			// leaves the queue cannot confirm that wake.
 			waiting, err := g.queued(ctx, thread)
@@ -604,7 +612,7 @@ func (n *notifier) watchTurn(thread string, batch wakeBatch) error {
 			}
 			n.turnMu.Lock()
 			defer n.turnMu.Unlock()
-			if n.turnWatch != watch {
+			if n.turnWatch != watch || lifetime.Err() != nil {
 				return
 			}
 			if turn.outOfUsage() {
@@ -619,7 +627,7 @@ func (n *notifier) watchTurn(thread string, batch wakeBatch) error {
 		}
 		n.turnMu.Lock()
 		defer n.turnMu.Unlock()
-		if n.turnWatch == watch {
+		if n.turnWatch == watch && lifetime.Err() == nil {
 			n.settleTurnJobs()
 		}
 	}()

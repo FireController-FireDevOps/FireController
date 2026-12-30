@@ -235,7 +235,7 @@ func findClaudeSession(sessionID string) (claudeRegistration, string, error) {
 		if r.SessionID != sessionID {
 			continue
 		}
-		if !sessionRunning(r.PID) {
+		if !sessionRunning(r.PID) || replacedClaudeProcess(r) {
 			continue
 		}
 		if r.UpdatedAt >= best.UpdatedAt {
