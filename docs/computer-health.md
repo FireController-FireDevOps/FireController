@@ -47,7 +47,7 @@ The list shows nonzero stalls, including those below 1%, and how often each grou
 
 Changing the setting to `report` releases the stored launch hold on the next worker-launch poll, even if the computer helper is offline. This does not rewrite its last reading, episode or existing instruction acknowledgments; those still update with computer reports. When the setting cannot be read, launch polling retains the last stored hold decision.
 
-The helper passes a request on only to a chat that is working, so nobody is woken to be told to slow down. Paused and retired workers are not asked. The one exception is the worker asked to stop: it gets the all-clear as an inbox message, which wakes it.
+The helper passes a request on only to a chat that is working, so nobody is woken to be told to slow down. If the connection fails before the helper can send the request, the service can offer it again. If delivery is uncertain, the helper avoids a duplicate. Paused and retired workers are not asked. The one exception is the worker asked to stop: it gets the all-clear as an inbox message, which wakes it.
 
 FireController's own CLI reviews run on its server, not on the workers' computers, so there are none to hold back. The request covers the reviews and tests that workers run themselves.
 

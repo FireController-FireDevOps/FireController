@@ -311,7 +311,7 @@ func (g *usageGate) current(ctx context.Context, now time.Time) (codexUsage, boo
 	}
 	// Keep a known hold through a temporary read failure, including on
 	// restart. A fresh successful read can still end the hold early.
-	if g.readErr != nil && !g.state.HeldSince.IsZero() && now.Before(g.state.ResetsAt) {
+	if g.readErr != nil && !g.state.HeldSince.IsZero() && (g.state.ResetsAt.IsZero() || now.Before(g.state.ResetsAt)) {
 		return codexUsage{out: true, resetsAt: g.state.ResetsAt}, true
 	}
 	return g.reading, g.readErr == nil || g.forced

@@ -83,9 +83,9 @@ func (p *problems) wakeIdle(w *Worker) {
 	delete(p.failing, w.problemKey())
 }
 
-func (p *problems) wakeDelivered(w *Worker) {
+func (p *problems) wakeDelivered(w *Worker) bool {
 	p.wakeIdle(w)
-	p.resolve(w, "wake_failed")
+	return p.resolve(w, "wake_failed")
 }
 
 func (p *problems) raise(w *Worker, kind, detail string) {
@@ -112,9 +112,18 @@ func (p *problems) raise(w *Worker, kind, detail string) {
 // helper starts is always sent, so an issue left open by an earlier helper run
 // is closed too.
 func (p *problems) resolve(w *Worker, kind string) bool {
+	return p.resolveIssue(w, kind, false)
+}
+
+func (p *problems) resolveIssue(w *Worker, kind string, retry bool) bool {
 	p.mu.Lock()
 	key := w.problemKey() + "/" + kind
 	wasOpen, synced := p.open[key], p.synced[key]
+	if retry && wasOpen {
+		// A newer alert supersedes the old recovery.
+		p.mu.Unlock()
+		return true
+	}
 	delete(p.open, key)
 	p.synced[key] = true
 	p.mu.Unlock()
