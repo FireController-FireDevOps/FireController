@@ -55,7 +55,7 @@ type Config struct {
 	// Skip lists profile names not to watch.
 	Skip []string `json:"skip,omitempty"`
 	// HostWakeProfiles opts this helper into one existing project-manager
-	// profile per project. Host claims replace individual worker profiles.
+	// profile. A direct watcher takes priority over the host feed for its worker.
 	HostWakeProfiles []string `json:"host_wake_profiles,omitempty"`
 	// ProjectCheckouts maps canonical project handles to their main checkout on this host.
 	ProjectCheckouts map[string]string `json:"project_checkouts,omitempty"`
@@ -181,16 +181,40 @@ func decodeConfig(data []byte) (*Config, []string, error) {
 	for name := range fields {
 		if !known[strings.ToLower(name)] {
 			unknown = append(unknown, name)
-			delete(fields, name)
 		}
 	}
 	sort.Strings(unknown)
 	if len(unknown) > 0 {
-		var err error
-		data, err = json.Marshal(fields)
-		if err != nil {
+		// Keep every occurrence in input order. Re-encoding the map
+		// would reorder case aliases and drop earlier duplicate values.
+		d := json.NewDecoder(bytes.NewReader(data))
+		if _, err := d.Token(); err != nil {
 			return nil, unknown, err
 		}
+		var filtered bytes.Buffer
+		filtered.WriteByte('{')
+		for d.More() {
+			key, err := d.Token()
+			if err != nil {
+				return nil, unknown, err
+			}
+			var value json.RawMessage
+			if err := d.Decode(&value); err != nil {
+				return nil, unknown, err
+			}
+			if !known[strings.ToLower(key.(string))] {
+				continue
+			}
+			if filtered.Len() > 1 {
+				filtered.WriteByte(',')
+			}
+			name, _ := json.Marshal(key)
+			filtered.Write(name)
+			filtered.WriteByte(':')
+			filtered.Write(value)
+		}
+		filtered.WriteByte('}')
+		data = filtered.Bytes()
 	}
 	c := &Config{}
 	decoder := json.NewDecoder(bytes.NewReader(data))
@@ -359,15 +383,27 @@ func (c *Config) quietUntil(now time.Time) time.Time {
 	if start == end {
 		return time.Time{}
 	}
-	offset := time.Duration(now.Hour())*time.Hour + time.Duration(now.Minute())*time.Minute
-	day := 0
-	switch {
-	case start < end && offset >= start && offset < end:
-	case start > end && offset >= start:
-		day = 1
-	case start > end && offset < end:
-	default:
-		return time.Time{}
+	// Walk real time up to each offset transition. A clock jump may
+	// skip the end entirely, or put us in its second occurrence.
+	for at := now; ; {
+		offset := time.Duration(at.Hour())*time.Hour + time.Duration(at.Minute())*time.Minute
+		remaining := end - offset
+		switch {
+		case start < end && offset >= start && offset < end:
+		case start > end && offset >= start:
+			remaining += 24 * time.Hour
+		case start > end && offset < end:
+		default:
+			if at.Equal(now) {
+				return time.Time{}
+			}
+			return at
+		}
+		deadline := at.Add(remaining - time.Duration(at.Second())*time.Second - time.Duration(at.Nanosecond()))
+		_, transition := at.ZoneBounds()
+		if transition.IsZero() || transition.After(deadline) || !transition.After(at) {
+			return deadline
+		}
+		at = transition
 	}
-	return time.Date(now.Year(), now.Month(), now.Day()+day, int(end/time.Hour), int(end/time.Minute)%60, 0, 0, now.Location())
 }

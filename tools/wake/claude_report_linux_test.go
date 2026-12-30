@@ -102,3 +102,19 @@ func TestBadLimitCannotHideChargedResult(t *testing.T) {
 		t.Fatal("missed charge after malformed limit")
 	}
 }
+
+func TestClaudeMalformedAccountingStillScansForSpend(t *testing.T) {
+	const bad = "{\"usage\":{\"input_tokens\":\"unknown\"}}"
+	for _, charge := range []string{
+		"{\"type\":\"result\",\"total_cost_usd\":0.1}",
+		"{\"usage\":{\"input_tokens\":\"unknown\",\"output_tokens\":2}}",
+		"{\"type\":\"assistant\",\"usage_report\":{\"session\":{\"total_cost_usd\":0.2}}}",
+	} {
+		if _, _, spent := claudeReport(strings.NewReader(bad + "\n" + charge)); !spent {
+			t.Errorf("missed charge in %s", charge)
+		}
+	}
+	if five, week, spent := claudeReport(strings.NewReader(bad + "\n" + usageReply)); five != nil || week != nil || spent {
+		t.Fatal("incomplete accounting should discard the reading and leave the scheduled retry in place")
+	}
+}

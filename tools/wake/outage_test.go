@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -173,7 +174,7 @@ func TestOutageNoticeRetriesAndDropsChats(t *testing.T) {
 
 func TestCoordinatorChats(t *testing.T) {
 	worker := func(c string) string { return "worker_" + strings.Repeat(c, 32) }
-	broken := false
+	var broken atomic.Bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		role := func(project, id, state string) client.ProjectRoles {
@@ -207,7 +208,7 @@ func TestCoordinatorChats(t *testing.T) {
 		case "projects/p4/roles":
 			result = role("p4", worker("d"), "vacant_holder_retired")
 		case "projects/p5/roles":
-			if broken {
+			if broken.Load() {
 				w.WriteHeader(http.StatusServiceUnavailable)
 				return
 			}
@@ -249,23 +250,24 @@ func TestCoordinatorChats(t *testing.T) {
 	if _, err := coordinatorChats(t.Context(), []profile.Binding{binding("refused")}); err == nil {
 		t.Fatal("a refused login looked like a service without coordinators")
 	}
-	broken = true
+	broken.Store(true)
 	if _, err := coordinatorChats(t.Context(), []profile.Binding{binding("good")}); err == nil {
 		t.Fatal("a half-read list was returned")
 	}
 }
 
 func TestServiceReady(t *testing.T) {
-	status := http.StatusOK
+	var code atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/readyz" {
 			t.Errorf("asked %s", r.URL.Path)
 		}
 		w.Header().Set("Location", "/login")
-		w.WriteHeader(status)
+		w.WriteHeader(int(code.Load()))
 	}))
 	defer server.Close()
-	for _, status = range []int{http.StatusOK, http.StatusFound, http.StatusServiceUnavailable} {
+	for _, status := range []int{http.StatusOK, http.StatusFound, http.StatusServiceUnavailable} {
+		code.Store(int32(status))
 		if got := serviceReady(t.Context(), server.URL); got != (status == http.StatusOK) {
 			t.Errorf("status %d: ready %v", status, got)
 		}
@@ -309,4 +311,27 @@ func TestOutageRetriesCheckpointWithoutRepeatingNotice(t *testing.T) {
 	if len(r.watch.state.Told) != 2 || r.minutes(t, 3) != "" {
 		t.Fatal("repeated a saved notice")
 	}
+}
+
+func TestOutageRecoveryRetryDoesNotBackdateNextOutage(t *testing.T) {
+	r, restart := newOutageRig(t)
+	r.want(t, "healthy", 1, "")
+	r.up = false
+	r.want(t, "first outage", 3, bothDown)
+	r.fail["trig_two"] = errBusy
+	r.up = true
+	r.want(t, "partial recovery", 2, "one back")
+	restart()
+	start := r.now
+	r.up = false
+	r.want(t, "second outage", 3, "one down")
+	if !r.watch.state.DownSince.Equal(start) {
+		t.Errorf("second outage started %v, want %v", r.watch.state.DownSince, start)
+	}
+	restart()
+	clear(r.fail)
+	r.up = true
+	r.want(t, "both recoveries", 2, bothBack)
+	restart()
+	r.want(t, "no repeated notices", 3, "")
 }

@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -241,7 +242,7 @@ func TestDeliverOnlyWakesChatsThisHelperOwns(t *testing.T) {
 // over a Unix socket carrying JSON-RPC. It reports one loaded thread whose
 // latest turn has the given status, and records turn/steer and thread/resume
 // calls.
-func fakeAppServer(t *testing.T, thread, turnStatus string) (string, *[]map[string]any) {
+func fakeAppServer(t *testing.T, thread, turnStatus string) (string, func() []map[string]any) {
 	t.Helper()
 	socket := filepath.Join(t.TempDir(), "s.sock")
 	listener, err := net.Listen("unix", socket)
@@ -249,7 +250,13 @@ func fakeAppServer(t *testing.T, thread, turnStatus string) (string, *[]map[stri
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { listener.Close() })
+	var mu sync.Mutex
 	var steers []map[string]any
+	record := func(call map[string]any) {
+		mu.Lock()
+		defer mu.Unlock()
+		steers = append(steers, call)
+	}
 	go func() {
 		conn, err := listener.Accept()
 		if err != nil {
@@ -294,15 +301,19 @@ func fakeAppServer(t *testing.T, thread, turnStatus string) (string, *[]map[stri
 				if turnStatus == "disconnect" {
 					return
 				}
-				steers = append(steers, call.Params)
+				record(call.Params)
 				result = map[string]any{"turnId": "turn-1"}
 			case "thread/resume":
-				steers = append(steers, map[string]any{"resumed": call.Params["threadId"]})
+				record(map[string]any{"resumed": call.Params["threadId"]})
 			}
 			_ = rpc.write(map[string]any{"id": *call.ID, "result": result})
 		}
 	}()
-	return socket, &steers
+	return socket, func() []map[string]any {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]map[string]any(nil), steers...)
+	}
 }
 
 func TestCheckPeerRefusesAnotherUsersSocket(t *testing.T) {
@@ -333,13 +344,13 @@ func TestSteerCodexOnlySteersARunningTurn(t *testing.T) {
 	if err := steerCodex(t.Context(), socket, "thread-1", "wake"); err != nil {
 		t.Fatalf("busy chat: %v", err)
 	}
-	if len(*steers) != 1 || (*steers)[0]["expectedTurnId"] != "turn-1" {
-		t.Fatalf("steers = %v", *steers)
+	if len(steers()) != 1 || steers()[0]["expectedTurnId"] != "turn-1" {
+		t.Fatalf("steers = %v", steers())
 	}
 
 	socket, steers = fakeAppServer(t, "thread-1", "completed")
-	if err := steerCodex(t.Context(), socket, "thread-1", "wake"); !errors.Is(err, errNotSteered) || len(*steers) != 0 {
-		t.Fatalf("idle chat: err=%v steers=%v", err, *steers)
+	if err := steerCodex(t.Context(), socket, "thread-1", "wake"); !errors.Is(err, errNotSteered) || len(steers()) != 0 {
+		t.Fatalf("idle chat: err=%v steers=%v", err, steers())
 	}
 	socket, _ = fakeAppServer(t, "thread-1", "inProgress")
 	if err := steerCodex(t.Context(), socket, "thread-2", "wake"); !errors.Is(err, errNotSteered) {
@@ -352,12 +363,12 @@ func TestSteerCodexOnlySteersARunningTurn(t *testing.T) {
 
 func TestLoadCodexThreadOnlyLoadsAnUnloadedChat(t *testing.T) {
 	socket, calls := fakeAppServer(t, "thread-1", "completed")
-	if resumed, err := loadCodexThread(t.Context(), socket, "thread-1"); err != nil || resumed || len(*calls) != 0 {
-		t.Fatalf("loaded chat: resumed=%v err=%v calls=%v", resumed, err, *calls)
+	if resumed, err := loadCodexThread(t.Context(), socket, "thread-1"); err != nil || resumed || len(calls()) != 0 {
+		t.Fatalf("loaded chat: resumed=%v err=%v calls=%v", resumed, err, calls())
 	}
 	socket, calls = fakeAppServer(t, "thread-1", "completed")
-	if resumed, err := loadCodexThread(t.Context(), socket, "thread-2"); err != nil || !resumed || len(*calls) != 1 || (*calls)[0]["resumed"] != "thread-2" {
-		t.Fatalf("unloaded chat: resumed=%v err=%v calls=%v", resumed, err, *calls)
+	if resumed, err := loadCodexThread(t.Context(), socket, "thread-2"); err != nil || !resumed || len(calls()) != 1 || calls()[0]["resumed"] != "thread-2" {
+		t.Fatalf("unloaded chat: resumed=%v err=%v calls=%v", resumed, err, calls())
 	}
 }
 
@@ -635,5 +646,57 @@ func TestStuckWatchFollowsChat(t *testing.T) {
 	defer n.stuckTimer.Stop()
 	if n.stuckThread != "two" || n.stuckTimer == first || first.Stop() {
 		t.Fatal("old watcher still running")
+	}
+}
+
+func TestRoutineRequestTimeoutIsTransient(t *testing.T) {
+	for _, status := range []int{http.StatusRequestTimeout, http.StatusTooManyRequests, http.StatusServiceUnavailable} {
+		if permanentRoutineStatus(status) {
+			t.Errorf("status %d should retry", status)
+		}
+	}
+	for _, status := range []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden} {
+		if !permanentRoutineStatus(status) {
+			t.Errorf("status %d should stop", status)
+		}
+	}
+}
+
+func TestQuietUntilSkippedAndRepeatedEnd(t *testing.T) {
+	loc, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ now, end, want string }{
+		{"2026-03-08T01:45:45-05:00", "02:30", "2026-03-08T03:00:00-04:00"},
+		{"2026-11-01T01:15:10-04:00", "01:30", "2026-11-01T01:30:00-04:00"},
+		{"2026-11-01T01:15:10-05:00", "01:30", "2026-11-01T01:30:00-05:00"},
+	} {
+		now, err := time.Parse(time.RFC3339, tc.now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := Config{QuietHours: &QuietHours{Start: "22:00", End: tc.end}}
+		if got := c.quietUntil(now.In(loc)); got.Format(time.RFC3339) != tc.want || !c.quietUntil(got).IsZero() {
+			t.Errorf("from %s got %v, want %s", tc.now, got, tc.want)
+		}
+	}
+}
+
+func TestStuckWatchFollowsNewQueueEntry(t *testing.T) {
+	n := newNotifier(&Config{StuckMinutes: 5}, &Worker{key: "new-queue-entry"}, nil)
+	defer func() { n.stuckTimer.Stop() }()
+	n.queuedAt = time.Unix(100, 0)
+	n.watchCodex("one")
+	first := n.stuckTimer
+	n.queuedAt = time.Time{} // busy, no new entry
+	n.watchCodex("one")
+	if n.stuckTimer != first {
+		t.Fatal("busy reset timer")
+	}
+	n.queuedAt = time.Unix(101, 0)
+	n.watchCodex("one")
+	if n.stuckTimer == first || first.Stop() {
+		t.Fatal("new entry inherited old timer")
 	}
 }

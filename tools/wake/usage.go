@@ -143,6 +143,7 @@ func readCodexUsage(ctx context.Context) (codexUsage, error) {
 type codexTurn struct {
 	ID          string `json:"id"`
 	Status      string `json:"status"`
+	StartedAt   *int64 `json:"startedAt"`
 	CompletedAt *int64 `json:"completedAt"`
 	Error       *struct {
 		CodexErrorInfo json.RawMessage `json:"codexErrorInfo"`
@@ -585,6 +586,7 @@ func (n *notifier) watchTurn(parent context.Context, thread string, batch wakeBa
 	// Codex can fail immediately while the helper is still saving the
 	// cursor or reporting delivery. Use the start of this send attempt.
 	sent := n.lastWake.Unix()
+	queuedAt := n.queuedAt
 	go func() {
 		defer stop()
 		for range int(turnWatchFor / max(g.every, time.Millisecond)) {
@@ -608,6 +610,12 @@ func (n *notifier) watchTurn(parent context.Context, thread string, batch wakeBa
 			turn, err := g.turn(ctx, thread, since)
 			cancel()
 			if err != nil || turn.Status == "inProgress" || turn.CompletedAt == nil || *turn.CompletedAt < sent && !(turn.outOfUsage() && *turn.CompletedAt >= since) {
+				continue
+			}
+			// The queue can empty before the new turn is visible. An older
+			// completion cannot settle the jobs. Still recover a known usage
+			// failure anywhere in the window, including an overlapping wake.
+			if !queuedAt.IsZero() && !turn.outOfUsage() && (turn.StartedAt == nil || *turn.StartedAt < queuedAt.Unix()) {
 				continue
 			}
 			n.turnMu.Lock()

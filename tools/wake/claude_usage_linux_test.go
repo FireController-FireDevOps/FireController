@@ -111,3 +111,22 @@ func TestOldRedrawCannotReplaceFreshSession(t *testing.T) {
 		t.Fatalf("redraw changed reading: %+v", sample)
 	}
 }
+
+func TestFreshClaudeReadingReplacesCorruptPrivateCache(t *testing.T) {
+	home := t.TempDir()
+	path := claudeUsagePath(home)
+	if err := savePrivateJSON(path, "bad"); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Unix(1800000000, 0)
+	used := 10.0
+	window := &claudeLimit{Used: &used, Reset: now.Unix() + 300}
+	storeClaude(home, now, window, nil, "", 0)
+	if got := lastClaudeUsage(home, now); got == nil || got.Sampled != now.Unix() {
+		t.Fatal("cache did not recover")
+	}
+	storeClaude(home, now.Add(-time.Minute), window, nil, "", 0)
+	if got := lastClaudeUsage(home, now); got == nil || got.Sampled != now.Unix() {
+		t.Fatal("older sample displaced newer reading")
+	}
+}

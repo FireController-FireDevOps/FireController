@@ -68,9 +68,11 @@ type notifier struct {
 	inFlightEvents bool
 	first, last    time.Time
 	lastWake       time.Time
+	queuedAt       time.Time // set by the synchronous sender only for a queued Codex wake
 	lastReminder   time.Time
 	stuckTimer     *time.Timer
 	stuckThread    string
+	stuckQueuedAt  time.Time
 	stuckVersion   uint64
 	turnMu         sync.Mutex
 	turnWatch      int
@@ -88,7 +90,10 @@ type notifier struct {
 }
 
 func newNotifier(config *Config, w *Worker, state *cursorStore) *notifier {
-	n := &notifier{config: config, worker: w, state: state, now: time.Now, send: deliver, kick: make(chan struct{}, 1), usage: codexUsageGate}
+	n := &notifier{config: config, worker: w, state: state, now: time.Now, kick: make(chan struct{}, 1), usage: codexUsageGate}
+	n.send = func(ctx context.Context, config *Config, location client.WakeLocation, text string) error {
+		return deliverTracked(ctx, config, location, text, &n.queuedAt)
+	}
 	if state != nil {
 		n.lastRoutineAttempt, _ = time.Parse(time.RFC3339Nano, state.get(routineWakeKey(w.key)))
 		n.lastReminder, _ = time.Parse(time.RFC3339Nano, state.get(inboxReminderKey(w.key)))
@@ -565,7 +570,9 @@ func (n *notifier) watchCodex(thread string) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if n.stuckTimer != nil {
-		if n.stuckThread == thread {
+		// Only a successful new enqueue replaces the timer on the same
+		// thread. Busy probes and direct steers clear queuedAt.
+		if n.stuckThread == thread && (n.queuedAt.IsZero() || n.stuckQueuedAt.Equal(n.queuedAt)) {
 			return
 		}
 		n.stuckTimer.Stop()
@@ -577,6 +584,7 @@ func (n *notifier) watchCodex(thread string) {
 	lifetime, stop := context.WithCancel(context.Background())
 	n.stopStuck = stop
 	n.stuckThread = thread
+	n.stuckQueuedAt = n.queuedAt
 	n.stuckVersion++
 	version := n.stuckVersion
 	var check func()
