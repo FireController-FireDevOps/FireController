@@ -206,6 +206,13 @@ func TestSubagentClientActualHandlerRecordFinalizeFixAndHistory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The current handler can return "updated" at the same revision for a
+	// second finalization. The receipt must still replay after a later fix.
+	finalizeAgain := client.SubagentUpdateRequest{ExpectedRevision: &changed.Revision, Finalize: true}
+	again, err := c.UpdateSubagentReview(t.Context(), created.ID, finalizeAgain, "subagent-finalize-again")
+	if err != nil || again.ID != created.ID || again.Revision != changed.Revision {
+		t.Fatal("repeat finalization", again, err)
+	}
 	empty, newSHA := "", strings.Repeat("f", 40)
 	_, err = c.UpdateSubagentReview(t.Context(), created.ID, client.SubagentUpdateRequest{ExpectedRevision: &changed.Revision, Fixes: []client.SubagentFixInput{{Finding: 0, ExpectedSHA: &newSHA, FixSHA: newSHA, ProofNote: "Verified focused proof"}}}, "subagent-actual-fix-wrong-sha")
 	var refusal *client.Error
@@ -215,6 +222,10 @@ func TestSubagentClientActualHandlerRecordFinalizeFixAndHistory(t *testing.T) {
 	fixed, err := c.UpdateSubagentReview(t.Context(), created.ID, client.SubagentUpdateRequest{ExpectedRevision: &changed.Revision, Fixes: []client.SubagentFixInput{{Finding: 0, ExpectedSHA: &empty, FixSHA: strings.Repeat("f", 40), ProofNote: "Verified focused proof"}}}, "subagent-actual-fix")
 	if err != nil {
 		t.Fatal(err)
+	}
+	replayed, err := c.UpdateSubagentReview(t.Context(), created.ID, finalizeAgain, "subagent-finalize-again")
+	if err != nil || replayed != again || fixed.Revision <= replayed.Revision {
+		t.Fatal("repeat finalization replay", replayed, err)
 	}
 	final, err := c.ReadSubagentReview(t.Context(), created.ID)
 	if err != nil || !final.Run.Finalized || final.Run.Accepted != 1 || final.Run.Fixed != 1 || final.Revision != fixed.Revision || final.Findings[0].FixSHA != strings.Repeat("f", 40) {

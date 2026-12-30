@@ -340,14 +340,22 @@ func (c *Client) subagentMutation(ctx context.Context, path []string, in any, ke
 	if err = c.requestBounded(ctx, http.MethodPost, path, nil, true, key, body, status, true, &out, 16<<10, decodeResponse); err != nil {
 		return SubagentReceipt{}, err
 	}
-	if !validSubagentMutationReceipt(out, state, id, minimum) {
+	if !validSubagentMutationReceipt(out, state, id, minimum, in) {
 		return SubagentReceipt{}, unknownMutation("invalid_response", "The service returned an invalid subagent review receipt; its outcome is unknown.", status)
 	}
 	return out, nil
 }
-func validSubagentMutationReceipt(out SubagentReceipt, state, id string, minimum int64) bool {
+func validSubagentMutationReceipt(out SubagentReceipt, state, id string, minimum int64, request any) bool {
 	// A successful update may leave an already-finalized report unchanged.
 	validState := out.State == state || state == "updated" && out.State == "unchanged"
+	if out.State == "updated" && out.Revision == minimum {
+		// Repeating finalization alone can return the original version as
+		// "updated", including on exact-key replay after a later change.
+		u, ok := request.(SubagentUpdateRequest)
+		if !ok || !u.Finalize || len(u.Decisions) != 0 || len(u.Fixes) != 0 || u.Retime != nil {
+			return false
+		}
+	}
 	return validReviewRunID(out.ID) && (id == "" || out.ID == id) && validState && out.Revision >= 1 && out.Revision >= minimum && out.Revision < math.MaxInt64
 }
 func (c *Client) ReadSubagentReview(ctx context.Context, id string) (SubagentReport, error) {
