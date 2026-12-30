@@ -1,0 +1,25 @@
+.page-question-open {
+  justify-self: start;
+}
+.page-question-text {
+  line-height: 1.5;
+  white-space: pre-line;
+}
+.page-message {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+.page-message + .page-message {
+  border-top: 1px solid var(--zone-line);
+}
+.question-message + .question-withdrawn {
+  border-top: 1px solid var(--zone-line);
+}
+.question-card > .page-question-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 9px;
+}
+.page-question-actions + .question-answer {
+  border-top: 0;
+}
