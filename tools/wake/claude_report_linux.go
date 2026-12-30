@@ -26,7 +26,7 @@ func watchClaudeUsage(ctx context.Context, home string) {
 			return
 		}
 		if refreshClaude(ctx, home, time.Now()) {
-			log.Print("Claude usage refresh stopped: /usage reported model tokens or a charge. Check Claude Code before removing claude-usage-stopped.")
+			log.Print("Claude usage refresh stopped: /usage reported model use, a charge, or more than 1 MiB of output. Check Claude Code before removing claude-usage-stopped.")
 			if err := savePrivateJSON(stop, true); err != nil {
 				log.Print("Could not save the Claude usage stop marker. Disable claude_usage in the wake settings before restarting.")
 			}
@@ -50,6 +50,10 @@ func refreshClaude(parent context.Context, home string, now time.Time) bool {
 	var out claudeOutput
 	cmd.Stdout = &out
 	err := cmd.Run()
+	if out.overflow {
+		// A later event could contain a charge. Never retry a truncated report.
+		return true
+	}
 	five, week, spent := claudeReport(bytes.NewReader(out.buffer.Bytes()))
 	if err == nil && ctx.Err() == nil && !spent {
 		storeClaude(home, now, five, week, "", 0)
@@ -57,10 +61,14 @@ func refreshClaude(parent context.Context, home string, now time.Time) bool {
 	return spent
 }
 
-type claudeOutput struct{ buffer bytes.Buffer }
+type claudeOutput struct {
+	buffer   bytes.Buffer
+	overflow bool
+}
 
 func (b *claudeOutput) Write(p []byte) (int, error) {
-	if b.buffer.Len()+len(p) > 1<<20 {
+	if len(p) > (1<<20)-b.buffer.Len() {
+		b.overflow = true
 		return 0, io.ErrShortWrite
 	}
 	return b.buffer.Write(p)
