@@ -75,7 +75,7 @@ func validateExternalHostedSettlement(value ExternalHostedSettlementRequest) err
 				if !controlText(finding.ProofNote, 2048, true) {
 					return mutationValidation()
 				}
-			case "rejected", "deferred":
+			case "rejected":
 				if finding.FixSHA != "" || finding.ProofNote != "" {
 					return mutationValidation()
 				}
