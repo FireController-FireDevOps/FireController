@@ -402,12 +402,17 @@ func hostedInlineCountMatches(roots []ReviewComment, declared int) bool {
 	if len(roots) == 0 || len(roots) > declared {
 		return false
 	}
+	inventory := decodedHostedRoots(roots)
+	return inventory.Complete && len(inventory.Findings) == declared
+}
+
+func decodedHostedRoots(roots []ReviewComment) HostedFindingInventory {
 	inventory := HostedFindingInventory{Complete: true, Findings: []HostedFinding{}}
 	decoder := findingDecoder{inventory: &inventory, seen: map[string]bool{}}
 	for _, root := range roots {
 		decoder.inline(root)
 	}
-	return inventory.Complete && len(inventory.Findings) == declared
+	return inventory
 }
 
 func (root ReviewComment) inlineLines() (*int64, *int64) {

@@ -625,6 +625,10 @@ func publicationClosingTime(snapshot HostedPublicationSnapshot, trigger HostedTr
 	return closing
 }
 
+// The change-stack link names the finding, independently of the row's
+// actionable-inline annotation. Never follow the link or use it as scope proof.
+var publicationInlineLink = regexp.MustCompile(`^<li><a href="https://app\.coderabbit\.ai/change-stack/[^"#<>]+/commits/([a-f0-9]{40})/runs/[^"#<>]+#finding-([a-f0-9]{24})">.+</a><!-- actionable-inline:[a-f0-9]{64} --></li>$`)
+
 // publicationSplitActionableCount proves the root count of a publication in
 // CodeRabbit's actionable-findings layout, which has no count heading, also
 // when it is split over several batches. The first batch lists every
@@ -639,7 +643,8 @@ func publicationSplitActionableCount(snapshot HostedPublicationSnapshot, result 
 	if !sound {
 		return 0, false
 	}
-	layout, listed := false, 0
+	layout, listed, linkCount := false, 0, 0
+	linked := make(map[string]bool)
 	for _, line := range lines {
 		if line.code || line.quote != 0 {
 			continue
@@ -647,14 +652,41 @@ func publicationSplitActionableCount(snapshot HostedPublicationSnapshot, result 
 		if line.text == hostedActionableLayoutMarker {
 			layout = true
 		}
+		// An extra malformed or joined row must not disappear from the list.
+		linkCount += strings.Count(line.text, "#finding-")
 		if fallbackActionableInline.MatchString(line.text) {
+			listed++
+		} else if link := publicationInlineLink.FindStringSubmatch(line.text); link != nil {
+			if link[1] != head || linked[link[2]] {
+				return 0, false
+			}
+			linked[link[2]] = true
 			listed++
 		}
 	}
 	// One inline root may carry several listed findings (FireController #134,
 	// 6 Dec 2026: two schema.go findings in one root), so compare the list
 	// with the findings the roots decode to, not the number of roots.
-	if !layout || !hostedInlineCountMatches(result.Roots, listed) {
+	if !layout {
+		return 0, false
+	}
+	if len(linked) > 0 {
+		// Every listed ID must match a distinct decoded finding across all
+		// batches. A missing item and an unrelated extra can have equal counts.
+		if len(linked) != listed || linkCount != listed || !publicationCountAbsent(result) {
+			return 0, false
+		}
+		inventory := decodedHostedRoots(result.Roots)
+		if !inventory.Complete || len(inventory.Findings) != listed {
+			return 0, false
+		}
+		for _, finding := range inventory.Findings {
+			if !linked[finding.Fingerprint] {
+				return 0, false
+			}
+			delete(linked, finding.Fingerprint)
+		}
+	} else if !hostedInlineCountMatches(result.Roots, listed) {
 		return 0, false
 	}
 	batchIDs := map[int64]bool{}

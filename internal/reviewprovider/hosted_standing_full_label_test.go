@@ -18,9 +18,11 @@ func TestHostedStandingFullRiskLabel(t *testing.T) {
 		t.Fatal("full label with exact coverage and zero was not recognised")
 	}
 	for name, bad := range map[string]string{
-		"same prefix": strings.Replace(body, head, head[:39]+"d", 1),
-		"truncated":   strings.Replace(body, head, head[:39], 1),
-		"no zero":     strings.Replace(body, "No actionable comments were generated in the recent review. 🎉", "", 1),
+		"scope same prefix": strings.Replace(body, head, head[:39]+"d", 1),
+		"label same prefix": strings.Replace(body, label, strings.Replace(label, head, head[:39]+"d", 1), 1),
+		"label truncated":   strings.Replace(body, label, strings.Replace(label, head, head[:39], 1), 1),
+		"scope truncated":   strings.Replace(body, head, head[:39], 1),
+		"no zero":           strings.Replace(body, "No actionable comments were generated in the recent review. 🎉", "", 1),
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, ok := parseStandingZero(bad); ok {
