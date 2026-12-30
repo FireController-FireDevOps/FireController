@@ -26,7 +26,7 @@ vi.mock('react', async (load) => ({
 }));
 vi.mock('./review-deferred-findings', () => ({
   ReviewDeferredFindings: () => null,
-  useDeferredTotal: () => undefined,
+  useDeferredTotal: () => ({ total: undefined, error: null, busy: false, retry: vi.fn() }),
 }));
 vi.mock('./workspace', async (load) => ({
   ...(await load<typeof import('./workspace')>()),

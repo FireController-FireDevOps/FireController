@@ -97,7 +97,12 @@ export function useDeferredTotal(number?: number, enabled = true) {
     staleTime: Infinity,
     retry: retryOverloaded,
   });
-  return query.error ? undefined : query.data?.total;
+  return {
+    total: query.error ? undefined : query.data?.total,
+    error: enabled ? query.error : null,
+    busy: query.isFetching,
+    retry: () => void query.refetch({ cancelRefetch: false }),
+  };
 }
 
 // Deferred findings, shown as the Deferred status of the routed findings

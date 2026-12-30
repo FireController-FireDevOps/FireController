@@ -108,6 +108,21 @@ export type ReviewRoutedFindingDetail = {
   };
 };
 
+// A missing count is not a checked-empty list. An active filter must retain its exit
+// even when the other list no longer has readable counts.
+function deferredFilterVisibility(
+  total: number | undefined,
+  failed: boolean,
+  recoverable: boolean,
+  selected: boolean,
+  routedCountsVisible: boolean,
+) {
+  return {
+    keepPanel: selected || failed,
+    showFilter: selected || (routedCountsVisible && ((total ?? 0) > 0 || recoverable)),
+  };
+}
+
 function isTerminalReadFailure(error: unknown) {
   return error instanceof ApiError && terminalBrowserSession(error);
 }
@@ -436,6 +451,7 @@ function RoutedFindingsList({ number, ready }: { number?: number; ready: boolean
   const [hasNavigated, setHasNavigated] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
   const refreshRef = useReplacementFocus(() => heading.current);
+  const deferredRetryRef = useReplacementFocus(() => heading.current);
   const movePage = (move: () => void) => {
     // The pager can disappear on an uncached read. Focus the persistent
     // section heading before changing the cursor, not after the async read.
@@ -469,8 +485,36 @@ function RoutedFindingsList({ number, ready }: { number?: number; ready: boolean
     next: (cursor: string) => movePage(() => paging.next(cursor)),
   };
   const page = query.data;
-  const deferredTotal = useDeferredTotal(number, ready && !query.isPending);
+  const deferred = useDeferredTotal(number, ready && !query.isPending);
+  const deferredTotal = deferred.total;
   const [showDeferred, setShowDeferred] = useState(false);
+  const deferredRecoverable = Boolean(deferred.error) && !isTerminalReadFailure(deferred.error);
+  const deferredVisibility = deferredFilterVisibility(
+    deferredTotal,
+    Boolean(deferred.error),
+    deferredRecoverable,
+    showDeferred,
+    Boolean(page && !query.error),
+  );
+  const deferredFilter = deferredVisibility.showFilter && (
+    <button
+      type="button"
+      className={chipClass('later', 'review-routed-filter')}
+      aria-pressed={showDeferred}
+      onClick={() => {
+        setHasNavigated(true);
+        setShowDeferred((shown) => !shown);
+      }}
+    >
+      {deferredTotal === undefined ? (
+        'Deferred'
+      ) : (
+        <>
+          Deferred: <strong>{deferredTotal}</strong>
+        </>
+      )}
+    </button>
+  );
   // Above the queue the list folds to one line, so the queue comes first.
   const folds = number === undefined;
   const [unfolded, setUnfolded] = useState(false);
@@ -506,6 +550,7 @@ function RoutedFindingsList({ number, ready }: { number?: number; ready: boolean
   // mounted while fetching and after settlement.
   if (
     !query.error &&
+    !deferredVisibility.keepPanel &&
     !hasNavigated &&
     query.errorUpdateCount === 0 &&
     (!page ||
@@ -534,6 +579,7 @@ function RoutedFindingsList({ number, ready }: { number?: number; ready: boolean
               Open: <strong>{page.counts.open}</strong>
             </Chip>
           )}
+          {deferred.error && <Chip tone="later">Deferred count unavailable</Chip>}
           {major > 0 && (
             <Chip tone="bad">
               Major: <strong>{major}</strong>
@@ -562,16 +608,7 @@ function RoutedFindingsList({ number, ready }: { number?: number; ready: boolean
             <Chip tone="plain">
               Rejected: <strong>{page.counts.rejected}</strong>
             </Chip>
-            {(deferredTotal ?? 0) > 0 && (
-              <button
-                type="button"
-                className={chipClass('later', 'review-routed-filter')}
-                aria-pressed={showDeferred}
-                onClick={() => setShowDeferred((shown) => !shown)}
-              >
-                Deferred: <strong>{deferredTotal}</strong>
-              </button>
-            )}
+            {deferredFilter}
             {page.counts.resolved > 0 && (
               <Chip tone="good">
                 Resolved: <strong>{page.counts.resolved}</strong>
@@ -579,6 +616,7 @@ function RoutedFindingsList({ number, ready }: { number?: number; ready: boolean
             )}
           </div>
         )}
+        {(!page || query.error) && deferredFilter}
         {!query.error && page && (
           <button ref={refreshRef} type="button" aria-disabled={query.isFetching} onClick={refresh}>
             Refresh routed findings
@@ -590,6 +628,24 @@ function RoutedFindingsList({ number, ready }: { number?: number; ready: boolean
           </button>
         )}
       </div>
+      {deferred.error && !query.error && (
+        <div className="review-routed-error small-buttons" role="alert">
+          <p>Deferred finding count could not be checked.</p>
+          {deferredRecoverable && (
+            <TryAgain
+              ref={deferredRetryRef}
+              aria-label="Retry deferred count"
+              aria-disabled={deferred.busy}
+              onClick={() => {
+                if (deferred.busy) return;
+                setHasNavigated(true);
+                setUnfolded(true);
+                deferred.retry();
+              }}
+            />
+          )}
+        </div>
+      )}
       {showDeferred ? (
         <ReviewDeferredFindings number={number} />
       ) : query.error ? (

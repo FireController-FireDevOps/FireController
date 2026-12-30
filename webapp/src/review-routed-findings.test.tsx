@@ -193,6 +193,23 @@ describe('current routed findings', () => {
     );
     expect(html).not.toContain('Deferred Findings');
   });
+  it('keeps an empty routed panel recoverable when its deferred count failed', () => {
+    const f = fixture(page(27, []), 27);
+    const countKey = [...key, 'reviews', 'current', 'deferred-findings', 27, 'total'];
+    f.client.setQueryData(countKey, { project_id: 'project_one', total: 0, items: [], has_more: false });
+    f.client
+      .getQueryCache()
+      .find({ queryKey: countKey })!
+      .setState({
+        status: 'error',
+        error: new Error('PRIVATE fixture count'),
+      });
+    const html = f.render();
+    expect(html).toContain('Deferred finding count could not be checked.');
+    expect(html).toContain('aria-label="Retry deferred count"');
+    expect(html).toMatch(/<button[^>]*review-routed-filter[^>]*aria-pressed="false"[^>]*>Deferred<\/button>/);
+    expect(html).not.toContain('PRIVATE fixture count');
+  });
   it('shows incoming and outgoing routes together, counts the full selection and leaves evidence unopened', () => {
     const incoming = item({
       id: `review_route_${'d'.repeat(32)}`,
