@@ -332,15 +332,16 @@ export function currentNextReviews(
     ...nextReviews,
     channels: nextReviews.channels.map((channel) => {
       const queued = pulls.find((item) => item.number === channel.queued_priority?.pull_number);
-      if (queued && channel.queued_priority && !matchesPriority(queued, channel.queued_priority))
-        channel = { ...channel, queued_priority: undefined };
+      const priorityChanged = queued && channel.queued_priority && !matchesPriority(queued, channel.queued_priority);
+      if (priorityChanged) channel = { ...channel, queued_priority: undefined };
       const pull = pulls.find((item) => item.number === channel.pull_number);
       if (
-        !pull ||
-        (pull.state === 'open' &&
-          pull.head_sha === channel.head_sha &&
-          pull.base_sha === channel.base_sha &&
-          pull.base_ref === channel.base_ref)
+        !priorityChanged &&
+        (!pull ||
+          (pull.state === 'open' &&
+            pull.head_sha === channel.head_sha &&
+            pull.base_sha === channel.base_sha &&
+            pull.base_ref === channel.base_ref))
       )
         return channel;
       return {
