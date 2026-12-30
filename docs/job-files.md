@@ -46,3 +46,7 @@ An agent must not put secrets in a picture or page.
 - `GET /api/v1/projects/{project_id}/jobs/{job_id}/files/{file_id}/view?session=ID` (browser session) is what the website's pictures and frames load. They can't send headers, so the address names the browser session, and its cookie signs in. `project` names another project the person can change.
 
 A job read lists `files`, without their contents, when the request has the header `X-FC-Job-Files: 1`. Changes add `job.file_changed` to the project feed.
+
+## Saving an attachment locally
+
+The CLI writes a private temporary file next to the chosen output. After a successful write and close, it uses a hard link to publish the complete file without replacing an existing path. Choose a filesystem that supports hard links.
