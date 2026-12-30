@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"strings"
 	"sync"
 	"time"
 
@@ -150,9 +151,8 @@ func report(w *Worker, kind, state, detail string) bool {
 		log.Printf("worker %s: health report %s %s skipped: not connected", w.name(), kind, state)
 		return false
 	}
-	if len(detail) > 2000 {
-		detail = detail[:2000]
-	}
+	// JSON would expand a partial rune at the byte limit into U+FFFD.
+	detail = strings.ToValidUTF8(detail[:min(len(detail), 2000)], "")
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	key := fmt.Sprintf("fc-wake-%s-%s-%d", kind, state, time.Now().UnixNano())

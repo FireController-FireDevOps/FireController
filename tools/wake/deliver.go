@@ -322,7 +322,7 @@ func sendClaudeSession(ctx context.Context, session claudeRegistration, key, tex
 	// This socket can be silent on success. Check every immediate reply:
 	// an auth acknowledgement can precede a rejected user message.
 	if err := conn.SetReadDeadline(minTime(deadline, time.Now().Add(2*time.Second))); err != nil {
-		return err
+		return fmt.Errorf("%w: %w", errClaudeReplyUnknown, err)
 	}
 	return checkClaudeReplies(conn, session.PID)
 }
@@ -349,6 +349,10 @@ func writeClaudeFrames(ctx context.Context, conn net.Conn, key, text string) err
 	return write(map[string]any{"type": "user", "message": map[string]any{"role": "user", "content": text}})
 }
 
+// The entire user frame was written. A failed read cannot establish whether
+// the chat received it, so do not immediately repeat the message.
+var errClaudeReplyUnknown = errors.New("Claude Code delivery unconfirmed")
+
 func checkClaudeReplies(input io.Reader, pid int) error {
 	scanner := bufio.NewScanner(input)
 	for scanner.Scan() {
@@ -357,7 +361,7 @@ func checkClaudeReplies(input io.Reader, pid int) error {
 		}
 	}
 	if err := scanner.Err(); err != nil && !os.IsTimeout(err) {
-		return fmt.Errorf("Claude Code reply: %w", err)
+		return fmt.Errorf("%w: %w", errClaudeReplyUnknown, err)
 	}
 	return nil
 }
