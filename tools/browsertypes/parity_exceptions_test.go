@@ -313,5 +313,4 @@ var unshownFields = map[string]string{
 	"ReviewSourceCISummary.selected_commit_sha":     "by design: the exact inputs of the CI verdict the page shows",
 	"ReviewSourceCISummary.merge_state":             "by design: the exact inputs of the CI verdict the page shows",
 	"ReviewSourceCISummary.satisfied":               "by design: the exact inputs of the CI verdict the page shows",
-	"WorkerInbox.waiting_since":                     "by design: the list is already in this order",
 }
