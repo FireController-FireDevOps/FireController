@@ -14,7 +14,16 @@ func TestProjectStatusToolArguments(t *testing.T) {
 	if err != nil || got.projectStatus.days != 7 {
 		t.Fatalf("changes: %+v %v", got.projectStatus, err)
 	}
-	for _, name := range []string{"review_next_read", "health_stuck_work_list", "backup_health_read", "health_computers_list", "job_changes_list", "worker_inboxes_list"} {
+	got, err = projectStatusArguments("job_questions_list", []byte(`{"person":"Sam","since":"2026-12-31T00:00:00Z","state":"replied","limit":5}`))
+	if q := got.projectStatus; err != nil || q.questions.Person != "Sam" || q.questions.State != "replied" || q.questions.Limit != 5 {
+		t.Fatalf("questions: %+v %v", got.projectStatus, err)
+	}
+	for _, bad := range []string{`{"state":"settled"}`, `{"since":"yesterday"}`, `{"limit":0}`, `{"job_id":"../x"}`} {
+		if _, err := projectStatusArguments("job_questions_list", []byte(bad)); err == nil {
+			t.Errorf("accepted questions %s", bad)
+		}
+	}
+	for _, name := range []string{"review_next_read", "health_stuck_work_list", "backup_health_read", "health_computers_list", "job_changes_list", "job_questions_list", "worker_inboxes_list"} {
 		for _, empty := range []string{"", "{}"} {
 			if _, err := projectStatusArguments(name, []byte(empty)); err != nil {
 				t.Errorf("%s refused %q", name, empty)

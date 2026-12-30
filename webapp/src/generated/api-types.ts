@@ -264,6 +264,13 @@ export interface MyQuestions {
   needs_answer_count: number;
 }
 
+export interface MyQuestionHistory {
+  items: MyQuestion[];
+  files?: JobFile[];
+  cursor?: string;
+  has_more: boolean;
+}
+
 export interface QuestionDevice {
   id: string;
   endpoint: string;
@@ -1883,6 +1890,7 @@ export const apiShapes = {
   MessageEvent: { sequence: 'i', project_id: 's', type: 's', resource_id: 's', revision: 'i', actor_id: 's', payload: 'u', created_at: 's' },
   MessageEventPage: { items: '[]@MessageEvent', cursor: 's', has_more: 'b', timed_out: 'b' },
   MyQuestion: { id: 's', job_id: 's', worker_id: 's', worker_name: 's', user_name: 's', question: 's', detail: 's', options: '[]s', recommended: 's', held_step: 's', blocker_id: 's', state: 's', withdraw_reason: 's', revision: 'i', created_at: 's', updated_at: 's', replies: '[]@JobQuestionReply', earlier_replies: 'i', hold_until: '?i', expected: '?i', project_id: 's', project_handle: 's', project_name: 's', job_title: 's', job_status: 's' },
+  MyQuestionHistory: { items: '[]@MyQuestion', files: '?[]@JobFile', cursor: '?s', has_more: 'b' },
   MyQuestions: { user: '~@QuestionUser', needs_name: 'b', needs_answer: '[]@MyQuestion', waiting_for_agent: '[]@MyQuestion', closed: '[]@MyQuestion', files: '?[]@JobFile', agent_problems: '[]@AgentProblem', replies: '[]@PersonReply', replies_more: 'b', needs_answer_count: 'i' },
   NextReviewChannel: { file_limit_holds: '?[]@ReviewQueuePriority', queued_priority: '?@ReviewQueuePriority', source_progress: '?@NextReviewSourceProgress', review_size: '?@ReviewSize', channel: 's', state: 's', reason: '?s', pull_number: '?i', head_sha: '?s', base_sha: '?s', base_ref: '?s', source_observed_at: '?s', checked_at: '?s', selection: '?s', account_wait: '?s', account_retry_at: '?s', busy_pull_number: '?i' },
   NextReviewSourceProgress: { verified_pull_count: 'i', queue_pull_count: 'i', next_unverified_pull_number: '?i' },
@@ -2071,6 +2079,7 @@ export interface ApiShapeTypes {
   MessageEvent: MessageEvent;
   MessageEventPage: MessageEventPage;
   MyQuestion: MyQuestion;
+  MyQuestionHistory: MyQuestionHistory;
   MyQuestions: MyQuestions;
   NextReviewChannel: NextReviewChannel;
   NextReviewSourceProgress: NextReviewSourceProgress;

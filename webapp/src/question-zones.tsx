@@ -3,7 +3,15 @@ import { Link } from 'react-router';
 import { ApiError } from './api';
 import { ActionNotice, type ActionRecovery } from './browser-actions';
 import { RelativeTime } from './relative-time';
+import type { MyQuestion } from './types';
 import './job-questions.css';
+
+/** A question's job, for its JobBar. The project is named only when it isn't the open one. */
+export const questionJob = (question: MyQuestion, openProject: string) => ({
+  title: question.job_title,
+  href: `/projects/${encodeURIComponent(question.project_handle)}/jobs/${encodeURIComponent(question.job_id)}`,
+  project: question.project_id === openProject ? '' : question.project_name,
+});
 
 /** Which job or PR a card in the inbox is about. */
 export function JobBar({

@@ -169,6 +169,7 @@ var websiteOnlyTypes = map[string]string{
 	"MyQuestion":           "by design: only the signed-in user has these; agents read questions on the job (docs/job-questions.md)",
 	"AgentProblem":         "by design: agents read the same reason in a job's work state (docs/job-state.md)",
 	"MyQuestions":          "by design: only the signed-in user has these; agents read questions on the job (docs/job-questions.md)",
+	"MyQuestionHistory":    "by design: only the signed-in user has these; agents list them with job_questions_list (docs/job-questions.md)",
 	"QuestionDevice":       "by design: only the signed-in user has these; agents read questions on the job (docs/job-questions.md)",
 	"QuestionDevices":      "by design: only the signed-in user has these; agents read questions on the job (docs/job-questions.md)",
 	"ProjectMetadataEvent": "by design: tells an open page to refresh; agents have quiet waits",
@@ -228,6 +229,7 @@ var websiteOnlyRoutes = map[string]string{
 // agentOnlyRoutes cover reads only: doing agent work through the website is not a goal.
 var agentOnlyRoutes = map[string]string{
 	"GET jobs/{job_id}/files/{file_id}":               "by design: the website opens the same file through its view address (docs/job-files.md)",
+	"GET job-questions":                               "by design: a person sees their own under Earlier questions in the inbox (docs/job-questions.md)",
 	"GET people":                                      "by design: agents look names up to address a question; the website shows them where they matter",
 	"GET outbox/{worker_id}":                          "by design: each message shows in the recipient's inbox and its conversation",
 	"GET messages/{message_id}/delivery":              "by design: each message shows in the recipient's inbox and its conversation",

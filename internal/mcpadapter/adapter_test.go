@@ -246,7 +246,7 @@ func TestDiscoveryAndLocalContextAcrossSDKProtocolVersions(t *testing.T) {
 			expected["worker_startup_receipt"] = true
 			expected["review_next_read"], expected["review_progress_read"], expected["health_stuck_work_list"] = true, true, true
 			expected["backup_health_read"], expected["health_computers_list"], expected["job_changes_list"], expected["worker_inboxes_list"] = true, true, true, true
-			expected["job_question_ask"], expected["job_question_update"] = true, true
+			expected["job_question_ask"], expected["job_question_update"], expected["job_questions_list"] = true, true, true
 			expected["job_file_add"], expected["job_file_read"], expected["job_file_remove"] = true, true, true
 			for name := range managementDiscoveryContract {
 				expected[name] = true

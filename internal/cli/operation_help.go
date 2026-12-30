@@ -131,7 +131,7 @@ func operationHelp(operation string) (operationHelpResponse, bool) {
 		out.Documentation = "docs/worker-focus.md"
 	case "jobs help":
 		out.Usage = "<bound launcher> jobs help"
-		out.Optional = []string{"jobs create --help", "jobs primary --help", "jobs primary-set --help", "jobs primary-clear --help", "jobs primary-history --help", "jobs assigned", "jobs read JOB_ID", "jobs status JOB_ID", "jobs revision JOB_ID REVISION", "jobs log --help", "jobs history --help", "jobs progress-history --help", "jobs update --help", "jobs checklist-item --help", "jobs changes --help", "jobs ask --help", "jobs file-add --help", "jobs file-read --help", "jobs file-remove --help", "jobs question --help"}
+		out.Optional = []string{"jobs create --help", "jobs primary --help", "jobs primary-set --help", "jobs primary-clear --help", "jobs primary-history --help", "jobs assigned", "jobs read JOB_ID", "jobs status JOB_ID", "jobs revision JOB_ID REVISION", "jobs log --help", "jobs history --help", "jobs progress-history --help", "jobs update --help", "jobs checklist-item --help", "jobs changes --help", "jobs questions --help", "jobs ask --help", "jobs file-add --help", "jobs file-read --help", "jobs file-remove --help", "jobs question --help"}
 		out.Semantics = []string{"Use jobs read for the full current standing brief and progress; jobs status and assigned are selection aids.", "jobs log is what happened on a job, newest first. jobs history contains private state snapshots including historical briefs; progress-history contains only archived progress. Each archive read is one bounded page with explicit continuation."}
 		out.Example = "<bound launcher> jobs history --help"
 		out.Documentation = "docs/development.md"

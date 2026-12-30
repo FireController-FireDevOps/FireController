@@ -51,6 +51,7 @@ These rows cover classified Client, Private and Public registrations, including 
 | `GET /api/v1/projects/{project_id}/inbox/{worker_id}` | client | read | |
 | `GET /api/v1/projects/{project_id}/inbox/{worker_id}/snapshot` | client | read | |
 | `GET /api/v1/projects/{project_id}/inbox/{worker_id}/wake-digest` | client | read | |
+| `GET /api/v1/projects/{project_id}/job-questions` | client | read | |
 | `GET /api/v1/projects/{project_id}/jobs` | client | read | |
 | `GET /api/v1/projects/{project_id}/jobs/{job_id}` | client | read | |
 | `GET /api/v1/projects/{project_id}/jobs/{job_id}/checklist` | client | read | |
@@ -358,6 +359,7 @@ Tools that call the service inherit native authorization. The MCP read-only anno
 | `job_progress_history` | read | |
 | `job_question_ask` | write | |
 | `job_question_update` | write | |
+| `job_questions_list` | read | |
 | `job_read` | read | |
 | `job_revision_read` | read | |
 | `job_status_read` | read | |

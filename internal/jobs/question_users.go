@@ -145,6 +145,19 @@ func questionIsForSQL(question, user string) string {
 	return `coalesce(` + question + `.taken_by,` + question + `.user_id,` + user + `)=` + user
 }
 
+// undeliveredAnswer is true for a settled question whose answer has reached
+// nobody, so it still waits for an agent.
+const undeliveredAnswer = `(q.state='answered' AND j.status<>'completed' AND EXISTS(SELECT 1 FROM job_question_replies r WHERE r.project_id=q.project_id AND r.question_id=q.id AND r.writer='user' AND r.message_id=''))`
+
+var (
+	forMe = questionIsForSQL("q", "?1")
+	// settledForMe also has what the person answered before the question went to
+	// someone else.
+	settledForMe = `q.state IN ('answered','withdrawn') AND NOT ` + undeliveredAnswer + ` AND (` + forMe + `
+		OR EXISTS(SELECT 1 FROM job_question_replies m WHERE m.project_id=q.project_id AND m.question_id=q.id AND m.writer='user' AND m.user_id=?1))
+		AND (?5='' OR (` + momentOf("q.updated_at") + `,q.id)<(?5,?6)) ORDER BY ` + momentOf("q.updated_at") + ` DESC,q.id DESC`
+)
+
 func requireUserSession(scope core.Scope) error {
 	if !scope.BrowserSession() {
 		return core.Fail("browser_session_required", "Only a person signed in to the website can use this.", http.StatusForbidden)
@@ -162,7 +175,7 @@ func myQuestions(store *core.Store) http.HandlerFunc {
 			core.WriteError(w, err)
 			return
 		}
-		query, err := core.QueryKeys(r, "invalid_query", "question_id", "view")
+		query, err := core.QueryKeys(r, "invalid_query", "question_id", "view", "cursor")
 		if err != nil {
 			core.WriteError(w, err)
 			return
@@ -170,11 +183,22 @@ func myQuestions(store *core.Store) http.HandlerFunc {
 		only := query.Get("question_id")
 		countOnly := query.Get("view") == "count"
 		deliveryView := query.Get("view") == "delivery"
+		historyView := query.Get("view") == "history"
 		preview := deliveryQuestions{Items: []deliveryQuestion{}}
-		if query.Has("view") && ((!countOnly && !deliveryView) || query.Has("question_id")) {
-			core.WriteError(w, core.Fail("invalid_query", "Use view=count or view=delivery on its own.", http.StatusBadRequest))
+		if query.Has("view") && ((!countOnly && !deliveryView && !historyView) || query.Has("question_id")) || query.Has("cursor") && !historyView {
+			core.WriteError(w, core.Fail("invalid_query", "Use view=count, view=delivery or view=history on its own. Only view=history takes a cursor.", http.StatusBadRequest))
 			return
 		}
+		var from questionPosition
+		after, err := store.ParseCursor(scope, myQuestionHistoryFilter, query.Get("cursor"))
+		if err == nil {
+			from, err = from.from(after)
+		}
+		if err != nil {
+			core.WriteError(w, err)
+			return
+		}
+		var history myQuestionHistory
 		out := myQuestionList{NeedsAnswer: []myQuestion{}, WaitingForAgent: []myQuestion{}, Closed: []myQuestion{}, AgentProblems: []agentProblem{}, Replies: []inbox.PersonReply{}}
 		err = store.ReadBrowserWritableProjects(r, func(ctx context.Context, tx *sql.Tx, projects []string) error {
 			var err error
@@ -185,6 +209,13 @@ func myQuestions(store *core.Store) http.HandlerFunc {
 			user := ""
 			if out.NeedsName = out.User == nil; out.User != nil {
 				user = out.User.ID
+			}
+			if historyView {
+				var next string
+				if history, next, err = readMyQuestionHistory(ctx, tx, user, projects, from); next != "" {
+					history.Cursor = store.Cursor(scope, myQuestionHistoryFilter, next)
+				}
+				return err
 			}
 			listed, err := json.Marshal(projects)
 			if err != nil {
@@ -207,19 +238,16 @@ func myQuestions(store *core.Store) http.HandlerFunc {
 					return err
 				}
 			}
-			// A settled question still waits for an agent while its answer has
-			// reached nobody.
-			const undelivered = `(q.state='answered' AND j.status<>'completed' AND EXISTS(SELECT 1 FROM job_question_replies r WHERE r.project_id=q.project_id AND r.question_id=q.id AND r.writer='user' AND r.message_id=''))`
 			for _, list := range []struct {
 				into  *[]myQuestion
 				where string
 				limit int
 			}{
-				{&out.NeedsAnswer, `q.state='open' ORDER BY q.updated_at,q.id`, myQuestionsLimit},
-				{&out.WaitingForAgent, `(q.state='replied' OR ` + undelivered + `) ORDER BY q.updated_at,q.id`, myQuestionsLimit},
-				{&out.Closed, `q.state IN ('answered','withdrawn') AND NOT ` + undelivered + ` ORDER BY q.updated_at DESC,q.id`, myQuestionsClosed},
+				{&out.NeedsAnswer, forMe + ` AND q.state='open' ORDER BY q.updated_at,q.id`, myQuestionsLimit},
+				{&out.WaitingForAgent, forMe + ` AND (q.state='replied' OR ` + undeliveredAnswer + `) ORDER BY q.updated_at,q.id`, myQuestionsLimit},
+				{&out.Closed, settledForMe, myQuestionsClosed},
 			} {
-				if *list.into, err = readMyQuestions(ctx, tx, user, projects, only, list.where, list.limit); err != nil {
+				if *list.into, err = readMyQuestions(ctx, tx, user, projects, only, list.where, questionPosition{}, list.limit); err != nil {
 					return err
 				}
 			}
@@ -240,6 +268,10 @@ func myQuestions(store *core.Store) http.HandlerFunc {
 			core.WriteError(w, err)
 			return
 		}
+		if historyView {
+			core.WriteViewJSON(w, r, history)
+			return
+		}
 		if deliveryView {
 			core.WriteJSON(w, http.StatusOK, preview)
 			return
@@ -254,14 +286,14 @@ func myQuestions(store *core.Store) http.HandlerFunc {
 	}
 }
 
-func readMyQuestions(ctx context.Context, tx *sql.Tx, user string, projects []string, only, where string, limit int) ([]myQuestion, error) {
+func readMyQuestions(ctx context.Context, tx *sql.Tx, user string, projects []string, only, where string, from questionPosition, limit int) ([]myQuestion, error) {
 	allowed, err := json.Marshal(projects)
 	if err != nil {
 		return nil, err
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT `+questionColumns+`,COALESCE(h.handle,p.id),p.name,j.title,j.status,coalesce(j.worker_id,'')`+questionTables+`
 		JOIN jobs j ON j.project_id=q.project_id AND j.id=q.job_id JOIN projects p ON p.id=q.project_id LEFT JOIN project_handles h ON h.project_id=p.id
-		WHERE q.project_id IN (SELECT value FROM json_each(?2)) AND (?3='' OR q.id=?3) AND `+questionIsForSQL("q", "?1")+` AND `+where+` LIMIT ?4`, user, string(allowed), only, limit)
+		WHERE q.project_id IN (SELECT value FROM json_each(?2)) AND (?3='' OR q.id=?3) AND `+where+` LIMIT ?4`, user, string(allowed), only, limit, from.Moment, from.Question)
 	if err != nil {
 		return nil, err
 	}

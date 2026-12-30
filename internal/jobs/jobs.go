@@ -414,7 +414,7 @@ func listJobs(store *core.Store) http.HandlerFunc {
 				query += ` AND j.worker_id=?`
 				args = append(args, workerID)
 			}
-			query += `) SELECT id,title,worker_id,status,revision,project_id,` + momentSQL + ` AS moment FROM closed WHERE ?='' OR (moment,id)<(?,?) ORDER BY moment DESC,id DESC LIMIT ?`
+			query += `) SELECT id,title,worker_id,status,revision,project_id,` + momentOf("at") + ` AS moment FROM closed WHERE ?='' OR (moment,id)<(?,?) ORDER BY moment DESC,id DESC LIMIT ?`
 			args = append(args, from.Moment, from.Moment, from.ID, limit+1)
 		} else {
 			query = `SELECT id,title,COALESCE(worker_id,'') AS worker_id,status,revision,project_id,'' AS moment FROM ` + jobsListSource(workerID, status) + ` WHERE project_id=? AND id>?`

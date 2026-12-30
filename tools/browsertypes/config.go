@@ -68,6 +68,7 @@ var roots = []root{
 	{TS: "AgentProblem", Pkg: "internal/jobs", Go: "agentProblem", Fields: map[string]string{"reason": "'unreachable'|'no_answer'"}},
 	{TS: "JobFile", Pkg: "internal/jobs", Go: "jobFile", Fields: map[string]string{"kind": "'picture'|'page'"}},
 	{TS: "MyQuestions", Pkg: "internal/jobs", Go: "myQuestionList"},
+	{TS: "MyQuestionHistory", Pkg: "internal/jobs", Go: "myQuestionHistory"},
 	{TS: "QuestionDevice", Pkg: "internal/jobs", Go: "questionDevice"},
 	{TS: "QuestionDevices", Pkg: "internal/jobs", Go: "questionDeviceList"},
 	{TS: "QuestionReceipt", Pkg: "internal/jobs", Go: "questionReceipt", Fields: map[string]string{"state": questionState}},

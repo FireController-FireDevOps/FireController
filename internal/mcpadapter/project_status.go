@@ -12,11 +12,13 @@ type projectStatusCall struct {
 	name  string
 	pulls []int64
 	days  int
+	// questions is for job_questions_list.
+	questions client.JobQuestionsOptions
 }
 
 func projectStatusTool(name string) bool {
 	switch name {
-	case "review_next_read", "review_progress_read", "health_stuck_work_list", "backup_health_read", "health_computers_list", "job_changes_list", "worker_inboxes_list":
+	case "review_next_read", "review_progress_read", "health_stuck_work_list", "backup_health_read", "health_computers_list", "job_changes_list", "job_questions_list", "worker_inboxes_list":
 		return true
 	}
 	return false
@@ -57,6 +59,22 @@ func projectStatusArguments(name string, raw json.RawMessage) (arguments, error)
 			n, ok := exactInteger(input.Days)
 			in.days, valid = int(n), ok && n >= 1 && n <= 30
 		}
+	case "job_questions_list":
+		var input struct {
+			Person string          `json:"person"`
+			JobID  string          `json:"job_id"`
+			Since  string          `json:"since"`
+			State  string          `json:"state"`
+			Limit  json.RawMessage `json:"limit"`
+			Cursor string          `json:"cursor"`
+		}
+		valid = valid && ownerDecode(raw, &input)
+		in.questions = client.JobQuestionsOptions{PageOptions: client.PageOptions{Cursor: input.Cursor}, Person: input.Person, JobID: input.JobID, Since: input.Since, State: input.State}
+		if valid && input.Limit != nil {
+			n, ok := exactInteger(input.Limit)
+			in.questions.Limit, valid = int(n), ok && n >= 1 && n <= 100
+		}
+		valid = valid && client.ValidateJobQuestions(in.questions) == nil
 	default:
 		valid = valid && ownerDecode(raw, &struct{}{})
 	}
@@ -79,6 +97,8 @@ func executeProjectStatusTool(ctx context.Context, c *client.Client, in *project
 		return c.BackupHealth(ctx)
 	case "health_computers_list":
 		return c.Computers(ctx)
+	case "job_questions_list":
+		return c.JobQuestions(ctx, in.questions)
 	case "worker_inboxes_list":
 		return c.WorkerInboxes(ctx)
 	default:
@@ -105,6 +125,14 @@ func projectStatusDefinitions() []definition {
 		{"worker_inboxes_list", "List every worker with its roles, its active jobs and what waits in its inbox (questions, messages, FireController's own notices), as on the website's Workers page: the longest-waiting open question first. Marks nothing seen; read one worker's messages with inbox_list and its worker_id. Read-only.", object(map[string]any{})},
 		{"job_changes_list", "Read the What changed page: the entries agents wrote with job_update what_changed, newest first. at_is_latest_possible_start=true means by the at date, not necessarily on it. Optional days, 1-30 (default 14). Read-only.", object(map[string]any{
 			"days": map[string]any{"type": "integer", "minimum": 1, "maximum": 30, "default": 14},
+		})},
+		{"job_questions_list", "List what people were asked and answered across the project, newest first, finished jobs included: the question, options, recommendation, answer, who gave it and when. One row per answer, plus questions without one. as_recommended compares the exact texts and is left out when nothing was recommended. state is the question's state now: replied waits for the agent, answered is settled. A page with long texts can end before the limit; continue with cursor and the same filters. Read-only.", object(map[string]any{
+			"person": map[string]any{"type": "string", "minLength": 1, "maxLength": 128, "description": "Only answers this person gave: a name or ID from people_list."},
+			"job_id": map[string]any{"type": "string", "minLength": 1, "maxLength": 128},
+			"since":  map[string]any{"type": "string", "minLength": 1, "maxLength": 64, "description": "RFC 3339 time. Answered since then, or asked since then when unanswered."},
+			"state":  map[string]any{"type": "string", "enum": []string{"open", "replied", "answered", "withdrawn"}},
+			"limit":  map[string]any{"type": "integer", "minimum": 1, "maximum": 100, "default": 20},
+			"cursor": map[string]any{"type": "string", "minLength": 1, "maxLength": 4096},
 		})},
 	}
 }

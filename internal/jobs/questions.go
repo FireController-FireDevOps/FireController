@@ -51,6 +51,7 @@ func wantsJobQuestions(r *http.Request) bool { return r.Header.Get(jobQuestionsH
 func registerQuestions(mux apiroutes.Registrar, store *core.Store, config registration) {
 	apiroutes.Client(mux).HandleFunc("POST /api/v1/projects/{project_id}/jobs/{job_id}/questions", askQuestion(store, config))
 	apiroutes.Client(mux).HandleFunc("PATCH /api/v1/projects/{project_id}/jobs/{job_id}/questions/{question_id}", updateQuestion(store, config))
+	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/job-questions", listQuestions(store))
 	apiroutes.Private(mux).HandleFunc("GET /api/v1/projects/{project_id}/my-questions", myQuestions(store))
 	apiroutes.Private(mux).HandleFunc("POST /api/v1/projects/{project_id}/my-questions/{question_id}/answers", answerQuestion(store, config))
 	apiroutes.Private(mux).HandleFunc("POST /api/v1/projects/{project_id}/my-profile", saveProfile(store))

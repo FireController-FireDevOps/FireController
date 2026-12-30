@@ -1532,6 +1532,8 @@ function read(at: DemoProject, path: string, query: URLSearchParams): DemoAnswer
           items: mine.slice(0, 3).map(({ id, question, job_title }) => ({ id, question, title: job_title })),
         });
       }
+      if (query.get('view') === 'history')
+        return ok({ items: myQuestions.closed, files: myQuestions.files, has_more: false });
       return ok(query.get('view') === 'count' ? { needs_answer_count: myQuestions.needs_answer_count } : myQuestions);
     case 'question-devices':
       return ok({ key: '', devices: [] });

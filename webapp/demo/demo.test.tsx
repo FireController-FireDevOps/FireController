@@ -120,6 +120,7 @@ async function readEverything(at: DemoProject): Promise<void> {
   if (workers.length) await keep(api.workerPresence(workers.map((item) => item.id)), 'WorkerPresence');
   await keep(api.projectRoles(), '[]ProjectRole');
   await keep(api.myQuestions(), 'MyQuestions');
+  await keep(api.myQuestionHistory(), 'MyQuestionHistory');
   for (const { id } of workers) {
     await api.worker(id);
     await keep(api.workerPrimary(id), 'WorkerPrimary');

@@ -96,8 +96,27 @@ const all: MyQuestion[] = [
       },
     ],
   }),
+  ask(lantern, 'search', 3 * days, 'Where should the search box go?', {
+    options: ['At the top of every page', 'Only on the home page'],
+    recommended: 'Only on the home page',
+    held_step: 'Placing the search box',
+    state: 'answered',
+    revision: 2,
+    updated_at: ago(2 * days),
+    replies: [
+      {
+        writer: 'user',
+        user_id: user.id,
+        name: user.name,
+        body: 'At the top of every page',
+        created_at: ago(2 * days),
+        delivered: true,
+      },
+    ],
+  }),
   ask(gallery, 'completed', 2 * days, 'An answered question', {
     options: ['Yes', 'No'],
+    recommended: 'Yes',
     held_step: 'One step',
     state: 'answered',
     revision: 2,

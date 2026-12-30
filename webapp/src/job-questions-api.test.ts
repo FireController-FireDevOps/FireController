@@ -58,3 +58,19 @@ it('lets someone who doesn’t manage the project use everything in their own in
   expect(sent).toEqual(['my-profile', 'my-questions/question_one/answers', 'question-devices/device_one/remove']);
   api.close();
 });
+
+it('reads earlier questions a page at a time and refuses a page that leads back to itself', async () => {
+  const api = await connected();
+  const sent: string[] = [];
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL) => {
+      sent.push(new URL(String(input)).search);
+      return json({ items: [], cursor: 'older', has_more: true });
+    }),
+  );
+  await expect(api.myQuestionHistory()).resolves.toMatchObject({ cursor: 'older' });
+  await expect(api.myQuestionHistory('older')).rejects.toMatchObject({ code: 'invalid_response' });
+  expect(sent).toEqual(['?view=history', '?view=history&cursor=older']);
+  api.close();
+});

@@ -8,6 +8,7 @@ import { ApiError } from './api';
 import { AnswerSent, isAnswered, useAnswered, type Answered } from './answered-questions';
 import { useBrowserAction } from './browser-actions';
 import { QuestionConversation } from './question-conversation';
+import { EarlierQuestions } from './earlier-questions';
 import { useLinkedQuestion } from './linked-question';
 import { ReplyCard } from './page-questions';
 import {
@@ -16,7 +17,7 @@ import {
   PhoneNotifications,
   showIconNumber,
 } from './phone-notifications';
-import { JobBar, QuestionNotice } from './question-zones';
+import { JobBar, questionJob, QuestionNotice } from './question-zones';
 import { WorkerLink } from './record-names';
 import { RelativeTime } from './relative-time';
 import type {
@@ -473,11 +474,7 @@ function QuestionSection({
 }) {
   const { session } = useWorkspace();
   if (!items.length) return null;
-  const job = (question: MyQuestion) => ({
-    title: question.job_title,
-    href: `/projects/${encodeURIComponent(question.project_handle)}/jobs/${encodeURIComponent(question.job_id)}`,
-    project: question.project_id === session.project.id ? '' : question.project_name,
-  });
+  const job = (question: MyQuestion) => questionJob(question, session.project.id);
   return (
     <section className="question-section" aria-label={title}>
       <h3>{title}</h3>
@@ -629,14 +626,27 @@ export function UserInbox() {
             answered={waiting.answered}
           />
           <PhoneNotifications user={value.user} />
-          {closed.length > 0 && (
-            <details
-              open={anyUnconfirmed(workspace, closed) || closed.some((item) => item.id === linked.id) || undefined}
-            >
-              <summary>{earlier}</summary>
-              <QuestionSection title={earlier} items={closed} files={value.files} answered={needs.answered} />
-            </details>
-          )}
+          <EarlierQuestions
+            title={earlier}
+            closed={closed}
+            files={value.files}
+            me={value.user?.id}
+            forced={anyUnconfirmed(workspace, closed) || closed.some((item) => item.id === linked.id)}
+            elsewhere={(id) => needs.has(id) || waiting.has(id)}
+            unconfirmed={(item, files) =>
+              anyUnconfirmed(workspace, [item]) && (
+                <QuestionCard
+                  key={item.id}
+                  question={item}
+                  projectId={item.project_id}
+                  mine
+                  job={questionJob(item, workspace.session.project.id)}
+                  files={files}
+                  answered={(receipt, answer) => needs.answered(receipt, item, answer)}
+                />
+              )
+            }
+          />
         </div>
       )}
     </ReadState>

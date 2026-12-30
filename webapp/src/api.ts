@@ -102,6 +102,8 @@ import type { AnswerInput, ProfileInput } from './job-questions';
 import type { QuestionDeviceInput } from './phone-notifications';
 import type {
   JobChanges,
+  MyQuestion,
+  MyQuestionHistory,
   MyQuestions,
   PageQuestions,
   QuestionReceipt,
@@ -202,6 +204,12 @@ const serverErrorCodes = new Set([
   'name_taken',
 ]);
 const questionStates = new Set(['open', 'replied', 'answered', 'withdrawn']);
+const validMyQuestion = (question: MyQuestion) =>
+  id(question.id) &&
+  id(question.job_id) &&
+  id(question.project_id) &&
+  questionStates.has(question.state) &&
+  jobStatuses.has(question.job_status);
 
 export type ProjectRecord = {
   id: string;
@@ -2068,14 +2076,19 @@ export class Api {
     const value = await this.finiteGet(this.projectRoute('my-questions'), signal);
     if (
       !conforms(value, 'MyQuestions') ||
-      ![...value.needs_answer, ...value.waiting_for_agent, ...value.closed].every(
-        (question) =>
-          id(question.id) &&
-          id(question.job_id) &&
-          id(question.project_id) &&
-          questionStates.has(question.state) &&
-          jobStatuses.has(question.job_status),
-      )
+      ![...value.needs_answer, ...value.waiting_for_agent, ...value.closed].every(validMyQuestion)
+    )
+      throw new ApiError('invalid_response', 'The service returned invalid questions.');
+    return value;
+  }
+  /** A page of the person's own settled questions, newest first. */
+  async myQuestionHistory(cursor?: string, signal?: AbortSignal): Promise<MyQuestionHistory> {
+    const query = new URLSearchParams({ view: 'history', ...(cursor ? { cursor } : {}) });
+    const value = await this.finiteGet(withQuery(this.projectRoute('my-questions'), query), signal);
+    if (
+      !conforms(value, 'MyQuestionHistory') ||
+      !value.items.every(validMyQuestion) ||
+      (value.has_more && (!value.cursor || value.cursor === cursor))
     )
       throw new ApiError('invalid_response', 'The service returned invalid questions.');
     return value;

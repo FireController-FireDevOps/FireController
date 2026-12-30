@@ -30,9 +30,6 @@
 .user-inbox details > .question-section {
   margin-top: 14px;
 }
-.user-inbox details .question-section > h3 {
-  display: none;
-}
 /* Each part of a card is its own zone: what it holds up, its job, the question,
    the messages, and the answer on a tint of its own. */
 .question-card {
@@ -283,6 +280,56 @@
   color: var(--fc-completed_text, #597048);
   font-weight: 650;
 }
+/* An earlier question in short: labels on the left, or above on a phone. */
+.question-outcome {
+  display: grid;
+  gap: 6px;
+  margin: 6px 0 0;
+}
+.question-outcome > div {
+  display: grid;
+  grid-template-columns: 150px minmax(0, 1fr);
+  gap: 0 12px;
+}
+.question-outcome dt {
+  color: var(--fc-surface_muted, #666874);
+  font-size: var(--text-m);
+}
+.question-outcome dd {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 12px;
+  align-items: baseline;
+  margin: 0;
+  white-space: pre-line;
+}
+.question-outcome strong {
+  font-weight: 650;
+}
+.question-agreed {
+  color: var(--fc-completed_text, #597048);
+  font-size: var(--text-s);
+}
+.question-whole-conversation {
+  padding: 4px 18px;
+  border-top: 1px solid var(--zone-line);
+}
+.question-whole-conversation > summary {
+  padding-block: 8px;
+  font-size: var(--text-m);
+}
+.question-whole-conversation > .question-thread {
+  padding-inline: 0;
+}
+.question-whole-conversation > .question-meta {
+  margin: 0 0 10px;
+}
+@media (max-width: 520px) {
+  .question-outcome > div {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 /* A readable line length on wide screens. */
 .user-inbox,
 .job-questions {

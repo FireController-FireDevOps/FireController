@@ -17,17 +17,19 @@ import (
 //	health backups
 //	health computers
 //	jobs changes [--days N]
+//	jobs questions [--person NAME] [--job JOB_ID] [--since TIME] [--state STATE] [--limit N] [--cursor CURSOR]
 //	workers inboxes
 //	workers wake-location [WORKER_ID]
 type statusInvocation struct {
 	operation, worker string
 	pulls             []int64
 	days              int
+	questions         client.JobQuestionsOptions
 }
 
 func projectStatusOperation(operation string) bool {
 	switch operation {
-	case "reviews next", "reviews progress", "health stuck", "health backups", "health computers", "jobs changes", "workers inboxes", "workers wake-location":
+	case "reviews next", "reviews progress", "health stuck", "health backups", "health computers", "jobs changes", "jobs questions", "workers inboxes", "workers wake-location":
 		return true
 	}
 	return false
@@ -61,6 +63,8 @@ func parseProjectStatus(operation string, args []string) (*statusInvocation, boo
 		n, err := strconv.Atoi(value)
 		in.days = n
 		return in, err == nil && n >= 1 && n <= 30 && strconv.Itoa(n) == value
+	case "jobs questions":
+		return in, parseJobQuestions(args, &in.questions)
 	case "workers wake-location":
 		if len(args) == 1 && validResourceID(args[0]) {
 			in.worker = args[0]
@@ -68,6 +72,45 @@ func parseProjectStatus(operation string, args []string) (*statusInvocation, boo
 		}
 	}
 	return in, len(args) == 0
+}
+
+func parseJobQuestions(args []string, out *client.JobQuestionsOptions) bool {
+	seen := map[string]bool{}
+	for i := 0; i < len(args); i++ {
+		flag, value, assigned := strings.Cut(args[i], "=")
+		if !assigned {
+			i++
+			if i == len(args) {
+				return false
+			}
+			value = args[i]
+		}
+		if seen[flag] || value == "" {
+			return false
+		}
+		seen[flag] = true
+		switch flag {
+		case "--person":
+			out.Person = value
+		case "--job":
+			out.JobID = value
+		case "--since":
+			out.Since = value
+		case "--state":
+			out.State = value
+		case "--cursor":
+			out.Cursor = value
+		case "--limit":
+			n, err := strconv.Atoi(value)
+			if err != nil || n < 1 {
+				return false
+			}
+			out.Limit = n
+		default:
+			return false
+		}
+	}
+	return client.ValidateJobQuestions(*out) == nil
 }
 
 func executeProjectStatus(ctx, parent context.Context, c *client.Client, in *statusInvocation, stdout, stderr io.Writer) int {
@@ -86,6 +129,8 @@ func executeProjectStatus(ctx, parent context.Context, c *client.Client, in *sta
 		value, err = c.Computers(ctx)
 	case "jobs changes":
 		value, err = c.JobChanges(ctx, in.days)
+	case "jobs questions":
+		value, err = c.JobQuestions(ctx, in.questions)
 	case "workers inboxes":
 		value, err = c.WorkerInboxes(ctx)
 	case "workers wake-location":
@@ -127,6 +172,12 @@ func projectStatusHelp(operation string) (operationHelpResponse, bool) {
 		out.Optional = []string{"--days N (1-30, default 14)"}
 		out.Semantics = []string{"The What changed page: the entries agents wrote with jobs update --what-changed, newest first. at_is_latest_possible_start=true means the change was written by at, not necessarily on that date."}
 		out.Documentation = "docs/job-summaries.md"
+	case "jobs questions":
+		out.Usage += " [--person NAME|USER_ID] [--job JOB_ID] [--since TIME] [--state open|replied|answered|withdrawn] [--limit N] [--cursor CURSOR]"
+		out.Optional = []string{"--person NAME|USER_ID (who answered)", "--job JOB_ID", "--since TIME (such as 2026-12-31T00:00:00Z; answered since, or asked since when unanswered)", "--state open|replied|answered|withdrawn (replied waits for the agent, answered is settled)", "--limit N (1-100, default 20)", "--cursor CURSOR"}
+		out.Semantics = []string{"Every answer people gave to agents' questions across the project, newest first, finished jobs included: what was asked, the options and recommendation, the answer and who gave it. A question that waits for an answer, or was withdrawn without one, has a row with no answer.", "as_recommended compares the exact texts, so a typed answer that agrees in other words is false. It is left out when nothing was recommended.", "A page with long texts can end before the limit; continue with its cursor and the same filters."}
+		out.Example += " --person Sam --since 2026-12-31T00:00:00Z"
+		out.Documentation = "docs/job-questions.md"
 	case "workers inboxes":
 		out.Semantics = []string{"Every worker with its roles, its active jobs and what waits in its inbox (questions, messages and FireController's own notices), as on the website's Workers page: the longest-waiting open question first, then messages, then by name. waiting_since is the oldest open question, or else the oldest message.", "Marks nothing seen. Read one worker's messages with inbox list --worker WORKER_ID."}
 		out.Documentation = "docs/browser-guide.md"

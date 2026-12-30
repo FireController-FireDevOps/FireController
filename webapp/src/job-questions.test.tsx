@@ -476,3 +476,38 @@ it('keeps the original pictures and options on a receipt, without offering a sec
     expect(html).not.toContain('<textarea');
   }
 });
+
+it('shows each earlier question with what was recommended and what was answered', () => {
+  const said = (user_id: string, name: string, body: string) => ({
+    writer: 'user' as const,
+    user_id,
+    name,
+    body,
+    created_at: '2026-12-22T01:05:00Z',
+    delivered: true,
+  });
+  const html = render(
+    <UserInbox />,
+    mine({
+      closed: [
+        question({ state: 'answered', replies: [said('user_sam', 'Sam', 'Blue')] }),
+        question({
+          id: 'question_two',
+          question: 'Which brush?',
+          recommended: '',
+          state: 'answered',
+          replies: [said('user_sam', 'Sam', 'Any'), said('user_kim', 'Kim', 'Wide'), said('user_kim', 'Kim', 'Blue')],
+        }),
+        question({ id: 'question_three', state: 'withdrawn', withdraw_reason: 'Painted already.' }),
+      ],
+    }),
+  );
+  const [, first, second, third] = html.slice(html.indexOf('<summary>Earlier questions')).split('<article');
+  expect(first).toMatch(/Which colour\?.*Agent recommended.*Blue.*You answered.*Blue.*As recommended/s);
+  expect(first).toContain('href="/projects/main/jobs/job_one"');
+  expect(second).toMatch(/You answered.*Any.*Kim answered.*Blue/s);
+  // Kim's first answer stays in the conversation, and nothing was recommended.
+  for (const text of ['Wide', 'recommended']) expect(second).not.toContain(text);
+  expect(third).toMatch(/Withdrawn.*Agent recommended.*Why it was withdrawn.*Painted already\./s);
+  expect(third).not.toContain('answered');
+});
