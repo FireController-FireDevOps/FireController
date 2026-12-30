@@ -114,6 +114,8 @@ The private file `~/.local/state/fc-wake/claude-usage.json` holds the latest rea
 
 ## Expected resets
 
+The Workers list hides a computer when its last Claude reading or expected reset expires and it has no Codex reading. It checks each minute, even without a new response.
+
 Open **Usage** in the private Workers list or look at Health to compare the accounts on each computer. Before starting a worker, agents use `health_computers_list` or `fctl health computers`. Check the reading’s age. The provider’s percentages and reset times stay in `codex` and `claude`. Estimates are separate, under `codex_expected` and `claude_expected`, with a `weekly` time and an `extra` list in Unix seconds. Estimates never change a percentage, start work or lift a hold.
 
 After Claude’s weekly time passes without a newer weekly reading, the helper shows one more week as expected. It stops projecting if the observed weekly times shift. Codex’s weekly times have moved, so the helper never projects them. A manual weekly time is a fallback only when the provider does not give a current weekly time. The next provider time replaces it.
