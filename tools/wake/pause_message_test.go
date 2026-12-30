@@ -190,15 +190,17 @@ func TestPauseRetriesOnlyConfirmedWorkingLookupFailure(t *testing.T) {
 		if calls != 2 {
 			t.Fatal("replayed a confirmed pause notice")
 		}
-		reader.value.Revision++
-		calls = 0
-		sendIfWorking = func(context.Context, *Config, client.WakeLocation, string) (bool, error) {
-			calls++
-			return false, errClaudeReplyUnknown
-		}
-		askToPause(t.Context(), &Config{}, w, reader, locate)
-		if calls != 1 {
-			t.Fatal("immediately repeated a pause notice after an uncertain reply")
+		for _, uncertain := range []error{errClaudeReplyUnknown, fmt.Errorf("%w: connection closed", errSteerUnknown)} {
+			reader.value.Revision++
+			calls = 0
+			sendIfWorking = func(context.Context, *Config, client.WakeLocation, string) (bool, error) {
+				calls++
+				return false, uncertain
+			}
+			askToPause(t.Context(), &Config{}, w, reader, locate)
+			if calls != 1 {
+				t.Fatalf("immediately repeated a pause notice after %v", uncertain)
+			}
 		}
 		reader.value.Revision++
 		calls = 0

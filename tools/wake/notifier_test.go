@@ -681,12 +681,12 @@ func TestStuckWatchFollowsChat(t *testing.T) {
 
 func TestRoutineRequestTimeoutIsTransient(t *testing.T) {
 	for _, status := range []int{http.StatusRequestTimeout, http.StatusTooManyRequests, http.StatusServiceUnavailable} {
-		if permanentRoutineStatus(status) {
+		if permanentStatus(status) {
 			t.Errorf("status %d should retry", status)
 		}
 	}
-	for _, status := range []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden} {
-		if !permanentRoutineStatus(status) {
+	for _, status := range []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusRequestHeaderFieldsTooLarge, http.StatusUnavailableForLegalReasons} {
+		if !permanentStatus(status) {
 			t.Errorf("status %d should stop", status)
 		}
 	}

@@ -142,3 +142,20 @@ func TestClaudeInvalidLatestCannotBlockNewReading(t *testing.T) {
 		t.Fatal("valid reading blocked by unusable timestamp")
 	}
 }
+
+func TestClaudeReadingRecoversAfterClockGoesBack(t *testing.T) {
+	home := t.TempDir()
+	now := time.Unix(1800000000, 0)
+	used := 10.0
+	week := &claudeLimit{Used: &used, Reset: now.Add(6 * 24 * time.Hour).Unix()}
+	storeClaude(home, now, nil, week, "", 0)
+	storeClaude(home, now.Add(-computers.ClockSkew*time.Second), nil, week, "", 0)
+	if got := lastClaudeUsage(home, now); got == nil || got.Sampled != now.Unix() {
+		t.Fatal("an older reading replaced one that is still shown", got)
+	}
+	now = now.Add(-2 * time.Hour)
+	storeClaude(home, now, nil, week, "", 0)
+	if got := lastClaudeUsage(home, now); got == nil || got.Sampled != now.Unix() {
+		t.Fatal("a reading from the future blocked new ones", got)
+	}
+}

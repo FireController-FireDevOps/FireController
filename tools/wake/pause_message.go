@@ -74,7 +74,7 @@ func askToPause(ctx context.Context, config *Config, w *Worker, reader pauseRead
 			}
 			return
 		}
-		if errors.Is(err, errClaudeReplyUnknown) {
+		if unconfirmed(err) {
 			log.Printf("worker %s: pause notice delivery unconfirmed", w.name())
 			return
 		}
