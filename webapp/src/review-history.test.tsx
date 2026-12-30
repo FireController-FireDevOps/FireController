@@ -252,6 +252,7 @@ describe('per-PR inline retained review history', () => {
       />,
     );
     const positions = ['manual', 'previous', 'hosted', 'last'].map((id) => html.indexOf(`data-run-id="${id}"`));
+    expect(positions.every((value) => value >= 0)).toBe(true);
     expect(positions.every((value, index) => index === 0 || value > positions[index - 1])).toBe(true);
     for (const label of ['CodeRabbit CLI #8', 'CodeRabbit CLI #7', 'CodeRabbit Hosted #5', 'Manual #1'])
       expect(html).toContain(label);
@@ -439,6 +440,7 @@ describe('per-PR inline retained review history', () => {
     expect(html).not.toContain('Review states');
     expect(html).not.toContain('Review warnings');
     // What nobody needs at a glance waits, closed, below the findings.
+    expect(html).toContain('review-finding-compact');
     expect(html.indexOf('Run details')).toBeGreaterThan(html.indexOf('review-finding-compact'));
     expect(html).toContain('<details class="review-guide fold review-run-record"><summary>');
   });
