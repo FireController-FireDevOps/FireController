@@ -154,7 +154,7 @@ func (c *Client) WaitReviewSelection(ctx context.Context, id string, waitSeconds
 	var status int
 	err := resumeResultWait(ctx, waitSeconds, func(ctx context.Context, remaining int) error {
 		result = ReviewRunState{}
-		return c.requestBoundedOptions(ctx, http.MethodGet, c.projectPath("reviews", "selections", id), nil, true, "", nil, http.StatusOK, false, &result, 64<<10, decodeReviewResponse, &sourceWaitOptions{sourceRefusalV4: true, seconds: remaining, status: &status, deploymentDraining: &draining, queuedCause: &cause, queuedReservation: &reservation})
+		return c.requestBoundedOptions(ctx, http.MethodGet, c.projectPath("reviews", "selections", id), nil, true, "", nil, http.StatusOK, false, &result, 64<<10, decodeReviewResponse, &sourceWaitOptions{sourceRefusalV4: true, operationWait: true, seconds: remaining, status: &status, deploymentDraining: &draining, queuedCause: &cause, queuedReservation: &reservation})
 	})
 	if err != nil {
 		return ReviewRunState{}, reviewSelectionWaitTargetError(err, id)
