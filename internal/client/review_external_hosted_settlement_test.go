@@ -25,7 +25,12 @@ func TestExternalHostedSettlementStrictInput(t *testing.T) {
 	if _, err = client.DecodeExternalHostedSettlementRequest([]byte(accepted)); err != nil {
 		t.Fatal("complete accepted decision rejected", err)
 	}
+	rejected := strings.Replace(clean, `"findings":[]`, `"findings":[{"finding_id":"provider:17","disposition":"rejected","reason":"Verified"}]`, 1)
+	if _, err = client.DecodeExternalHostedSettlementRequest([]byte(rejected)); err != nil {
+		t.Fatal("complete rejected decision rejected", err)
+	}
 	for name, raw := range map[string]string{
+		"deferred decision": strings.Replace(rejected, `"rejected"`, `"deferred"`, 1),
 		"omitted choice":    strings.Replace(clean, `"count_round":false,`, "", 1),
 		"null choice":       strings.Replace(clean, "false", "null", 1),
 		"omitted findings":  strings.Replace(clean, `,"findings":[]`, "", 1),

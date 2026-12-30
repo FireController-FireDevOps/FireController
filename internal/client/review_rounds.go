@@ -62,7 +62,11 @@ func (r *ReviewRoundControl) derive() {
 	case !r.Configured:
 		r.State, r.StateDetail = RoundStateNotConfigured, "No round limit set for this lane."
 	case r.Tapered:
-		r.State, r.StateDetail = RoundStateCleanStreakMet, fmt.Sprintf("Clean streak met (target %d reviews in a row with no accepted findings). No more reviews; set more rounds or raise the target to continue.", r.Taper)
+		guidance := "No more reviews; set more rounds or raise the target to continue."
+		if r.Closed || (!r.MaximumUnbounded && r.Used >= r.Maximum) {
+			guidance = "No more reviews; an authorized grant is required to continue."
+		}
+		r.State, r.StateDetail = RoundStateCleanStreakMet, fmt.Sprintf("Clean streak met (target %d reviews in a row with no accepted findings). %s", r.Taper, guidance)
 	case !r.MaximumUnbounded && r.Used >= r.Maximum:
 		r.State, r.StateDetail = RoundStateRoundsUsedUp, fmt.Sprintf("Rounds used up (your limit): %d of %d used. No more reviews; set more rounds to continue.", r.Used, r.Maximum)
 	case r.Closed:

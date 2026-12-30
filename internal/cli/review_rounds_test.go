@@ -202,3 +202,19 @@ func TestReviewRoundsCLIZeroReachesIdleLaneGuard(t *testing.T) {
 		}
 	}
 }
+
+func TestReviewRoundsCLIExplainsOriginalCounters(t *testing.T) {
+	f, project, worker := reviewExecutionFixture(t)
+	server := httptest.NewServer(f.handler)
+	defer server.Close()
+	path := mutationProfiles(t, f, server.URL, map[string][2]string{"builder": {project, worker}})
+	code, out, stderr := mutationInvoke(t, path, "builder", "reviews", "rounds", "read", "--pr", "2", "--channel", "cli")
+	var view client.ReviewRoundControl
+	if code != 0 || stderr != "" || json.Unmarshal([]byte(out), &view) != nil || view.ProjectID != project || view.Channel != "cli" || view.PullNumber != 2 || view.Maximum != 6 || view.Used != 0 || view.State != client.RoundStateOpen || view.StateDetail == "" {
+		t.Fatal(code, view, stderr)
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal([]byte(out), &fields) != nil || string(fields["used"]) != "0" {
+		t.Fatal("missing or invalid used counter")
+	}
+}
