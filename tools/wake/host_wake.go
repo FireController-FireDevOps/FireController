@@ -479,7 +479,10 @@ func hostWakeLocation(ctx context.Context, service hostWakeService, host string,
 		claim.Kind != item.Kind || claim.Target != item.Target {
 		return client.WakeLocation{}, errUnclaimed
 	}
-	return client.WakeLocation{Revision: item.ClaimGeneration, Kind: claim.Kind, Host: host, Target: claim.Target}, nil
+	return client.WakeLocation{
+		WorkerID: claim.WorkerID, HostWake: true, Revision: item.ClaimGeneration,
+		Kind: claim.Kind, Host: host, Target: claim.Target,
+	}, nil
 }
 
 // checkHostWake probes the feed of every project the source's login can see

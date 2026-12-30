@@ -169,8 +169,8 @@ func (c *Client) ClaimWakeLocation(ctx context.Context, key string, claim WakeLo
 }
 
 // ReportMissingWakeChat says that a worker's claimed chat does not exist on the
-// claimed host, so its coordinator can have it claim again. lastTarget is the
-// chat that still gets its wakes, if any.
+// claimed host, so its coordinator can have it claim again. lastTarget names a
+// successful fallback for this attempt only, if any.
 func (c *Client) ReportMissingWakeChat(ctx context.Context, key, worker string, claim WakeLocationClaim, lastTarget string) error {
 	if worker == "" {
 		worker = c.identity.WorkerID

@@ -65,9 +65,9 @@ func reportMissingWakeChat(store *core.Store) http.HandlerFunc {
 			if err := tx.QueryRowContext(ctx, `SELECT name FROM workers WHERE project_id=? AND id=?`, scope.ProjectID, worker).Scan(&name); err != nil {
 				return nil, err
 			}
-			wakes := "It has no earlier chat that worked, so nothing can wake it."
+			wakes := "The wake is pending. The helper could not deliver it to an approved earlier chat."
 			if req.LastTarget != "" {
-				wakes = fmt.Sprintf("Until it claims again, its wakes go to the last chat that worked, %s.", req.LastTarget)
+				wakes = fmt.Sprintf("The helper reports the last working chat as %s. Each fallback needs current approval.", req.LastTarget)
 			}
 			body := fmt.Sprintf("Worker %s (%s) claimed its wake-ups for %s chat %s on %s, but that chat does not exist there. The ID was probably mistyped. %s Ask it to claim again with worker_wake_location_claim, copying its real chat ID.", name, worker, current.Kind, current.Target, current.Host, wakes)
 			messageKey := fmt.Sprintf("wake-chat-missing:%s:%d:%s", worker, current.Revision, current.ClaimedAt)

@@ -52,7 +52,7 @@ func TestMissingWakeChatTellsTheCoordinatorOncePerClaim(t *testing.T) {
 	report("first", typo, "reported")
 	report("restarted-helper", typo, "reported")
 	got := notices()
-	if len(got) != 1 || !strings.Contains(got[0], "Builder ("+w+")") || !strings.Contains(got[0], typo) || !strings.Contains(got[0], real) {
+	if len(got) != 1 || !strings.Contains(got[0], "Builder ("+w+")") || !strings.Contains(got[0], typo) || !strings.Contains(got[0], real) || !strings.Contains(got[0], "current approval") {
 		t.Fatalf("notices = %q", got)
 	}
 	claim("fixed", real)
@@ -72,5 +72,12 @@ func TestMissingWakeChatTellsTheCoordinatorOncePerClaim(t *testing.T) {
 	report("third-replay", third, "reported")
 	if got := notices(); len(got) != 3 || !strings.Contains(strings.Join(got, " "), third) {
 		t.Fatalf("bad claim after clearing the old one got no distinct notice, count %d", len(got))
+	}
+	claim("missing-again", typo)
+	for _, key := range []string{"pending", "pending-again"} {
+		progressOK(t, a.call("POST", path+"/missing", token, key, map[string]any{"kind": "codex", "host": "bendesktop", "target": typo}), 200)
+	}
+	if got := notices(); len(got) != 4 || strings.Count(strings.Join(got, " "), "The wake is pending.") != 1 {
+		t.Fatalf("expected one pending notice, got %q", got)
 	}
 }

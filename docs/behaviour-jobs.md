@@ -118,7 +118,7 @@
 
 ## B66 A wrong wake address doesn't cut a worker off
 
-- **Rule.** When a worker claims a chat that does not exist on its machine, its wakes keep going to the last chat that worked and its coordinator is told once. Persistent wake failures raise one health issue, whichever login follows the worker, and the next wake that gets through clears it. [Worker wakes](worker-wake.md#wake-rule) owns the details.
+- **Rule.** When a worker claims a chat that does not exist on its machine, the helper tells the coordinator once per claim. It may wake the last working chat only with current approval for that worker. Otherwise the wake stays pending. Persistent wake failures raise one health issue, whichever login follows the worker, and the next wake that gets through clears it. [Worker wakes](worker-wake.md#wake-rule) owns the details.
 - **Origin.** The user, 23 Dec 2026 (a worker mistyped its chat ID while claiming again and went quiet with no alert).
 - **Pinned by.** `tools/wake/last_chat_test.go`; `internal/jobs/wake_location_missing_test.go`: `TestMissingWakeChatTellsTheCoordinatorOncePerClaim`; `internal/cli/project_lifecycle_host_wake_test.go`: `TestWakeClaimReadsTheChatItRunsIn`.
 

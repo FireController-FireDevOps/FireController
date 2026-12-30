@@ -64,7 +64,7 @@ func TestHostWakeLocationUsesOnlyCurrentHostClaim(t *testing.T) {
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("error = %v, want %v", err, tc.want)
 			}
-			if tc.want == nil && (got.Host != "Desktop" || got.Target != "thread" || got.Revision != 9) {
+			if tc.want == nil && (got.Host != "Desktop" || got.Target != "thread" || got.Revision != 9 || got.WorkerID != item.WorkerID || !got.HostWake) {
 				t.Fatalf("wrong location: %+v", got)
 			}
 			if tc.want != nil && got.Kind != "" {
