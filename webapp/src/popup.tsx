@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, type ReactNode } from 'react';
+import './review-scheduling.css';
 
 // Scrollbar locking is shared: only one dialog is normally open, but a quick
 // switch between two must not unlock the page under the second.

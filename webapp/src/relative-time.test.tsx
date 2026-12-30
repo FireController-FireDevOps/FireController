@@ -1,3 +1,4 @@
+import { readFileSync, readdirSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { RelativeTime, UpcomingTime, exactTime, relativeAge, relativeMoment, subscribeMinute } from './relative-time';
@@ -56,6 +57,31 @@ describe('relative review ages', () => {
     expect(relativeAge('2026-10-19T06:30:00Z', now)).toBe('1h 30m ago');
     expect(relativeAge('2026-10-17T07:00:00Z', now)).toBe('2d 1h ago');
   });
+});
+
+// Behaviour B05: pages show ages through this module. A new place that writes a
+// date or clock time itself fails here; show an age and put the exact time in `title`.
+it('keeps every other page from writing its own clock times', () => {
+  const folder = new URL('./', import.meta.url);
+  const writes = /toLocale(?:Date|Time)String|DateTimeFormat|new Date\([^)]*\)\.to(?:Locale|UTC)?String/gu;
+  const found = readdirSync(folder)
+    .filter((name) => /\.tsx?$/u.test(name) && !/\.test/u.test(name) && name !== 'relative-time.tsx')
+    .flatMap(
+      (name) =>
+        readFileSync(new URL(name, folder), 'utf8')
+          .match(writes)
+          ?.map(() => name) ?? [],
+    );
+  expect(found.sort()).toEqual([
+    'changes-page.tsx', // day headings, no clock time
+    'changes-page.tsx', // the day an undated change happened by, no clock time
+    'oauth.tsx', // hover text only, checked below
+    'project-landing.tsx', // the day a week on the chart starts, no clock time
+    'project-landing.tsx', // the month of the first merge
+    'public-reviews.tsx', // hover text and its spoken label
+  ]);
+  const oauth = readFileSync(new URL('oauth.tsx', folder), 'utf8');
+  expect(oauth.match(/\bwhen\(/gu)).toHaveLength(1 + (oauth.match(/title=\{when\(/gu)?.length ?? 0));
 });
 
 it('shares one minute timer across a full page and stops when the page closes', () => {

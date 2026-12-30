@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import { projectMapURL } from './api';
 import './editorial.css';
@@ -67,7 +68,7 @@ const compactComponents: Components = {
 // separately approved structured references are rendered by the caller.
 const passiveLinksOnly: Components = { a: ({ children }) => <span>{children}</span> };
 
-export function EditorialMarkdown({
+export const EditorialMarkdown = memo(function EditorialMarkdown({
   children,
   className = '',
   compact = false,
@@ -95,4 +96,4 @@ export function EditorialMarkdown({
       </ReactMarkdown>
     </div>
   );
-}
+});

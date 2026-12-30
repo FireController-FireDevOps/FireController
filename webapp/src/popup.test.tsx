@@ -42,6 +42,6 @@ describe('Popup dialog accessible name', () => {
 
 it('locks document scrolling only while the popup lock class is present', async () => {
   const { readFileSync } = await vi.importActual<{ readFileSync(path: URL, encoding: 'utf8'): string }>('node:fs');
-  const styles = compactCss(readFileSync(new URL('./styles.css', import.meta.url), 'utf8'));
-  expect(styles).toContain(':root.review-dialog-open{overflow:hidden}');
+  const styles = compactCss(readFileSync(new URL('./review-scheduling.css', import.meta.url), 'utf8'));
+  expect(styles).toContain('html.review-dialog-open{overflow:hidden}');
 });
