@@ -18,6 +18,7 @@ func TestResolveCommentThreadResolvesOnlyItsOpenThreadWithoutReplying(t *testing
 		want            bool
 		writes          []string
 	}{
+		"large comment":  {"OPEN", "false", 2147483648, true, []string{"resolve"}},
 		"open thread":    {"OPEN", "false", 77, true, []string{"resolve"}},
 		"already done":   {"OPEN", "true", 77, false, nil},
 		"no such thread": {"OPEN", "false", 78, false, nil},
@@ -29,13 +30,20 @@ func TestResolveCommentThreadResolvesOnlyItsOpenThreadWithoutReplying(t *testing
 				body, _ := io.ReadAll(r.Body)
 				switch {
 				case r.URL.Path == "/graphql" && strings.Contains(string(body), "resolveReviewThread"):
-					if !strings.Contains(string(body), `"thread":"PRRT_77"`) {
+					thread := "PRRT_77"
+					if c.comment == 2147483648 {
+						thread = "PRRT_12"
+					}
+					if !strings.Contains(string(body), `"thread":"`+thread+`"`) {
 						t.Errorf("resolve body %s", body)
 					}
 					writes = append(writes, "resolve")
 					_, _ = w.Write([]byte(`{"data":{"resolveReviewThread":{"thread":{"isResolved":true}}}}`))
 				case r.URL.Path == "/graphql":
-					_, _ = w.Write([]byte(`{"data":{"repository":{"pullRequest":{"state":"` + c.state + `","reviewThreads":{"nodes":[{"id":"PRRT_12","isResolved":false,"comments":{"nodes":[{"databaseId":12}]}},{"id":"PRRT_77","isResolved":` + c.resolved + `,"comments":{"nodes":[{"databaseId":77}]}}],"pageInfo":{"hasNextPage":false,"endCursor":"c1"}}}}}}`))
+					if !strings.Contains(string(body), "fullDatabaseId") {
+						t.Error("missing full comment ID")
+					}
+					_, _ = w.Write([]byte(`{"data":{"repository":{"pullRequest":{"state":"` + c.state + `","reviewThreads":{"nodes":[{"id":"PRRT_12","isResolved":false,"comments":{"nodes":[{"fullDatabaseId":"2147483648"}]}},{"id":"PRRT_77","isResolved":` + c.resolved + `,"comments":{"nodes":[{"fullDatabaseId":"77"}]}}],"pageInfo":{"hasNextPage":false,"endCursor":"c1"}}}}}}`))
 				default:
 					t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
 					w.WriteHeader(http.StatusNotFound)
@@ -73,11 +81,14 @@ func TestResolveCommentThreadsResolvesNamedOpenThreadsInOneRead(t *testing.T) {
 					_, _ = w.Write([]byte(`{"data":{"resolveReviewThread":{"thread":{"isResolved":true}}}}`))
 				default:
 					reads++
-					_, _ = w.Write([]byte(`{"data":{"repository":{"pullRequest":{"state":"` + c.state + `","reviewThreads":{"nodes":[{"id":"PRRT_12","isResolved":false,"comments":{"nodes":[{"databaseId":12}]}},{"id":"PRRT_77","isResolved":false,"comments":{"nodes":[{"databaseId":77}]}},{"id":"PRRT_88","isResolved":true,"comments":{"nodes":[{"databaseId":88}]}},{"id":"PRRT_99","isResolved":false,"comments":{"nodes":[{"databaseId":99}]}}],"pageInfo":{"hasNextPage":false,"endCursor":"c1"}}}}}}`))
+					if !strings.Contains(string(body), "fullDatabaseId") {
+						t.Error("missing full comment ID")
+					}
+					_, _ = w.Write([]byte(`{"data":{"repository":{"pullRequest":{"state":"` + c.state + `","reviewThreads":{"nodes":[{"id":"PRRT_12","isResolved":false,"comments":{"nodes":[{"fullDatabaseId":"2147483648"}]}},{"id":"PRRT_77","isResolved":false,"comments":{"nodes":[{"fullDatabaseId":"77"}]}},{"id":"PRRT_88","isResolved":true,"comments":{"nodes":[{"fullDatabaseId":"88"}]}},{"id":"PRRT_99","isResolved":false,"comments":{"nodes":[{"fullDatabaseId":"99"}]}}],"pageInfo":{"hasNextPage":false,"endCursor":"c1"}}}}}}`))
 				}
 			}))
 			defer s.Close()
-			got, err := testGitHub(s, "synthetic-secret").ResolveCommentThreads(t.Context(), "owner/repo", 7, []int64{12, 77, 88, 5})
+			got, err := testGitHub(s, "synthetic-secret").ResolveCommentThreads(t.Context(), "owner/repo", 7, []int64{12, 77, 88, 5, 2147483648})
 			if err != nil || got != c.want || reads != 1 || strings.Join(writes, ",") != c.writes {
 				t.Fatal(got, err, reads, writes)
 			}

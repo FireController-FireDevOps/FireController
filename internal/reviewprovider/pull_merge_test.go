@@ -2,6 +2,7 @@ package reviewprovider
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -101,6 +102,59 @@ func TestPullMergeGraphQLPinsAndClassifiesActions(t *testing.T) {
 			}
 			if writes.Load() != wantWrites {
 				t.Fatalf("writes=%d, want %d", writes.Load(), wantWrites)
+			}
+		})
+	}
+}
+
+func TestPullMergeTargetReadsStayReads(t *testing.T) {
+	calls := 0
+	g := &GitHub{baseURL: "http://127.0.0.1:1234", httpClient: &http.Client{Transport: ciRoundTripper(func(*http.Request) (*http.Response, error) {
+		calls++
+		return nil, errors.New("offline")
+	})}}
+	held := errors.New("read held")
+	g.SetReadGate(func(context.Context) error { return held })
+	if _, err := g.ReadPullMergeTarget(t.Context(), "owner/repo", 20, 7); !errors.Is(err, held) || calls != 0 {
+		t.Fatalf("gate error %v, calls %d", err, calls)
+	}
+	g.SetReadGate(nil)
+	_, err := g.ReadPullMergeTarget(t.Context(), "owner/repo", 20, 7)
+	var failure *Error
+	if !errors.As(err, &failure) || failure.OutcomeUnknown || calls != 1 {
+		t.Fatalf("transport failure %+v, calls %d", failure, calls)
+	}
+}
+
+func TestPullMergeTargetChangedBeforeDispatch(t *testing.T) {
+	for _, action := range []string{"merge", "enable", "disable"} {
+		t.Run(action, func(t *testing.T) {
+			var reads, writes atomic.Int64
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var in struct{ Query string }
+				if json.NewDecoder(r.Body).Decode(&in) != nil || in.Query != pullMergeTargetQuery {
+					writes.Add(1)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				pull := metadataPairFixture()["data"].(map[string]any)["repository"].(map[string]any)["p0"].(map[string]any)
+				pull["id"] = "PR_synthetic7"
+				if reads.Add(1) > 1 {
+					pull["baseRefName"] = "other"
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"repository": map[string]any{
+					"mergeCommitAllowed": true, "squashMergeAllowed": false, "rebaseMergeAllowed": false, "pullRequest": pull,
+				}}})
+			}))
+			defer srv.Close()
+			g := testGitHub(srv, "synthetic")
+			target, err := g.ReadPullMergeTarget(t.Context(), "owner/repo", 20, 7)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = g.ChangePullMerge(t.Context(), target, action, "local")
+			if !hasCode(err, "github_merge_target_changed") || reads.Load() != 2 || writes.Load() != 0 {
+				t.Fatalf("reads=%d writes=%d err=%v", reads.Load(), writes.Load(), err)
 			}
 		})
 	}

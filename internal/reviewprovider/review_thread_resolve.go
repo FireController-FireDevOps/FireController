@@ -12,7 +12,7 @@ const reviewThreadRootsQuery = `query FireControllerReviewThreadRoots($owner: St
   pullRequest(number: $number) {
    state
    reviewThreads(first: 100, after: $after) {
-    nodes { id isResolved comments(first: 1) { nodes { databaseId } } }
+    nodes { id isResolved comments(first: 1) { nodes { fullDatabaseId } } }
     pageInfo { hasNextPage endCursor }
    }
   }
@@ -34,7 +34,7 @@ type reviewThreadRootsResponse struct {
 						Resolved bool   `json:"isResolved"`
 						Comments struct {
 							Nodes []struct {
-								DatabaseID int64 `json:"databaseId"`
+								DatabaseID int64 `json:"fullDatabaseId,string"`
 							} `json:"nodes"`
 						} `json:"comments"`
 					} `json:"nodes"`
