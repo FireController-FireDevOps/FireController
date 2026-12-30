@@ -80,7 +80,13 @@ const progress: ReviewRoundProgress = {
   pending_execution: 0,
   pending_adjudication: 0,
 };
+const countdownClock = Date.parse('2026-11-15T06:00:00Z');
+function freezeCountdownClock() {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(countdownClock);
+}
 afterEach(() => {
+  if (vi.isFakeTimers()) vi.useRealTimers();
   archive.items = [];
   sizing.capacity = 6;
 });
@@ -995,6 +1001,7 @@ it('shows an older Hosted capacity holder and identifies it from another waiting
 });
 
 it('names a running Hosted review as the blocker only until CodeRabbit confirms its start', () => {
+  freezeCountdownClock();
   const running = { ...attempt, channel: 'hosted' as const, source_run_id: '', trigger_id: '42' };
   const current = { ...progress, channel: 'hosted' as const, used: 0 };
   const until = new Date(Date.now() + 42 * 60_000 - 100).toISOString();
@@ -1018,7 +1025,7 @@ it('names a running Hosted review as the blocker only until CodeRabbit confirms 
 });
 
 describe('every waiting lane shows its place, then what it waits for', () => {
-  const until = new Date(Date.now() + 42 * 60_000 - 100).toISOString();
+  const until = new Date(countdownClock + 42 * 60_000 - 100).toISOString();
   const lane = (channel: 'cli' | 'hosted', html: string) =>
     (html.split(`aria-label="${channel} current review state"`)[1] ?? '').split('<section class="review-lane"')[0]!;
   const card = (
@@ -1047,6 +1054,7 @@ describe('every waiting lane shows its place, then what it waits for', () => {
   });
 
   it('names the Hosted limit first, then the PR before it', () => {
+    freezeCountdownClock();
     const third = { place: 3, place_behind: 88 };
     const limited = card('hosted', third, { text: 'Queued', waitingOn: 87 }, undefined, until);
     expect(limited).toMatch(/3rd in Hosted queue[\s\S]*Rate limit · retry in 42m/u);
@@ -1072,6 +1080,7 @@ describe('every waiting lane shows its place, then what it waits for', () => {
   });
 
   it('keeps the time a requested review has waited beside its place', () => {
+    freezeCountdownClock();
     const queued_since = new Date(Date.now() - 5 * 60_000).toISOString();
     const requested = card('hosted', { place: 2, place_behind: 88, pending: 1, pending_execution: 1, queued_since });
     expect(requested).toMatch(/2nd in Hosted queue · 5m/u);
@@ -1080,6 +1089,7 @@ describe('every waiting lane shows its place, then what it waits for', () => {
   });
 
   it('reads the same on CLI', () => {
+    freezeCountdownClock();
     const second = { place: 2, place_behind: 88 };
     expect(card('cli', second)).toMatch(/2nd in CLI queue[\s\S]*after #88 CLI/u);
     expect(card('cli', second, { text: 'Quota wait · in 20m', description: 'Used up.' })).toMatch(
@@ -1095,6 +1105,7 @@ describe('every waiting lane shows its place, then what it waits for', () => {
   });
 
   it('leaves a pause, a hold and owed work to their own labels', () => {
+    freezeCountdownClock();
     const second = { place: 2, place_behind: 88 };
     expect(card('hosted', second, undefined, undefined, until, 'Fix in progress')).not.toContain('in Hosted queue');
     expect(card('hosted', second, { text: 'Too many files' })).not.toContain('in Hosted queue');
@@ -1218,6 +1229,7 @@ it('dates the incomplete-import label from the exact request after the Hosted sl
 
 describe('queue position, provider retry, and current decisions are independent', () => {
   it('shows a verified Hosted position plus its retry clock without a redundant request count', () => {
+    freezeCountdownClock();
     const wait = { paused: false, retry_not_before: new Date(Date.now() + 3 * 60_000 - 100).toISOString() };
     const hosted = { ...progress, channel: 'hosted' as const, pending: 1, pending_execution: 1, wait };
     const third = markup([], [], { ...hosted, queue: { ahead_count: 2 } });
@@ -1230,6 +1242,7 @@ describe('queue position, provider retry, and current decisions are independent'
   });
 
   it('shows the project’s known Hosted rate limit on a card without its own wait', () => {
+    freezeCountdownClock();
     const until = new Date(Date.now() + 42 * 60_000 - 100).toISOString();
     const queued = {
       ...progress,
@@ -1254,6 +1267,7 @@ describe('queue position, provider retry, and current decisions are independent'
   });
 
   it('names CodeRabbit’s chat limit instead of the review limit', () => {
+    freezeCountdownClock();
     const at = (minutes: number) => new Date(Date.now() + minutes * 60_000 - 100).toISOString();
     const queued = {
       ...progress,
@@ -1282,6 +1296,7 @@ describe('queue position, provider retry, and current decisions are independent'
   });
 
   it('puts the Hosted queue position and retry on the round summary line during adjudication', () => {
+    freezeCountdownClock();
     const wait = { paused: false, retry_not_before: new Date(Date.now() + 42 * 60_000 - 100).toISOString() };
     const hosted = {
       ...progress,
@@ -1319,6 +1334,7 @@ describe('queue position, provider retry, and current decisions are independent'
   });
 
   it('shows how long a request has queued, and drops it once the review starts', () => {
+    freezeCountdownClock();
     const queued_since = new Date(Date.now() - 14 * 60_000 - 5_000).toISOString();
     const waiting = { ...progress, pending: 1, pending_execution: 1, queue: { ahead_count: 0 }, queued_since };
     expect(markup([], [], waiting)).toContain('1st in CLI queue · 14m');
@@ -1337,6 +1353,7 @@ describe('queue position, provider retry, and current decisions are independent'
   });
 
   it('names every unfinished review beside whatever is owed now', () => {
+    freezeCountdownClock();
     const wait = { paused: false, retry_not_before: new Date(Date.now() + 42 * 60_000).toISOString() };
     const queued_since = new Date(Date.now() - 60_000).toISOString();
     const source_retry = {
