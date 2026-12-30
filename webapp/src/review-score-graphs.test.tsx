@@ -5,6 +5,7 @@ import {
   ReviewLevelledOffLine,
   ReviewScoreGraphs,
   roundScores,
+  scoreKeyIndex,
   sinceMajor,
 } from './review-score-graphs';
 import type { ReviewAcceptedSeverity, ReviewRunSummary } from './types';
@@ -51,6 +52,18 @@ describe('review score graphs', () => {
     expect(adjacentScoreIndex(1, 2, -1)).toBe(0);
     expect(adjacentScoreIndex(1, 2, 1)).toBe(2);
     expect(adjacentScoreIndex(-1, 0, -1)).toBe(-1);
+  });
+
+  it('lets keyboard activation open the current round even when there is only one', () => {
+    expect(scoreKeyIndex('Enter', -1, 0)).toBe(0);
+    expect(scoreKeyIndex(' ', -1, 0)).toBe(0);
+    expect(scoreKeyIndex('Enter', -1, 2)).toBe(2);
+    expect(scoreKeyIndex(' ', 1, 2)).toBe(1);
+    expect(scoreKeyIndex('ArrowLeft', -1, 2)).toBe(1);
+    expect(scoreKeyIndex('ArrowRight', 1, 2)).toBe(2);
+    expect(scoreKeyIndex('ArrowLeft', -1, 0)).toBe(-1);
+    expect(scoreKeyIndex('ArrowRight', -1, 0)).toBe(1);
+    expect(scoreKeyIndex('Tab', -1, 0)).toBeUndefined();
   });
 
   it('weights accepted findings, numbers loaded rounds from the total and smooths over three rounds', () => {

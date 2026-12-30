@@ -124,6 +124,13 @@ export function adjacentScoreIndex(picked: number, last: number, by: number): nu
   return (picked < 0 ? last : picked) + by;
 }
 
+export function scoreKeyIndex(key: string, picked: number, last: number): number | undefined {
+  if (key === 'Enter' || key === ' ') return picked < 0 ? last : picked;
+  if (key === 'ArrowLeft') return adjacentScoreIndex(picked, last, -1);
+  if (key === 'ArrowRight') return adjacentScoreIndex(picked, last, 1);
+  return undefined;
+}
+
 function Bars({
   title,
   points,
@@ -153,10 +160,9 @@ function Bars({
     pick(Math.min(last, Math.max(0, index)));
   };
   const move = (event: KeyboardEvent) => {
-    const by = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
-    if (!by) return;
+    const next = scoreKeyIndex(event.key, picked, last);
+    if (next === undefined) return;
     event.preventDefault();
-    const next = adjacentScoreIndex(picked, last, by);
     if (points[next]) pick(next);
   };
   const current = points[picked] ?? points[last];
