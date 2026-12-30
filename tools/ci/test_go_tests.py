@@ -907,7 +907,9 @@ class RunEndToEndTests(unittest.TestCase):
         self.assertTrue(list(logs.glob("*.json")), "--keep-logs directory was not kept")
 
     def test_failing_run_reports_the_failure_on_disk_temp(self):
+        self.addCleanup(os.umask, os.umask(0o002))
         code, output = self.main("run", "--no-race", "--jobs", "2", "--packages", "./...", "--disk-temp")
+        self.assertEqual(os.umask(0o022), 0o022, "go tests inherited the calling shell's umask")
         self.assertEqual(code, 1, output)
         self.assertIn("FAIL fail", output)
         self.assertIn("fixture failure marker", output)

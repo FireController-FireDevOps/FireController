@@ -76,7 +76,7 @@ Stack PRs into `main` are slices of `develop`, and `develop` must contain every 
 - **A new Python file in `tools/deploy`** also goes in `MODULES` in `tools/install/deploy_helper_package.py`, or deploys refuse to start. Host tools that a deploy does not load live elsewhere, such as `tools/restore-proof`.
 - **Stored data that changes on every start** needs excluding in `tools/packagedsmoke/upgrade_test.go`, which compares the whole database across restarts.
 - **Expected "not available" answers** the website asks for should be a normal reply with a flag, not an HTTP error. The browser smoke fails on any status of 400 or above that it does not know.
-- **File permission tests** expect `umask 022`. With 002 or 077, some fail for no real reason.
+- **File permission tests** expect `umask 022`. `make test-changed` sets it. In a plain `go test` with 002 or 077, some fail for no real reason.
 - **Unpushed commits for `develop`** are rebased onto the newest `develop`, not merged with it. A deploy follows only first parents, so a merge can hide commits that already passed.
 - **Bulk GitHub reads** (more than a few dozen calls) run one at a time and stop while a reserve of the hourly allowance is left. Agents and the server can share one GitHub login, and a drained allowance stops the server's own reads.
 

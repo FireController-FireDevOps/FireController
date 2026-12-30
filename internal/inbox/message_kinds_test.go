@@ -88,6 +88,11 @@ func TestMessageKindLifecycle(t *testing.T) {
 	if got := read(q.ID, f.clientA, f.sender, "/delivery"); got.QuestionState != "answered" || !got.Seen || !got.Acknowledged || got.CloseReason != "" {
 		t.Fatalf("reply did not settle the earlier question: %+v", got)
 	}
+	var answered receipt
+	decode(t, f.request("POST", ackPath, f.clientA, f.recipient, "ack-after-answer", struct{}{}), http.StatusOK, &answered)
+	if got := read(q.ID, f.clientA, f.sender, "/delivery"); answered.Outcome != "unchanged" || got.QuestionState != "answered" || got.CloseReason != "" {
+		t.Fatalf("acknowledging an answered question changed it: %+v, %+v", answered, got)
+	}
 	if got := read(q2.ID, f.clientA, f.sender, "/delivery"); got.QuestionState != "open" {
 		t.Fatalf("reply closed a question newer than its target: %+v", got)
 	}

@@ -141,9 +141,11 @@ func jobUpdateSchema() map[string]any {
 	properties := schema["properties"].(map[string]any)
 	properties["add_blocker"] = map[string]any{"type": "object", "additionalProperties": false, "required": []string{"kind"},
 		"properties": map[string]any{
-			"kind":   map[string]any{"type": "string", "enum": []string{"job", "pr_merged", "ci", "command", "person", "text"}},
-			"job_id": text(128), "pull_number": map[string]any{"type": "integer", "minimum": 1, "maximum": 2147483647},
-			"worker_id": text(128), "text": text(jobblocker.MaxTextBytes),
+			"kind":         map[string]any{"type": "string", "enum": []string{"job", "pr_merged", "ci", "command", "person", "text"}},
+			"job_id":       map[string]any{"type": "string", "maxLength": 128, "description": "For job, and nothing else with it."},
+			"pull_number":  map[string]any{"type": "integer", "minimum": 1, "maximum": 2147483647, "description": "For pr_merged and ci, and nothing else with it."},
+			"worker_id":    map[string]any{"type": "string", "maxLength": 128, "description": "For person."},
+			"text":         map[string]any{"type": "string", "maxLength": jobblocker.MaxTextBytes, "description": fmt.Sprintf("For person, text and command, at most %d UTF-8 bytes. The other kinds refuse it: explain those in progress.", jobblocker.MaxTextBytes)},
 			"command_id":   map[string]any{"type": "string", "minLength": 1, "maxLength": 128, "description": "For command: the ID your machine's command runner printed for a command that runs apart from this chat."},
 			"wait_seconds": map[string]any{"type": "integer", "minimum": jobblocker.MinWaitSeconds, "maximum": jobblocker.MaxWaitSeconds, "description": "For command: the longest wait. You are woken then even if nothing is known about the command."},
 		}}

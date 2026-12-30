@@ -134,7 +134,7 @@ Controller notifications are one-way root reports with optional wire `origin_kin
 | `GET /conversations/{conversation_id}` | Chronological full messages with root and reply IDs. Pages can stop before `limit` to fit 4 MiB of encoded JSON. Follow `cursor` when `has_more` is true. Only reports on the returned page can be marked seen. |
 | `POST /messages/{message_id}/seen` | Strict `{}` body. The recipient marks seen. Worker reports then leave the pending inbox. |
 | `GET /messages/{message_id}` | One full message in the bound project. |
-| `POST /messages/{message_id}/ack` | `{}` acknowledges a report and marks it seen. `{close_reason}` closes a question as obsolete and returns outcome `closed`. |
+| `POST /messages/{message_id}/ack` | `{}` acknowledges a report and marks it seen. `{close_reason}` closes a question as obsolete and returns outcome `closed`. An open question refuses `{}`; an answered or closed one returns `unchanged`. |
 | `POST /messages/seen`, `POST /messages/ack` | Select `message_ids` (1–500 distinct IDs) or `through_message_id` (pending messages through that ID, in delivery order, up to 500 per call). Open questions are skipped. The receipt adds `skipped` and `skipped_ids` when applicable. The standard receipt fields are `changed`, `unchanged`, `ids`, `more` and `outcome`. Use a new key when continuing a `more` receipt. |
 
 For Controller-origin inbox reads, add `attention=true` to include structured attention subjects on matching Controller items. Also add `attention_rounds=true` to include review-round subjects; without it, those notices can still appear as ordinary Controller messages. These flags enrich previews only; they do not return full message bodies or change receipts.
