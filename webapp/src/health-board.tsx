@@ -119,6 +119,10 @@ export function HealthBoard({ own }: { own?: OwnIssues }) {
     (a, b) => computerStates[a.state][1] - computerStates[b.state][1],
   );
   const mine = summary((own?.open ?? []).filter(aboutFireController));
+  const controllerTile =
+    mine.state === 'ok' && (own?.loading || own?.error)
+      ? ({ text: own.loading ? 'Checking' : 'Can’t be checked', state: 'off' } as const)
+      : mine;
   const backups = useBackups();
   const wrong = summary((own?.open ?? []).filter(aboutBackups));
   const headline = backups.loading
@@ -164,7 +168,9 @@ export function HealthBoard({ own }: { own?: OwnIssues }) {
   return (
     <div className="health-board">
       <div className="health-tiles" role="group" aria-label="Places">
-        {own && <Tile name="FireController" {...mine} pressed={!shown && !showBackups} pick={() => setPicked('')} />}
+        {own && (
+          <Tile name="FireController" {...controllerTile} pressed={!shown && !showBackups} pick={() => setPicked('')} />
+        )}
         <Tile
           icon="backups"
           name="Backups"

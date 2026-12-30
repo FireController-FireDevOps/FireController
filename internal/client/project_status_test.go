@@ -310,3 +310,19 @@ func statusClient(t *testing.T, suffix string, reply any) *client.Client {
 	t.Cleanup(s.Close)
 	return newClient(t, s)
 }
+
+func TestRenameAcceptsStoredWorkerNames(t *testing.T) {
+	r := client.RenameWorkerRequest{ExpectedName: "Team\tA", Name: "Renamed"}
+	if err := client.ValidateRenameWorker(r); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.ValidateRenameWorker(client.RenameWorkerRequest{ExpectedName: r.Name, Name: r.ExpectedName}); err == nil {
+		t.Fatal("new name validation weakened")
+	}
+	for _, old := range []string{"", " Team", "Team ", strings.Repeat("a", 201), "\xff"} {
+		r.ExpectedName = old
+		if client.ValidateRenameWorker(r) == nil {
+			t.Fatalf("accepted invalid stored name %q", old)
+		}
+	}
+}

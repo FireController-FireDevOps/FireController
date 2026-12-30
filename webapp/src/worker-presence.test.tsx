@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { Api } from './api';
 import { WorkerPresenceView, dismissWorkerPresence } from './worker-presence-view';
-import { presenceSelection, validWorkerPresence, type WorkerPresence } from './worker-presence';
+import { presenceSelection, type WorkerPresence } from './worker-presence';
 const worker = 'worker_' + 'a'.repeat(32),
   other = 'worker_' + 'b'.repeat(32);
 const project = { id: 'project_one', name: 'Contact', github_repository_id: 1, repository: 'owner/project' };
@@ -70,12 +70,13 @@ describe('worker client contact', () => {
       { ...value, items: [{ ...value.items[0], worker_id: other }] },
       { ...value, items: [{ ...value.items[0], last_seen_at: null }] },
       { ...value, observed_since: 'bad-date' },
+      { ...value, evaluated_at: '0001-01-01T00:00:00Z' },
     ]) {
       fetch.mockResolvedValue(json(result));
       await expect(api.workerPresence([worker])).rejects.toMatchObject({ code: 'invalid_response' });
     }
   });
-  it('keeps unknown, attached and last contact distinct from job progress', () => {
+  it('keeps unknown, attached and last contact distinct from job progress', async () => {
     const unknown = renderToStaticMarkup(<WorkerPresenceView value={undefined} worker={worker} name="Builder" />);
     expect(unknown).toContain('Contact unknown');
     expect(unknown).toContain('does not mean this worker is stopped or paused');
@@ -100,9 +101,17 @@ describe('worker client contact', () => {
     expect(attached).toContain('Client attached');
     expect(attached).not.toContain('Working');
     expect(attached).toContain('does not indicate model activity');
-    expect(validWorkerPresence({ ...value, evaluated_at: '2026-10-18T00:00:00Z' }, project.id, [worker])).toBe(true); // Server wall-clock rollback is informational, not corrupt contact.
+    // Server wall-clock rollback is informational, not corrupt contact.
+    const rollback = { ...value, evaluated_at: '2026-10-18T00:00:00Z' };
     const recent = { ...value, complete: false, items: [{ ...value.items[0], attached: false }] };
-    expect(validWorkerPresence(recent, project.id, [worker])).toBe(true);
+    const api = await connected();
+    for (const response of [rollback, recent]) {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => json(response)),
+      );
+      expect(await api.workerPresence([worker])).toEqual(response);
+    }
     const html = renderToStaticMarkup(<WorkerPresenceView value={recent} worker={worker} name="Builder" />);
     expect(html).toContain('Last contact');
     expect(html).toContain('Some client contact could not be retained');

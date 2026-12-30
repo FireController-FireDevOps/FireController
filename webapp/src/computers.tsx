@@ -22,8 +22,9 @@ function size(megabytes: number, withUnit = true): string {
 }
 
 function Events({ events }: { events: ComputerEvent[] }) {
-  return events.map((event) => (
-    <div className="computer-event" key={`${event.at} ${event.state}`}>
+  // Several rows can share a second and state. These display-only rows have no local state.
+  return events.map((event, index) => (
+    <div className="computer-event" key={index}>
       <p className="item-meta">
         <span>
           <RelativeTime value={event.at} />

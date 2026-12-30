@@ -178,7 +178,7 @@ type WorkerRenameReceipt struct {
 }
 
 func ValidateRenameWorker(r RenameWorkerRequest) error {
-	if ValidateCreateWorker(CreateWorkerRequest{Name: r.Name}) != nil || ValidateCreateWorker(CreateWorkerRequest{Name: r.ExpectedName}) != nil {
+	if ValidateCreateWorker(CreateWorkerRequest{Name: r.Name}) != nil || !cleanText(r.ExpectedName, 200) {
 		return mutationValidation()
 	}
 	return nil

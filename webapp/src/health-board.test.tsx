@@ -27,5 +27,25 @@ it('waits for the first issue list before opening a failing backup', () => {
   };
   expect(renderToStaticMarkup(<HealthBoard own={own} />)).toContain('aria-label="FireController"');
   expect(renderToStaticMarkup(<HealthBoard own={{ ...own, loading: false }} />)).toContain('aria-label="Backups"');
+  const tile = (change: Partial<OwnIssues>) =>
+    renderToStaticMarkup(<HealthBoard own={{ ...own, ...change }} />).split('</button>')[0];
+  expect(tile({})).toContain('Checking');
+  expect(tile({ loading: false, error: new Error() })).toContain('Can’t be checked');
+  expect(tile({ loading: false })).toContain('Fine');
+  const warning: OwnIssues['open'][number] = {
+    id: 'example',
+    kind: 'disk_low',
+    severity: 'warning',
+    state: 'open',
+    detail: 'Low disk',
+    first_seen_at: '2026-10-12T01:00:00Z',
+    last_seen_at: '2026-10-12T01:00:00Z',
+    occurrences: 1,
+    reminders: 0,
+  };
+  expect(tile({ open: [warning] })).toContain('1 warning');
+  expect(tile({ error: new Error(), loading: false, open: [{ ...warning, severity: 'critical' }] })).toContain(
+    '1 critical',
+  );
   expect(renderToStaticMarkup(<HealthBoard />)).toContain('aria-label="Backups"');
 });

@@ -16,18 +16,21 @@ export function presenceWorkers(value: unknown): value is string[] {
 export function presenceSelection(workers: string[]): string[] {
   return [...workers].sort().slice(0, 100);
 }
+function contactTime(value: unknown): boolean {
+  return sessionExpiry(value) && !/^0001-01-01T00:00:00(?:\.0+)?Z$/u.test(value);
+}
 export function validWorkerPresence(value: unknown, project: string, workers: string[]): value is WorkerPresence {
   if (
     !conforms(value, 'WorkerPresence') ||
     value.project_id !== project ||
-    !sessionExpiry(value.evaluated_at) ||
-    !sessionExpiry(value.observed_since) ||
+    !contactTime(value.evaluated_at) ||
+    !contactTime(value.observed_since) ||
     value.items.length !== workers.length
   )
     return false;
   return value.items.every(
     (item, index) =>
       item.worker_id === workers[index] &&
-      (item.last_seen_at === null ? !item.attached : !!sessionExpiry(item.last_seen_at)),
+      (item.last_seen_at === null ? !item.attached : contactTime(item.last_seen_at)),
   );
 }
