@@ -55,16 +55,25 @@ try {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   await page.setContent(html);
   await page.evaluate(() => document.fonts.ready);
-  const wrapped = await page.$$eval('.review-pill-status', (nodes) =>
+  const overflow = await page.$$eval('.review-pill-status', (nodes) =>
     nodes
-      .filter((node) => node.getBoundingClientRect().height > parseFloat(getComputedStyle(node).lineHeight) * 1.5)
+      .filter((node) => {
+        const label = node.getBoundingClientRect();
+        if (label.height > parseFloat(getComputedStyle(node).lineHeight) * 1.5) return true;
+        // Measure the text itself, including nested counts, even if CSS clips it.
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        const text = range.getBoundingClientRect();
+        const pill = node.parentElement.getBoundingClientRect();
+        return text.left < Math.max(label.left, pill.left) - 0.5 || text.right > Math.min(label.right, pill.right) + 0.5;
+      })
       .map(
         (node) =>
           `${node.closest('[id]').id}: "${node.textContent}" in a ${Math.round(node.parentElement.getBoundingClientRect().width)}px pill`,
       ),
   );
-  if (wrapped.length) {
-    console.error(`pill-label-fit: labels wrap onto two lines:\n  ${wrapped.join('\n  ')}`);
+  if (overflow.length) {
+    console.error(`pill-label-fit: labels wrap or overflow:\n  ${overflow.join('\n  ')}`);
     process.exit(1);
   }
   console.log(`pill-label-fit: ${LABELS.length} labels fit on one line at ${PILL_WIDTH}px`);
