@@ -129,7 +129,7 @@ func (c *Client) checkpointMutation(ctx context.Context, key string, path []stri
 			return decodeReviewResponse(data, value.Operation)
 		}
 		value.Receipt = &ReviewRequestReceipt{}
-		return decodeReviewResponse(data, value.Receipt)
+		return decodeReviewReceiptWithoutSize(data, value.Receipt)
 	}
 	if err = c.requestBoundedOptions(ctx, http.MethodPost, path, nil, true, key, body, http.StatusAccepted, true, &value, 16<<10, decode, &sourceWaitOptions{seconds: seconds, status: &status}); err != nil {
 		return ReviewCheckpointResult{}, err
