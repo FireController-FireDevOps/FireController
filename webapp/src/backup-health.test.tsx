@@ -74,6 +74,26 @@ describe('private recorded backup status', () => {
     expect(backupHeadline(health, backupStatusClock(health, false, woke)).state).toBe('off');
     expect(backupStatusClock(undefined, true, woke)).toBe(woke);
   });
+  it.each([
+    '2026-02-30T10:00:00Z',
+    '2100-02-29T10:00:00Z',
+    '2026-04-31T10:00:00Z',
+    '2026-10-23T24:00:00Z',
+    '2026-10-23T10:60:00Z',
+    '2026-10-23T10:00:60Z',
+    '2026-10-23T10:00:00.1234567890Z',
+  ])('rejects invalid backup timestamps without normalizing %s', (stamp) => {
+    expect(validBackupHealth({ ...health, checked_at: stamp })).toBe(false);
+    expect(validBackupHealth({ ...health, local: { ...health.local, last_attempt_at: stamp } })).toBe(false);
+    expect(validBackupHealth({ ...health, restore: { ...health.restore, last_success_at: stamp } })).toBe(false);
+    expect(validBackupHealth({ ...health, offsite: [{ ...health.offsite[0], last_transfer_at: stamp }] })).toBe(false);
+  });
+  it.each(['2000-02-29T23:59:59.123456789Z', '2024-02-29T00:00:00Z', '2026-04-30T10:00:00.1Z'])(
+    'accepts valid UTC backup timestamps including %s',
+    (stamp) => {
+      expect(validBackupHealth({ ...health, checked_at: stamp })).toBe(true);
+    },
+  );
   it('rejects invalid states, labels and timestamps but accepts added fields', () => {
     for (const bad of [
       { ...health, offsite: [{ label: 'x', state: 'success' }] },

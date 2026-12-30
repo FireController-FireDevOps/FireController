@@ -41,9 +41,22 @@ func (c *Client) StuckWork(ctx context.Context) (StuckWorkList, error) {
 	if err := c.get(ctx, c.projectPath("health", "issues"), url.Values{"stuck_work": {"true"}}, true, &result); err != nil {
 		return StuckWorkList{}, err
 	}
-	out := StuckWorkList{ProjectID: c.identity.ProjectID, Items: []StuckWork{}}
+	// A local profile may store the handle. Resolve it once for this list
+	// through the selected project, never from a row in the response.
+	projectID := c.identity.ProjectID
+	if c.credentialFile != "" && handlePattern.MatchString(projectID) {
+		var project ProjectSummary
+		if err := c.requestBounded(ctx, http.MethodGet, c.projectPath(), nil, true, "", nil, http.StatusOK, false, &project, 8<<10, decodeResponse); err != nil {
+			return StuckWorkList{}, err
+		}
+		if !validID(project.ID) || (project.ID != projectID && project.Handle != projectID) {
+			return StuckWorkList{}, invalidResponse()
+		}
+		projectID = project.ID
+	}
+	out := StuckWorkList{ProjectID: projectID, Items: []StuckWork{}}
 	for _, item := range result.StuckWork {
-		if item.ProjectID != c.identity.ProjectID || item.Reminders < 0 || item.Detail == "" || !validTimestamp(item.Since) || item.PullNumber != 0 && !validPullNumber(item.PullNumber) {
+		if item.ProjectID != projectID || item.Reminders < 0 || item.Detail == "" || !validTimestamp(item.Since) || item.PullNumber != 0 && !validPullNumber(item.PullNumber) {
 			return StuckWorkList{}, invalidResponse()
 		}
 		out.Items = append(out.Items, item)

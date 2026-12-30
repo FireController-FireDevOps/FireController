@@ -11,11 +11,11 @@ function object(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 function stamp(value: unknown): value is string {
-  return (
-    typeof value === 'string' &&
-    /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?Z$/.test(value) &&
-    Number.isFinite(Date.parse(value))
-  );
+  if (typeof value !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?Z$/.test(value)) return false;
+  // Reject rollover (February 30 or 24:00) without rounding fractional seconds.
+  const second = value.slice(0, 19);
+  const time = Date.parse(second + 'Z');
+  return Number.isFinite(time) && new Date(time).toISOString().slice(0, 19) === second;
 }
 const states = new Set(['healthy', 'running', 'failed', 'overdue', 'unconfigured', 'unknown']);
 function row(value: BackupHealthRow, offsite = false): boolean {
