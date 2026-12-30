@@ -118,3 +118,28 @@ func TestClaudeMalformedAccountingStillScansForSpend(t *testing.T) {
 		t.Fatal("incomplete accounting should discard the reading and leave the scheduled retry in place")
 	}
 }
+
+func TestClaudeRefreshStopsOnOutputOverflow(t *testing.T) {
+	home := t.TempDir()
+	mockUsage(t, home)
+	// No provider or real usage command. One oversized stream with the charge at the end.
+	const command = `#!/bin/sh
+printf '%1048577s' ' '
+printf '%s\n' '{"type":"result","total_cost_usd":0.1}'
+`
+	if err := os.WriteFile(filepath.Join(home, "claude"), []byte(command), 0700); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	watchClaudeUsage(ctx, home)
+	if ctx.Err() != nil {
+		t.Fatal("overflow did not stop scheduled refresh")
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(claudeUsagePath(home)), "claude-usage-stopped")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(claudeUsagePath(home)); !os.IsNotExist(err) {
+		t.Fatal("persisted incomplete accounting")
+	}
+}

@@ -104,3 +104,7 @@ flags. They do not receive message causes, sender IDs, sample resource IDs,
 destination details or private inbox flags. Project managers additionally
 see retained peer attention metadata and destination details, never message
 bodies or pause reasons.
+
+## Staged usage checks
+
+The optional Claude usage timer stops if a report exceeds 1 MiB. A truncated report could hide a charge. The helper discards the reading and uses the same stop marker as for reported model use. Check the installed command before clearing the marker.
