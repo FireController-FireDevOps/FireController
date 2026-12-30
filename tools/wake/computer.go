@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 
@@ -169,10 +170,15 @@ func passOnAsks(ctx context.Context, config *Config, asks []computers.Ask) []com
 			told, err := sendIfWorking(ctx, config, client.WakeLocation{WakeLocationClaim: client.WakeLocationClaim{Kind: ask.ChatKind, Host: config.Host, Target: ask.ChatID}}, ask.Text)
 			if err != nil {
 				log.Printf("computer health: %s chat %s was not told: %s", ask.ChatKind, ask.ChatID, describe(err))
+				// The server removes every answered ask. Leave it pending only
+				// when we know the message could not have reached the chat.
+				if errors.Is(err, errBeforeMessage) || (ask.ChatKind == "codex" && !errors.Is(err, errSteerUnknown) && !permanent(err)) {
+					return
+				}
 			}
 			answers[i] = computers.Answer{ID: ask.ID, Told: told}
 		})
 	}
 	wg.Wait()
-	return answers
+	return slices.DeleteFunc(answers, func(a computers.Answer) bool { return a.ID == "" })
 }

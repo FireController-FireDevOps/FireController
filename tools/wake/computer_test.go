@@ -137,3 +137,33 @@ func TestPassOnAsksBoundsActivityWait(t *testing.T) {
 		}
 	})
 }
+
+func TestPressureAnswersOnlySettleKnownOrUncertainDelivery(t *testing.T) {
+	old := sendIfWorking
+	defer func() { sendIfWorking = old }()
+	sendIfWorking = func(_ context.Context, _ *Config, location client.WakeLocation, _ string) (bool, error) {
+		switch location.Target {
+		case "refused":
+			return false, errors.New("dial refused")
+		case "unknown":
+			return false, errSteerUnknown
+		case "handshake":
+			return false, errBeforeMessage
+		case "reply":
+			return false, errors.New("interrupted reply")
+		case "idle":
+			return false, nil
+		default:
+			return true, nil
+		}
+	}
+	asks := []computers.Ask{}
+	for _, id := range []string{"refused", "unknown", "idle", "sent"} {
+		asks = append(asks, computers.Ask{ID: id, ChatID: id, ChatKind: "codex"})
+	}
+	asks = append(asks, computers.Ask{ID: "handshake", ChatID: "handshake", ChatKind: "claude"}, computers.Ask{ID: "reply", ChatID: "reply", ChatKind: "claude"})
+	got := passOnAsks(t.Context(), &Config{}, asks)
+	if len(got) != 4 || got[3].ID != "reply" || got[3].Told || got[0].ID != "unknown" || got[0].Told || got[1].ID != "idle" || got[1].Told || got[2].ID != "sent" || !got[2].Told {
+		t.Fatal(got)
+	}
+}

@@ -874,3 +874,28 @@ func TestTurnSettlementPreservesOverlappingRetry(t *testing.T) {
 		saved(0)
 	})
 }
+
+func TestConfirmedLimitWithoutResetSurvivesFailedRead(t *testing.T) {
+	for _, reboot := range []bool{false, true} {
+		r, restart := newUsageRig(t)
+		r.fine(60)
+		if r.admit(t, "a") != 0 {
+			t.Fatal("healthy wake held")
+		}
+		r.gate.limitHit("a")
+		r.now = r.now.Add(usageHeldRecheck)
+		if reboot {
+			restart()
+		}
+		r.readErr = errors.New("temporarily unavailable")
+		wait := r.admit(t, "a")
+		if wait <= 0 || wait > time.Minute || r.admit(t, "b") <= 0 {
+			t.Fatalf("restart %t lost hold: %s", reboot, wait)
+		}
+		r.now = r.now.Add(wait)
+		r.readErr = nil
+		if r.admit(t, "a") != 0 {
+			t.Fatal("healthy reading did not release the wake")
+		}
+	}
+}
