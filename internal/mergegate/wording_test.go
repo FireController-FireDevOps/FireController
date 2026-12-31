@@ -99,7 +99,7 @@ func TestMergeGateNamesWhatCIWaitsFor(t *testing.T) {
 		f := newGateFixture()
 		f.ciErr = errors.New("private read diagnostic")
 		f.reconcile(t, &Reconciler{})
-		if got := githubStatusPayload(f.repo.FullName, f.statuses[f.pulls[0].MergeHint]).Description; got != "Held: PR #1 — "+ciUnread+"." {
+		if got := githubStatusPayload(f.repo.FullName, f.statuses[f.pulls[0].MergeHint]).Description; got != "Reviews closed. Held: PR #1 — "+ciUnread+"." {
 			t.Fatal(got)
 		}
 	})

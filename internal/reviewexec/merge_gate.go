@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/reviews"
 )
 
 // MergeGateProject pins the local configuration and policy used by a trusted
@@ -161,6 +162,12 @@ OR (o.state='held' AND EXISTS(SELECT 1 FROM review_execution_reservations r WHER
 	if count, err := subagentPending(ctx, tx, projectID, number); err != nil {
 		return "", err
 	} else if count > 0 {
+		return "review_evidence_pending", nil
+	}
+	// Closing a lane does not settle a Hosted review someone else asked for.
+	if pending, err := reviews.PendingExternalHosted(ctx, tx, projectID, project.RepositoryID, number, 1); err != nil {
+		return "", err
+	} else if len(pending) > 0 {
 		return "review_evidence_pending", nil
 	}
 	for _, channel := range []string{"cli", "hosted"} {

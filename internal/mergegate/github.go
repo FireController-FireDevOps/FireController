@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -28,10 +29,13 @@ import (
 const CheckName = reviewprovider.MergeGateContext
 
 const (
-	githubOrigin                 = "https://api.github.com"
-	githubCallTimeout            = 5 * time.Second
-	githubBodyLimit              = 4 << 20
-	maxUnknownWrites             = 128
+	githubOrigin      = "https://api.github.com"
+	githubCallTimeout = 5 * time.Second
+	githubBodyLimit   = 4 << 20
+	maxUnknownWrites  = 128
+	// GitHub gives up on a request after ten seconds, so a write it still does
+	// not show after this long never happened.
+	unknownWriteLimit            = 2 * time.Minute
 	githubStatusPageSize         = 100
 	githubStatusMaxPages         = 10
 	githubStatusDescriptionLimit = 140
@@ -68,9 +72,18 @@ type GitHubApp struct {
 	// held until the owned status is read back rather than repeated blindly.
 	slot          chan struct{}
 	credential    installationCredential
+	credentials   map[string]installationCredential
 	actor         statusCreator
-	unknownWrites map[string]statusPayload
+	unknownWrites map[string]unknownWrite
 }
+
+type unknownWrite struct {
+	statusPayload
+	sent time.Time
+}
+
+// errForeignStatus means somebody other than the App posted the latest status.
+var errForeignStatus = errors.New("GitHub merge gate context holds another account's status")
 
 // NewGitHubApp accepts a GitHub App RSA private key in PKCS#1 or PKCS#8 PEM.
 // The optional client supplies a transport and timeout. Requests always use
@@ -109,7 +122,8 @@ func NewGitHubApp(appID int64, installations map[string]int64, privateKeyPEM []b
 		client:        &ownedClient,
 		now:           time.Now,
 		slot:          make(chan struct{}, 1),
-		unknownWrites: make(map[string]statusPayload),
+		credentials:   make(map[string]installationCredential),
+		unknownWrites: make(map[string]unknownWrite),
 	}, nil
 }
 
@@ -168,18 +182,26 @@ func (a *GitHubApp) Publish(ctx context.Context, repo string, check Check) error
 	}
 	if current.ID != 0 && !a.ownsStatus(current, desired) && !a.ownsComparisonToReplace(repo, check, current) {
 		// A former synthetic comparison may later appear as a PR head. Its
-		// already-revoked App status supplies the same blocking fallback.
-		if check.Conclusion != "success" && strings.HasPrefix(check.ExternalID, "fc-head-v1:") &&
-			current.Creator == a.actor && current.Context == desired.Context && (current.State == "pending" || current.State == "failure") {
+		// already-revoked App status supplies the same blocking fallback. A
+		// head about to be approved takes the claim over while it is blocking.
+		blocking := check.Conclusion != "success" && strings.HasPrefix(check.ExternalID, "fc-head-v1:") &&
+			current.Creator == a.actor && current.Context == desired.Context && (current.State == "pending" || current.State == "failure")
+		switch {
+		case blocking && check.OnlyExisting:
 			return nil
+		case blocking:
+		case current.Creator != a.actor:
+			return errForeignStatus
+		default:
+			return errors.New("GitHub merge gate context is owned by a different status claim")
 		}
-		return errors.New("GitHub merge gate context is owned by a different status claim")
 	}
 	if unknown, ok := a.unknownWrites[key]; ok {
-		if current.ID == 0 || current.statusPayload != unknown {
+		if current.ID == 0 || current.statusPayload != unknown.statusPayload {
 			// Repeating a blocking state after a fresh ownership read is safe.
-			// Repeating or proceeding past an unconfirmed success is not.
-			if unknown.State == "success" || desired.State == "success" {
+			// Repeating or proceeding past an unconfirmed success is not, until
+			// it is too late for that write to land.
+			if (unknown.State == "success" || desired.State == "success") && a.now().Before(unknown.sent.Add(unknownWriteLimit)) {
 				return errors.New("GitHub merge gate status publication is still unconfirmed")
 			}
 		}
@@ -187,6 +209,11 @@ func (a *GitHubApp) Publish(ctx context.Context, repo string, check Check) error
 	}
 	if current.ID == 0 && check.OnlyExisting || current.statusPayload == desired {
 		return nil
+	}
+	if len(a.unknownWrites) >= maxUnknownWrites {
+		// A lost blocking status can only hold, so commits the gate has left
+		// behind must not use up the room for revocations.
+		maps.DeleteFunc(a.unknownWrites, func(_ string, write unknownWrite) bool { return write.State != "success" })
 	}
 	if len(a.unknownWrites) >= maxUnknownWrites {
 		return errors.New("too many unconfirmed GitHub merge gate status publications")
@@ -239,7 +266,8 @@ func (a *GitHubApp) installationToken(ctx context.Context, repo string) error {
 		return errors.New("GitHub merge gate repository has no configured installation")
 	}
 	now := a.now()
-	if a.credential.repository == repo && a.credential.ExpiresAt.After(now.Add(time.Minute)) {
+	if cached := a.credentials[repo]; cached.ExpiresAt.After(now.Add(time.Minute)) {
+		a.credential = cached
 		return nil
 	}
 	jwt, err := a.appJWT(now)
@@ -266,7 +294,7 @@ func (a *GitHubApp) installationToken(ctx context.Context, repo string) error {
 		}
 	}
 	credential.repository = repo
-	a.credential = credential
+	a.credential, a.credentials[repo] = credential, credential
 	return nil
 }
 
@@ -438,7 +466,7 @@ func (a *GitHubApp) postStatus(ctx context.Context, endpoint, key, sha string, d
 		return err
 	}
 	var status githubStatus
-	a.unknownWrites[key] = desired
+	a.unknownWrites[key] = unknownWrite{desired, a.now()}
 	code, _, err := a.appRequest(ctx, http.MethodPost, endpoint+"/statuses/"+sha, desired, &status, http.StatusCreated)
 	if err == nil && a.ownsStatus(status, desired) && status.statusPayload == desired {
 		delete(a.unknownWrites, key)
@@ -463,6 +491,7 @@ func (a *GitHubApp) postStatus(ctx context.Context, endpoint, key, sha string, d
 func (a *GitHubApp) appRequest(ctx context.Context, method, path string, input, output any, expectedStatus int) (int, http.Header, error) {
 	status, headers, err := a.request(ctx, method, path, a.credential.Token, input, output, expectedStatus)
 	if status == http.StatusUnauthorized {
+		delete(a.credentials, a.credential.repository)
 		a.credential = installationCredential{}
 	}
 	return status, headers, err
