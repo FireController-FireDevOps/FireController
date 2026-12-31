@@ -30,7 +30,9 @@ func (m *Manager) createRecorded(ctx context.Context, store *core.Store, dataDir
 	}); err != nil {
 		return createdBundle{}, err
 	}
-	return createManaged(ctx, store, id, dataDir, destination, m.newestLinkBase(ctx, destination))
+	b, err := createManaged(ctx, store, id, dataDir, destination, m.newestLinkBase(ctx, destination))
+	b.Origin = Origin{} // Never in the live record; see Origin.
+	return b, err
 }
 
 // insertCreated takes ownership of a completed bundle and clears its record.
@@ -113,6 +115,7 @@ func (m *Manager) settlePublished(ctx context.Context, id, destination string) e
 	if err != nil {
 		return err
 	}
+	completed.Origin = Origin{} // Never in the live record; see Origin.
 	b := createdBundle{Summary: completed, manifest: manifest, hash: hash, owned: owned}
 	if err = m.update(ctx, func(r *managedRecord, tx *sql.Tx) error {
 		r.Status.LastSuccess = &b.Summary

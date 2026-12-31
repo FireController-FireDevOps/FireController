@@ -54,14 +54,18 @@ type writerRecord struct {
 	Layout   string `json:"layout"`
 }
 
-// Origin is what a backup proves about the release that wrote it.
+// Origin is what a backup proves about the release that wrote it. It is read
+// from the backup itself. The live database's record of the last managed backup
+// leaves it out, because each release accepts that record only in the exact
+// form it writes: with new fields there, neither the release before nor the
+// one after could start on the other's record.
 type Origin struct {
 	// WrittenBy is the writer's commit, or "unknown".
-	WrittenBy string `json:"written_by"`
+	WrittenBy string `json:"written_by,omitempty"`
 	// DatabaseLayout is a fingerprint of the schema versions and definitions.
-	DatabaseLayout string `json:"database_layout"`
+	DatabaseLayout string `json:"database_layout,omitempty"`
 	// RestoreWith says in words which release to use, and why if unknown.
-	RestoreWith string `json:"restore_with"`
+	RestoreWith string `json:"restore_with,omitempty"`
 }
 
 // backupWriter is what this backup's own record proves. unknown says why it

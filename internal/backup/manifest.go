@@ -85,8 +85,8 @@ func canonicalTime(s string) (time.Time, bool) {
 }
 
 // checkedSummary is summary for a copy whose database in dataDir has passed
-// its checks, so it can also name
-// the release that wrote it and the reported damage the copy holds.
+// its checks, so it can also name the release that wrote it and the reported
+// damage the copy holds.
 func checkedSummary(ctx context.Context, m Manifest, dataDir, path, state string) (Summary, error) {
 	s, err := summary(m, path, state)
 	if err != nil {
