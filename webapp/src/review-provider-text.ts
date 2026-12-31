@@ -263,6 +263,13 @@ const htmlItem = /^\s*<li><div>/u;
 const htmlItemParts =
   /```[\s\S]*?```|<pre><code(?: class="language-([\w-]+)")?>([\s\S]*?)<\/code><\/pre>|<a href="([^"<>\s]+)">([^<>]*)<\/a>|\s*<(\/?)(ol|ul|li)>\s*|<\/?div>|<hr>/gu;
 
+// Markdown escapes literal punctuation when preceded by an odd backslash run.
+function escapedMarker(text: string, at: number): boolean {
+  let escapes = 0;
+  while (at > 0 && text[--at] === '\\') escapes++;
+  return escapes % 2 === 1;
+}
+
 function unwrapHTMLItem(text: string): string {
   if (!htmlItem.test(text)) return text;
   // An indented code block can have exactly the provider wrapper's spelling.
@@ -284,7 +291,9 @@ function unwrapHTMLItem(text: string): string {
   const end = text.trimEnd().length;
   const closing = end - '</li>'.length;
   const bodyEnd =
-    text.slice(closing, end) === '</li>' && !codeRanges.some(({ start, end }) => start <= closing && closing < end)
+    text.slice(closing, end) === '</li>' &&
+    !escapedMarker(text, closing) &&
+    !codeRanges.some(({ start, end }) => start <= closing && closing < end)
       ? closing
       : text.length;
   const body = text.slice(bodyStart, bodyEnd);
@@ -308,7 +317,9 @@ function unwrapHTMLItem(text: string): string {
       while (nextCode < codeRanges.length && codeRanges[nextCode].end <= markerAt) nextCode++;
       const literalCode = codeRanges[nextCode];
       if (literalCode && literalCode.start <= markerAt && markerAt < literalCode.end) return part;
-      if (href !== undefined) return `[${label}](<${href}>)`;
+      if (escapedMarker(text, markerAt)) return part;
+      if (href !== undefined)
+        return `[${label.replace(/[\\\x60*_[\]]/gu, (character) => '\\' + character)}](<${href}>)`;
       const open = lists.at(-1);
       if (tag === 'li' && open) {
         if (closing) {
@@ -351,7 +362,10 @@ function unwrapHTMLItem(text: string): string {
       const body = decodeReferences(code, references).replace(/\n$/u, '');
       let fence = '```';
       while (body.includes(fence)) fence += '`';
-      return `\n\n${fence}${language ?? ''}\n${body}\n${fence}\n\n`;
+      const indent =
+        open && open.itemStart >= 0 ? ' '.repeat(lists.reduce((width, list) => width + marker(list).length, 0)) : '';
+      const lines = [fence + (language ?? ''), ...body.split('\n'), fence];
+      return '\n\n' + lines.map((line) => indent + line).join('\n') + '\n\n';
     },
   );
 }

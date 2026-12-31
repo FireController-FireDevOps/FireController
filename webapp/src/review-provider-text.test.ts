@@ -1267,3 +1267,70 @@ describe('provider wrapper literal preservation', () => {
     expect(result.full).toContain(example);
   });
 });
+
+describe('HTML finding wrapper presentation', () => {
+  it.each(['div', 'ol', 'ul', 'li', 'hr'])('retains escaped literal %s tags in a wrapper', (tag) => {
+    const literal = 'Use \\' + '<' + tag + '>one\\</' + tag + '>.';
+    const output = reviewProviderText('<li><div>' + literal + '</div></li>', '');
+    expect(output.full).toBe(literal);
+    expect(output.rationale).toBe(literal);
+  });
+  it('unwraps real paragraph markup after an escaped backslash', () => {
+    const output = reviewProviderText('<li><div>One \\\\<div>Two</div></div></li>', '');
+    expect(output.full).toContain('Two');
+    expect(output.full).not.toContain('<div>');
+  });
+  it.each(['a]b', '[guide]', 'a*b_c', 'a\\b', 'a' + String.fromCharCode(96) + 'b'])(
+    'keeps a single literal link label: %s',
+    (label) => {
+      const detail = '<li><div>See <a href="guide.md">' + label + '</a>.</div></li>';
+      const output = reviewProviderText(detail, '');
+      for (const text of [output.full, output.rationale]) {
+        expect(fromMarkdown(text).children[0]).toMatchObject({
+          type: 'paragraph',
+          children: [
+            { type: 'text', value: 'See ' },
+            { type: 'link', url: 'guide.md', children: [{ type: 'text', value: label }] },
+            { type: 'text', value: '.' },
+          ],
+        });
+      }
+    },
+  );
+  it('keeps a fenced example and following step in its nested ordered list', () => {
+    const detail =
+      '<li><div>Steps:</div><ul><li>Outer<ol><li>First<pre><code class="language-text">line one\n  line two</code></pre></li><li>Second</li></ol></li></ul></li>';
+    const output = reviewProviderText(detail, '');
+    expect(fromMarkdown(output.full).children).toMatchObject([
+      { type: 'paragraph' },
+      {
+        type: 'list',
+        ordered: false,
+        children: [
+          {
+            type: 'listItem',
+            children: [
+              { type: 'paragraph', children: [{ value: 'Outer' }] },
+              {
+                type: 'list',
+                ordered: true,
+                children: [
+                  {
+                    type: 'listItem',
+                    children: [
+                      { type: 'paragraph', children: [{ value: 'First' }] },
+                      { type: 'code', lang: 'text', value: 'line one\n  line two' },
+                    ],
+                  },
+                  { type: 'listItem', children: [{ type: 'paragraph', children: [{ value: 'Second' }] }] },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    ]);
+    expect(output.rationale).not.toContain('line one');
+    expect(output.rationale).toContain('Second');
+  });
+});
