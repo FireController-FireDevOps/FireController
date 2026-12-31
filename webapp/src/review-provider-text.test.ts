@@ -1,3 +1,4 @@
+import type { Nodes } from 'mdast';
 import { fromMarkdown } from 'mdast-util-from-markdown';
 import { describe, expect, it } from 'vitest';
 import { reviewMarkdownNeedsLiteral, reviewProviderText, reviewTextExcerpt } from './review-provider-text';
@@ -1506,11 +1507,7 @@ describe('HTML finding block boundaries in list items', () => {
   it.each(['<pre><code>x</code></pre>', '</div>'])('keeps text after a block in the same item (%j)', (block) => {
     const isCode = block.startsWith('<pre>');
     const detail =
-      '<li><div>Steps:</div><ul><li>' +
-      (isCode ? '' : '<div>') +
-      'One' +
-      block +
-      'Tail</li><li>Two</li></ul></li>';
+      '<li><div>Steps:</div><ul><li>' + (isCode ? '' : '<div>') + 'One' + block + 'Tail</li><li>Two</li></ul></li>';
     const output = reviewProviderText(detail, '');
     const expected = (code: boolean) => [
       { type: 'paragraph', children: [{ value: 'Steps:' }] },
@@ -1686,8 +1683,7 @@ describe('HTML finding layout from parsed blocks', () => {
   const steps = prose('Steps:');
 
   it.each(['', '\n\n'])('keeps plain paragraph continuations inside their item (%j)', (before) => {
-    const detail =
-      '<li><div>Steps:</div><ul><li>' + before + 'First\n\nTail\n\nMore</li><li>Second</li></ul></li>';
+    const detail = '<li><div>Steps:</div><ul><li>' + before + 'First\n\nTail\n\nMore</li><li>Second</li></ul></li>';
     const output = reviewProviderText(detail, '');
     const expected = [steps, list(false, item(prose('First'), prose('Tail'), prose('More')), item(prose('Second')))];
     for (const value of [output.full, output.rationale]) expect(fromMarkdown(value).children).toMatchObject(expected);
@@ -1698,7 +1694,11 @@ describe('HTML finding layout from parsed blocks', () => {
       '<li><div>Steps:</div><ul><li>Outer<ol><li>First\n\nTail</li><li>Second</li></ol></li><li>Another</li></ul></li>';
     expect(fromMarkdown(reviewProviderText(detail, '').full).children).toMatchObject([
       steps,
-      list(false, item(prose('Outer'), list(true, item(prose('First'), prose('Tail')), item(prose('Second')))), item(prose('Another'))),
+      list(
+        false,
+        item(prose('Outer'), list(true, item(prose('First'), prose('Tail')), item(prose('Second')))),
+        item(prose('Another')),
+      ),
     ]);
   });
 
@@ -1710,11 +1710,19 @@ describe('HTML finding layout from parsed blocks', () => {
     const output = reviewProviderText(detail, '');
     expect(fromMarkdown(output.full).children).toMatchObject([
       steps,
-      list(false, item(prose('Outer'), list(true, item(prose('First'), code, prose('Tail')), item(prose('Second')))), item(prose('Another'))),
+      list(
+        false,
+        item(prose('Outer'), list(true, item(prose('First'), code, prose('Tail')), item(prose('Second')))),
+        item(prose('Another')),
+      ),
     ]);
     expect(fromMarkdown(output.rationale).children).toMatchObject([
       steps,
-      list(false, item(prose('Outer'), list(true, item(prose('First'), prose('Tail')), item(prose('Second')))), item(prose('Another'))),
+      list(
+        false,
+        item(prose('Outer'), list(true, item(prose('First'), prose('Tail')), item(prose('Second')))),
+        item(prose('Another')),
+      ),
     ]);
   });
 
@@ -1735,8 +1743,7 @@ describe('HTML finding layout from parsed blocks', () => {
 
   it.each([tilde, ticks])('keeps first-content mixed fences nested in the full view', (first) => {
     const second = first === tilde ? ticks : tilde;
-    const detail =
-      '<li><div>Steps:</div><ul><li>' + first + 'Middle' + second + 'Tail</li><li>Another</li></ul></li>';
+    const detail = '<li><div>Steps:</div><ul><li>' + first + 'Middle' + second + 'Tail</li><li>Another</li></ul></li>';
     expect(fromMarkdown(reviewProviderText(detail, '').full).children).toMatchObject([
       steps,
       list(false, item(code, prose('Middle'), code, prose('Tail')), item(prose('Another'))),
@@ -1765,9 +1772,11 @@ describe('HTML finding heading layout', () => {
     ['Heading\n=======', 1, 'Heading'],
     ['Heading\nMore heading\n------------', 2, 'Heading\nMore heading'],
   ] as const)('keeps an ordinary Markdown heading within the same list item (%j)', (block, depth, label) => {
-    const detail =
-      '<li><div>Steps:</div><ul><li>First\n\n' + block + '\n\nTail</li><li>Second</li></ul></li>';
-    const expected = [steps, list(false, item(prose('First'), heading(depth, label), prose('Tail')), item(prose('Second')))];
+    const detail = '<li><div>Steps:</div><ul><li>First\n\n' + block + '\n\nTail</li><li>Second</li></ul></li>';
+    const expected = [
+      steps,
+      list(false, item(prose('First'), heading(depth, label), prose('Tail')), item(prose('Second'))),
+    ];
     const output = reviewProviderText(detail, '');
     for (const value of [output.full, output.rationale]) expect(fromMarkdown(value).children).toMatchObject(expected);
   });
@@ -1779,7 +1788,10 @@ describe('HTML finding heading layout', () => {
       steps,
       list(
         false,
-        item(prose('Outer'), list(true, item(prose('First'), heading(2, 'Heading'), prose('Tail')), item(prose('Second')))),
+        item(
+          prose('Outer'),
+          list(true, item(prose('First'), heading(2, 'Heading'), prose('Tail')), item(prose('Second'))),
+        ),
         item(prose('Another')),
       ),
     ];
@@ -1808,5 +1820,54 @@ describe('HTML finding heading layout', () => {
       steps,
       list(false, item(prose('First'), { type: 'code', value: '# Heading' }, prose('Tail'))),
     ]);
+  });
+});
+
+describe('code beside list tags in an HTML finding', () => {
+  const code = (value: string) => {
+    const found: { value: string; path: string }[] = [];
+    const visit = (node: Nodes, path: string) => {
+      if (node.type === 'code') found.push({ value: node.value, path });
+      if ('children' in node) for (const child of node.children) visit(child, `${path}/${node.type}`);
+    };
+    visit(fromMarkdown(value), '');
+    return found;
+  };
+  const inItem = '/root/list/listItem';
+
+  it('reads the list after a longer fence that holds a shorter one', () => {
+    const detail =
+      '<li><div>Example:</div>\n\n````text\n```\n````\n\n<ul><li>After</li></ul>\n\n```text\nx\n```\n</li>';
+    const output = reviewProviderText(detail, '');
+    expect(output.full).toBe('Example:\n\n````text\n```\n````\n\n- After\n\n```text\nx\n```');
+    expect(output.rationale).toBe('Example:\n\n- After');
+  });
+
+  it.each([
+    ['first in an item', '<ul><li>\n\n    x\n\n</li></ul>', 'x', inItem, ''],
+    ['several lines first', '<ol><li>\n\n    x\n\n      y\n\nafter</li></ol>', 'x\n\n  y', inItem, '1. after'],
+    ['after text', '<ul><li>Text\n\n    x\n\nafter</li></ul>', 'x', inItem, '- Text\n\n  after'],
+    ['indented with a tab', '<ol><li>Text\n\n\tx\n</li></ol>', 'x', inItem, '1. Text'],
+    ['after a wrapper', '<ul><li><div>\n\n    x\n\nafter</div></li></ul>', 'x', inItem, '- after'],
+    ['after a nested list', '<ul><li>a<ul><li>b</li></ul>\n\n    x\n\nc</li></ul>', 'x', inItem, '- a\n  - b\n\n  c'],
+    ['after a whole list', '<ul><li>a</li></ul>\n\n    x\n\nend', 'x', '/root', '- a\n\nend'],
+    ['holding list tags', '<ul><li>\n\n    <li>x</li>\n\nafter</li></ul>', '<li>x</li>', inItem, '- after'],
+  ])('keeps indented code %s', (_name, list, value, path, rationale) => {
+    const output = reviewProviderText(`<li><div>Steps:</div>${list}</li>`, '');
+    expect(code(output.full)).toEqual([{ value, path }]);
+    expect(output.rationale).toBe(`Steps:\n\n${rationale}`.trim());
+  });
+
+  it.each([
+    ['- ```\n  x\n  ```\n\n  after\n- b', '- after\n- b'],
+    ['-\n  ```\n  x\n  ```\n\n  after\n\n  more', '- after\n\n  more'],
+    ['-     x\n\n  after', '- after'],
+    ['1. ```\n   x\n   ```\n\n   ```\n   y\n   ```\n\n   after', '1. after'],
+    ['- a\n  - ```\n    x\n    ```\n\n    after', '- a\n  - after'],
+    ['- ```\n  x\n  ```', ''],
+  ])('keeps the rest of an item in it when the rationale omits its first code (%j)', (detail, rationale) => {
+    const output = reviewProviderText(detail, '');
+    expect(output.full).toBe(detail);
+    expect(output.rationale).toBe(rationale);
   });
 });
