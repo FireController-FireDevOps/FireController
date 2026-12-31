@@ -44,6 +44,7 @@ func TestFileLimitOverrideOnlySkipsProjectCeiling(t *testing.T) {
 				policy.MaxReviewFiles = 1
 				policyConfigure(t, f, f.scope(t, attemptProject, f.admin, true), "ceiling", policy)
 				f.configure(t, attemptProject, "test-capability", 0, false)
+				roundGrant(t, f, 2, channel, 0, 1, 3, "open-rounds")
 				receipt, _ := fileOverrideEnqueue(t, f, tc.name, channel, tc.override)
 				a := f.start(t, attemptProject, receipt)
 				anchor := attemptAnchor(attemptProject, 2)
@@ -105,9 +106,12 @@ func TestFileLimitOverrideOnlySkipsProjectCeiling(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if _, err = f.e.ExecutionContext(t.Context(), attemptProject, a.OperationID); err == nil {
-					t.Fatal("override bypassed closed rounds")
+				if channel == "cli" {
+					_, err = f.e.ExecutionContext(t.Context(), attemptProject, a.OperationID)
+				} else {
+					err = f.e.VerifyHostedAction(t.Context(), attemptProject, a.ID, a.Revision, hostedActionSource(a))
 				}
+				attemptCode(t, err, "review_round_closed")
 				p, err := f.e.ReadPolicy(t.Context(), f.scope(t, attemptProject, f.admin, true))
 				if err != nil || p.Policy.MaxReviewFiles != 1 {
 					t.Fatal("override changed policy", err)

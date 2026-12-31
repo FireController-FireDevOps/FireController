@@ -157,6 +157,34 @@ func TestExplicitOrderFinalGuardBypassesOnlyProgressionBothChannels(t *testing.T
 	}
 }
 
+func TestExplicitOrderFinalGuardKeepsParentEnrolledBothChannels(t *testing.T) {
+	for _, channel := range []string{"cli", "hosted"} {
+		for _, kept := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/kept=%t", channel, kept), func(t *testing.T) {
+				hostedAdmissionNoHTTP(t)
+				f := newAttemptFixture(t)
+				configure := func(revision int64, queue ...int64) {
+					t.Helper()
+					if _, err := f.e.Configure(t.Context(), f.scope(t, attemptProject, f.admin, true), fmt.Sprintf("parent-queue-%d", revision), Configuration{ExpectedRevision: &revision, CapabilityID: "test-capability", Mode: "stacked", Queue: queue, Channels: []string{"cli", "hosted"}}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				// The parent sits behind the target, so removing it leaves the
+				// target's own queue prefix unchanged.
+				configure(0, 4, 2, 6)
+				a := explicitOrderAdmit(t, f, f.start(t, attemptProject, explicitOrderEnqueue(t, f, "parent-enrolled", channel, true, 1)), channel)
+				if kept {
+					configure(1, 4, 2)
+					hostedAdmissionVerify(t, f, a, "", "")
+				} else {
+					configure(1, 4, 6)
+					hostedAdmissionVerify(t, f, a, "validation_failed", "")
+				}
+			})
+		}
+	}
+}
+
 func TestExplicitOrderFinalGuardRetainsTargetGuardsBothChannels(t *testing.T) {
 	for _, channel := range []string{"cli", "hosted"} {
 		for _, mode := range []string{"configuration", "policy", "actor", "source-hold", "missing-evidence", "round-closed", "reservation", "wrong-anchor"} {
