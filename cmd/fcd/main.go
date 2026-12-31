@@ -98,6 +98,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 		return nil
 	})
 	tokenFile := flags.String("github-token-file", "", "optional private GitHub credential file")
+	mergeGateConfigPath := flags.String("merge-gate-config", "", "optional private GitHub App configuration for the review merge gate")
 	reviewCatalog := flags.String("review-catalog", "", "optional private native CLI capability catalog")
 	backupDestination := flags.String("backup-destination", "", "explicit managed backup root")
 	backupInterval := flags.Duration("backup-interval", 0, "managed backup interval, 1m through 720h")
@@ -219,8 +220,14 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 	}
 	var catalog reviewruntime.Catalog
 	var resolver server.RepositoryResolver
+	var mergeGate mergeGateConfig
 	if !recovery.ProvidersHeld {
 		catalog, err = reviewruntime.LoadCatalog(*reviewCatalog)
+		if err != nil {
+			diagnosticError(stderr, err)
+			return 3
+		}
+		mergeGate, err = loadMergeGateConfig(*mergeGateConfigPath, *dataDir)
 		if err != nil {
 			diagnosticError(stderr, err)
 			return 3
@@ -386,6 +393,17 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 		diagnosticError(stderr, err)
 		return 3
 	}
+	if mergeGateDone := startMergeGate(reviewCtx, mergeGate, execution, drivers, stderr); mergeGateDone != nil {
+		defer func() {
+			cancelReviews()
+			select {
+			case <-mergeGateDone:
+			case <-time.After(12 * time.Second):
+				diagnostic(stderr, "shutdown_failed", "The GitHub merge gate did not settle within the shutdown budget.")
+				exitCode = 3
+			}
+		}()
+	}
 	if !recovery.ProvidersHeld && retentionConfig.PhaseLease != "" {
 		retentionDone := startRetentionWorker(reviewCtx, store, *dataDir, retentionConfig, stderr)
 		if retentionDone != nil {
@@ -490,7 +508,7 @@ func newDaemonRoutesWithPagePictures(ctx context.Context, store *core.Store, exe
 	inbox.Register(mux, store)
 	instancehealth.Register(mux, store, monitor)
 	instancehealth.RegisterBackupHealth(mux, store, monitor, nil)
-	reviews.Register(mux, store, execution.ObservationHealth)
+	reviews.Register(mux, store, reviews.Readers{WakeMergeGate: execution.WakeMergeGate, Health: execution.ObservationHealth})
 	publicsite.New(store, reviews.PublicSiteReviewFacts).Register(mux, ctx)
 	execution.Register(mux)
 	server.RegisterMessageStream(mux, store, ctx)

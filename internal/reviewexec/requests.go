@@ -298,7 +298,7 @@ func (e *Engine) Enqueue(ctx context.Context, scope core.Scope, key string, r Re
 	if r.ExpectedConfigurationRevision < 1 || r.PullNumber < 1 || r.PullNumber > 2147483647 || !validChannel(r.Channel) || !sha.MatchString(r.HeadSHA) {
 		return nil, invalid()
 	}
-	result, err := e.store.Mutate(ctx, scope, core.Mutation{Operation: "reviews.request", Target: "requests", Key: key, Request: r}, func(ctx context.Context, tx *sql.Tx) (any, error) {
+	result, err := e.mutateReview(ctx, scope, core.Mutation{Operation: "reviews.request", Target: "requests", Key: key, Request: r}, func(ctx context.Context, tx *sql.Tx) (any, error) {
 		return e.enqueueRequestInLane(ctx, tx, scope, r, true)
 	})
 	if err == nil {

@@ -233,7 +233,7 @@ func (e *Engine) ChangeQueue(ctx context.Context, scope core.Scope, key, action 
 	if !e.publishQueue {
 		return nil, core.Fail("review_projection_unavailable", "Queue changes require the Delivery workspace.", 409)
 	}
-	return e.store.Mutate(ctx, scope, core.Mutation{Operation: "reviews.queue." + action, Target: "configuration", Key: key, Request: r}, func(ctx context.Context, tx *sql.Tx) (any, error) {
+	return e.mutateReview(ctx, scope, core.Mutation{Operation: "reviews.queue." + action, Target: "configuration", Key: key, Request: r}, func(ctx context.Context, tx *sql.Tx) (any, error) {
 		previous, revision, err := readConfiguration(ctx, tx, scope.ProjectID)
 		if err != nil {
 			return nil, err

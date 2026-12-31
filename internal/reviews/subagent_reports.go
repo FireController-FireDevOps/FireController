@@ -23,11 +23,11 @@ const subagentSource = "worker-subagent"
 
 var subagentRunID = regexp.MustCompile(`^review_run_[a-f0-9]{32}$`)
 
-func registerSubagentReports(mux apiroutes.Registrar, store *core.Store) {
+func registerSubagentReports(mux apiroutes.Registrar, store *core.Store, wake func()) {
 	base := "/api/v1/projects/{project_id}/reviews/subagent-reports"
-	apiroutes.Client(mux).HandleFunc("POST "+base, recordSubagentReport(store))
+	apiroutes.Client(mux).HandleFunc("POST "+base, recordSubagentReport(store, wake))
 	apiroutes.Client(mux).HandleFunc("GET "+base+"/{run_id}", readSubagentReportHTTP(store))
-	apiroutes.Client(mux).HandleFunc("POST "+base+"/{run_id}/updates", updateSubagentReportHTTP(store))
+	apiroutes.Client(mux).HandleFunc("POST "+base+"/{run_id}/updates", updateSubagentReportHTTP(store, wake))
 }
 
 func subagentScope(w http.ResponseWriter, r *http.Request, store *core.Store, permission string) (core.Scope, bool) {
@@ -136,7 +136,7 @@ func subagentRun(in SubagentRecordRequest, sourceID, actor, at string) (RunInput
 	return run, nil
 }
 
-func recordSubagentReport(store *core.Store) http.HandlerFunc {
+func recordSubagentReport(store *core.Store, wake func()) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		scope, ok := subagentScope(w, r, store, "write")
 		if !ok {
@@ -240,6 +240,9 @@ func recordSubagentReport(store *core.Store) http.HandlerFunc {
 			core.WriteError(w, err)
 			return
 		}
+		if wake != nil {
+			wake()
+		}
 		core.WriteJSON(w, http.StatusCreated, json.RawMessage(raw))
 	}
 }
@@ -315,7 +318,7 @@ func validateSubagentUpdate(in SubagentUpdateRequest) error {
 	}
 	return nil
 }
-func updateSubagentReportHTTP(store *core.Store) http.HandlerFunc {
+func updateSubagentReportHTTP(store *core.Store, wake func()) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		scope, ok := subagentScope(w, r, store, "write")
 		if !ok {
@@ -412,6 +415,9 @@ func updateSubagentReportHTTP(store *core.Store) http.HandlerFunc {
 		if err != nil {
 			core.WriteError(w, err)
 			return
+		}
+		if wake != nil {
+			wake()
 		}
 		core.WriteJSON(w, http.StatusOK, json.RawMessage(raw))
 	}
