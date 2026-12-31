@@ -118,6 +118,8 @@ export type DemoPull = {
   hosted: ReviewRoundProgress;
   cli: ReviewRoundProgress;
   incoming?: number;
+  /** Reviews closed, but full CI waits for this PR’s place in its stack. */
+  fullCIWaits?: true;
   /** A saved review record of this PR can’t be read. */
   unreadable?: true;
   /** What such a record holds back, and the choices. */
@@ -198,6 +200,8 @@ type PullInput = {
   hosted?: Partial<ReviewRoundProgress>;
   cli?: Partial<ReviewRoundProgress>;
   incoming?: number;
+  /** Reviews closed, but full CI waits for this PR’s place in its stack. */
+  fullCIWaits?: true;
   /** A saved review record of this PR can’t be read. */
   unreadable?: true;
   recordHolds?: ReviewRecordHold[];
@@ -243,6 +247,7 @@ export function pull(at: string, input: PullInput): DemoPull {
     hosted: lane('hosted', input.hosted),
     cli: lane('cli', input.cli),
     ...(input.incoming === undefined ? {} : { incoming: input.incoming }),
+    ...(input.fullCIWaits ? { fullCIWaits: input.fullCIWaits } : {}),
     ...(input.unreadable ? { unreadable: input.unreadable } : {}),
     ...(input.recordHolds ? { recordHolds: input.recordHolds } : {}),
     runs,

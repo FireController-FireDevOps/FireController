@@ -331,6 +331,23 @@ add('Lanes not set up', (n) => {
   };
 });
 add('Incoming findings from other PRs', () => ({ hosted: { closed: true }, cli: { closed: true }, incoming: 2 }));
+add('Full CI waits for its place in the stack', () => ({
+  hosted: { closed: true },
+  cli: { closed: true },
+  fullCIWaits: true,
+  extra: {
+    base_ref: 'feature/three',
+    ci_state: 'pending',
+    merge_status: { state: 'blocked', reason: 'github_blocked' },
+    observation: {
+      state: 'current',
+      checked_at: ago(2),
+      ci_checked_at: ago(2),
+      ci_gate_state: 'pending',
+      ci_error: 'ci_required_checks_pending',
+    },
+  },
+}));
 add('A saved review record that can’t be read', () => ({ unreadable: true }));
 const hold = (n: number, record: string, problem: string, actions: ReviewRecordHold['actions'], channel = '') => ({
   project_id: own.id,

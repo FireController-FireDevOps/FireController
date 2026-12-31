@@ -841,6 +841,7 @@ function progressAnswer(at: DemoProject, query: URLSearchParams): DemoAnswer {
         channels: found.unreadable ? [] : [found.hosted, found.cli],
         ...(found.unreadable ? { unreadable: true } : {}),
         ...(found.incoming === undefined ? {} : { incoming_routes_pending: found.incoming }),
+        ...(found.fullCIWaits ? { full_ci_stack_wait: true } : {}),
       }
     );
   });
