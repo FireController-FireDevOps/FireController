@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { compactCss } from './css-source.test-support';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { QueryClient, QueryObserver } from '@tanstack/react-query';
 import { Api } from './api';
@@ -104,14 +105,32 @@ describe('project appearance and metadata boundary', () => {
     expect(canonicalSize()).toBe((16 << 10) + 1);
     expect(validPresentationConfig(config)).toBe(false);
   });
-  it('keeps every original fallback color/layout byte and covers the shared token vocabulary', async () => {
+  it('preserves the approved fallback colors and layout and covers the shared token vocabulary', async () => {
     const fs = await vi.importActual<{ readFileSync(path: URL, encoding: 'utf8'): string }>('node:fs');
-    const styles = fs.readFileSync(new URL('./styles.css', import.meta.url), 'utf8');
-    const base = styles.split('\n/* Bounded presentation text. */')[0];
+    const styles = compactCss(fs.readFileSync(new URL('./styles.css', import.meta.url), 'utf8'));
+    const base = styles.split('/* Bounded presentation text. */')[0];
+    // Baseline keeps the selected Inter 600 header/five-pixel gap and removes
+    // the redundant left hero eyebrow and permission pill as requested. The
+    // mobile title now scales below 390px so ordinary words fit at 320px;
+    // the 390px and desktop title sizes remain unchanged. Outer surfaces now
+    // use the selected square-corner hierarchy; nested cards retain rounding.
+    // PR headings now use one uniformly styled number-and-title link.
+    // Review lane boxes are square outer surfaces too; their tiles stay rounded.
+    // Phone text fields stay at 16px so iOS Safari does not zoom on focus.
+    // The page paints its own colour, so the document can match the header.
+    // Buttons, form fields and empty lines come from one shared set (24 Dec 2026).
+    // Hover styles sit in (hover: hover), so a tap never leaves one stuck.
+    // An empty inbox no longer sits in a large gap.
+    // Styles of the old worker list and inbox sidebar are gone.
+    // Plain opening, reserved loading height and a three-second outline on changed tiles.
+    // This intermediate slice retains wrapping on the still-mounted snapshot provenance.
     const original = base.replace(/var\(--fc-[a-z_]+,([^()]+)\)/gu, '$1');
     const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(original));
-    expect(Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('')).toBe('ec22d42f0f006655d57928a84e6945428738d2f9770123c39782136edb6f22c7');
-    const tokens = new Set(Array.from(styles.matchAll(/--fc-([a-z_]+)/gu), match => match[1]));
+    expect(Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, '0')).join('')).toBe(
+      '3ac97b9ccdcb57e1594561f81efd09e6e82d900ae9f3e86eba17e6f458e1bd56',
+    );
+    const modularStyles = styles + compactCss(fs.readFileSync(new URL('./review-queue.css', import.meta.url), 'utf8'));
+    const tokens = new Set(Array.from(modularStyles.matchAll(/--fc-([a-z_]+)/gu), (match) => match[1]));
     expect([...tokens].sort()).toEqual(Object.keys(presentationDefaults.theme).sort());
     // Decorative shadows may stay literal. All informative declarations use
     // bounded roles, including colors added by stored-review views.
