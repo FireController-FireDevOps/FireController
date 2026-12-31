@@ -110,7 +110,11 @@ func (e *Engine) listOperationsSnapshot(ctx context.Context, scope core.Scope, o
 				// SQLite's broader date/relative-time syntax cannot settle a fix.
 				// Only an exact ready comparison proof vouches for an operational fix:
 				// derivation validates its body, and ledger changes dirty that proof.
-				query += ` OR (o.state='completed' AND EXISTS (
+				// A ready proof also means finalized with every accepted fix recorded, so
+				// those reviews, nearly all of history, are skipped without reading them.
+				query += ` OR (o.state='completed' AND NOT EXISTS (
+ SELECT 1 FROM review_comparison_proofs settled WHERE settled.operation_id=o.id AND settled.project_id=o.project_id AND settled.state='ready'
+ ) AND EXISTS (
  SELECT 1 FROM review_execution_evidence e
  LEFT JOIN review_adjudication_state s ON s.evidence_id=e.id AND s.project_id=e.project_id
  WHERE e.project_id=o.project_id AND e.operation_id=o.id AND e.attempt_id=o.attempt_id
