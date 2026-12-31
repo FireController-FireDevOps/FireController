@@ -1,0 +1,43 @@
+import { readFileSync } from 'node:fs';
+import { expect, it } from 'vitest';
+
+const css = readFileSync(new URL('./queue-card.css', import.meta.url), 'utf8');
+const prefix = '.review-pull-facts > .badge';
+
+function statusRule(selector: string) {
+  const start = css.indexOf(selector);
+  expect(start, selector).toBeGreaterThanOrEqual(0);
+  const block = css.slice(css.indexOf('{', start) + 1, css.indexOf('}', start));
+  return {
+    background: block.match(/(?:^|\n)\s*background:\s*var\(--fc-([a-z_]+),\s*(#[\da-f]+)\);/u),
+    color: block.match(/(?:^|\n)\s*color:\s*var\(--fc-([a-z_]+),\s*(#[\da-f]+)\);/u),
+  };
+}
+
+function luminance(hex: string) {
+  const color = hex.length === 4 ? '#' + [...hex.slice(1)].map((char) => char + char).join('') : hex;
+  return [1, 3, 5]
+    .map((start) => parseInt(color.slice(start, start + 2), 16) / 255)
+    .map((value) => (value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4))
+    .reduce((sum, value, index) => sum + value * [0.2126, 0.7152, 0.0722][index], 0);
+}
+
+it('pairs first status badge colors with the matching contrast-validated tokens', () => {
+  const cases = [
+    [':is([class*="review-position-"], [class*="review-state-"]):first-child', 'accent_background', 'accent_text'],
+    ['.review-position-empty:first-child', 'surface_background', 'surface_text'],
+    ['.review-position-incoming:first-child', 'parked_text', 'parked_background'],
+    ['.review-position-subagent:first-child', 'parked_text', 'parked_background'],
+    ['.review-position-closed:first-child', 'canvas_text', 'canvas_background'],
+    ['.review-state-merged:first-child', 'merged_rail', 'merged_rail_text'],
+  ] as const;
+  for (const [selector, background, foreground] of cases) {
+    const rule = statusRule(prefix + selector);
+    expect(rule.background?.[1], selector).toBe(background);
+    expect(rule.color?.[1], selector).toBe(foreground);
+    const a = luminance(rule.background![2]);
+    const b = luminance(rule.color![2]);
+    expect((Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05), selector).toBeGreaterThanOrEqual(4.5);
+  }
+  expect(statusRule(prefix + '.review-position-running:first-child').background?.[1]).toBe('accent_background');
+});

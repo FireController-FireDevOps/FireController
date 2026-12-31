@@ -373,16 +373,20 @@ function unwrapHTMLItem(text: string): string {
       }
       if (open && open.itemStart >= 0) {
         if (part === '<div>') {
-          if (open.divDepth++ > 0) return '\n\n';
+          const indent = lists.reduce((width, list) => width + marker(list).length, 0);
+          if (open.divDepth++ > 0) return '\n\n' + ' '.repeat(indent);
           // The first wrapper belongs beside the marker. Later paragraphs
           // remain indented within this item's content column.
           if (at === open.itemStart) return '';
-          const indent = lists.reduce((width, list) => width + marker(list).length, 0);
           return (at === open.paragraphEnd ? '' : '\n\n') + ' '.repeat(indent);
         }
         if (part === '</div>' && open.divDepth > 0) {
           open.divDepth--;
           if (open.divDepth === 0) open.paragraphEnd = at + part.length;
+          else {
+            const indent = lists.reduce((width, list) => width + marker(list).length, 0);
+            return '\n\n' + ' '.repeat(indent);
+          }
         }
       }
       if (code === undefined) return '\n\n';
