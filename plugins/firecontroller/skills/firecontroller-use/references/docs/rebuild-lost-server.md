@@ -26,7 +26,7 @@ Use a private output directory that you own, with no symbolic links in its path.
 
 Mounting the offsite store or one of its subdirectories does not add it to the kit. The collector saves only the private configuration files selected by the documented settings above. It skips files with hardlinks outside the selected settings. For hardlinks within those settings it reads the references from the saved target. If a link changes while the archive is recording its metadata, collection stops and you must start again. It skips broader mounts that would also include that store. Check the list of skipped paths for any other setup files you need to save separately.
 
-Keep the host settings directory separate from the server data root. The kit refuses to start if either directory contains the other, including through an alias. It excludes records and managed backups from setup collection. Check `kit.json` for omitted paths, including unsupported entries such as sockets and named pipes. Recreate these through their owning services.
+Keep the host settings directory separate from the server data root. The kit refuses to start if either directory contains the other, including through an alias. It excludes live records, managed backups, deployment snapshots (`predeploy`) and migration rehearsals (`predeploy-work`) from setup collection, including mounted subdirectories. Check `kit.json` for omitted paths, including unsupported entries such as sockets and named pipes. Recreate these through their owning services.
 
 ## Rehearsing
 
@@ -57,7 +57,7 @@ Without the browser build, `fcd` works but its website answers 503.
 
 ## 3. Fetch and restore
 
-Follow `how-to-restore/HOW-TO-RESTORE.txt` in the cloud folder. It gives the connection settings and a ready `offsite.json` for that destination. If the note is missing, write `/private/offsite.json` from the [example](https://github.com/FireController-FireDevOps/FireController/blob/de19be1ab5f7731bc7f27772d31a9e895e2fe054/examples/offsite/offsite.json):
+Follow `how-to-restore/HOW-TO-RESTORE.txt` in the cloud folder. It gives the connection settings and a ready `offsite.json` for that destination. If the note is missing, write `/private/offsite.json` from the [example](https://github.com/FireController-FireDevOps/FireController/blob/58815b6f9a12b0e6628cb0798a23aff8533d6a61/examples/offsite/offsite.json):
 
 - Set `rclone_binary` to `/private/rclone` and `rclone_config` to `/private/rclone.conf`. Recreate the provider login and matching crypt configuration in that private file using the saved backup key and the provider account. Keep both the file and its directory private.
 - Set `instance_id` to the old instance. List it with `/private/rclone --config /private/rclone.conf lsf REMOTE:`, using the encrypted remote and folder.
@@ -74,10 +74,17 @@ If `fcd` refuses the backup's layout, it names the release that can read it: fol
 
 ## 4. Activate
 
+Create a new admin token once, in an owner-only directory. If you already created it for this recovery, skip this command and reuse the same file. Stop if generation fails.
+
 ```sh
-(umask 077 && openssl rand -hex 32 > /private/admin-token)
-fcd restore-activate --data-dir /private/data --expect-instance NEW_INSTANCE --fenced-predecessor OLD_INSTANCE --admin-token-file /private/admin-token --timeout 45m
-fcd migrate --data-dir /private/data --timeout 30m --validate-source
+(umask 077 && set -C && openssl rand -hex 32 > /private/admin-token)
+```
+
+If activation loses its response, retry with the same instance IDs and the same token file. Never regenerate the token on a retry. Migrate only after activation succeeds.
+
+```sh
+fcd restore-activate --data-dir /private/data --expect-instance NEW_INSTANCE --fenced-predecessor OLD_INSTANCE --admin-token-file /private/admin-token --timeout 45m &&
+  fcd migrate --data-dir /private/data --timeout 30m --validate-source
 ```
 
 Every old login is now revoked, and the token in that file is the only way in. The instance ID is new.
@@ -97,6 +104,10 @@ Stop the step 5 daemon cleanly. Keep the old server fenced, the replacement Depl
 1. Inspect the saved Deployment's `/data` volume mount and trace it to the host path or persistent volume. Install the **entire** stopped `/private/data` directory in a fresh, empty volume there, or point the mount at the restored directory. Include the database, any SQLite sidecar files and the review captures. Never overlay a previous installation. Keep an untouched copy until the checks pass.
 2. Set the restored directory and contents to the controller's UID and GID (`65532:65532` in the supplied image). Preserve private permissions. Check that the controller can read and write the mounted directory.
 3. Restore the kit's `files/` with their owners. Check `kit.json` for skipped paths. Restore or recreate the offsite batch and destination settings under `/etc/firecontroller` before enabling timers. Check for custom paths in each unit and rebuild any settings stored elsewhere. Remove server-generated fields such as `status`, `uid` and `resourceVersion` from the objects in `kubernetes/` before applying them. Keep replicas at zero and leave ingress disabled. Certificates will be issued again. Without a kit, use `set-up-files.zip` from the cloud folder as a reference. Read [the omissions list](offsite-backups.md#the-key-beside-the-backups) if present. Recreate missing settings, including service commands, ConfigMaps and network rules, before applying any objects or starting services. Restore file ownership and recreate the logins as the cloud note describes.
+   **Keep the backup timers disabled.** On hosts managed by `deploy.py`, the kit saves the helper selector and service drop-ins but skips the `releases` directory. The controller image cannot supply those host executables. Under `/var/lib/firecontroller/operator-offsite-v1` (or the configured path), inspect `helper-generation.json` and stop if a rollout is pending. For each current and previous entry, install the verified host binary for its exact source as `releases/<source>/fcd` with mode `0555`. Use real directories and regular files. Compare each SHA-256 with the selector as [the launcher](https://github.com/FireController-FireDevOps/FireController/blob/58815b6f9a12b0e6628cb0798a23aff8533d6a61/tools/deploy/helper_generation.py) does. If a binary is unavailable or mismatched, keep the timers off until the generation is reconciled.
+
+   Restore the launcher and lease files with their original permissions. Run `systemctl daemon-reload` and inspect `systemctl cat firecontroller-backup-health.service firecontroller-offsite-batch.service`. Check that both effective commands use the restored launcher, selector and releases directory, and that the service accounts can use them. Resume timers only after step 7 and verify a fresh health report and batch result.
+
 4. Start one isolated replica with the provider hold in place. Confirm that [`GET /api/v1/instance`](local-api.md#project-and-worker-setup) returns the new instance ID from step 3 and that the job checked in step 5 is present. If either check fails, stop the replica and check the mount before continuing.
 
 | Part | Where to start |
@@ -118,7 +129,7 @@ Check on GitHub what the old server did after the backup was taken, then stop th
 ## 8. Reconnect everyone
 
 - Each person and agent needs a new login and a profile with the new instance ID. Connected apps have to sign in again, and connector tokens have to be [made again](remote-mcp.md#operator-setup).
-- The [wake helper](https://github.com/FireController-FireDevOps/FireController/blob/de19be1ab5f7731bc7f27772d31a9e895e2fe054/tools/wake/README.md) uses those profiles; check it with `fc-wake -check`.
+- The [wake helper](https://github.com/FireController-FireDevOps/FireController/blob/58815b6f9a12b0e6628cb0798a23aff8533d6a61/tools/wake/README.md) uses those profiles; check it with `fc-wake -check`.
 - [Set up offsite backups](offsite-backups.md#installation-and-authentication) for the new instance ID, with new state folders, and run one round trip. The old copies stay where they are and are no longer thinned out.
 - Make a new server kit.
 

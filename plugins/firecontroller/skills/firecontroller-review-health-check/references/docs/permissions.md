@@ -1,6 +1,6 @@
 # Permission reference
 
-Generated from [the permission table](https://github.com/FireController-FireDevOps/FireController/blob/de19be1ab5f7731bc7f27772d31a9e895e2fe054/internal/permissions/table.go). Regenerate with `go generate ./internal/permissions`.
+Generated from [the permission table](https://github.com/FireController-FireDevOps/FireController/blob/58815b6f9a12b0e6628cb0798a23aff8533d6a61/internal/permissions/table.go). Regenerate with `go generate ./internal/permissions`.
 
 The base level is the admission requirement. Any additional rule in the last column also applies in the circumstances it describes. An authenticated request may still require a bound worker, a valid resource selector or a supported transport. The [local API](local-api.md) and [remote MCP](remote-mcp.md) describe those contracts.
 
@@ -51,6 +51,7 @@ These rows cover classified Client, Private and Public registrations, including 
 | `GET /api/v1/projects/{project_id}/inbox/{worker_id}` | client | read | |
 | `GET /api/v1/projects/{project_id}/inbox/{worker_id}/snapshot` | client | read | |
 | `GET /api/v1/projects/{project_id}/inbox/{worker_id}/wake-digest` | client | read | |
+| `GET /api/v1/projects/{project_id}/job-questions` | client | read | |
 | `GET /api/v1/projects/{project_id}/jobs` | client | read | |
 | `GET /api/v1/projects/{project_id}/jobs/{job_id}` | client | read | |
 | `GET /api/v1/projects/{project_id}/jobs/{job_id}/checklist` | client | read | |
@@ -358,6 +359,7 @@ Tools that call the service inherit native authorization. The MCP read-only anno
 | `job_progress_history` | read | |
 | `job_question_ask` | write | |
 | `job_question_update` | write | |
+| `job_questions_list` | read | |
 | `job_read` | read | |
 | `job_revision_read` | read | |
 | `job_status_read` | read | |

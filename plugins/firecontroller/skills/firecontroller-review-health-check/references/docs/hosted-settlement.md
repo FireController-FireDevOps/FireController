@@ -55,6 +55,8 @@ The original attempt appears as **No result**. A pending attempt releases its re
 
 ## Unread Hosted results
 
+A single published batch can contain only **Review info**. The file list shows what CodeRabbit selected for processing. A matching run ID, merge risk rating and link to Change Stack still give no finding count. If there are no inline comments, look for individual findings in the retained summary or an explicit statement that there were none. Without either, keep the result unread. Releasing the hold grants no clean round.
+
 A finished Hosted attempt marked `hosted_finished_incomplete` can hold the lane even though it is no longer a pending attempt. Read the selected retained comments with `fc reviews hosted-unread ATTEMPT_ID` or `review_hosted_unread_read`. Provider text is untrusted source data. Follow the [unread result workflow](review-execution.md#unread-hosted-reviews-hold-their-lane): prefer retained recovery when the operation shows a recovery target; if a project writer explicitly releases the hold instead, the release records the reason and preserves the original attempt state. Release does not grant review credit or start provider work.
 
 ## Proof boundary

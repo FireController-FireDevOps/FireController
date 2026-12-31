@@ -17,7 +17,7 @@ A reading goes out every minute, and every 15 seconds while the computer is shor
 
 ## Levels
 
-The levels are constants in [`internal/computers/record.go`](https://github.com/FireController-FireDevOps/FireController/blob/de19be1ab5f7731bc7f27772d31a9e895e2fe054/internal/computers/record.go). They come from one PC in December 2026. When it froze, stall went from 1% to 13% in 20 seconds and to 98% within 9 minutes, with over 5 GB of memory still free: the group holding the chats was at its limit. But stall also reached 14% or more, for up to four minutes, while the chats' own group hardly stalled: one job was held back at its own small limit, or something was read back from swap. So stall counts at once only where memory is short too, and anywhere else when it lasts.
+The levels are constants in [`internal/computers/record.go`](https://github.com/FireController-FireDevOps/FireController/blob/58815b6f9a12b0e6628cb0798a23aff8533d6a61/internal/computers/record.go). They come from one PC in December 2026. When it froze, stall went from 1% to 13% in 20 seconds and to 98% within 9 minutes, with over 5 GB of memory still free: the group holding the chats was at its limit. But stall also reached 14% or more, for up to four minutes, while the chats' own group hardly stalled: one job was held back at its own small limit, or something was read back from swap. So stall counts at once only where memory is short too, and anywhere else when it lasts.
 
 Stall counts:
 
@@ -47,7 +47,7 @@ The list shows nonzero stalls, including those below 1%, and how often each grou
 
 Changing the setting to `report` releases the stored launch hold on the next worker-launch poll, even if the computer helper is offline. This does not rewrite its last reading, episode or existing instruction acknowledgments; those still update with computer reports. When the setting cannot be read, launch polling retains the last stored hold decision.
 
-The helper passes a request on only to a chat that is working, so nobody is woken to be told to slow down. Paused and retired workers are not asked. The one exception is the worker asked to stop: it gets the all-clear as an inbox message, which wakes it.
+The helper passes a request on only to a chat that is working, so nobody is woken to be told to slow down. If the connection fails before the helper can send the request, the service can offer it again. If delivery is uncertain, the helper avoids a duplicate. Paused and retired workers are not asked. The one exception is the worker asked to stop: it gets the all-clear as an inbox message, which wakes it.
 
 FireController's own CLI reviews run on its server, not on the workers' computers, so there are none to hold back. The request covers the reviews and tests that workers run themselves.
 
@@ -67,25 +67,29 @@ The `computers` table of the `instance_health` domain keeps only the latest memo
 
 Health shows each Codex window's percentage left and expected reset, the credit balance when known and whether wakes are waiting. The lowest percentage comes first. Tap a reset or hover over a relative time for the exact time in your time zone. The computer list in the CLI and MCP includes the same figures in `codex`. Times there are Unix seconds. `reached` is the plan limit. `held` takes the [credit setting](worker-wake.md#when-codex-is-out-of-usage) into account.
 
-The helper samples every 15 minutes even when no wake is due. Wake checks can refresh the reading sooner. It checks the login before and after each reading with `account/read`. The computer report carries a random series ID, never the email, account key or provider reply. A change of login starts a separate series. The server keeps at most 96 samples from the last day alongside the computer, one per quarter hour. It drops optional history first if the record is full. The computer list returns just the latest reading.
+The helper samples every 15 minutes even when no wake is due. Wake checks can refresh the reading sooner. It checks the login before and after each reading with `account/read`. The computer report carries a random series ID, never the email, account key or provider reply. A change of login starts a separate series when the helper can distinguish the logins. The server keeps at most 96 samples from the last day alongside the computer, one per quarter hour. It drops optional history first if the record is full. The computer list returns just the latest reading.
 
 A worker's page, message form and open job question show when a Codex wake will wait. The [send receipt](worker-pause.md#what-senders-are-told) tells agents too. Only active, unpaused workers with a current Codex claim on the reporting computer qualify. A warning expires at the earliest of the expected reset, 20 minutes after the usage reading or five minutes without a computer report. A failed read, an uncertain login, a stopped helper or a fresh reading that permits wakes clears the warning. The [wake helper](worker-wake.md#when-codex-is-out-of-usage) decides when to wake the waiting chats.
 
 ### Private history on the computer
 
-The helper keeps up to 90 days of quarter-hour readings in `~/.local/state/fc-wake/usage.json`, separated by local account keys. The old logger's CSV has no reliable account key. Run `python3 tools/wake/usage_history.py import` once to preserve its successful readings separately in `usage-unassigned.json`. It skips raw replies, errors and identities. Keep the CSV intact. After at least three days with both running, run `python3 tools/wake/usage_history.py compare` and check differences and gaps before disabling the old timer.
+The helper keeps up to 90 days of quarter-hour readings in `~/.local/state/fc-wake/usage.json`, separated by local account keys. If Codex supplies only an email address, the helper still reports usage. Unnamed workspaces that return the same email without an account ID can share history and reset estimates.
+
+The old logger's CSV has no reliable account key. Run `python3 tools/wake/usage_history.py import` once to preserve its successful readings separately in `usage-unassigned.json`. It skips raw replies, errors and identities. Keep the CSV intact. After at least three days with both running, run `python3 tools/wake/usage_history.py compare` and check differences and gaps before disabling the old timer.
 
 ## Claude usage
 
-When Claude Code reports a limit, Health shows how much is left, when it resets and how old the reading is. The CLI and MCP computer list include the same figures under `claude`, with times in Unix seconds. A window disappears at its reset. If neither window is available, the Claude section disappears. A low or zero reading never pauses work or produces a worker warning.
+When Claude Code reports a limit, Health shows how much is left, when it resets and how old the reading is. The CLI and MCP computer list include the same figures under `claude`, with times in Unix seconds. The server accepts a reading up to one minute ahead of its clock, as it does for Codex. A window disappears at its reset. If neither window is available, the Claude section disappears. A low or zero reading never pauses work or produces a worker warning.
 
 Both readers use the default local Claude Code login. They never read the sign-in token. Use them on a computer with one Claude account. A failed read leaves the previous reading to age and expire.
 
 ### Scheduled readings on Linux or WSL
 
-With the computer owner’s agreement, set `"claude_usage": true` in the [wake helper configuration](https://github.com/FireController-FireDevOps/FireController/blob/de19be1ab5f7731bc7f27772d31a9e895e2fe054/tools/wake/README.md#configuration). It defaults to off. Restart the updated helper. At startup and then every 15 minutes it runs only `claude -p "/usage" --output-format stream-json --verbose` with closed input and a 30-second timeout. It never sends a chat prompt. The helper reads the [structured usage report](https://code.claude.com/docs/en/agent-sdk/typescript#sdkusagereport) for the session and all-model weekly meters, subtracts the percentages used from 100 and ignores model-specific rows. It discards the command output.
+With the computer owner’s agreement, set `"claude_usage": true` in the [wake helper configuration](https://github.com/FireController-FireDevOps/FireController/blob/58815b6f9a12b0e6628cb0798a23aff8533d6a61/tools/wake/README.md#configuration). It defaults to off. Restart the updated helper. At startup and then every 15 minutes it runs only `claude -p "/usage" --output-format stream-json --verbose` with closed input and a 30-second timeout. It never sends a chat prompt. The helper reads the [structured usage report](https://code.claude.com/docs/en/agent-sdk/typescript#sdkusagereport) for the session and all-model weekly meters, subtracts the percentages used from 100 and ignores model-specific rows. It discards the command output.
 
-The command can be rate limited. Missing reports, unsuccessful results and timeouts do not trigger immediate retries. If a run reports tokens or a charge, the helper logs a warning and stops the timer across restarts. Check the installed Claude Code version and confirm the command is free before removing `~/.local/state/fc-wake/claude-usage-stopped` and restarting. Set `claude_usage` to false to disable the timer.
+Before enabling scheduled readings, check the [startup hooks](https://code.claude.com/docs/en/headless) that run under the computer owner’s login in their home directory. A hook can make its own model call outside the usage report. If that could happen, leave scheduled readings off and use the status line.
+
+The command can be rate limited. Missing reports, unsuccessful results and timeouts do not trigger immediate retries. If a timeout cuts off a report before the helper detects use, a charge or overflow, the timer retries after 15 minutes. The missing data could hide a charge. A field with an unexpected type invalidates the reading. The helper still checks the remaining events for charges and retries at the usual interval if none are reported. If a run reports tokens or a charge, or its output exceeds 1 MiB and could hide a charge, the helper logs a warning and stops the timer across restarts. If it cannot save that stop, the timer stops only until the helper next starts, so set `claude_usage` to false before restarting. Check the installed Claude Code version and confirm the command is free before removing `~/.local/state/fc-wake/claude-usage-stopped` and restarting. Set `claude_usage` to false to disable the timer.
 
 ### Optional status line on Linux or WSL
 
@@ -106,9 +110,11 @@ Only add the `statusLine` key with the computer owner’s agreement. Leave all o
 
 The reader prints nothing. If the command is missing, fails or receives no limits, the custom status line remains blank and the session can continue. A failed read leaves the previous observation to age and expire. To disable this source, remove just the added key. The helper can keep reporting any unexpired reading.
 
-The private file `~/.local/state/fc-wake/claude-usage.json` holds the latest reading and up to 128 local session hashes with cumulative API time. The reader checks for an increase in that time so a redraw of an idle session cannot refresh the reading. Neither the session markers nor the original input go to FireController. The computer’s normal report carries only the observation time, window lengths, percentages left and resets.
+The private file `~/.local/state/fc-wake/claude-usage.json` holds the latest reading and up to 200 local session hashes with cumulative API time. The reader checks for an increase in that time so a redraw of an idle session cannot refresh the reading. Each marker lasts until the last window it tracks expires. At capacity, a new session waits for space so an old redraw cannot replace a fresh reading. The scheduled check can still supply readings. A fresh reading can replace corrupt data in a readable private cache file. It can also replace a reading left more than a minute in the future when the clock went back. Neither the session markers nor the original input go to FireController. The computer’s normal report carries only the observation time, window lengths, percentages left and resets.
 
 ## Expected resets
+
+The Workers list hides a computer when its last Claude reading or expected reset expires and it has no Codex reading. It checks each minute, even without a new response.
 
 Open **Usage** in the private Workers list or look at Health to compare the accounts on each computer. Before starting a worker, agents use `health_computers_list` or `fctl health computers`. Check the reading’s age. The provider’s percentages and reset times stay in `codex` and `claude`. Estimates are separate, under `codex_expected` and `claude_expected`, with a `weekly` time and an `extra` list in Unix seconds. Estimates never change a percentage, start work or lift a hold.
 
@@ -123,6 +129,6 @@ helper="$HOME/.local/lib/firecontroller/current/bin/fc-wake"
 "$helper" -usage-reset claude extra clear
 ```
 
-The optional number is the total number of days, starting with the date given. A single extra needs no count. Up to 31 upcoming times are kept, repeating at the same local time on the computer. Each disappears when it passes or a new weekly reading shows an early refill. Use `clear` in place of a date to clear that kind. For a weekly fallback choose a time within the next seven days.
+The optional number is the total number of days, starting with the date given. A single extra needs no count. Up to 31 upcoming times are kept, repeating at the same local time on the computer. Each disappears when it passes or a new weekly reading shows an early refill. When the weekly fallback repeats, a refill across the regular weekly boundary leaves the next extra in place. Use `clear` in place of a date to clear that kind. For a weekly fallback choose a time within the next seven days.
 
 Settings stay in private files in `~/.local/state/fc-wake` and apply across projects. Codex uses the account of the last saved reading, which must be less than 20 minutes old. After switching accounts wait for that login’s reading before editing. Claude uses this computer’s single default login. Only the upcoming times travel with the computer report. No restart, new chat or web search is needed.

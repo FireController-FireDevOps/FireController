@@ -74,6 +74,13 @@ Pages that only show the Inbox badge request the count alone. Jobs, worker detai
 
 The open project updates live. Questions in other projects are read again once a minute. They can be answered in the inbox however many projects there are, but opening the job in a project beyond the eight in the project switcher asks the person to sign in to it.
 
+## Every answer in one place
+
+- **Agents** read what people were asked and answered across the project with `job_questions_list`, `jobs questions` or the API: newest first, finished jobs included. Each answer has its own row with the question, the agent's last follow-up before it, the options, the recommendation, who answered and when. A question that waits for an answer, or was withdrawn without one, has a row too.
+- **`as_recommended`** compares the exact texts, so a typed answer that agrees in other words is `false`. It is left out when nothing was recommended.
+- **A person** finds their own under "Earlier questions" in the Inbox, from every project they can change. Each shows the question, what the agent recommended and what they answered, with the whole conversation one tap away. Opening the section reads them 50 at a time, back to the first. It keeps the questions they answered that later went to someone else.
+- Visitors never see any of this.
+
 ## On a phone
 
 In their inbox a user can turn on notifications for the device they are using. Each new question and each new [reply to a message they sent](page-questions.md#reading-replies) then sends a notification, with or without a sound, and the app's icon shows how many questions need an answer. Replies don't count in that number. Tapping the notification opens the inbox with that question at the top of the screen, also when it has been answered since. For a reply it opens that conversation.
@@ -96,9 +103,11 @@ In their inbox a user can turn on notifications for the device they are using. E
 
 - `POST /api/v1/projects/{project_id}/jobs/{job_id}/questions` (project write, worker required) takes `{question, detail?, options?, recommended?, held_step?, whole_job?, for_user?, files?}`. `files` holds IDs of [files on the job](job-files.md). `for_user` is a name or ID from the people list, or `everyone`. A name that could mean two people is refused with `409 person_unclear`, which lists their IDs.
 - `PATCH /api/v1/projects/{project_id}/jobs/{job_id}/questions/{question_id}` (project write, worker required) takes `{expected_revision, action, text?, for_user?}`. `action` is `accept`, `follow_up` or `withdraw`, where the last two need `text`, or `send_to`, which needs `for_user`.
+- `GET /api/v1/projects/{project_id}/job-questions` (project read) returns [every answer](#every-answer-in-one-place) as `{items, cursor, has_more}`. All filters are optional: `person` (who answered, by name or ID), `job_id`, `since` (an RFC 3339 time: answered since then, or asked since then when unanswered), `state`, `limit` (20 unless set, 100 at most) and `cursor`. `state` is the question's state now. A page ends early at about 256 KiB, so texts are never cut.
 - `GET /api/v1/projects/{project_id}/people` (project read) returns `{project_id, items: [{id, name}]}`: the people on the project.
 - `GET /api/v1/projects/{project_id}/my-questions` (browser session) returns `{user, needs_name, needs_answer, waiting_for_agent, closed, agent_problems, replies, replies_more, needs_answer_count}`, and `files` when a question has [pictures or pages](job-files.md). `question_id` selects one question. On its own, `view=count` returns only `{needs_answer_count}` for the same person across the same writable projects. The lists hold the first hundred, and `needs_answer_count` is exact. `user` is null for someone without a profile, and `needs_name` is true until they give a name.
 - On its own, `view=delivery` returns the same exact `needs_answer_count` for the Inbox badge, `project_count` for open questions this person can answer in the current project, and `items` with the first three in Inbox order. Each has only the question ID, question and job title. The count and list use the same writable projects and question ownership check as Inbox. A read-only project gets zero and an empty list for its panel.
+- On its own or with a `cursor`, `view=history` returns 50 of this person's settled questions, newest first, as `{items, files, cursor, has_more}`.
 - `POST /api/v1/projects/{project_id}/my-questions/{question_id}/answers` (browser session, project write) takes `{project_id, expected_revision}` with `option` or `reply`. `project_id` is the question's project, which can differ from the open one. The receipt's `outcome` is `delivered`, with the agent's name in `sent_to`, or `waiting_for_assignee`.
 - `POST /api/v1/projects/{project_id}/my-profile` (browser session, project write) takes `{name}`, the name agents see for the person signed in. A name someone else has is refused with `409 name_taken`.
 - `GET /api/v1/projects/{project_id}/question-devices` (browser session) returns `{key, devices}`: the key a browser subscribes with, and the user's devices.

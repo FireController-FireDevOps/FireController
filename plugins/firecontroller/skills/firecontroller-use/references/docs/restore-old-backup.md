@@ -54,6 +54,14 @@ Continue only with a recovery point qualified for activation and migration.
 
 A copy must be [activated](backups.md) with its own release before any release will upgrade it. For recovery, [stop and fence the old server](rebuild-lost-server.md#1-stop-the-old-server) before activation. The command records that you have done this. A private directory alone provides no isolation. For a rehearsal, run activation and migration only inside the [verified networkless sandbox](rebuild-lost-server.md#rehearsing) and discard the copy afterwards.
 
+Use a new admin token for the restored copy. If you already generated one for this recovery, reuse its private file and skip the next command. Otherwise, in an owner-only directory, create it once without overwriting an existing file. Stop if generation fails.
+
+```sh
+(umask 077 && set -C && openssl rand -hex 32 > /private/new-admin-token)
+```
+
+Use the same token file for activation and the later client checks. Substitute its actual path below.
+
 ```sh
 /private/fcd-COMMIT restore-activate --data-dir /private/restored --expect-instance NEW_INSTANCE --fenced-predecessor SOURCE_INSTANCE --admin-token-file /private/new-admin-token --timeout 45m
 /private/fcd-CURRENT migrate --data-dir /private/restored --timeout 30m --validate-source

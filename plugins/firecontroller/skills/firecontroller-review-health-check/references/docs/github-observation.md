@@ -6,6 +6,8 @@ Service-owned PR lifecycle synchronization and automatic external Hosted review 
 
 ## Lifecycle and CI
 
+When reading workflow runs, a null status does not prove completion and a null pull request list does not link the run to any PR. A null commit status description counts as empty and supplies no test merge evidence. These optional values do not invalidate other rows.
+
 Passive Hosted-history collection validates the selected provider's publications and visible review commands strictly. Contradictory timestamps on unrelated issue comments do not discard independent provider-owned review history. Those raw comments remain retained, and their ambiguous chronology prevents native trigger hints from being inferred; native execution attribution keeps its existing strict validation.
 
 The service observes existing enrolled, visible PRs without an agent maintaining the dashboard or a visitor pressing Refresh. [Execution configuration](review-execution.md#operator-configuration-reference) creates that enrollment and display order atomically, including unknown-metadata placeholders; agents do not separately enroll the PR in the website. Ordinary agent and browser reads remain provider-free. Committed observations reach connected browsers through the existing project event feed.

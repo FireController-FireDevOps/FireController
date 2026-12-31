@@ -160,9 +160,9 @@
 
 ## B79 Agents' questions go to the user's own inbox
 
-- **Rule.** People are users and agents are workers, kept apart. An agent asks the user a [question on a job](job-questions.md), holding one named step or the whole job, and carries on with the rest. The website's inbox opens on the user's own questions, not on a worker. Only the signed-in user can answer. Picking an option settles the question; a typed answer waits for the agent to accept it, ask again or withdraw. The answer wakes the job's assignee once, and is kept for the next assignee when there is none.
+- **Rule.** People are users and agents are workers, kept apart. An agent asks the user a [question on a job](job-questions.md), holding one named step or the whole job, and carries on with the rest. The website's inbox opens on the user's own questions, not on a worker. Only the signed-in user can answer. Picking an option settles the question; a typed answer waits for the agent to accept it, ask again or withdraw. The answer wakes the job's assignee once, and is kept for the next assignee when there is none. [Every answer](job-questions.md#every-answer-in-one-place) can be listed with what was asked and recommended, by agents across the project and by a person for their own.
 - **Origin.** The user, 23 Dec 2026.
-- **Pinned by.** `internal/jobs/questions_test.go`; `webapp/src/job-questions.test.tsx` (the inbox, the number on its tab and who can answer).
+- **Pinned by.** `internal/jobs/questions_test.go`; `internal/jobs/question_history_test.go`; `webapp/src/job-questions.test.tsx` (the inbox, the number on its tab and who can answer).
 
 ## B82 A new question or reply can reach the user's phone
 
