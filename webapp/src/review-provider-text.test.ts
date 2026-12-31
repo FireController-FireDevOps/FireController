@@ -1487,3 +1487,84 @@ describe('HTML finding parent list continuation', () => {
     ]);
   });
 });
+
+describe('HTML finding block boundaries in list items', () => {
+  it.each(['', '<div>', '<div><div>'])('retains a first-content code block under its marker (%j)', (wrappers) => {
+    const closes = '</div>'.repeat(wrappers.length / '<div>'.length);
+    const detail =
+      '<li><div>Steps:</div><ul><li>' + wrappers + '<pre><code>x</code></pre>' + closes + '</li></ul></li>';
+    expect(fromMarkdown(reviewProviderText(detail, '').full).children).toMatchObject([
+      { type: 'paragraph', children: [{ value: 'Steps:' }] },
+      {
+        type: 'list',
+        ordered: false,
+        children: [{ type: 'listItem', children: [{ type: 'code', value: 'x' }] }],
+      },
+    ]);
+  });
+
+  it.each(['<pre><code>x</code></pre>', '</div>'])('keeps text after a block in the same item (%j)', (block) => {
+    const isCode = block.startsWith('<pre>');
+    const detail =
+      '<li><div>Steps:</div><ul><li>' +
+      (isCode ? '' : '<div>') +
+      'One' +
+      block +
+      'Tail</li><li>Two</li></ul></li>';
+    const output = reviewProviderText(detail, '');
+    const expected = (code: boolean) => [
+      { type: 'paragraph', children: [{ value: 'Steps:' }] },
+      {
+        type: 'list',
+        ordered: false,
+        children: [
+          {
+            type: 'listItem',
+            children: [
+              { type: 'paragraph', children: [{ value: 'One' }] },
+              ...(code ? [{ type: 'code', value: 'x' }] : []),
+              { type: 'paragraph', children: [{ value: 'Tail' }] },
+            ],
+          },
+          { type: 'listItem', children: [{ type: 'paragraph', children: [{ value: 'Two' }] }] },
+        ],
+      },
+    ];
+    expect(fromMarkdown(output.full).children).toMatchObject(expected(isCode));
+    expect(fromMarkdown(output.rationale).children).toMatchObject(expected(false));
+  });
+
+  it.each(['ol', 'ul'])('keeps three adjacent %s child lists distinct', (tag) => {
+    const child = (word: string) => `<${tag}><li>${word}</li></${tag}>`;
+    const detail =
+      '<li><div>Steps:</div><ul><li>Outer' +
+      child('First') +
+      child('Second') +
+      child('Third') +
+      '</li><li>Another</li></ul></li>';
+    const expected = [
+      { type: 'paragraph', children: [{ value: 'Steps:' }] },
+      {
+        type: 'list',
+        ordered: false,
+        children: [
+          {
+            type: 'listItem',
+            children: [
+              { type: 'paragraph', children: [{ value: 'Outer' }] },
+              ...['First', 'Second', 'Third'].map((word) => ({
+                type: 'list',
+                ordered: tag === 'ol',
+                ...(tag === 'ol' ? { start: 1 } : {}),
+                children: [{ type: 'listItem', children: [{ type: 'paragraph', children: [{ value: word }] }] }],
+              })),
+            ],
+          },
+          { type: 'listItem', children: [{ type: 'paragraph', children: [{ value: 'Another' }] }] },
+        ],
+      },
+    ];
+    const output = reviewProviderText(detail, '');
+    for (const value of [output.full, output.rationale]) expect(fromMarkdown(value).children).toMatchObject(expected);
+  });
+});

@@ -417,7 +417,7 @@
 }
 .review-pull-facts > [data-tone="ok"] {
   background: var(--fc-completed_background, #e1e7db);
-  color: var(--fc-completed_text, #597048);
+  color: var(--fc-completed_text, #556c44);
 }
 .review-pull-facts > [data-tone="working"] {
   background: var(--fc-active_background, #f3dcd4);
@@ -433,7 +433,7 @@
 }
 .review-pull-facts > [data-tone="none"] {
   background: var(--fc-canvas_background, #e8e7e4);
-  color: var(--fc-canvas_muted, #666874);
+  color: var(--fc-canvas_muted, #646672);
 }
 .review-pull-facts > .review-missing-facts {
   flex: 1 0 100%;

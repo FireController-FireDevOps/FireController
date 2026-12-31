@@ -41,3 +41,23 @@ it('pairs first status badge colors with the matching contrast-validated tokens'
   }
   expect(statusRule(prefix + '.review-position-running:first-child').background?.[1]).toBe('accent_background');
 });
+
+it('keeps every fact badge tone readable without configured palette tokens', () => {
+  const cases = [
+    ['ok', 'completed_background', 'completed_text'],
+    ['working', 'active_background', 'active_text'],
+    ['bad', 'blocked_background', 'blocked_text'],
+    ['waiting', 'parked_background', 'parked_text'],
+    ['none', 'canvas_background', 'canvas_muted'],
+  ] as const;
+  for (const [tone, background, foreground] of cases) {
+    // Match the rule itself, not the corresponding animated status dot.
+    const selector = `.review-pull-facts > [data-tone="${tone}"] {`;
+    const rule = statusRule(selector);
+    expect(rule.background?.[1], tone).toBe(background);
+    expect(rule.color?.[1], tone).toBe(foreground);
+    const a = luminance(rule.background![2]);
+    const b = luminance(rule.color![2]);
+    expect((Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05), tone).toBeGreaterThanOrEqual(4.5);
+  }
+});
