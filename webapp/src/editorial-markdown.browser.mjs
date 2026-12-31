@@ -42,7 +42,9 @@ test('a parent refresh parses only the changed progress summaries', async () => 
   let browser;
   try {
     await server.listen();
-    browser = await chromium.launch();
+    browser = await chromium.launch({
+      ...(process.env.FC_BROWSER_EXECUTABLE ? { executablePath: process.env.FC_BROWSER_EXECUTABLE } : {}),
+    });
     const page = await browser.newPage();
     await page.goto('http://127.0.0.1:' + server.httpServer.address().port);
     const refresh = (text) => page.evaluate((value) => window.refresh(value), text);

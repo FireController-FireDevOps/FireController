@@ -341,6 +341,31 @@ function unwrapHTMLItem(text: string): string {
         lists.pop();
         if (lists.length) {
           innerEnd = at + part.length;
+          // The child list already ended its last item with a line break.
+          // Bare continuation text belongs to the parent, not that last
+          // child. Add a paragraph boundary at the parent's content column.
+          // Existing structural tags emit their own boundaries (or close the
+          // item), so retain the sibling-list and wrapped-paragraph behavior.
+          const parent = lists.at(-1)!;
+          const structural = [
+            '<li>',
+            '</li>',
+            '<ol>',
+            '</ol>',
+            '<ul>',
+            '</ul>',
+            '<div>',
+            '</div>',
+            '<hr>',
+            '<pre><code',
+          ];
+          if (
+            parent.itemStart >= 0 &&
+            innerEnd < body.length &&
+            !structural.some((prefix) => body.startsWith(prefix, innerEnd))
+          ) {
+            return '\n' + ' '.repeat(lists.reduce((width, list) => width + marker(list).length, 0));
+          }
           return '';
         }
       }
@@ -359,12 +384,12 @@ function unwrapHTMLItem(text: string): string {
         }
       }
       if (code === undefined) return '\n\n';
-      const body = decodeReferences(code, references).replace(/\n$/u, '');
+      const codeBody = decodeReferences(code, references).replace(/\n$/u, '');
       let fence = '```';
-      while (body.includes(fence)) fence += '`';
+      while (codeBody.includes(fence)) fence += '`';
       const indent =
         open && open.itemStart >= 0 ? ' '.repeat(lists.reduce((width, list) => width + marker(list).length, 0)) : '';
-      const lines = [fence + (language ?? ''), ...body.split('\n'), fence];
+      const lines = [fence + (language ?? ''), ...codeBody.split('\n'), fence];
       return '\n\n' + lines.map((line) => indent + line).join('\n') + '\n\n';
     },
   );
