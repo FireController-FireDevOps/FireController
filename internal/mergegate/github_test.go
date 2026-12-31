@@ -597,6 +597,12 @@ func TestGitHubAppLostHoldsLeaveRoomForRevocations(t *testing.T) {
 	if err := client.app.Publish(t.Context(), "owner/repo", check); err != nil || current.State != "pending" {
 		t.Fatal("lost holds on old commits blocked a revocation", err)
 	}
+	current = githubTestStatus(Check{SHA: githubTestSHA, ExternalID: "comparison-5", Conclusion: "success", Summary: "Approved"})
+	fill("success")
+	client.now = client.now.Add(unknownWriteLimit)
+	if err := client.app.Publish(t.Context(), "owner/repo", check); err != nil || current.State != "pending" {
+		t.Fatal("approvals that can no longer land blocked a revocation", err)
+	}
 }
 
 // A commit that was once a test merge can become a PR's head. Approving it

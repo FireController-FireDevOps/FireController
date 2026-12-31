@@ -79,6 +79,9 @@ type Reconciler struct {
 	bases     map[string]string
 	journal   string
 	recovered bool
+	// unrevoked: the last full pass failed and left an approval on GitHub, so
+	// the next sweep asks for another pass.
+	unrevoked bool
 	// The review hold each front PR had in the last full pass, for ReviewChanged.
 	project reviewexec.MergeGateProject
 	reviews map[int64]string
@@ -442,6 +445,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, store ReviewStore, sources f
 			r.states = nil
 			err = errors.Join(err, r.revoke(ctx, publisher, config.Repository, nil))
 		}
+		r.unrevoked = err != nil && len(r.ledger) > 0
 	}()
 	readCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
@@ -722,9 +726,13 @@ func (r *Reconciler) current(inv inventory) map[string]bool {
 // refresh reports that GitHub regenerated the test merge of an approved,
 // otherwise unchanged front PR: the success sits on the old merge commit and
 // GitHub refuses the merge until a full pass publishes on the new one. It also
-// reports a front PR that lost its approval because its base branch moved. The
+// reports a front PR that lost its approval because its base branch moved, and
+// a failed pass that could not take every approval back. The
 // caller should run that pass now instead of at its next scheduled time.
 func (r *Reconciler) Sweep(ctx context.Context, store ReviewStore, sources func(string) Source, publisher Publisher, config Project) (refresh bool, err error) {
+	if r.unrevoked {
+		return true, nil
+	}
 	if len(r.ledger) == 0 || r.recovered {
 		return false, nil
 	}
@@ -784,7 +792,14 @@ func (r *Reconciler) revoke(ctx context.Context, publisher Publisher, repo strin
 			continue
 		}
 		check.Conclusion, check.Summary, check.OnlyExisting = "", unselected, true
-		if err := publisher.Publish(ctx, repo, check); err != nil {
+		err := publisher.Publish(ctx, repo, check)
+		if errors.Is(err, errForeignStatus) {
+			// Somebody else's status has replaced ours, so there is no approval
+			// left to take back. Failing here would hold every other PR for good.
+			slog.WarnContext(ctx, "merge gate left another account's status in place", "repository", repo, "commit", sha)
+			err = nil
+		}
+		if err != nil {
 			failures = append(failures, err)
 		} else {
 			delete(r.ledger, sha)
