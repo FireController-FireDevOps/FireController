@@ -819,6 +819,9 @@ textarea {
 .navigation {
   flex-wrap: wrap;
 }
+.review-provenance {
+  overflow-wrap: anywhere;
+}
 .review-ref-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
