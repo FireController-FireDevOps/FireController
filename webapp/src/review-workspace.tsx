@@ -2055,7 +2055,7 @@ export function ReviewPullView() {
                 progressFailed={!!progress.error}
                 nextReviews={currentNext}
                 channels={channels}
-                awaitProgress
+                awaitProgress={!!currentPull}
                 anchor={false}
                 rail
                 ownPage
