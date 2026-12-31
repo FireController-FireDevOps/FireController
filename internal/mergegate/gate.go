@@ -567,11 +567,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, store ReviewStore, sources f
 
 // approvedHeads maps each passing front PR's head to the bases approved with
 // it. The basis covers head, base and configuration, so any change revokes it.
+// A head that is also a judged test merge keeps that merge's one status.
 func approvedHeads(decisions []pullDecision, statuses map[string]comparisonStatus) map[string][]string {
 	heads := make(map[string][]string)
 	for _, d := range decisions {
 		if status, ok := statuses[d.check.SHA]; d.check.SHA != "" && d.head != "" && d.hold.message == "" &&
-			ok && status.hold.message == "" && d.head != d.check.SHA {
+			ok && status.hold.message == "" && statuses[d.head].check.SHA == "" {
 			heads[d.head] = append(heads[d.head], d.basis)
 		}
 	}

@@ -73,7 +73,7 @@ func (e *Engine) SettleExternalHosted(ctx context.Context, scope core.Scope, key
 	if pull < 1 || pull > 2147483647 || !request.valid() {
 		return nil, invalid()
 	}
-	return e.store.Mutate(ctx, scope, core.Mutation{Operation: "reviews.external_hosted.settle", Target: strconv.FormatInt(pull, 10), Key: key, Request: request}, func(ctx context.Context, tx *sql.Tx) (any, error) {
+	result, err := e.store.Mutate(ctx, scope, core.Mutation{Operation: "reviews.external_hosted.settle", Target: strconv.FormatInt(pull, 10), Key: key, Request: request}, func(ctx context.Context, tx *sql.Tx) (any, error) {
 		var repo int64
 		if err := tx.QueryRowContext(ctx, `SELECT github_repository_id FROM projects WHERE id=?`, scope.ProjectID).Scan(&repo); err != nil {
 			return nil, err
@@ -121,6 +121,10 @@ func (e *Engine) SettleExternalHosted(ctx context.Context, scope core.Scope, key
 		}
 		return receipt, nil
 	})
+	if err == nil {
+		e.wakeMergeGate()
+	}
+	return result, err
 }
 
 func requireExternalHostedIdentity(ctx context.Context, tx *sql.Tx, target lifecycleTarget, run reviews.RunSummary) error {
