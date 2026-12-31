@@ -325,14 +325,23 @@ function unwrapHTMLItem(text: string): string {
   // Map only existing parser-classified line starts onto the emitted text.
   // Raw gaps and unchanged match fragments keep their bytes; the ordinary
   // renderer remains the sole owner of recognition, escapes and literals.
-  type LayoutStart = { at: number; kind: 'paragraph' | 'fence' | 'code' };
+  type LayoutStart = { at: number; kind: 'paragraph' | 'heading' | 'fence' | 'code' };
   const starts: LayoutStart[] = [];
   const start = (at: number, kind: LayoutStart['kind']) => {
     if (at >= bodyStart && at < bodyEnd) starts.push({ at: at - bodyStart, kind });
   };
-  for (const paragraph of sourceOutline.blocks.values()) {
-    if (paragraph.level === undefined && !paragraph.inList && lineStart(text, paragraph.start) === paragraph.start)
-      start(paragraph.start, 'paragraph');
+  for (const block of sourceOutline.blocks.values()) {
+    if (block.inList || lineStart(text, block.start) !== block.start) continue;
+    if (block.level === undefined) {
+      start(block.start, 'paragraph');
+    } else {
+      // The outline already owns the heading's full range, including a
+      // Setext underline. Apply the same outer item column to each line.
+      start(block.start, 'heading');
+      const source = text.slice(block.start, block.end);
+      for (let lf = source.indexOf('\n'); lf >= 0 && lf + 1 < source.length; lf = source.indexOf('\n', lf + 1))
+        start(block.start + lf + 1, 'heading');
+    }
   }
   for (const block of codeRanges) {
     // The parser has already classified this complete block. Limit layout to
@@ -371,7 +380,7 @@ function unwrapHTMLItem(text: string): string {
   const layoutSegment = (begin: number, end: number, item: ItemLayout | undefined) => {
     while (nextLayout < starts.length && starts[nextLayout].at < end) {
       const { at, kind } = starts[nextLayout++];
-      if (!item || at < begin || (kind === 'paragraph' && at === item.contentStart)) continue;
+      if (!item || at < begin || ((kind === 'paragraph' || kind === 'heading') && at === item.contentStart)) continue;
       // A first-content fence needs its own line, just like the existing
       // HTML pre renderer. Else preserve indentation already emitted for a
       // structural tag instead of adding a second outer content column.

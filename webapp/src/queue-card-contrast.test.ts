@@ -79,3 +79,64 @@ it('keeps zero-finding public ages on the accent pair without overriding merged 
   const b = luminance('#fff');
   expect((Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05)).toBeGreaterThanOrEqual(4.5);
 });
+
+function cssRuleBlock(selector: string): string {
+  const start = css.indexOf(selector + ' {');
+  expect(start, selector).toBeGreaterThanOrEqual(0);
+  return css.slice(css.indexOf('{', start) + 1, css.indexOf('}', start));
+}
+
+function mixedHex(foreground: string, weight: number, background: string): string {
+  const channels = (hex: string) =>
+    (hex.length === 4 ? [...hex.slice(1)].map((char) => char + char) : hex.slice(1).match(/../gu)!).map((value) =>
+      parseInt(value, 16),
+    );
+  const back = channels(background);
+  return (
+    '#' +
+    channels(foreground)
+      .map((value, index) =>
+        Math.round(value * weight + back[index] * (1 - weight))
+          .toString(16)
+          .padStart(2, '0'),
+      )
+      .join('')
+  );
+}
+
+function contrastRatio(first: string, second: string): number {
+  const a = luminance(first);
+  const b = luminance(second);
+  return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+}
+
+it('keeps secondary fact text at full opacity on every badge fallback', () => {
+  const detail = cssRuleBlock('.review-detail-soft');
+  const opacity = Number(detail.match(/(?:^|\n)\s*opacity:\s*([\d.]+);/u)?.[1] ?? '1');
+  expect(detail).toContain('font-weight: 500;');
+  for (const tone of ['ok', 'working', 'bad', 'waiting', 'none']) {
+    const rule = statusRule(`.review-pull-facts > [data-tone="${tone}"] {`);
+    const background = rule.background![2];
+    const text = mixedHex(rule.color![2], opacity, background);
+    expect(contrastRatio(text, background), tone).toBeGreaterThanOrEqual(4.5);
+  }
+  expect(opacity).toBe(1);
+});
+
+it('keeps lane summaries readable against every actual mixed fallback background', () => {
+  const lane = cssRuleBlock('.review-lane-state');
+  const mix = lane.match(
+    /background: color-mix\(in srgb, var\(--lane-tone\) (\d+)%, var\(--fc-surface_background, (#[\da-f]+)\)\);/u,
+  )!;
+  const weight = Number(mix[1]) / 100;
+  const background = mix[2];
+  const summary = cssRuleBlock('.review-lane-state-summary');
+  const foreground = summary.match(/color: var\(--fc-([a-z_]+), (#[\da-f]+)\);/u)!;
+  for (const state of ['', '-ok', '-working', '-waiting', '-blocked', '-muted']) {
+    const rule = cssRuleBlock('.review-lane-state' + state);
+    const tone = rule.match(/--lane-tone: var\(--fc-[a-z_]+, (#[\da-f]+)\);/u)![1];
+    const tinted = mixedHex(tone, weight, background);
+    expect(contrastRatio(foreground[2], tinted), state || 'default').toBeGreaterThanOrEqual(4.5);
+  }
+  expect(foreground[1]).toBe('surface_text');
+});

@@ -1752,3 +1752,61 @@ describe('HTML finding layout from parsed blocks', () => {
     ]);
   });
 });
+
+describe('HTML finding heading layout', () => {
+  const prose = (value: string) => ({ type: 'paragraph', children: [{ value }] });
+  const heading = (depth: number, value: string) => ({ type: 'heading', depth, children: [{ value }] });
+  const item = (...children: unknown[]) => ({ type: 'listItem', children });
+  const list = (ordered: boolean, ...children: unknown[]) => ({ type: 'list', ordered, children });
+  const steps = prose('Steps:');
+
+  it.each([
+    ['# Heading', 1, 'Heading'],
+    ['Heading\n=======', 1, 'Heading'],
+    ['Heading\nMore heading\n------------', 2, 'Heading\nMore heading'],
+  ] as const)('keeps an ordinary Markdown heading within the same list item (%j)', (block, depth, label) => {
+    const detail =
+      '<li><div>Steps:</div><ul><li>First\n\n' + block + '\n\nTail</li><li>Second</li></ul></li>';
+    const expected = [steps, list(false, item(prose('First'), heading(depth, label), prose('Tail')), item(prose('Second')))];
+    const output = reviewProviderText(detail, '');
+    for (const value of [output.full, output.rationale]) expect(fromMarkdown(value).children).toMatchObject(expected);
+  });
+
+  it('keeps a heading in the nested ordered item where it belongs', () => {
+    const detail =
+      '<li><div>Steps:</div><ul><li>Outer<ol><li>First\n\n## Heading\n\nTail</li><li>Second</li></ol></li><li>Another</li></ul></li>';
+    const expected = [
+      steps,
+      list(
+        false,
+        item(prose('Outer'), list(true, item(prose('First'), heading(2, 'Heading'), prose('Tail')), item(prose('Second')))),
+        item(prose('Another')),
+      ),
+    ];
+    const output = reviewProviderText(detail, '');
+    for (const value of [output.full, output.rationale]) expect(fromMarkdown(value).children).toMatchObject(expected);
+  });
+
+  it.each(['# Heading', 'Heading\n======='])('keeps a heading as the first content of an item (%j)', (block) => {
+    const detail = '<li><div>Steps:</div><ul><li>\n\n' + block + '\n\nTail</li><li>Second</li></ul></li>';
+    const expected = [steps, list(false, item(heading(1, 'Heading'), prose('Tail')), item(prose('Second')))];
+    const output = reviewProviderText(detail, '');
+    for (const value of [output.full, output.rationale]) expect(fromMarkdown(value).children).toMatchObject(expected);
+  });
+
+  it('does not nest a top-level heading outside the HTML list', () => {
+    const detail = '<li><div>Steps:</div><ul><li>First</li></ul>\n\n# Outside\n\nTail</li>';
+    const expected = [steps, list(false, item(prose('First'))), heading(1, 'Outside'), prose('Tail')];
+    const output = reviewProviderText(detail, '');
+    for (const value of [output.full, output.rationale]) expect(fromMarkdown(value).children).toMatchObject(expected);
+  });
+
+  it('keeps ordinary heading-like code content unchanged', () => {
+    const detail = '<li><div>Steps:</div><ul><li>First\n\n~~~text\n# Heading\n~~~\n\nTail</li></ul></li>';
+    const output = reviewProviderText(detail, '');
+    expect(fromMarkdown(output.full).children).toMatchObject([
+      steps,
+      list(false, item(prose('First'), { type: 'code', value: '# Heading' }, prose('Tail'))),
+    ]);
+  });
+});
