@@ -446,7 +446,8 @@ func TestStalledLargeBodyGivesUpItsSlot(t *testing.T) {
 		t.Fatal("a stalled sender outlasts the wait for its slot")
 	}
 	h := mustHandler(t, func(context.Context, Hint) error { return nil })
-	h.largeRead = 50 * time.Millisecond
+	// Short enough to test, long enough for the real delivery below to finish.
+	h.largeRead = time.Second
 	s := httptest.NewServer(h)
 	defer s.Close()
 	conn, err := net.Dial("tcp", s.Listener.Addr().String())
