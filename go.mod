@@ -6,6 +6,7 @@ require (
 	github.com/google/jsonschema-go v0.4.4
 	github.com/gorilla/securecookie v1.1.2
 	github.com/modelcontextprotocol/go-sdk v1.9.1
+	github.com/yuin/goldmark v1.8.8
 	golang.org/x/sync v0.25.0
 	golang.org/x/sys v0.51.0
 	modernc.org/libc v1.80.1

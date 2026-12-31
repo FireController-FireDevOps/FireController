@@ -30,7 +30,9 @@ func TestCompactFindingDetailContainerColumnAndParagraph(t *testing.T) {
 
 func TestCompactFindingDetailUnmatchedHTMLCodeControls(t *testing.T) {
 	for _, tc := range []struct{ input, want string }{
-		{"<li><div>" + strings.Repeat("<code>&amp;", 32) + "</div></li>", strings.Repeat("`&amp;", 32)},
+		// Unfinished tags must not pair up into code that shows "&amp;" as it is.
+		{"<li><div>" + strings.Repeat("<code>&amp;", 32) + "</div></li>", "<li><div>" + strings.Repeat("<code>&amp;", 32) + "</div></li>"},
+		{"<li><div>a <code>&amp;b</div></li>", "a `&amp;b"},
 		{"<li><div><pre><code>x</code> prose</div></li>", "<pre>`x` prose"},
 		{"<li><div><pre><code class=\"language-go\">x</div></li>", "<pre><code class=\"language-go\">x"},
 		{"<li><div><code>x</code><code>trailing</div></li>", "<li><div><code>x</code><code>trailing</div></li>"},

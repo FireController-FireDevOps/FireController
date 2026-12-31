@@ -26,24 +26,16 @@ func TestCompactFindingDetailPreservesCodeAfterThematicBreak(t *testing.T) {
 	}
 	// Two markers do not form a thematic break: these are still list
 	// containers, and four columns here are layout rather than code.
-	for _, input := range []string{"* *\n\n    <!-- decoration -->", "- * -\n\n    <!-- decoration -->"} {
+	for _, input := range []string{"* * a\n\n    <!-- decoration -->", "- * - a\n\n      <!-- decoration -->"} {
 		if got := CompactFindingDetail(input); strings.Contains(got, "decoration") {
 			t.Fatalf("retained ordinary decoration: %q", got)
 		}
 	}
-}
-
-func TestMarkdownThematicBreakStart(t *testing.T) {
-	for _, tc := range []struct {
-		line string
-		want int
-	}{
-		{"* * *", 0}, {"- - -\r", 0}, {"*\t*\t*", 0}, {"- - - -  ", 0},
-		{"- * * *", 2}, {"1. - - -", 3}, {"  * * *", 2},
-		{"* *", -1}, {"- * -", -1}, {"- - Child", -1}, {"-", -1},
-	} {
-		if got := markdownThematicBreakStart(tc.line); got != tc.want {
-			t.Errorf("%q break start = %d, want %d", tc.line, got, tc.want)
+	// goldmark ends nested items that are empty at the blank line and reads
+	// code here. That only keeps a comment that could have gone.
+	for _, input := range []string{"* *\n\n    <!-- decoration -->", "- * -\n\n    <!-- decoration -->"} {
+		if got := CompactFindingDetail(input); got != input {
+			t.Fatalf("empty nested items = %q", got)
 		}
 	}
 }

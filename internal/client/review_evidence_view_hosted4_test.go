@@ -8,13 +8,14 @@ import (
 func TestCompactFindingDetailEscapedBacktickRun(t *testing.T) {
 	for _, input := range []string{
 		"Use " + "\\\x60\x60<!-- literal -->\x60 here.",
-		"<!-- metadata -->\nUse " + "\\\x60\x60\x60<!-- literal -->\x60\x60 here.",
 	} {
 		if got := CompactFindingDetail(input); got != input {
 			t.Errorf("ambiguous run changed: %q, want %q", got, input)
 		}
 	}
 	for _, want := range []string{
+		"Use " + "\\\x60\x60<!-- literal -->\x60 here.",
+		"Use " + "\\\x60\x60\x60<!-- literal -->\x60\x60 here.",
 		"Use `<!-- literal -->\\` here.",
 		"Use ``<!-- literal -->\\`` here.",
 		"Use \\\\``<!-- literal -->`` here.",

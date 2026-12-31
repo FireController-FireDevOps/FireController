@@ -453,18 +453,19 @@ func TestCompactFindingDetailRetainsUnsupportedHTMLListContainers(t *testing.T) 
 	}
 }
 
-func TestCompactFindingDetailRetainsQuoteTabLayouts(t *testing.T) {
-	for _, input := range []string{
-		">\t  <!-- literal -->\n<!-- decoration -->",
-		"> >\t  <!-- literal -->\n<!-- decoration -->",
-		">\tProse\n<!-- decoration -->",
+func TestCompactFindingDetailQuoteTabLayouts(t *testing.T) {
+	for _, tc := range []struct{ input, want string }{
+		{">\t  <!-- literal -->\n<!-- decoration -->", ">\t  <!-- literal -->"},
+		{">\tProse\n<!-- decoration -->", ">\tProse"},
+		{"> Prose\n<!-- decoration -->", "> Prose"},
+		{">\t\t<!-- literal -->\n<!-- decoration -->", ">\t\t<!-- literal -->"},
+		// Only two columns are left after the inner quote: a comment, not code.
+		{"> >\t  <!-- comment -->\n<!-- decoration -->", "> >"},
+		{"> >\t    <!-- literal -->\n<!-- decoration -->", "> >\t    <!-- literal -->"},
 	} {
-		if got := CompactFindingDetail(input); got != input {
-			t.Errorf("quote tab layout: got %q, want original %q", got, input)
+		if got := CompactFindingDetail(tc.input); got != tc.want {
+			t.Errorf("quote tab layout: got %q, want %q", got, tc.want)
 		}
-	}
-	if got := CompactFindingDetail("> Prose\n<!-- decoration -->"); got != "> Prose" {
-		t.Errorf("ordinary quote: got %q", got)
 	}
 }
 
@@ -508,17 +509,20 @@ func TestCompactFindingDetailRetainsFollowingInlineCodeDelimiter(t *testing.T) {
 
 func TestCompactFindingDetailRetainsBackticksInHTMLAttributes(t *testing.T) {
 	for _, input := range []string{
-		"See <span title=\"`\">name</span> and `prefix <!-- literal --> suffix`.\n<!-- decoration -->",
-		"See <span title='x > `'>name</span> and `prefix <!-- literal --> suffix`.\n<!-- decoration -->",
 		"See <span title=\"` name and `prefix <!-- literal --> suffix`.\n<!-- decoration -->",
 	} {
 		if got := CompactFindingDetail(input); got != input {
 			t.Errorf("ambiguous inline attribute: got %q, want original %q", got, input)
 		}
 	}
-	want := "See <span title=\"ordinary\">name</span> and `prefix <!-- literal --> suffix`."
-	if got := CompactFindingDetail(want + "\n<!-- decoration -->"); got != want {
-		t.Errorf("ordinary inline attributes = %q, want %q", got, want)
+	for _, want := range []string{
+		"See <span title=\"ordinary\">name</span> and `prefix <!-- literal --> suffix`.",
+		"See <span title=\"`\">name</span> and `prefix <!-- literal --> suffix`.",
+		"See <span title='x > `'>name</span> and `prefix <!-- literal --> suffix`.",
+	} {
+		if got := CompactFindingDetail(want + "\n<!-- decoration -->"); got != want {
+			t.Errorf("inline attributes = %q, want %q", got, want)
+		}
 	}
 }
 
@@ -544,12 +548,15 @@ func TestCompactFindingDetailPictureSeparator(t *testing.T) {
 func TestCompactFindingDetailRetainsCommentLikeHTMLAttributes(t *testing.T) {
 	for _, input := range []string{
 		"See <span title=\"<!-- sample -->\">sample</span>.",
-		"<!-- decoration --> See <span title='> <!-- sample -->'>sample</span>.",
+		"See <span title='> <!-- sample -->'>sample</span>.",
 		"See <span title=\"<!-- ai-agent-prompt:start -->sample<!-- ai-agent-prompt:end -->\">sample</span>.",
 	} {
 		t.Run(input, func(t *testing.T) {
 			if got := CompactFindingDetail(input); got != input {
 				t.Fatalf("compact = %q, want original %q", got, input)
+			}
+			if got := CompactFindingDetail("<!-- decoration --> " + input); got != input {
+				t.Fatalf("compact with decoration = %q, want %q", got, input)
 			}
 		})
 	}
@@ -587,9 +594,6 @@ func TestCompactFindingDetailRetainsUnsupportedDisplayLayout(t *testing.T) {
 	for _, tc := range []struct{ name, input string }{
 		{"attributed pre", "<li><div>Example</div><pre class=\"sample\"><code>x</code></pre></li>"},
 		{"unrecognized pre", "<li><div>Example</div><pre>literal <code>x</code></pre></li>"},
-		{"quote transition", "> Prose\n2. not a list\n\n    <!-- literal -->"},
-		{"list transition", "- Use `first\n2. <!-- literal --> last`"},
-		{"different ordered kind", "1) Use `first\n2. <!-- literal --> last`"},
 		{"thematic prose", "<li><div>---</div></li>"},
 		{"heading prose", "<li><div># Sample</div></li>"},
 		{"quote prose", "<li><div>> Sample</div></li>"},
@@ -600,6 +604,22 @@ func TestCompactFindingDetailRetainsUnsupportedDisplayLayout(t *testing.T) {
 				t.Fatalf("compact = %q, want original %q", got, tc.input)
 			}
 		})
+	}
+}
+
+// An ordered list may start at any number after a quote or another list, though
+// not inside a paragraph. The comments below are real comments, as on GitHub.
+func TestCompactFindingDetailListAfterAnotherContainer(t *testing.T) {
+	for _, tc := range []struct{ input, want string }{
+		{"> Prose\n2. a list\n\n    <!-- comment -->", "> Prose\n2. a list"},
+		{"- Use `first\n2. <!-- comment --> last`", "- Use `first\n2.  last`"},
+		{"1) Use `first\n2. <!-- comment --> last`", "1) Use `first\n2.  last`"},
+		{"Use `first\n2. <!-- literal --> last`", "Use `first\n2. <!-- literal --> last`"},
+		{"> Prose\n2. a list\n\n       <!-- literal -->", "> Prose\n2. a list\n\n       <!-- literal -->"},
+	} {
+		if got := CompactFindingDetail(tc.input); got != tc.want {
+			t.Errorf("compact = %q, want %q", got, tc.want)
+		}
 	}
 }
 
@@ -688,7 +708,7 @@ func TestCompactFindingDetailPreservesLiteralPresentationBoundaries(t *testing.T
 	for _, input := range []string{
 		"Read [label]<!-- note -->(caption).",
 		"Read [label]<picture>icon</picture><!-- note -->(caption).",
-		"Read [label]<!-- note -->[caption].",
+		"Read [label]<!-- note -->[caption].\n\n[caption]: /docs",
 	} {
 		if got := CompactFindingDetail(input); got != input {
 			t.Errorf("compact = %q, want original %q", got, input)
@@ -696,6 +716,7 @@ func TestCompactFindingDetailPreservesLiteralPresentationBoundaries(t *testing.T
 	}
 	for _, tc := range []struct{ input, want string }{
 		{"Read [label] <!-- note -->(caption).", "Read [label] (caption)."},
+		{"Read [label]<!-- note -->[caption].", "Read [label][caption]."}, // text: nothing defines caption
 		{`<li><div>Use \\sample\path.</div></li>`, `Use \\\\sample\path.`},
 		{`<li><div>Use \\\sample.</div></li>`, `Use \\\\\sample.`},
 		{`<li><div>Use \sample.</div></li>`, `Use \sample.`},

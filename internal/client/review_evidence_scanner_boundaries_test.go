@@ -26,9 +26,11 @@ func TestCompactFindingDetailPreservesEmptyListFence(t *testing.T) {
 			}
 		}
 	}
-	input := "Paragraph with `inline\n+\n<!-- literal --> continued` span.\n<!-- decoration -->"
-	if got := CompactFindingDetail(input); got != strings.TrimSuffix(input, "\n<!-- decoration -->") {
-		t.Fatalf("empty marker interrupted inline paragraph: %q", got)
+	// The comment starts an HTML block, so the backticks are not a code span.
+	// Removing the comment would make them one.
+	input := "Paragraph with `inline\n+\n<!-- comment --> continued` span.\n<!-- decoration -->"
+	if got := CompactFindingDetail(input); got != input {
+		t.Fatalf("removing the comment joined a code span: %q", got)
 	}
 }
 
@@ -56,9 +58,9 @@ func TestCompactFindingDetailBoundsHTMLCodeIndentation(t *testing.T) {
 	}
 }
 
-func TestCompactFindingDetailRetainsInputIfConversionSynthesizesMarker(t *testing.T) {
+func TestCompactFindingDetailNeedsNoReservedMarker(t *testing.T) {
 	input := "<li><div>\x00fc-quoted-<code></code>code:0; `x`</div></li>"
-	if got := CompactFindingDetail(input); got != input {
-		t.Fatalf("synthesized marker was ambiguous: %q", got)
+	if got := CompactFindingDetail(input); got != "\x00fc-quoted-code:0; `x`" {
+		t.Fatalf("text like the old scanner's markers = %q", got)
 	}
 }
