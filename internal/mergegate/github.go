@@ -211,9 +211,12 @@ func (a *GitHubApp) Publish(ctx context.Context, repo string, check Check) error
 		return nil
 	}
 	if len(a.unknownWrites) >= maxUnknownWrites {
-		// A lost blocking status can only hold, so commits the gate has left
-		// behind must not use up the room for revocations.
-		maps.DeleteFunc(a.unknownWrites, func(_ string, write unknownWrite) bool { return write.State != "success" })
+		// A lost blocking status can only hold, and an approval past its limit
+		// can no longer land, so commits the gate has left behind must not use
+		// up the room for revocations.
+		maps.DeleteFunc(a.unknownWrites, func(_ string, write unknownWrite) bool {
+			return write.State != "success" || !a.now().Before(write.sent.Add(unknownWriteLimit))
+		})
 	}
 	if len(a.unknownWrites) >= maxUnknownWrites {
 		return errors.New("too many unconfirmed GitHub merge gate status publications")

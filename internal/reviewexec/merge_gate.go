@@ -171,6 +171,15 @@ OR (o.state='held' AND EXISTS(SELECT 1 FROM review_execution_reservations r WHER
 	if active {
 		return "review_operation_pending", nil
 	}
+	// A review started for this PR by number can wait for a free slot before it
+	// becomes an operation. One that names no PR may pick another, so it holds none.
+	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_selections WHERE project_id=? AND expected_pull_number=? AND state IN ('queued','selecting'))`, projectID, number).Scan(&active)
+	if err != nil {
+		return "", err
+	}
+	if active {
+		return "review_operation_pending", nil
+	}
 	if count, err := subagentPending(ctx, tx, projectID, number); err != nil {
 		return "", err
 	} else if count > 0 {
