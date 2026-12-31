@@ -9,6 +9,9 @@ import (
 	"testing"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/oauth"
+	"github.com/FireController-FireDevOps/FireController/internal/pagepicture"
+	"github.com/FireController-FireDevOps/FireController/internal/permissions"
 	"github.com/FireController-FireDevOps/FireController/internal/removed"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
 	"github.com/FireController-FireDevOps/FireController/internal/search"
@@ -114,8 +117,10 @@ func TestMountedRouteInventory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mux := newDaemonRoutes(t.Context(), store, execution, nil)
+	hook := http.NotFoundHandler()
+	mux := newDaemonRoutesWithPagePictures(t.Context(), store, execution, hook, nil, pagepicture.Config{})
 	search.New(store, dir).Register(mux)
+	oauth.New(store, "https://fixture.invalid").Register(mux)
 	seen := map[string]string{}
 	for _, route := range mux.ClassifiedRoutes() {
 		if seen[route.Pattern] != "" {
@@ -136,6 +141,15 @@ func TestMountedRouteInventory(t *testing.T) {
 	} {
 		if seen[pattern] != class {
 			t.Fatalf("mounted current route %s: %s, expected %s", pattern, seen[pattern], class)
+		}
+	}
+	// Mounting already refuses a route the permission table lacks. A row left
+	// behind by a removed route must go too, apart from these optional routes.
+	for _, pattern := range permissions.HTTPPatterns() {
+		optional := pattern == "POST /api/v1/projects/{project_id}/reviews/ci/named-watch" ||
+			strings.HasPrefix(pattern, "GET /api/v1/client-bundles")
+		if (seen[pattern] == "") != optional {
+			t.Errorf("permission row %s: mounted=%t optional=%t", pattern, seen[pattern] != "", optional)
 		}
 	}
 	for _, route := range mux.Index().Routes {

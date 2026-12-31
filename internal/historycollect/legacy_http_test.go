@@ -14,7 +14,7 @@ import (
 
 func (e *Engine) Register(mux apiroutes.Registrar) {
 	base := "/api/v1/projects/{project_id}/history/collections"
-	private := apiroutes.Private(mux)
+	private := mux
 	register := func(pattern string, handler http.HandlerFunc) {
 		private.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 			if len(r.Header.Values("X-FC-Instance")) == 0 {

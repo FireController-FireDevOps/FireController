@@ -13,6 +13,7 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/buildinfo"
 	"github.com/FireController-FireDevOps/FireController/internal/client"
 	"github.com/FireController-FireDevOps/FireController/internal/pagepicturemodel"
+	"github.com/FireController-FireDevOps/FireController/internal/permissions"
 	"github.com/FireController-FireDevOps/FireController/internal/profile"
 	"github.com/FireController-FireDevOps/FireController/internal/removed"
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
@@ -583,6 +584,9 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 				value, err = service.Acknowledge(ctx, args.key, args.id, args.worker)
 			}
 			return finishNative(value, err), nil
+		}
+		if rule, ok := permissions.MCP(tool.name); !ok || rule.ReadOnly == write {
+			panic("mcpadapter: the permission table is missing or contradicts tool " + tool.name)
 		}
 		s.AddTool(&mcp.Tool{Name: tool.name, Description: tool.description, InputSchema: tool.schema, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: !write, IdempotentHint: tool.name != "health_test_push", DestructiveHint: &destructive, OpenWorldHint: &openWorld}}, withProgressKeepalive(handler, progressKeepaliveInterval))
 	}

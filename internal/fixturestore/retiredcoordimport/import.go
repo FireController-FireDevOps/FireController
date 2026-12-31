@@ -31,9 +31,9 @@ type Receipt = coordimportmodel.Receipt
 type MessageMapping = coordimportmodel.MessageMapping
 
 func Register(mux apiroutes.Registrar, store *core.Store) {
-	apiroutes.Private(mux).HandleFunc("GET /api/v1/projects/{project_id}/coordination/imports", current(store))
-	apiroutes.Private(mux).HandleFunc("POST /api/v1/projects/{project_id}/coordination/imports/preview", preview(store))
-	apiroutes.Private(mux).HandleFunc("POST /api/v1/projects/{project_id}/coordination/imports/apply", apply(store))
+	mux.HandleFunc("GET /api/v1/projects/{project_id}/coordination/imports", current(store))
+	mux.HandleFunc("POST /api/v1/projects/{project_id}/coordination/imports/preview", preview(store))
+	mux.HandleFunc("POST /api/v1/projects/{project_id}/coordination/imports/apply", apply(store))
 }
 
 func invalid(message string) error { return core.Fail("validation_failed", message, 400) }
