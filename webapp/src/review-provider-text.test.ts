@@ -1871,3 +1871,67 @@ describe('code beside list tags in an HTML finding', () => {
     expect(output.rationale).toBe(rationale);
   });
 });
+
+describe('HTML finding ordinary Markdown list layout', () => {
+  const prose = (value: string) => ({
+    type: 'paragraph',
+    children: [{ value }],
+  });
+  const item = (...children: unknown[]) => ({ type: 'listItem', children });
+  const list = (ordered: boolean, ...children: unknown[]) => ({
+    type: 'list',
+    ordered,
+    children,
+  });
+  const steps = prose('Steps:');
+
+  it.each([
+    ['- Child\n- Second child', false],
+    ['1. Child\n2. Second child', true],
+  ] as const)('keeps a Markdown child list and following paragraph in their HTML item (%j)', (child, ordered) => {
+    const detail = '<li><div>Steps:</div><ul><li>Parent\n\n' + child + '\n\nTail</li><li>Next</li></ul></li>';
+    const expected = [
+      steps,
+      list(
+        false,
+        item(prose('Parent'), list(ordered, item(prose('Child')), item(prose('Second child'))), prose('Tail')),
+        item(prose('Next')),
+      ),
+    ];
+    const output = reviewProviderText(detail, '');
+    for (const value of [output.full, output.rationale]) expect(fromMarkdown(value).children).toMatchObject(expected);
+  });
+
+  it('retains relative Markdown nesting inside an HTML ordered child item', () => {
+    const detail =
+      '<li><div>Steps:</div><ul><li>Outer<ol><li>Parent\n\n- Child\n  - Grandchild\n\nTail</li><li>Next</li></ol></li><li>Another</li></ul></li>';
+    const expected = [
+      steps,
+      list(
+        false,
+        item(
+          prose('Outer'),
+          list(
+            true,
+            item(
+              prose('Parent'),
+              list(false, item(prose('Child'), list(false, item(prose('Grandchild'))))),
+              prose('Tail'),
+            ),
+            item(prose('Next')),
+          ),
+        ),
+        item(prose('Another')),
+      ),
+    ];
+    const output = reviewProviderText(detail, '');
+    for (const value of [output.full, output.rationale]) expect(fromMarkdown(value).children).toMatchObject(expected);
+  });
+
+  it('leaves a Markdown list outside the HTML list at the top level', () => {
+    const detail = '<li><div>Steps:</div><ul><li>First</li></ul>\n\n1. Outside\n\nTail</li>';
+    const expected = [steps, list(false, item(prose('First'))), list(true, item(prose('Outside'))), prose('Tail')];
+    const output = reviewProviderText(detail, '');
+    for (const value of [output.full, output.rationale]) expect(fromMarkdown(value).children).toMatchObject(expected);
+  });
+});

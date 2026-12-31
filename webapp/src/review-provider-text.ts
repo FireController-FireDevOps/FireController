@@ -18,13 +18,18 @@ interface Outline {
   code: { start: number; end: number; startLine: number; endLine: number; block: boolean; value: string }[];
   html: { start: number; end: number; root: boolean }[];
   containers: Container[];
+  lists: Container[];
   liveMarkers: Set<number>;
   // A heading or paragraph that starts on a line: its complete source range and level.
   blocks: Map<number, { start: number; end: number; endLine: number; level: number | undefined; inList: boolean }>;
 }
 
 function outline(text: string, htmlBlocks = false): Outline {
-  const result: Outline = { code: [], html: [], containers: [], liveMarkers: new Set(), blocks: new Map() };
+  const result: Outline = { code: [], html: [], containers: [], lists: [], liveMarkers: new Set(), blocks: new Map() };
+  // This layout-only inventory excludes lists with other parsed block kinds.
+  const ordinaryList = (node: Nodes): boolean =>
+    node.type === 'paragraph' ||
+    ((node.type === 'list' || node.type === 'listItem') && node.children.every(ordinaryList));
   const visit = (node: Nodes, root: boolean, inList: boolean) => {
     const position = node.position;
     if (!position || position.start.offset === undefined || position.end.offset === undefined) return;
@@ -56,6 +61,9 @@ function outline(text: string, htmlBlocks = false): Outline {
             inList,
           });
         }
+        break;
+      case 'list':
+        if (root && !inList && ordinaryList(node)) result.lists.push(range);
         break;
       case 'blockquote':
       case 'listItem':
@@ -323,10 +331,10 @@ function unwrapHTMLItem(text: string): string {
   // Raw gaps and unchanged match fragments keep their bytes; the ordinary
   // renderer remains the sole owner of recognition, escapes and literals.
   type LayoutStart = { at: number } & (
-    { kind: 'paragraph' | 'heading' | 'fence' | 'code' } | { kind: 'indented'; end: number; value: string }
+    { kind: 'paragraph' | 'heading' | 'fence' | 'code' | 'list' } | { kind: 'indented'; end: number; value: string }
   );
   const starts: LayoutStart[] = [];
-  const start = (at: number, kind: 'paragraph' | 'heading' | 'fence' | 'code') => {
+  const start = (at: number, kind: 'paragraph' | 'heading' | 'fence' | 'code' | 'list') => {
     if (at >= bodyStart && at < bodyEnd) starts.push({ at: at - bodyStart, kind });
   };
   for (const block of sourceOutline.blocks.values()) {
@@ -340,6 +348,21 @@ function unwrapHTMLItem(text: string): string {
       const source = text.slice(block.start, block.end);
       for (let lf = source.indexOf('\n'); lf >= 0 && lf + 1 < source.length; lf = source.indexOf('\n', lf + 1))
         start(block.start + lf + 1, 'heading');
+    }
+  }
+
+  // An ordinary Markdown list keeps its relative columns. Add the enclosing
+  // HTML item's column to the parser's complete list range, once per line.
+  // Leave lists containing parsed code alone; that layout has its own rules.
+  let listCode = 0;
+  for (const list of sourceOutline.lists) {
+    while (listCode < codeRanges.length && codeRanges[listCode].end <= list.start) listCode++;
+    if (codeRanges[listCode] && codeRanges[listCode].start < list.end) continue;
+    for (let at = lineStart(text, list.start); at < list.end;) {
+      const lf = text.indexOf('\n', at);
+      const next = lf < 0 ? text.length : lf + 1;
+      if (text.slice(at, Math.min(lf < 0 ? text.length : lf, list.end)).trim()) start(at, 'list');
+      at = next;
     }
   }
   for (const block of codeRanges) {
@@ -407,12 +430,12 @@ function unwrapHTMLItem(text: string): string {
       if (block.kind === 'indented') layoutIndented(block, from, item.indent, first);
       else if (first) layout.add(from + renderedDelta, at + renderedDelta, prose ? '' : '\n' + item.indent);
       if (first || kind === 'indented') continue;
-      // A first-content fence needs its own line, just like the existing
-      // HTML pre renderer. Else preserve indentation already emitted for a
+      // A first-content fence or child list needs its own line, just like
+      // the existing HTML pre renderer. Else preserve indentation already emitted for a
       // structural tag instead of adding a second outer content column.
-      const firstFence = kind === 'fence' && at === item.contentStart;
+      const firstNestedBlock = (kind === 'fence' || kind === 'list') && at === item.contentStart;
       const existing = at === begin ? lineIndent : 0;
-      const padding = firstFence ? '\n' + item.indent : existing === undefined ? '' : item.indent.slice(existing);
+      const padding = firstNestedBlock ? '\n' + item.indent : existing === undefined ? '' : item.indent.slice(existing);
       if (padding) layout.add(at + renderedDelta, at + renderedDelta, padding);
     }
   };
