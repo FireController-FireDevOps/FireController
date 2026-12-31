@@ -701,7 +701,9 @@ func (h *handler) transition(w http.ResponseWriter, r *http.Request, ack bool) {
 		}
 		result := receipt{ID: id, ConversationID: delivery.conversation, Outcome: "unchanged"}
 		if ack && delivery.kind == questionKind {
-			if request.CloseReason == nil {
+			// The reply already handled an answered question, so a plain
+			// acknowledgement after it changes nothing.
+			if request.CloseReason == nil && delivery.questionState == questionOpen {
 				return nil, core.Fail("question_requires_resolution", "Reply to the question or close it as obsolete with a reason.", http.StatusConflict)
 			}
 			if delivery.questionState == questionOpen {

@@ -708,6 +708,9 @@ def main():
         parser.error("--record requires a full, unfiltered, unsharded fresh race run of selected packages without retry")
     if args.predeploy_base and (args.changed_since or args.run != "." or args.shards != 1):
         parser.error("--predeploy-base excludes --changed-since, --run and sharding")
+    if args.command == "run":
+        # File permission tests expect this, whatever the calling shell uses.
+        os.umask(0o022)
     # Pin local moving refs before any planning reads or test invocations.
     for field in ("changed_since", "predeploy_base"):
         if ref := getattr(args, field):
