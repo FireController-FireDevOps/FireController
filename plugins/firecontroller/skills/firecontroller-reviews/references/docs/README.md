@@ -1,11 +1,11 @@
 # Design and delivery
 
-Start with the [project overview](https://github.com/FireController-FireDevOps/FireController/blob/64cf254cb301def7bd0c51f6839d34ffae844c66/README.md). For the user’s decisions, see the [behaviour register](behaviour-register.md).
+Start with the [project overview](https://github.com/FireController-FireDevOps/FireController/blob/26cfb8d5a377910dc62f1d75bc4a4ab340fe3806/README.md). For the user’s decisions, see the [behaviour register](behaviour-register.md).
 
 ## Start here
 
 - [Product scope](product.md) — What the service does.
-- [Onboarding](onboarding.md) and the [onboarding skill](https://github.com/FireController-FireDevOps/FireController/blob/64cf254cb301def7bd0c51f6839d34ffae844c66/skills/firecontroller-onboard/SKILL.md) — Set up a project.
+- [Onboarding](onboarding.md) and the [onboarding skill](https://github.com/FireController-FireDevOps/FireController/blob/26cfb8d5a377910dc62f1d75bc4a4ab340fe3806/skills/firecontroller-onboard/SKILL.md) — Set up a project.
 - [Ways of working](work-styles.md) — Choose how people and agents work together.
 - [Shared project experience](shared-project-experience.md) — Use one address for public and private views.
 - [Browser guide](browser-guide.md) — Find your way around the website.
@@ -64,7 +64,7 @@ Start with the [project overview](https://github.com/FireController-FireDevOps/F
 ## Review queue and CI
 
 - [Review skill](../../SKILL.md) — Review a PR and decide findings.
-- [Review health check skill](https://github.com/FireController-FireDevOps/FireController/blob/64cf254cb301def7bd0c51f6839d34ffae844c66/skills/firecontroller-review-health-check/SKILL.md) — Check whether more reviews are useful.
+- [Review health check skill](https://github.com/FireController-FireDevOps/FireController/blob/26cfb8d5a377910dc62f1d75bc4a4ab340fe3806/skills/firecontroller-review-health-check/SKILL.md) — Check whether more reviews are useful.
 - [Review orchestration](reviews.md) — Understand review rules.
 - [Native review workspace](review-workspace.md) — Manage the PR queue.
 - [Next reviews](next-reviews.md) — See what runs next.
