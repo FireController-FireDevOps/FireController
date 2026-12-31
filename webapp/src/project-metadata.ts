@@ -267,9 +267,10 @@ export async function refreshProjectMetadata(
     }
     if (all || type === 'review.queue_priority_changed') add('review-queue-priority');
     if (all || type === 'reviews.policy_configured') addPolicySettings();
-    // Decisions, fixes and routes can change an older run's counts without
-    // changing the key of its queue lane pill.
-    if (all || type.startsWith('review.route.') || type.startsWith('review.evidence.')) add('review-lane-runs');
+    // Observations, decisions, fixes and routes can change older runs without
+    // changing the key of a queue lane pill.
+    if (all || type === 'review.observed' || type.startsWith('review.route.') || type.startsWith('review.evidence.'))
+      add('review-lane-runs');
     const scheduling = type === 'review.scheduling_updated' || type === 'review.pull_scheduling_updated';
     if (all || scheduling) add('review-scheduling');
 

@@ -1810,7 +1810,7 @@ function useReviewArchive<T extends ReviewRunSummary | ReviewAttemptItem>(
   }, [archive, session.controller]);
   const current = !first || contentKey !== undefined || first.snapshot_id === snapshot;
   const retryingFirst = !first && query.isFetched && query.isFetching;
-  const canRetryFirst = current && state.items.length === 0 && ((!!error && !terminal(error)) || retryingFirst);
+  const canRetryFirst = (!current || state.items.length === 0) && ((!!error && !terminal(error)) || retryingFirst);
   const displayedExpected = useRetainedRead(`${scope}:count`, current ? expected : undefined, expected > 0) ?? expected;
   return {
     ...state,
@@ -1820,6 +1820,7 @@ function useReviewArchive<T extends ReviewRunSummary | ReviewAttemptItem>(
     busy: state.busy || query.isFetching || !current,
     error: error ?? state.error,
     loading: expected > 0 && !first && query.isPending && state.items.length === 0,
+    retryFirstBusy: state.busy || query.isFetching,
     retryFirst: canRetryFirst
       ? () => {
           if (!query.isFetching) void query.refetch({ cancelRefetch: false });
@@ -4005,7 +4006,7 @@ export function ReviewRoundHistory({
         initialFailure={initialError ? errorText(initialError) : undefined}
         channelTotals={channelTotals}
       />
-      {archive.retryFirst && <TryAgain disabled={archive.busy} onClick={archive.retryFirst} />}
+      {archive.retryFirst && <TryAgain disabled={archive.retryFirstBusy} onClick={archive.retryFirst} />}
     </section>
   );
 }
