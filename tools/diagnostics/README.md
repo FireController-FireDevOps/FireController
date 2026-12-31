@@ -40,4 +40,16 @@ This makes a dominant database producer visible without creating another databas
 python3 tools/diagnostics/tests-not-on-develop.py origin/main SLICE_HEAD NEXT_SLICE_HEAD
 ```
 
-Each head is compared with the merge base shared with the preceding ref. A linear stack makes that the preceding head. With no arguments it lists every test on `origin/main` that `develop` lacks. The script compares literal test names across the tree. It skips comments, examples in strings and JSX markup, including expressions inside JSX. It can miss dynamically registered tests and collapses duplicate names. Check the assertions yourself. Two tests with the same name may cover different cases, and the report cannot identify a fix that has no test. It is a prompt to look, not a gate.
+Each head is compared with the merge base it shares with the preceding ref. A linear stack makes that the preceding head. With no arguments it lists every test on `origin/main` that `develop` lacks.
+
+The names come from the test runners, not from reading source. For each revision the script extracts a scratch copy, installs its own Node packages and collects:
+
+- **Browser and Node tests:** that revision's Vitest, including every row of a table test and skipped tests. `node --test` cannot list tests, so Vitest collects those files too.
+- **Python:** `unittest` discovery.
+- **Go:** the parser CI uses to split Go tests ([`go-test-inventory.go`](../ci/go-test-inventory.go)). It covers every build tag and names top-level tests, not `t.Run` subtests.
+
+Collecting imports each test file but runs no test. It needs Go, Node and npm, and takes about 15 seconds for each revision. Use it only on revisions you trust to run.
+
+If a test file cannot be listed on any revision, the script names it under `INCOMPLETE` and exits nonzero. Nothing missing in the output then proves nothing for that file.
+
+Tests are matched by name and count, so a moved test is not reported, and a lost one is reported even if another test has the same name. A renamed test is reported, and so is a table row whose title changed. Listing a test does not show that it runs or passes: a test skipped on `develop` counts as present. The report cannot show weakened assertions or a fix that has no test. It is a prompt to look, not a gate.
