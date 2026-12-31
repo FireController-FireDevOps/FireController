@@ -30,3 +30,32 @@ it('shares the closed PR rail colours with the Closed pill', () => {
   const pill = '.review-row-closed .review-pull-facts>.badge.review-state-closed:first-child';
   expect(css).toContain(`${rail},${pill}{background:var(--fc-canvas_text,`);
 });
+
+it('retains layout for the legacy connection and run cards while their markup is mounted', () => {
+  const css = compactCss(readFileSync(new URL('./styles.css', import.meta.url), 'utf8'));
+  const rule = (selector: string) => css.split(`${selector}{`)[1]?.split('}')[0] ?? '';
+  expect(rule('.hero-side')).toContain('padding:25px');
+  expect(rule('.connection-card')).toContain('padding:20px 22px');
+  expect(rule('.connection-card')).toContain('background:');
+  expect(rule('.connection-card .eyebrow')).toContain('display:block');
+  expect(rule('.connection-card strong')).toContain('display:block');
+  expect(rule('.hero-actions')).toContain('flex-wrap:wrap');
+  expect(rule('.review-round')).toContain('display:flex');
+  expect(rule('.review-round')).toContain('flex-direction:column');
+  expect(rule('.review-round')).toContain('gap:4px');
+  expect(rule('.review-round>strong small')).toContain('display:block');
+  expect(rule('.review-round.review-outcome-failed,.review-round.review-outcome-uncertain')).toContain(
+    'color:var(--fc-blocked_text,',
+  );
+});
+
+it('visually clips the legacy health announcement without removing it from accessibility', () => {
+  const css = compactCss(readFileSync(new URL('./styles.css', import.meta.url), 'utf8'));
+  const rule = css.split('.health-announcement{')[1]?.split('}')[0] ?? '';
+  expect(rule).toContain('position:absolute');
+  expect(rule).toContain('width:1px');
+  expect(rule).toContain('height:1px');
+  expect(rule).toContain('clip-path:inset(50%)');
+  expect(rule).not.toContain('display:none');
+  expect(rule).not.toContain('visibility:hidden');
+});
