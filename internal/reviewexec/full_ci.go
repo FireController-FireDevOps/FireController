@@ -44,6 +44,10 @@ type FullCITarget struct {
 	Rerun bool
 	// Labelled: this process added the label for this PR.
 	Labelled bool
+	// StackWaiting: the PR sits deeper in its stack than
+	// settings.review.full_ci_stack_depth allows, so a pending head waits
+	// for its place instead of being labelled and rerun.
+	StackWaiting bool
 }
 
 // FullCIOutcome: started (label added, run rerun), waiting (label added; the
@@ -53,7 +57,10 @@ type FullCITarget struct {
 // head has no such status, so CI ran its full checks or has not reported),
 // unlabelled (the label was removed: the status is no longer pending, or the
 // PR's reviews reopened), stale_merge (the finished status names an older test
-// merge than the PR's current one; any label this process added is removed).
+// merge than the PR's current one; any label this process added is removed),
+// stack_waiting (reviews closed and the status pending, but the PR is deeper in
+// its stack than settings.review.full_ci_stack_depth; its run starts once it
+// moves up).
 // State is the status read.
 type FullCIOutcome struct {
 	Outcome string
@@ -87,10 +94,13 @@ type fullCIRecord struct {
 
 // fullCI remembers each head's latest look per status, and which PRs carry
 // a label because of this process (project#pull|label -> head).
+// stackWait holds PRs whose head waits for its place in its stack
+// (project#pull -> head), for the queue's cards.
 var fullCI = struct {
-	last     map[string]fullCIRecord
-	labelled map[string]string
-}{last: map[string]fullCIRecord{}, labelled: map[string]string{}}
+	last      map[string]fullCIRecord
+	labelled  map[string]string
+	stackWait map[string]string
+}{last: map[string]fullCIRecord{}, labelled: map[string]string{}, stackWait: map[string]string{}}
 
 // Only projects with another page need a cursor. Like fullCI, guarded by restacks.mu.
 var fullCINextPosition = map[string]int64{}
@@ -223,9 +233,20 @@ func (e *Engine) fullCICandidates(ctx context.Context, tx *sql.Tx, project strin
 	if err != nil {
 		return nil, err
 	}
+	limit, err := readFullCIStackDepth(ctx, tx, project)
+	if err != nil {
+		return nil, err
+	}
+	var depths map[int64]int
+	if limit > 0 {
+		if depths, err = fullCIStackDepths(ctx, tx, project, repository, config.Queue); err != nil {
+			return nil, err
+		}
+	}
 	var due []fullCICandidate
 	for _, number := range numbers {
 		head := heads[number]
+		deep := limit > 0 && depths[number] > limit
 		closed, read := false, false
 		for _, set := range sets {
 			restacks.mu.Lock()
@@ -234,7 +255,9 @@ func (e *Engine) fullCICandidates(ctx context.Context, tx *sql.Tx, project strin
 			restacks.mu.Unlock()
 			target := FullCITarget{ProjectID: project, RepositoryID: repository, PullNumber: number, Head: head,
 				Workflow: set.workflow, Label: set.label, Status: set.status, Labelled: labelled}
-			if seen {
+			// A PR that moved up into its stack's first PRs gets its look now.
+			movedUp := record.outcome == "stack_waiting" && !deep
+			if seen && !movedUp {
 				wait := fullCIRecheck
 				if record.outcome == "waiting" || record.outcome == "no_run" || record.outcome == "started" || record.outcome == "failed" {
 					wait = fullCIPendingRecheck
@@ -256,7 +279,12 @@ func (e *Engine) fullCICandidates(ctx context.Context, tx *sql.Tx, project strin
 			}
 			target.ReviewsClosed = closed
 			target.Rerun = target.ReviewsClosed && record.startedAt.IsZero()
+			// A run already labelled for this PR finishes where it is.
+			target.StackWaiting = deep && !labelled
 			if !target.ReviewsClosed && !labelled {
+				restacks.mu.Lock()
+				delete(fullCI.stackWait, fullCIStackKey(project, number))
+				restacks.mu.Unlock()
 				continue
 			}
 			due = append(due, fullCICandidate{target: target, capability: config.CapabilityID, projectName: name})
@@ -340,6 +368,9 @@ func (e *Engine) recordFullCI(c fullCICandidate, outcome FullCIOutcome, err erro
 	if len(fullCI.last) > 4096 {
 		clear(fullCI.last)
 	}
+	if len(fullCI.stackWait) > 4096 {
+		clear(fullCI.stackWait)
+	}
 	key := fullCIKey(t.ProjectID, t.PullNumber, t.Head, t.Status)
 	record := fullCI.last[key]
 	record.projectName, record.at = c.projectName, now
@@ -357,6 +388,11 @@ func (e *Engine) recordFullCI(c fullCICandidate, outcome FullCIOutcome, err erro
 		return
 	}
 	record.outcome, record.lastError = outcome.Outcome, ""
+	if outcome.Outcome == "stack_waiting" {
+		fullCI.stackWait[fullCIStackKey(t.ProjectID, t.PullNumber)] = t.Head
+	} else {
+		delete(fullCI.stackWait, fullCIStackKey(t.ProjectID, t.PullNumber))
+	}
 	switch outcome.Outcome {
 	case "started":
 		record.startedAt = now
@@ -365,6 +401,9 @@ func (e *Engine) recordFullCI(c fullCICandidate, outcome FullCIOutcome, err erro
 		if record.eligibleSince.IsZero() {
 			record.eligibleSince = now
 		}
+	case "stack_waiting":
+		// Waiting for its place is not overdue.
+		record.eligibleSince = time.Time{}
 	case "unlabelled":
 		delete(fullCI.labelled, pull)
 		// A reopened review no longer owes a run. Preserve startedAt
@@ -401,7 +440,7 @@ func fullCIBlocked(now time.Time) []BlockedPull {
 		}
 		var text string
 		switch {
-		case record.outcome == "not_pending" || record.outcome == "no_status" || record.outcome == "unlabelled":
+		case record.outcome == "not_pending" || record.outcome == "no_status" || record.outcome == "unlabelled" || record.outcome == "stack_waiting":
 			continue
 		case record.startedAt.IsZero() && !record.eligibleSince.IsZero() && now.Sub(record.eligibleSince) >= fullCIStartOverdue:
 			if record.outcome == "no_run" {

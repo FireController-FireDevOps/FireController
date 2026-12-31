@@ -56,6 +56,7 @@ func TestFullCIRunner(t *testing.T) {
 		started       bool
 		closed, rerun bool
 		labelled      bool
+		stack         bool
 		err           error
 		want          string
 		calls         []string
@@ -80,6 +81,10 @@ func TestFullCIRunner(t *testing.T) {
 			want: "not_pending", calls: []string{"status Full CI", "merge"}},
 		{name: "pending status is never stale", state: "pending", desc: "Quick checks only on merge " + older + ".", merge: merge, closed: true, started: true, rerun: true,
 			want: "started", calls: []string{"status Full CI", "label+ full-ci", "rerun ci.yml Full CI"}},
+		{name: "deep in its stack waits for its place", state: "pending", closed: true, rerun: true, stack: true, want: "stack_waiting",
+			calls: []string{"status Full CI"}},
+		{name: "deep but already reported", state: "success", closed: true, rerun: true, stack: true, want: "not_pending",
+			calls: []string{"status Full CI"}},
 		{name: "no status", closed: true, rerun: true, want: "no_status", calls: []string{"status Full CI"}},
 		{name: "refused label is an error", state: "pending", closed: true, rerun: true, err: errors.New("refused"),
 			calls: []string{"status Full CI", "label+ full-ci"}},
@@ -87,7 +92,7 @@ func TestFullCIRunner(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			fake := &fullCIFake{state: test.state, desc: test.desc, merge: test.merge, started: test.started, err: test.err}
 			tt := target
-			tt.ReviewsClosed, tt.Rerun, tt.Labelled = test.closed, test.rerun, test.labelled
+			tt.ReviewsClosed, tt.Rerun, tt.Labelled, tt.StackWaiting = test.closed, test.rerun, test.labelled, test.stack
 			got, err := NewFullCIRunner(fake)(t.Context(), tt)
 			if (err != nil) != (test.err != nil) || got.Outcome != test.want || !slices.Equal(fake.calls, test.calls) {
 				t.Fatalf("got %+v %v, calls %v", got, err, fake.calls)
