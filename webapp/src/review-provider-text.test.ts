@@ -1984,6 +1984,24 @@ describe('HTML finding structure', () => {
     for (const value of [output.full, output.rationale]) expect(shape(value).slice(1)).toEqual(expected);
   });
 
+  it.each([
+    'See [guide](guide.md "Use <div>").',
+    "See [guide](guide.md 'Use <li>').",
+    'See ![guide](guide.png "Use <hr>").',
+    'See [guide][1].\n\n[1]: guide.md "Use </li>"',
+  ])('leaves a tag in a Markdown link alone (%j)', (link) => {
+    const output = reviewProviderText(`<li><div>${link}\n\n</div><ul><li>After</li></ul></li>`, '');
+    for (const value of [output.full, output.rationale]) expect(value).toBe(`${link}\n\n- After`);
+  });
+
+  it('reads the tags after HTML code that holds one backtick', () => {
+    const output = reviewProviderText(
+      '<li><div>Use:</div><pre><code>a ` b</code></pre><ul><li>One `x`</li><li>Two</li></ul></li>',
+      '',
+    );
+    expect(output.rationale).toBe('Use:\n\n- One `x`\n- Two');
+  });
+
   it('keeps the rest of an item when the rationale empties the list that began it', () => {
     const code = '<pre><code>x</code></pre>';
     const detail = `<li><div>Steps:</div><ul><li><ul><li>${code}</li></ul>after</li><li>b<ul><li>${code}</li></ul></li></ul></li>`;

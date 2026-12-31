@@ -355,17 +355,13 @@ function unwrapHTMLItem(text: string): string {
   // An indented code block can have exactly the provider wrapper's spelling.
   // Keep it literal instead of treating its first line as raw HTML.
   const beginning = text.search(/\S/u);
-  const code = outline(text).code;
+  const { code, html } = outline(text);
+  const tags = new Set(html.map(({ start }) => start));
   if (code.some(({ start, end }) => start <= beginning && beginning < end)) return text;
   const bodyStart = text.match(/^\s*<li>/u)![0].length;
   const end = text.trimEnd().length;
   const closing = end - '</li>'.length;
-  const bodyEnd =
-    text.slice(closing, end) === '</li>' &&
-    !escapedMarker(text, closing) &&
-    !code.some(({ start, end }) => start <= closing && closing < end)
-      ? closing
-      : text.length;
+  const bodyEnd = text.slice(closing, end) === '</li>' && tags.has(closing) ? closing : text.length;
 
   const references = new Map<string, string>();
   const root: ItemBlock[] = [];
@@ -400,27 +396,25 @@ function unwrapHTMLItem(text: string): string {
 
   let from = bodyStart;
   let scan = bodyStart;
-  let guard = 0;
+  let misread = 0;
   while (scan < bodyEnd) {
     htmlItemTag.lastIndex = scan;
     const match = htmlItemTag.exec(text);
     if (!match || match.index >= bodyEnd) break;
     const at = match.index;
-    while (guard < code.length && code[guard].end <= at) guard++;
-    if (guard < code.length && code[guard].start <= at) {
-      scan = code[guard].end;
-      continue;
-    }
-    if (escapedMarker(text, at)) {
+    // Only what the parser reads as a tag counts: not code, an escape or a link's
+    // address or title.
+    if (!tags.has(at) && (at >= misread || escapedMarker(text, at))) {
       scan = at + 1;
       continue;
     }
     const [tag, language, body, href, label, slash, name] = match;
     append(from, at);
     from = scan = at + tag.length;
-    // What looked like Markdown code inside HTML code is part of it.
-    while (nextCode < code.length && code[nextCode].start < from) nextCode++;
-    guard = Math.max(guard, nextCode);
+    // What looked like Markdown code inside HTML code is part of it, even if it
+    // seemed to run on past the end.
+    for (; nextCode < code.length && code[nextCode].start < from; nextCode++)
+      misread = Math.max(misread, code[nextCode].end);
     if (href !== undefined) {
       pending += `[${label.replace(/[\\\x60*_[\]]/gu, (character) => '\\' + character)}](<${href}>)`;
       continue;
