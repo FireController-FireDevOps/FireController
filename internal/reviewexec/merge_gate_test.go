@@ -88,8 +88,6 @@ func mergeGateWoken(f *attemptFixture) bool {
 	}
 }
 
-// Work routed out of a PR does not hold it. Work routed to it does, until its
-// receiver settles it. Each committed change wakes the gate.
 // A Hosted review nobody asked FireController for still has findings to settle,
 // even when this PR's own lanes are closed. Seeing and settling it wake the gate.
 func TestMergeGateHoldsForAnUnsettledExternalHostedReview(t *testing.T) {
@@ -100,14 +98,6 @@ func TestMergeGateHoldsForAnUnsettledExternalHostedReview(t *testing.T) {
 		if _, err := f.e.ConfigureRoundControl(t.Context(), f.scope(t, attemptProject, f.admin, true), "external-gate-close-"+channel, 2, channel,
 			RoundControlRequest{ExpectedRevision: &zero, Action: "close"}); err != nil {
 			t.Fatal(err)
-		}
-	}
-	woken := func() bool {
-		select {
-		case <-f.e.MergeGateWake():
-			return true
-		default:
-			return false
 		}
 	}
 	check := func(want string) {
@@ -122,10 +112,10 @@ func TestMergeGateHoldsForAnUnsettledExternalHostedReview(t *testing.T) {
 		}
 	}
 	check("")
-	woken()
+	mergeGateWoken(f)
 	lifecycleTick(t, f, schedule, externalReader(externalSnapshot(1, strings.Repeat("a", 40))))
 	check("review_evidence_pending")
-	if !woken() {
+	if !mergeGateWoken(f) {
 		t.Fatal("a new external result did not wake the gate")
 	}
 	var history reviews.RunsResponse
@@ -139,11 +129,13 @@ func TestMergeGateHoldsForAnUnsettledExternalHostedReview(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("")
-	if !woken() {
+	if !mergeGateWoken(f) {
 		t.Fatal("settling the external result did not wake the gate")
 	}
 }
 
+// Work routed out of a PR does not hold it. Work routed to it does, until its
+// receiver settles it. Each committed change wakes the gate.
 func TestMergeGateHoldsOnlyTheReceiverOfRoutedWork(t *testing.T) {
 	f, _, id := routeFixture(t, 1)
 	source := int64(2)
