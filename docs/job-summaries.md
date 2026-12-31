@@ -50,7 +50,7 @@ A daemon from before the combined `what_changed` edit accepts the separate summa
 
 `GET /api/v1/projects/{project_id}/changes` needs project read access and returns `project_id`, `days` and `items` of `{job_id,title,body,at}` (with `size` when the request has the header `X-FC-Job-Closing: 1`; optional `at_is_latest_possible_start: true` means written **by** that date, not necessarily on it), newest first. `days` is 14 unless set from 1 to 30. At most 300 entries are returned, with `truncated: true` when older ones are left out. The page groups them by the reader's own calendar day. Agents read the same list with `fc jobs changes` or MCP `job_changes_list`. Clients must understand the optional certainty flag; an older strict client may reject a response containing it rather than treating an upper bound as an exact date.
 
-The signed-in Project page requests `view=headlines`. It gets the first three big changes from that same bounded digest, with empty bodies and without a truncation flag. The full What changed page keeps its own read and cache entry.
+The signed-in Project page requests `view=headlines`. It gets the first three big changes from that same bounded digest, with empty bodies and without a truncation flag. The full What changed page keeps its own read and cache entry. The project feed refreshes both when a summary changes; an open page also rereads every five minutes, so entries leave when their days run out, and stops once access ends.
 
 ## Publication and derived facts
 

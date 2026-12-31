@@ -1,10 +1,12 @@
-import { useQuery, type QueryClient } from '@tanstack/react-query';
+import { queryOptions, useQuery, type QueryClient } from '@tanstack/react-query';
+import { ApiError } from './api';
+import { terminalBrowserSession } from './browser-session';
 import { DetailJoin } from './detail-separator';
 import { JobLink } from './record-names';
 import { RelativeTime, useMinuteRefresh } from './relative-time';
 import { retainedTimestampMillis } from './retained-timestamp';
 import type { JobChange, JobChanges } from './types';
-import { ReadState, signalFor, useVisitor, useWorkspace } from './workspace';
+import { ReadState, signalFor, useVisitor, useWorkspace, type Session } from './workspace';
 import './changes-page.css';
 
 const dayName = new Intl.DateTimeFormat('en-GB', { weekday: 'long', day: 'numeric', month: 'long' });
@@ -70,18 +72,27 @@ function SmallerChanges({ items }: { items: JobChange[] }) {
   );
 }
 
+/** The live feed brings new changes. The slow repeat only drops ones that leave the service's window of days. */
+export function changesQueryOptions(session: Session, key: readonly string[], headlines = false) {
+  return queryOptions({
+    queryKey: [...key, 'changes', ...(headlines ? ['headlines'] : [])],
+    queryFn: ({ signal }) =>
+      session.api.changes(AbortSignal.any([signalFor(session, signal), session.projectController.signal]), headlines),
+    staleTime: 60_000,
+    refetchInterval: ({ state: { error } }) =>
+      error instanceof ApiError && terminalBrowserSession(error) ? false : 300_000,
+  });
+}
+
 /** A full digest can supply headlines immediately. The reverse would show an incomplete digest. */
 export function useChanges(headlinesFor?: QueryClient) {
   const { session, key } = useWorkspace();
   const headlines = !!headlinesFor && !session.visitor;
-  const fullKey = [...key, 'changes'];
   const read = useQuery({
-    queryKey: headlines ? [...fullKey, 'headlines'] : fullKey,
-    placeholderData: headlines ? () => headlinesFor.getQueryData<JobChanges>(fullKey) : undefined,
-    queryFn: ({ signal }) =>
-      session.api.changes(AbortSignal.any([signalFor(session, signal), session.projectController.signal]), headlines),
-    staleTime: 60_000,
-    refetchInterval: 300_000,
+    ...changesQueryOptions(session, key, headlines),
+    placeholderData: headlines
+      ? () => headlinesFor.getQueryData<JobChanges>(changesQueryOptions(session, key).queryKey)
+      : undefined,
   });
   return { read, changes: read.data?.project_id === session.project.id ? read.data : undefined };
 }

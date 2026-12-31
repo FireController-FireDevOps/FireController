@@ -59,7 +59,17 @@ import { Link, useLocation, useNavigationType, useParams, useSearchParams } from
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError, validPullNumber } from './api';
 import { terminalBrowserSession } from './browser-session';
-import { errorText, Pager, ReadState, signalFor, usePaging, useVisitor, useWorkspace, type Session } from './workspace';
+import {
+  errorText,
+  Pager,
+  ReadState,
+  signalFor,
+  usePaging,
+  useVisitor,
+  useWorkspace,
+  type Session,
+  type WorkspaceValue,
+} from './workspace';
 import type { VisitorParts } from './visitor-api';
 import { usePresentation, useProjectHeading } from './presentation-context';
 import { ReviewArchive, type ReviewArchivePage } from './review-archive';
@@ -120,7 +130,6 @@ import {
 import { useNextReviews } from './next-reviews-view';
 import { useReviewQueueFrame } from './review-frame-view';
 import type {
-  Project,
   ReviewGroup,
   ReviewChannel,
   ReviewLevelledOffChannels,
@@ -174,9 +183,10 @@ function opensRun(visitor: VisitorParts | undefined, run: ReviewRunSummary): boo
   if (!visitor) return true;
   return run.channel === 'hosted' ? visitor.hosted_findings : run.channel === 'cli' && visitor.cli_findings;
 }
-function githubLink(project: Project, path: string): string | undefined {
-  const repository = githubRepositoryURL(project.repository);
-  return repository ? `${repository}/${path}` : undefined;
+function githubLink({ session, repository }: WorkspaceValue, path: string): string | undefined {
+  // A renamed repository reaches the open page before the session's own copy of the project.
+  const url = githubRepositoryURL(repository ?? session.project.repository);
+  return url ? `${url}/${path}` : undefined;
 }
 export function reviewLabel(value: string): string {
   const words = value.replaceAll('_', ' ');
@@ -874,7 +884,8 @@ export function stackBreaks(items: ReviewPullSummary[]): Map<number, number | un
 }
 
 function ReviewBaseTarget({ pull, broken }: { pull: ReviewPullSummary; broken?: boolean }) {
-  const { session, home } = useWorkspace();
+  const workspace = useWorkspace();
+  const { home } = workspace;
   const branch = pull.base_ref.trim();
   const parent = pull.parent_pull_number;
   const label = parent ? `Based on PR #${parent}` : branch ? `Based on ${branch}` : 'Base unknown';
@@ -886,7 +897,7 @@ function ReviewBaseTarget({ pull, broken }: { pull: ReviewPullSummary; broken?: 
         {label}
       </Link>
     );
-  const href = branch ? githubLink(session.project, `tree/${encodeURIComponent(branch)}`) : undefined;
+  const href = branch ? githubLink(workspace, `tree/${encodeURIComponent(branch)}`) : undefined;
   return href ? (
     <a className={className} href={href} target="_blank" rel="noopener noreferrer">
       {label}
@@ -1185,9 +1196,10 @@ export function ReviewQueueRow({
   ownPage?: boolean;
   stackBreak?: { before?: number };
 }) {
-  const { session, home } = useWorkspace();
+  const workspace = useWorkspace();
+  const { session, home } = workspace;
   const { visitor } = session;
-  const external = githubLink(session.project, `pull/${pull.number}`);
+  const external = githubLink(workspace, `pull/${pull.number}`);
   const position =
     order &&
     (order.distance === undefined ? String(order.index + 1).padStart(2, '0') : formatQueueDistance(order.distance));
@@ -2054,7 +2066,7 @@ export function ReviewPullView() {
                 progressFailed={!!progress.error}
                 nextReviews={currentNext}
                 channels={channels}
-                awaitProgress
+                awaitProgress={!!currentPull}
                 anchor={false}
                 rail
                 ownPage

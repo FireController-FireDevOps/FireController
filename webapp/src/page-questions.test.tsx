@@ -129,3 +129,22 @@ it('keeps an unconfirmed message on screen for an exact retry', async () => {
   expect(html).toContain('Did this arrive?');
   expectEnabledRetry(html);
 });
+
+it('keeps an unconfirmed first message on screen once its conversation shows up', async () => {
+  const actions = new BrowserActionMemory(() => 'key_one');
+  await actions
+    .run(
+      JSON.stringify(['ask', 'job', '12', '']),
+      { page: 'job', pageId: '12', question: 'Did this arrive?', conversationId: '' },
+      () => Promise.reject(new ApiError('connection_failed', 'lost', 0, true)),
+      new AbortController().signal,
+    )
+    .catch(() => {});
+  const items = [{ conversation_id: 'c', user_name: 'Sam', mine: true, questions: [question('one', 'open')] }];
+  const html = render(items, { actions });
+  expect(html).toContain('Question one?');
+  expect(html).toContain('Did this arrive?');
+  expectEnabledRetry(html);
+  // With nothing left to confirm, writing goes on in the conversation.
+  expect(render(items)).not.toContain('Did this arrive?');
+});

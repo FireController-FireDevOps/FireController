@@ -751,6 +751,9 @@ try {
   await expect.poll(async () => (await appearance()).accent, {timeout:5000}).toBe('#fffffe');
   need((await appearance()).brand === brand && (await appearance()).title === title + ' · FireController');
   await expect(page.locator('.mast .brand')).toHaveText(title);
+  // The new title renders from the snapshot, just before the page opens its stream.
+  await expect.poll(() => metadataStreams, {timeout:5000}).toBe(2);
+  await expect.poll(async () => (await indicatorColors()).connection, {timeout:5000}).toBe('rgb(0, 0, 0)');
   const themedIndicators = await indicatorColors();
   need(themedIndicators.connection === 'rgb(0, 0, 0)' && themedIndicators.connection !== themedIndicators.connectionSurface);
   need(await page.locator('literal').count() === 0);
