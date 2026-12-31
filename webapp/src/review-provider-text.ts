@@ -322,27 +322,68 @@ function unwrapHTMLItem(text: string): string {
   // Preserve parsed Markdown code before interpreting display tags. Callback
   // offsets are relative to the stripped body, not the original source.
   let nextCode = 0;
-  // Insert presentation indentation only after the ordinary renderer has
-  // kept an exact, already-parsed Markdown block unchanged. The recognizer,
-  // escapes and literal handling below remain the sole owners of its bytes.
-  const codeBlocks = new Map(codeRanges.filter(({ block }) => block).map((range) => [range.start, range]));
+  // Map only existing parser-classified line starts onto the emitted text.
+  // Raw gaps and unchanged match fragments keep their bytes; the ordinary
+  // renderer remains the sole owner of recognition, escapes and literals.
+  type LayoutStart = { at: number; kind: 'paragraph' | 'fence' | 'code' };
+  const starts: LayoutStart[] = [];
+  const start = (at: number, kind: LayoutStart['kind']) => {
+    if (at >= bodyStart && at < bodyEnd) starts.push({ at: at - bodyStart, kind });
+  };
+  for (const paragraph of sourceOutline.blocks.values()) {
+    if (paragraph.level === undefined && !paragraph.inList && lineStart(text, paragraph.start) === paragraph.start)
+      start(paragraph.start, 'paragraph');
+  }
+  for (const block of codeRanges) {
+    // The parser has already classified this complete block. Limit layout to
+    // unindented fenced blocks; do not recognize new code or change its data.
+    if (
+      !block.block ||
+      lineStart(text, block.start) !== block.start ||
+      (text[block.start] !== '`' && text[block.start] !== '~') ||
+      escapedMarker(text, block.start)
+    )
+      continue;
+    start(block.start, 'fence');
+    const source = text.slice(block.start, block.end);
+    for (let lf = source.indexOf('\n'); lf >= 0 && lf + 1 < source.length; lf = source.indexOf('\n', lf + 1))
+      start(block.start + lf + 1, 'code');
+  }
+  starts.sort((a, b) => a.at - b.at);
   const layout = new Edits();
+  let nextLayout = 0;
   let renderedDelta = 0;
-  let following: { end: number; line: number; indent: string } | undefined;
-  const finishFollowing = (end: number) => {
-    if (!following) return;
-    const gap = body.slice(following.end, end);
-    let line = following.line;
-    for (let lf = gap.indexOf('\n'); lf >= 0; lf = gap.indexOf('\n', lf + 1)) {
-      const next = following.end + lf + 1;
-      if (next >= end) break;
-      const paragraph = sourceOutline.blocks.get(++line);
-      // Only plain, unindented paragraph starts in this unmatched gap.
-      // Existing Markdown list structure and other blocks are untouched.
-      if (paragraph && paragraph.level === undefined && !paragraph.inList && paragraph.start === bodyStart + next)
-        layout.add(next + renderedDelta, next + renderedDelta, following.indent);
+  let from = 0;
+  let lineIndent: number | undefined = 0;
+  const trackLine = (value: string) => {
+    const lf = value.lastIndexOf('\n');
+    if (lf >= 0) lineIndent = 0;
+    const tail = value.slice(lf + 1);
+    if (lineIndent !== undefined) lineIndent = /^ *$/u.test(tail) ? lineIndent + tail.length : undefined;
+  };
+  type ItemLayout = { contentStart: number; indent: string };
+  const itemLayout = (end: number): ItemLayout | undefined => {
+    const open = lists.at(-1);
+    return nextLayout < starts.length && starts[nextLayout].at < end && open && open.itemStart >= 0
+      ? { contentStart: open.contentStart, indent: contentIndent() }
+      : undefined;
+  };
+  const layoutSegment = (begin: number, end: number, item: ItemLayout | undefined) => {
+    while (nextLayout < starts.length && starts[nextLayout].at < end) {
+      const { at, kind } = starts[nextLayout++];
+      if (!item || at < begin || (kind === 'paragraph' && at === item.contentStart)) continue;
+      // A first-content fence needs its own line, just like the existing
+      // HTML pre renderer. Else preserve indentation already emitted for a
+      // structural tag instead of adding a second outer content column.
+      const firstFence = kind === 'fence' && at === item.contentStart;
+      const existing = at === begin ? lineIndent : 0;
+      const padding = firstFence ? '\n' + item.indent : existing === undefined ? '' : item.indent.slice(existing);
+      if (padding) layout.add(at + renderedDelta, at + renderedDelta, padding);
     }
-    following = undefined;
+  };
+  const rawGap = (end: number) => {
+    layoutSegment(from, end, itemLayout(end));
+    trackLine(body.slice(from, end));
   };
   type RenderPart = (
     part: string,
@@ -358,30 +399,16 @@ function unwrapHTMLItem(text: string): string {
     (render: RenderPart) =>
     (...args: Parameters<RenderPart>) => {
       const [part, , , , , , , at] = args;
-      finishFollowing(at);
-      const open = lists.at(-1);
-      const activeItem = !!open && open.itemStart >= 0;
+      rawGap(at);
+      const end = at + part.length;
+      const item = itemLayout(end);
       const emitted = render(...args);
-      const markerAt = bodyStart + at;
-      const block = part.startsWith('```') ? codeBlocks.get(markerAt) : undefined;
-      if (
-        activeItem &&
-        emitted === part &&
-        block?.end === markerAt + part.length &&
-        lineStart(text, markerAt) === markerAt &&
-        !escapedMarker(text, markerAt)
-      ) {
-        const indent = contentIndent();
-        // Add the list's outer content column to each line, without changing
-        // any code characters or the block's own relative indentation.
-        const start = at + renderedDelta;
-        const before = open && at === open.contentStart ? '\n' : '';
-        layout.add(start, start, before + indent);
-        for (let lf = part.indexOf('\n'); lf >= 0; lf = part.indexOf('\n', lf + 1))
-          layout.add(start + lf + 1, start + lf + 1, indent);
-        following = { end: at + part.length, line: block.endLine, indent };
-      }
+      // Apply layout to preserved source bytes only. Transformed structural
+      // tokens already own their boundaries.
+      layoutSegment(at, end, emitted === part ? item : undefined);
+      trackLine(emitted);
       renderedDelta += emitted.length - part.length;
+      from = end;
       return emitted;
     };
   const emitted = body.replace(
@@ -482,7 +509,7 @@ function unwrapHTMLItem(text: string): string {
       return before + lines.map((line) => indent + line).join('\n') + '\n\n' + after;
     }),
   );
-  finishFollowing(body.length);
+  rawGap(body.length);
   return layout.apply(emitted);
 }
 

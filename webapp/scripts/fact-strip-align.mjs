@@ -107,11 +107,12 @@ try {
     );
     const near = (a, b) => Math.abs(a - b) <= 1;
     const [plain] = measured;
-    if (plain.slots.length !== 3 || plain.optional.length)
-      problems.push(`${width}px: the plain row should have exactly Diff, CI and Merge`);
+    if (plain.optional.length) problems.push(`${width}px: the plain row should have exactly Diff, CI and Merge`);
     if (!measured[1].optional.length || measured[2].optional.length < 2)
       problems.push(`${width}px: the other rows lost their optional facts, so nothing was checked`);
     for (const row of measured) {
+      if (row.slots.length !== 3)
+        problems.push(`${width}px: the ${row.name} row should have exactly Diff, CI and Merge`);
       row.slots.forEach((slot, index) => {
         const same = plain.slots[index];
         if (!same || !near(slot.left, same.left) || !near(slot.right, same.right))

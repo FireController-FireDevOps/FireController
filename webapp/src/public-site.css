@@ -212,6 +212,7 @@
   }
 }
 
+.public-project .public-rounds:not(.review-queue-row *) .review-pill-zero .review-pill-age,
 .public-project .review-queue-row:not(.review-row-merged) .review-pill-zero .review-pill-age {
   color: var(--fc-accent_text, #fff);
 }

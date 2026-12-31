@@ -61,3 +61,21 @@ it('keeps every fact badge tone readable without configured palette tokens', () 
     expect((Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05), tone).toBeGreaterThanOrEqual(4.5);
   }
 });
+
+it('keeps zero-finding public ages on the accent pair without overriding merged queue rows', () => {
+  const publicCss = readFileSync(new URL('./public-site.css', import.meta.url), 'utf8');
+  const queueCss = readFileSync(new URL('./review-queue.css', import.meta.url), 'utf8');
+  expect(publicCss).toContain(
+    '.public-project .public-rounds:not(.review-queue-row *) .review-pill-zero .review-pill-age,\n' +
+      '.public-project .review-queue-row:not(.review-row-merged) .review-pill-zero .review-pill-age {\n' +
+      '  color: var(--fc-accent_text, #fff);\n}',
+  );
+  expect(queueCss).toContain(
+    '.review-row-merged .review-pill-zero time,\n' +
+      '.review-row-merged .review-pill-zero .review-pill-age {\n' +
+      '  color: var(--fc-merged_rail_text, #fff);\n}',
+  );
+  const a = luminance('#a51e28');
+  const b = luminance('#fff');
+  expect((Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05)).toBeGreaterThanOrEqual(4.5);
+});

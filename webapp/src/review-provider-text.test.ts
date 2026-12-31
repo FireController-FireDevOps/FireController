@@ -1675,3 +1675,80 @@ describe('HTML finding Markdown block layout', () => {
     ]);
   });
 });
+
+describe('HTML finding layout from parsed blocks', () => {
+  const tilde = '\n\n~~~text\n  x\ny\n~~~\n\n';
+  const ticks = '\n\n```text\n  x\ny\n```\n\n';
+  const prose = (value: string) => ({ type: 'paragraph', children: [{ value }] });
+  const code = { type: 'code', lang: 'text', value: '  x\ny' };
+  const item = (...children: unknown[]) => ({ type: 'listItem', children });
+  const list = (ordered: boolean, ...children: unknown[]) => ({ type: 'list', ordered, children });
+  const steps = prose('Steps:');
+
+  it.each(['', '\n\n'])('keeps plain paragraph continuations inside their item (%j)', (before) => {
+    const detail =
+      '<li><div>Steps:</div><ul><li>' + before + 'First\n\nTail\n\nMore</li><li>Second</li></ul></li>';
+    const output = reviewProviderText(detail, '');
+    const expected = [steps, list(false, item(prose('First'), prose('Tail'), prose('More')), item(prose('Second')))];
+    for (const value of [output.full, output.rationale]) expect(fromMarkdown(value).children).toMatchObject(expected);
+  });
+
+  it('keeps plain paragraph continuations in a nested ordered list', () => {
+    const detail =
+      '<li><div>Steps:</div><ul><li>Outer<ol><li>First\n\nTail</li><li>Second</li></ol></li><li>Another</li></ul></li>';
+    expect(fromMarkdown(reviewProviderText(detail, '').full).children).toMatchObject([
+      steps,
+      list(false, item(prose('Outer'), list(true, item(prose('First'), prose('Tail')), item(prose('Second')))), item(prose('Another'))),
+    ]);
+  });
+
+  it('keeps a tilde-fenced code block in a nested list item with its following paragraph', () => {
+    const detail =
+      '<li><div>Steps:</div><ul><li>Outer<ol><li>First' +
+      tilde +
+      'Tail</li><li>Second</li></ol></li><li>Another</li></ul></li>';
+    const output = reviewProviderText(detail, '');
+    expect(fromMarkdown(output.full).children).toMatchObject([
+      steps,
+      list(false, item(prose('Outer'), list(true, item(prose('First'), code, prose('Tail')), item(prose('Second')))), item(prose('Another'))),
+    ]);
+    expect(fromMarkdown(output.rationale).children).toMatchObject([
+      steps,
+      list(false, item(prose('Outer'), list(true, item(prose('First'), prose('Tail')), item(prose('Second')))), item(prose('Another'))),
+    ]);
+  });
+
+  it.each([tilde, ticks])('keeps mixed code and paragraph blocks in one item, whichever fence comes first', (first) => {
+    const second = first === tilde ? ticks : tilde;
+    const detail =
+      '<li><div>Steps:</div><ul><li>First' + first + 'Middle' + second + 'Tail</li><li>Another</li></ul></li>';
+    const output = reviewProviderText(detail, '');
+    expect(fromMarkdown(output.full).children).toMatchObject([
+      steps,
+      list(false, item(prose('First'), code, prose('Middle'), code, prose('Tail')), item(prose('Another'))),
+    ]);
+    expect(fromMarkdown(output.rationale).children).toMatchObject([
+      steps,
+      list(false, item(prose('First'), prose('Middle'), prose('Tail')), item(prose('Another'))),
+    ]);
+  });
+
+  it.each([tilde, ticks])('keeps first-content mixed fences nested in the full view', (first) => {
+    const second = first === tilde ? ticks : tilde;
+    const detail =
+      '<li><div>Steps:</div><ul><li>' + first + 'Middle' + second + 'Tail</li><li>Another</li></ul></li>';
+    expect(fromMarkdown(reviewProviderText(detail, '').full).children).toMatchObject([
+      steps,
+      list(false, item(code, prose('Middle'), code, prose('Tail')), item(prose('Another'))),
+    ]);
+  });
+
+  it('leaves a top-level tilde fence outside the HTML list', () => {
+    const detail = '<li><div>Steps:</div>' + tilde + '<ul><li>First</li></ul></li>';
+    expect(fromMarkdown(reviewProviderText(detail, '').full).children).toMatchObject([
+      steps,
+      code,
+      list(false, item(prose('First'))),
+    ]);
+  });
+});
