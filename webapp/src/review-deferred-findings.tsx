@@ -148,11 +148,7 @@ function DeferredList({ number }: { number?: number }) {
           onClick={() => void query.refetch({ cancelRefetch: false })}
         />
       ) : page ? (
-        <button
-          type="button"
-          disabled={query.isFetching}
-          onClick={() => void query.refetch({ cancelRefetch: false })}
-        >
+        <button type="button" disabled={query.isFetching} onClick={() => void query.refetch({ cancelRefetch: false })}>
           Refresh deferred findings
         </button>
       ) : null}

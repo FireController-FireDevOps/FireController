@@ -1200,7 +1200,8 @@ describe('findings CodeRabbit writes as one HTML list item', () => {
         lines: ['- One', '- Two'],
       },
       {
-        source: '<li><div>Steps:</div><ul><li><div>One</div>\n      <div>More</div></li><li><div>Two</div></li></ul></li>',
+        source:
+          '<li><div>Steps:</div><ul><li><div>One</div>\n      <div>More</div></li><li><div>Two</div></li></ul></li>',
         lines: ['- One', '  More', '- Two'],
       },
       {
