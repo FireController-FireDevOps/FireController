@@ -104,7 +104,7 @@ A direct review request can skip one check, for that PR, channel and head only. 
 
 | Choice | CLI | HTTP and MCP | What it skips |
 | --- | --- | --- | --- |
-| Out of order | `--out-of-order` | `allow_out_of_order: true` | In a stacked project, the wait for the PRs below it to finish their reviews. The PR is still compared with its actual parent, and its place in the queue doesn't change. |
+| Out of order | `--out-of-order` | `allow_out_of_order: true` | In a stacked project, the wait for the PRs below it to finish their reviews. The PR is still compared with its actual parent, and its place in the queue doesn't change. That parent must be in the review queue, or the request is held as `not_in_queue`. |
 | Over the file limit | `--override-file-limit` | `override_file_limit: true` | The project's own `max_review_files` limit. The provider's limits still apply. |
 
 Every other check still applies: pauses, rounds, the PR's own findings and unread evidence, incoming-route holds, source checks, reservations and review allowance. The CLI flags also take `=true` or `=false`, once each.
