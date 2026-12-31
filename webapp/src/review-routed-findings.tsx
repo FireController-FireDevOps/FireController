@@ -521,6 +521,14 @@ function RoutedFindingsList({ number, ready }: { number?: number; ready: boolean
   const folded = folds && !unfolded;
   const unfold = useRef<HTMLButtonElement>(null);
   const toggled = useRef(false);
+  const unfoldFocus = useReplacementFocus(() => (toggled.current ? null : heading.current));
+  const unfoldRef = useCallback(
+    (node: HTMLButtonElement | null) => {
+      unfold.current = node;
+      unfoldFocus(node);
+    },
+    [unfoldFocus],
+  );
   const fold = (open: boolean) => {
     // Opens and closes in place: the page must not follow the queue below it.
     notifyReadingNavigation();
@@ -568,7 +576,7 @@ function RoutedFindingsList({ number, ready }: { number?: number; ready: boolean
         className={`fold review-routed-folded${major ? ' review-routed-folded-major' : ''}`}
         aria-label="Routed findings requiring attention"
       >
-        <button ref={unfold} type="button" aria-expanded={false} onClick={() => fold(true)}>
+        <button ref={unfoldRef} type="button" aria-expanded={false} onClick={() => fold(true)}>
           <strong>Routed Findings</strong>
           {page.counts.open === 0 && deferredTotal ? (
             <Chip tone="later">
@@ -597,26 +605,32 @@ function RoutedFindingsList({ number, ready }: { number?: number; ready: boolean
         <h3 ref={heading} tabIndex={-1}>
           Routed Findings
         </h3>
-        {!query.error && page && (
-          <div className="review-routed-counts" aria-label="All matching routed finding counts">
-            <Chip tone="due" className="review-routed-count-open">
-              Open: <strong>{page.counts.open}</strong>
-            </Chip>
-            <Chip tone="good">
-              Fixed: <strong>{page.counts.fixed}</strong>
-            </Chip>
-            <Chip tone="plain">
-              Rejected: <strong>{page.counts.rejected}</strong>
-            </Chip>
+        {((!query.error && page) || deferredVisibility.showFilter) && (
+          <div
+            className="review-routed-counts"
+            aria-label={!query.error && page ? 'All matching routed finding counts' : undefined}
+          >
+            {!query.error && page && (
+              <>
+                <Chip tone="due" className="review-routed-count-open">
+                  Open: <strong>{page.counts.open}</strong>
+                </Chip>
+                <Chip tone="good">
+                  Fixed: <strong>{page.counts.fixed}</strong>
+                </Chip>
+                <Chip tone="plain">
+                  Rejected: <strong>{page.counts.rejected}</strong>
+                </Chip>
+              </>
+            )}
             {deferredFilter}
-            {page.counts.resolved > 0 && (
+            {!query.error && page && page.counts.resolved > 0 && (
               <Chip tone="good">
                 Resolved: <strong>{page.counts.resolved}</strong>
               </Chip>
             )}
           </div>
         )}
-        {(!page || query.error) && deferredFilter}
         {!query.error && page && (
           <button ref={refreshRef} type="button" aria-disabled={query.isFetching} onClick={refresh}>
             Refresh routed findings
