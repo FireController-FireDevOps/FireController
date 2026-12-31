@@ -65,6 +65,14 @@ func reviewRequestArgs() []string {
 	return []string{"reviews", "request", "2", "--key", "explicit-review-key", "--expect-config", "1", "--channel", "cli", "--head", strings.Repeat("a", 40), "--wait-seconds", "0"}
 }
 
+func TestReviewExecutionCLIExplicitOrderWire(t *testing.T) {
+	testReviewExecutionCLIBypassWire(t, "--out-of-order", "allow_out_of_order")
+}
+
+func TestReviewExecutionCLIFileLimitOverrideWire(t *testing.T) {
+	testReviewExecutionCLIBypassWire(t, "--override-file-limit", "override_file_limit")
+}
+
 const (
 	wireInstance = "instance-wire"
 	wireProject  = "project-wire"
