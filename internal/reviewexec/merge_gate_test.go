@@ -126,3 +126,48 @@ func TestCIWaitsOnlyForWorkflowsThatWillGoOn(t *testing.T) {
 		}
 	}
 }
+
+// A review started for a PR by number holds it while it waits to become an
+// operation. One that names no PR holds none, and settling either wakes the gate.
+func TestMergeGateHoldsForAReviewStillBeingSelected(t *testing.T) {
+	for _, named := range []bool{true, false} {
+		f := selectionFixture(t)
+		assessmentPolicy(t, f, 1, []string{"cli", "hosted"})
+		zero := int64(0)
+		for _, channel := range []string{"cli", "hosted"} {
+			if _, err := f.e.ConfigureRoundControl(t.Context(), f.scope(t, attemptProject, f.admin, true), "selection-gate-close-"+channel, 2, channel,
+				RoundControlRequest{ExpectedRevision: &zero, Action: "close"}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		project, err := f.e.MergeGateProject(t.Context(), attemptProject)
+		if err != nil {
+			t.Fatal(err)
+		}
+		check := func(want string) {
+			t.Helper()
+			got, err := f.e.MergeGateReviewReasons(t.Context(), project, 2)
+			if err != nil || strings.Join(got, ",") != want {
+				t.Fatalf("named %t: merge gate reasons %v, want %q: %v", named, got, want, err)
+			}
+		}
+		check("")
+		want := ""
+		var expected *int64
+		if named {
+			number := int64(2)
+			expected, want = &number, "review_operation_pending"
+		}
+		selectionEnqueue(t, f, "gate-selection", "cli", expected)
+		check(want)
+		mergeGateWoken(f)
+		// No source reader is configured, so the selection settles as held.
+		if _, err := f.e.runNext(t.Context(), nil); err != nil {
+			t.Fatal(err)
+		}
+		check("")
+		if !mergeGateWoken(f) {
+			t.Fatal("a settled selection did not wake the gate")
+		}
+	}
+}

@@ -1092,6 +1092,7 @@ func (e *Engine) runNext(ctx context.Context, readers map[string]TargetReader) (
 	}
 	if err == nil && changed != "" {
 		e.notifyOperation(changed)
+		e.wakeMergeGate()
 	}
 	if err != nil || selected == nil {
 		return changed != "", err
@@ -1197,6 +1198,7 @@ func (e *Engine) holdRunLocalRefusal(ctx context.Context, expected Run) (bool, e
 	})
 	if err == nil && changed {
 		e.notifyOperation(expected.ID)
+		e.wakeMergeGate()
 	}
 	return changed, err
 }
@@ -1422,6 +1424,7 @@ func (e *Engine) finishRunChoice(ctx context.Context, r Run, repo int64, metadat
 			return writeSelectionDecision(ctx, tx, project, channel, SelectionDecision{Phase: "selection", SelectionID: id, Outcome: state, Reason: reason, SelectedPullNumber: selected, Candidates: candidates}, at)
 		})
 		e.notifyOperation(r.ID)
+		e.wakeMergeGate()
 		select {
 		case e.wake <- struct{}{}:
 		default:
