@@ -3,9 +3,14 @@ package reviewexec
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
+	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/FireController-FireDevOps/FireController/internal/reviews"
 )
 
 func TestMergeGateUsesLaneCompletionAcrossComparisonChanges(t *testing.T) {
@@ -25,6 +30,28 @@ func TestMergeGateUsesLaneCompletionAcrossComparisonChanges(t *testing.T) {
 	}
 	assertReasons(number, "review_operation_pending")
 	coverageFinalize(t, f, attempt, evidence, 0)
+	assertReasons(number)
+
+	// An open subagent finding holds the PR after its lanes close; settling it
+	// releases the PR.
+	const base = "/api/v1/projects/" + attemptProject + "/reviews"
+	mux := http.NewServeMux()
+	reviews.Register(mux, f.store, reviews.Readers{WakeMergeGate: f.e.WakeMergeGate})
+	f.handler = mux
+	report := f.request("POST", base+"/subagent-reports", f.writer, "gate-subagent", encoded(reviews.SubagentRecordRequest{
+		PullNumber: number, HeadSHA: plan.Pull.HeadSHA, Reviewer: "Synthetic reviewer", Scope: "Merge gate",
+		StartedAt: "2026-01-01T01:00:00Z", FinishedAt: "2026-01-01T01:02:00Z",
+		Findings: []reviews.SubagentFindingInput{{Title: "Open finding", Detail: "Synthetic", Severity: "high"}}}))
+	var recorded reviews.SubagentReceipt
+	if report.Code != 201 || json.Unmarshal(report.Body.Bytes(), &recorded) != nil {
+		t.Fatal(report.Code, report.Body.String())
+	}
+	assertReasons(number, "review_evidence_pending")
+	rejected := f.request("POST", base+"/subagent-reports/"+recorded.ID+"/updates", f.writer, "gate-subagent-settle",
+		`{"expected_revision":`+strconv.FormatInt(recorded.Revision, 10)+`,"decisions":[{"finding":0,"disposition":"rejected","reason":"Synthetic"}]}`)
+	if rejected.Code != 201 && rejected.Code != 200 {
+		t.Fatal(rejected.Code, rejected.Body.String())
+	}
 	assertReasons(number)
 
 	grant := roundGrant(t, f, number, "cli", 0, 1, 1, "gate-review-grant")

@@ -63,8 +63,8 @@ type ReviewRace struct {
 }
 
 // ReviewsClosed starts the gate's status text once every review obligation on
-// a test merge is settled. CI reads it to choose the full race; see
-// tools/ci/README.md#review-closed-race. It grants nothing by itself: the gate
+// a test merge is settled. A CI workflow can read it to choose its full run.
+// It grants nothing by itself: the gate
 // stays pending until the required checks pass on that exact merge.
 const ReviewsClosed = "Reviews closed."
 

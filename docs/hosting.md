@@ -32,6 +32,10 @@ controller.example.com {
 
 Replace the example hostname with the operator's configured hostname. Existing ingress installations can provide the equivalent routing and certificate lifecycle. In Kubernetes, a proxy in the same pod can reach the daemon's loopback listener while exposing only the proxy through a ClusterIP service. The application data volume belongs only to the controller container. Keep the deployment separate from disposable preview namespaces and cleanup.
 
+## GitHub webhook route
+
+An instance that receives [GitHub webhooks](github-observation.md#github-webhook-hints) needs the [Nginx location](../examples/github-webhook.nginx.conf) for exactly `/api/v1/hooks/github`; other proxies need the same two settings. It allows bodies of 26 MB, because one push of many commits can be several megabytes, GitHub's own limit is 25 MB, and GitHub never resends a refused delivery. Keep the smaller limit on every other path. It also passes the body on without buffering it to disk: on the managed host the proxy has a 32 MiB temporary volume, and filling that evicts the pod. The proxy's own refusals never reach the daemon, so they show only in the repository's webhook delivery list on GitHub. Reloading Nginx applies the change without a restart.
+
 ## Persistence, streams and updates
 
 Use an owner-private persistent data directory and one controller writer. A deployment update must stop the predecessor before starting its replacement; a one-replica rolling deployment can still overlap writers, so use a replacement strategy that prevents that overlap. Readiness checks use `/readyz`; provider outages do not make local coordination unready.
