@@ -92,6 +92,9 @@ type notifier struct {
 	loggedHoldUntil    time.Time
 	lastHostProbe      string
 	missingReported    client.WakeLocation // claim already reported as missing
+	missingRetry       <-chan time.Time
+	missingOwed        client.WakeLocation // the report missingRetry repeats
+	missingOwedLast    string
 }
 
 func newNotifier(config *Config, w *Worker, state *cursorStore) *notifier {
@@ -294,6 +297,12 @@ func (n *notifier) run(ctx context.Context) {
 				n.saveReminderLocked()
 				n.mu.Unlock()
 				activity.RUnlock()
+			case <-n.missingRetry:
+				if err := activity.RLock(ctx); err != nil {
+					return
+				}
+				n.reportMissingChat(ctx, n.missingOwed, n.missingOwedLast)
+				activity.RUnlock()
 			case <-n.resolutionRetry:
 				if err := activity.RLock(ctx); err != nil {
 					return
@@ -331,7 +340,7 @@ func (n *notifier) fire(ctx context.Context) time.Duration {
 		}
 		if pause.Paused {
 			log.Printf("worker %s: paused, wake skipped", w.name())
-			n.finish(n.take(), false)
+			n.drop(n.take())
 			return 0
 		}
 		locationResult, err := c.WakeLocation(readCtx)
@@ -347,7 +356,7 @@ func (n *notifier) fire(ctx context.Context) time.Duration {
 				return routineWakeRecheck
 			}
 			if retirement.Retired {
-				n.finish(n.take(), false)
+				n.drop(n.take())
 				return 0
 			}
 		}
@@ -381,11 +390,12 @@ func (n *notifier) fire(ctx context.Context) time.Duration {
 		if n.hostReady != nil && messageBatch.empty() {
 			// All checked jobs were stale or unresolved; only a real message or
 			// reminder needs the independently authorized inbox read.
-			n.finish(messageBatch, false)
 			if !held.empty() {
+				n.finish(messageBatch, false)
 				n.observe(held)
 				return routineWakeRecheck
 			}
+			n.drop(messageBatch)
 			return 0
 		}
 		message, reminder, err = n.prepareWake(ctx, messageBatch)
@@ -394,12 +404,12 @@ func (n *notifier) fire(ctx context.Context) time.Duration {
 			return routineWakeRecheck
 		}
 		if message == "" {
-			n.finish(messageBatch, false)
 			if !held.empty() {
+				n.finish(messageBatch, false)
 				n.observe(held)
 				return routineWakeRecheck
 			}
-			openProblems.wakeIdle(n.worker)
+			n.drop(messageBatch)
 			return 0
 		}
 		if n.hostLookup != nil {
@@ -407,10 +417,7 @@ func (n *notifier) fire(ctx context.Context) time.Duration {
 			location, err = n.hostLookup(readCtx)
 			cancel()
 			if err != nil {
-				// The claim changed or could not be read: no wake was tried.
-				n.finish(batch, !errors.Is(err, errUnclaimed))
-				log.Printf("worker %s: wake held, claim not confirmed: %v", n.worker.name(), describe(err))
-				return routineWakeRecheck
+				return n.claimChanged(batch, err)
 			}
 		}
 		if n.usage != nil && location.Kind == "codex" && strings.EqualFold(location.Host, n.config.Host) {
@@ -418,6 +425,10 @@ func (n *notifier) fire(ctx context.Context) time.Duration {
 				n.finish(batch, true)
 				return wait
 			}
+		}
+		// The checks above and the wait before a retry can outlast the claim.
+		if err := n.confirmClaim(ctx, location); err != nil {
+			return n.claimChanged(batch, err)
 		}
 		if wait := n.quietWait(); wait > 0 {
 			n.finish(batch, true)
@@ -428,7 +439,7 @@ func (n *notifier) fire(ctx context.Context) time.Duration {
 		location, err = n.sendWake(callCtx, location, message)
 		cancel()
 		if err == nil || permanent(err) || errors.Is(err, errNoChat) || errors.Is(err, errUnclaimed) ||
-			errors.Is(err, errElsewhere) || errors.Is(err, errSteerUnknown) || errors.Is(err, errClaudeReplyUnknown) || errors.Is(err, errBusy) {
+			errors.Is(err, errElsewhere) || unconfirmed(err) || errors.Is(err, errBusy) || errors.Is(err, errNotStarted) {
 			break
 		}
 		if attempt == 3 {
@@ -441,7 +452,7 @@ func (n *notifier) fire(ctx context.Context) time.Duration {
 		case <-time.After(delay):
 		}
 	}
-	if reminder && (err == nil || permanent(err)) {
+	if reminder && err == nil {
 		n.recordReminder()
 	}
 	retain := err != nil && !permanent(err) && !errors.Is(err, errUnclaimed) && !errors.Is(err, errElsewhere)
@@ -472,6 +483,56 @@ func (n *notifier) fire(ctx context.Context) time.Duration {
 		return max(n.localInterval(), routineWakeRecheck)
 	}
 	return 0
+}
+
+var errClaimChanged = errors.New("the claim changed before the wake was sent")
+
+// confirmClaim rereads the claim just before a send, and for a direct worker
+// its pause. The service checks a host claim's pause itself.
+func (n *notifier) confirmClaim(ctx context.Context, location client.WakeLocation) error {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	var current client.WakeLocation
+	var err error
+	if n.hostLookup != nil {
+		current, err = n.hostLookup(ctx)
+	} else {
+		c := n.worker.client.Load()
+		if c == nil {
+			return errInboxDisconnected
+		}
+		pause, pauseErr := c.WorkerPause(ctx)
+		if pauseErr != nil {
+			return pauseErr
+		}
+		if pause.Paused {
+			return errClaimChanged // the next check drops the wake
+		}
+		current, err = c.WakeLocation(ctx)
+	}
+	if err == nil && current != location {
+		err = errClaimChanged
+	}
+	return err
+}
+
+// claimChanged holds the wake when its claim changed or could not be read.
+// Nothing was sent. An unclaimed host wake has nowhere left to go.
+func (n *notifier) claimChanged(batch wakeBatch, err error) time.Duration {
+	log.Printf("worker %s: wake held, claim not confirmed: %v", n.worker.name(), describe(err))
+	if errors.Is(err, errUnclaimed) {
+		n.drop(batch)
+	} else {
+		n.finish(batch, true)
+	}
+	return routineWakeRecheck
+}
+
+// drop retires attention that needs no wake, and with it any run of failures:
+// new work must not inherit the time spent with nothing to deliver.
+func (n *notifier) drop(batch wakeBatch) {
+	n.finish(batch, false)
+	openProblems.wakeIdle(n.worker)
 }
 
 // Separate unverified jobs from independently deliverable messages. A failed
@@ -530,7 +591,7 @@ func (n *notifier) fireRoutine(ctx context.Context, location client.WakeLocation
 		return routineWakeRecheck
 	}
 	if message == "" {
-		n.finish(batch, false)
+		n.drop(batch)
 		return 0
 	}
 	if wait := n.quietWait(); wait > 0 {

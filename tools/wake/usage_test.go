@@ -60,6 +60,7 @@ type usageRig struct {
 	reads   int
 	sent    []string
 	config  *Config
+	pending []func()
 }
 
 func newUsageRig(t *testing.T) (*usageRig, func()) {
@@ -89,6 +90,7 @@ func newUsageRig(t *testing.T) (*usageRig, func()) {
 		// Tests that watch a turn set their own; none reaches a real Codex.
 		g.turn = func(context.Context, string, int64) (codexTurn, error) { return codexTurn{}, errors.New("no chat") }
 		g.queued = func(context.Context, string) (bool, error) { return false, nil }
+		g.background = func(send func()) { r.pending = append(r.pending, send) }
 		r.gate = g
 	}
 	restart()
@@ -105,7 +107,18 @@ func (r *usageRig) fine(left int) {
 
 func (r *usageRig) admit(t *testing.T, chat string) time.Duration {
 	t.Helper()
-	return r.gate.admit(t.Context(), chat)
+	wait := r.gate.admit(t.Context(), chat)
+	r.sendNotices()
+	return wait
+}
+
+// sendNotices runs the notice senders that admissions started.
+func (r *usageRig) sendNotices() {
+	for len(r.pending) > 0 {
+		send := r.pending[0]
+		r.pending = r.pending[1:]
+		send()
+	}
 }
 
 func (r *usageRig) takeSent() string {
