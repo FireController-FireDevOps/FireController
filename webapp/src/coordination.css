@@ -234,9 +234,18 @@
 }
 .worker-settings dd:has(> button) {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+}
+.worker-settings dd:has(> button) > p:first-child {
+  flex: 1 1 0;
+  min-width: 0;
+}
+/* What happened to a change goes under the name and its button. */
+.worker-settings dd:has(> button) > :not(:first-child, button) {
+  flex-basis: 100%;
 }
 .project-role-history {
   padding-bottom: 12px;
