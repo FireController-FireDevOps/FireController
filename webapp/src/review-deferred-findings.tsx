@@ -85,7 +85,7 @@ function deferredQueryKey(key: readonly unknown[], number: number | undefined) {
 // The Deferred count in the routed findings heading. One row is enough: the
 // page carries the total.
 export function useDeferredTotal(number?: number, enabled = true) {
-  const { session, key } = useWorkspace();
+  const { session, key, fail } = useWorkspace();
   const query = useQuery({
     queryKey: [...deferredQueryKey(key, number), 'total'],
     queryFn: ({ signal }) =>
@@ -97,6 +97,9 @@ export function useDeferredTotal(number?: number, enabled = true) {
     staleTime: Infinity,
     retry: retryOverloaded,
   });
+  useEffect(() => {
+    if (query.error) fail(query.error);
+  }, [query.error, fail]);
   return {
     total: query.error ? undefined : query.data?.total,
     error: enabled ? query.error : null,
@@ -153,11 +156,7 @@ function DeferredList({ number }: { number?: number }) {
           onClick={() => void query.refetch({ cancelRefetch: false })}
         />
       ) : page ? (
-        <button
-          type="button"
-          disabled={query.isFetching}
-          onClick={() => void query.refetch({ cancelRefetch: false })}
-        >
+        <button type="button" disabled={query.isFetching} onClick={() => void query.refetch({ cancelRefetch: false })}>
           Refresh deferred findings
         </button>
       ) : null}

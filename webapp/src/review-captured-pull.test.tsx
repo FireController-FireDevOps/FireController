@@ -25,7 +25,7 @@ const pull: ReviewPullSummary = {
   recent_runs: [],
   latest_attempts: [],
 };
-function page(snapshot?: string) {
+function page(snapshot?: string, repository?: string) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(reviewSnapshotKey(key, snapshot, 'pull', 226), {
     snapshot_id: captured,
@@ -39,7 +39,16 @@ function page(snapshot?: string) {
     project: { id: 'project_one', repository: 'example/old' },
     actions: { get: () => undefined, subscribe: () => () => {}, revision: 0 },
   } as unknown as Session;
-  const workspace = { session, key, home: '/project', selectWorker: () => {}, ready: true, fail: () => {} };
+  const displayProject = repository ? { ...session.project, repository } : undefined;
+  const workspace = {
+    session,
+    displayProject,
+    key,
+    home: '/project',
+    selectWorker: () => {},
+    ready: true,
+    fail: () => {},
+  };
   try {
     return renderToStaticMarkup(
       <MemoryRouter initialEntries={[`/pulls/226${snapshot ? `?snapshot=${snapshot}` : ''}`]}>
@@ -63,4 +72,12 @@ it('waits for round progress only on the live page, which is the only one that r
   expect(html).toContain('#226 Change 226');
   expect(html).toContain('Merge: Ready');
   expect(html).not.toContain('Merge: Loading');
+});
+
+it('follows a renamed repository in the PR and base branch links', () => {
+  const html = page(undefined, 'example/renamed');
+  expect(html).toContain('href="https://github.com/example/renamed/pull/226"');
+  expect(html).toContain('href="https://github.com/example/renamed/tree/main"');
+  expect(html).not.toContain('example/old');
+  expect(page()).toContain('href="https://github.com/example/old/pull/226"');
 });

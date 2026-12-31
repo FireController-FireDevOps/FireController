@@ -874,7 +874,7 @@ export function stackBreaks(items: ReviewPullSummary[]): Map<number, number | un
 }
 
 function ReviewBaseTarget({ pull, broken }: { pull: ReviewPullSummary; broken?: boolean }) {
-  const { session, home } = useWorkspace();
+  const { session, home, displayProject = session.project } = useWorkspace();
   const branch = pull.base_ref.trim();
   const parent = pull.parent_pull_number;
   const label = parent ? `Based on PR #${parent}` : branch ? `Based on ${branch}` : 'Base unknown';
@@ -886,7 +886,7 @@ function ReviewBaseTarget({ pull, broken }: { pull: ReviewPullSummary; broken?: 
         {label}
       </Link>
     );
-  const href = branch ? githubLink(session.project, `tree/${encodeURIComponent(branch)}`) : undefined;
+  const href = branch ? githubLink(displayProject, `tree/${encodeURIComponent(branch)}`) : undefined;
   return href ? (
     <a className={className} href={href} target="_blank" rel="noopener noreferrer">
       {label}
@@ -1185,9 +1185,9 @@ export function ReviewQueueRow({
   ownPage?: boolean;
   stackBreak?: { before?: number };
 }) {
-  const { session, home } = useWorkspace();
+  const { session, home, displayProject = session.project } = useWorkspace();
   const { visitor } = session;
-  const external = githubLink(session.project, `pull/${pull.number}`);
+  const external = githubLink(displayProject, `pull/${pull.number}`);
   const position =
     order &&
     (order.distance === undefined ? String(order.index + 1).padStart(2, '0') : formatQueueDistance(order.distance));
