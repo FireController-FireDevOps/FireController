@@ -59,3 +59,9 @@ it('visually clips the legacy health announcement without removing it from acces
   expect(rule).not.toContain('display:none');
   expect(rule).not.toContain('visibility:hidden');
 });
+
+it('allows the legacy review snapshot provenance and unbroken identifier to wrap at narrow widths', () => {
+  const css = compactCss(readFileSync(new URL('./styles.css', import.meta.url), 'utf8'));
+  const rule = css.split('.review-provenance{')[1]?.split('}')[0] ?? '';
+  expect(rule).toContain('overflow-wrap:anywhere');
+});

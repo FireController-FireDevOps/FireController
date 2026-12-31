@@ -1334,3 +1334,85 @@ describe('HTML finding wrapper presentation', () => {
     expect(output.rationale).toContain('Second');
   });
 });
+
+describe('HTML finding parent list continuation', () => {
+  it.each([
+    ['ul', 'ol', 'Tail'],
+    ['ol', 'ul', 'Tail'],
+    ['ul', 'ul', '\n  Tail'],
+    ['ol', 'ol', ' Tail'],
+    ['ul', 'ol', '<div>Tail</div>'],
+  ])('retains parent text after %s/%s with %j', (outer, inner, tail) => {
+    const detail =
+      '<li><div>Steps:</div><' +
+      outer +
+      '><li>Outer<' +
+      inner +
+      '><li>First</li><li>Second</li></' +
+      inner +
+      '>' +
+      tail +
+      '</li><li>Another</li></' +
+      outer +
+      '></li>';
+    const output = reviewProviderText(detail, '');
+    for (const value of [output.full, output.rationale]) {
+      expect(fromMarkdown(value).children).toMatchObject([
+        { type: 'paragraph', children: [{ value: 'Steps:' }] },
+        {
+          type: 'list',
+          ordered: outer === 'ol',
+          children: [
+            {
+              type: 'listItem',
+              children: [
+                { type: 'paragraph', children: [{ value: 'Outer' }] },
+                {
+                  type: 'list',
+                  ordered: inner === 'ol',
+                  children: [
+                    { type: 'listItem', children: [{ type: 'paragraph', children: [{ value: 'First' }] }] },
+                    { type: 'listItem', children: [{ type: 'paragraph', children: [{ value: 'Second' }] }] },
+                  ],
+                },
+                { type: 'paragraph', children: [{ value: 'Tail' }] },
+              ],
+            },
+            { type: 'listItem', children: [{ type: 'paragraph', children: [{ value: 'Another' }] }] },
+          ],
+        },
+      ]);
+    }
+  });
+  it('keeps adjacent child lists as siblings with their own content', () => {
+    const detail =
+      '<li><div>Steps:</div><ul><li>Outer<ol><li>First</li></ol><ul><li>Second</li></ul></li><li>Another</li></ul></li>';
+    const output = reviewProviderText(detail, '');
+    expect(fromMarkdown(output.full).children).toMatchObject([
+      { type: 'paragraph' },
+      {
+        type: 'list',
+        ordered: false,
+        children: [
+          {
+            type: 'listItem',
+            children: [
+              { type: 'paragraph', children: [{ value: 'Outer' }] },
+              {
+                type: 'list',
+                ordered: true,
+                children: [{ type: 'listItem', children: [{ type: 'paragraph', children: [{ value: 'First' }] }] }],
+              },
+              {
+                type: 'list',
+                ordered: false,
+                children: [{ type: 'listItem', children: [{ type: 'paragraph', children: [{ value: 'Second' }] }] }],
+              },
+            ],
+          },
+          { type: 'listItem', children: [{ type: 'paragraph', children: [{ value: 'Another' }] }] },
+        ],
+      },
+    ]);
+  });
+});
