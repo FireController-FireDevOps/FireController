@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/FireController-FireDevOps/FireController/internal/workerview"
 )
 
 func (c *Client) projectPath(parts ...string) []string {
@@ -40,7 +42,7 @@ func validStatus(value string) bool {
 func (c *Client) Worker(ctx context.Context) (Worker, error) {
 	var value Worker
 	err := c.get(ctx, c.projectPath("workers", c.identity.WorkerID), nil, true, &value)
-	if err == nil && (value.ID != c.identity.WorkerID || value.ProjectID != c.identity.ProjectID || !cleanText(value.Name, 200)) {
+	if err == nil && (value.Management != nil || value.ID != c.identity.WorkerID || value.ProjectID != c.identity.ProjectID || !cleanText(value.Name, 200)) {
 		err = invalidResponse()
 	}
 	if err != nil {
@@ -52,14 +54,23 @@ func (c *Client) Workers(ctx context.Context, options PageOptions) (Page[Worker]
 	return c.WorkersWithRetired(ctx, options, false)
 }
 func (c *Client) WorkersWithRetired(ctx context.Context, options PageOptions, includeRetired bool) (Page[Worker], error) {
+	return c.WorkersView(ctx, options, includeRetired, "")
+}
+func (c *Client) WorkersView(ctx context.Context, options PageOptions, includeRetired bool, view string) (Page[Worker], error) {
 	q, err := pageQuery(options)
 	if err != nil {
 		return Page[Worker]{}, err
 	}
+	if view != "" {
+		if !workerview.Valid(view) || includeRetired {
+			return Page[Worker]{}, validation()
+		}
+		q.Set("view", view)
+	}
+	var value Page[Worker]
 	if includeRetired {
 		q.Set("include_retired", "true")
 	}
-	var value Page[Worker]
 	if err = c.get(ctx, c.projectPath("workers"), q, true, &value); err != nil {
 		return Page[Worker]{}, err
 	}
@@ -67,7 +78,7 @@ func (c *Client) WorkersWithRetired(ctx context.Context, options PageOptions, in
 		return Page[Worker]{}, invalidResponse()
 	}
 	for _, item := range value.Items {
-		if !validID(item.ID) || item.ProjectID != c.identity.ProjectID || !cleanText(item.Name, 200) || (!includeRetired && item.Retired) {
+		if (view != "") != (item.Management != nil) || item.Management != nil && !item.Management.ValidFor(view) || !validID(item.ID) || item.ProjectID != c.identity.ProjectID || !cleanText(item.Name, 200) || item.Retired && !includeRetired {
 			return Page[Worker]{}, invalidResponse()
 		}
 	}

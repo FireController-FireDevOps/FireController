@@ -1,3 +1,5 @@
+import { type ManagedWorker, managementView, validManagement } from './managed-workers';
+import type { WorkerWakeLocation, WorkerInboxes, PhoneAlertList, Computers } from './generated/api-types';
 import type {
   WorkerPresence,
   WorkerRoleBrief,
@@ -95,6 +97,7 @@ import {
   sessionSelector,
   workerIdentity,
 } from './browser-session';
+import { validBackupHealth, type BackupHealth } from './backup-health-model';
 import { decodeBackupStatus, type BackupStatus } from './backup-status-model';
 
 const maxBytes = 1 << 20;
@@ -603,6 +606,15 @@ function validProject(value: unknown): value is Project {
     Number(value.github_repository_id) > 0 &&
     text(value.repository, 300) &&
     conforms(value, 'Project')
+  );
+}
+function validWakeLocation(value: unknown, worker: string): value is WorkerWakeLocation {
+  return (
+    conforms(value, 'WorkerWakeLocation') &&
+    value.worker_id === worker &&
+    value.revision >= 0 &&
+    (value.claim_generation === undefined || value.claim_generation >= 0) &&
+    (value.kind === undefined || ['codex', 'claude', 'routine'].includes(value.kind))
   );
 }
 function validWorker(value: unknown, projectId: string, historical = false): value is Worker {
@@ -3020,6 +3032,22 @@ export class Api {
     }
   }
 
+  async managedWorkers(options: PageOptions & { view: string }, signal?: AbortSignal): Promise<Page<ManagedWorker>> {
+    if (!managementView(options.view)) throw new ApiError('invalid_request', 'Choose a worker view.');
+    const query = pageOptions(options);
+    query.set('view', options.view);
+    const value = await this.finiteGet(withQuery(this.projectRoute('workers'), query), signal);
+    if (
+      !validPage(value, defaultLimit(options)) ||
+      !value.items.every((item) => {
+        if (!record(item)) return false;
+        const { management, ...worker } = item;
+        return validWorker(worker, this.projectId) && validManagement(management, options.view);
+      })
+    )
+      throw new ApiError('invalid_response', 'The service returned an invalid worker page.');
+    return value as Page<ManagedWorker>;
+  }
   async workers(
     options: PageOptions & { presentationRevision?: number } = {},
     signal?: AbortSignal,
@@ -4379,6 +4407,58 @@ export class Api {
     );
     if (!validPolicyAssessment(value, this.projectId, evidenceId))
       throw new ApiError('invalid_response', 'The service returned an invalid captured comparison assessment.');
+    return value;
+  }
+  async phoneAlerts(signal?: AbortSignal): Promise<PhoneAlertList> {
+    const value = await this.finiteGet(this.projectRoute('health/phone-alerts'), signal);
+    if (!conforms(value, 'PhoneAlertList')) throw new ApiError('invalid_response', 'Phone alerts are unavailable.');
+    return value;
+  }
+
+  async computers(signal?: AbortSignal): Promise<Computers> {
+    const value = await this.finiteGet(this.projectRoute('health/computers'), signal);
+    if (
+      !conforms(value, 'Computers') ||
+      value.project_id !== this.projectId ||
+      !value.items.every((item) => ['quiet', 'worse', 'tight', 'ok', 'off'].includes(item.state))
+    )
+      throw new ApiError('invalid_response', 'Computer readings are unavailable.');
+    return value;
+  }
+
+  async workerInboxes(signal?: AbortSignal): Promise<WorkerInboxes> {
+    const value = await this.finiteGet(this.projectRoute('worker-inboxes'), signal);
+    if (
+      !conforms(value, 'WorkerInboxes') ||
+      value.project_id !== this.projectId ||
+      new Set(value.items.map((item) => item.worker_id)).size !== value.items.length ||
+      !value.items.every(
+        (item) =>
+          workerIdentity(item.worker_id) &&
+          displayName(item.name) &&
+          Math.min(item.questions, item.messages, item.notices, item.active_jobs) >= 0 &&
+          (item.waiting_since === undefined || coordinationTime(item.waiting_since)) &&
+          (item.jobs_moved_at === undefined || coordinationTime(item.jobs_moved_at)),
+      )
+    )
+      throw new ApiError('invalid_response', 'The service returned an invalid list of workers.');
+    return value;
+  }
+  async workerWakeLocation(workerId: string, signal?: AbortSignal): Promise<WorkerWakeLocation> {
+    if (!workerIdentity(workerId)) throw new ApiError('invalid_request', 'The worker identifier is invalid.');
+    const value = await this.finiteGet(
+      this.projectRoute(`workers/${encodeURIComponent(workerId)}/wake-location`),
+      signal,
+    );
+    if (!validWakeLocation(value, workerId))
+      throw new ApiError('invalid_response', 'The service returned an invalid wake location.');
+    return value;
+  }
+  // The staged card can display reports from before restore monitoring.
+  // Keep the existing page's strict five-field decoder separate.
+  async backupHealthReport(signal?: AbortSignal): Promise<BackupHealth> {
+    const value = await this.finiteGet(this.projectRoute('health/backups'), signal, undefined, 16 << 10);
+    if (!validBackupHealth(value)) throw new ApiError('invalid_response', 'Backup status is unavailable.');
     return value;
   }
   async backupHealth(signal?: AbortSignal, worker?: string): Promise<BackupStatus> {

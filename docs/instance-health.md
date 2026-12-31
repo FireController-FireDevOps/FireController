@@ -42,6 +42,10 @@ The host deployment helper selects instance-health file flags differently from t
 
 ## API and clients
 
+A temporary refresh failure leaves the last phone alerts visible with a warning. If access ends or the service identity changes, the panel hides the list and passes the error to the browser session.
+
+The Workers list hides a computer when its last Claude reading or expected reset expires and it has no Codex reading. It checks each minute, even without a new response.
+
 The project health API below `/api/v1/projects/{project_id}/health` exposes `issues`, `issues/{issue_id}`, `issues/{issue_id}/resolve`, `settings` and `test-push`. The issue list returns `visible: false` with an empty list to an authenticated project reader without health access. The list defaults to `state=open`. A bounded `state=all` request includes both states but returns resolved issues first, newest observation first within each state; it can omit open issues when resolved history fills the limit. Use `state=open` for current open issues. A test push is an external delivery limited to one attempt per minute per daemon process and is an exception to the [ordinary mutation retry guidance](local-api.md). Restarting the daemon resets the cooldown. If the outcome is unclear, check the notification topic before retrying. The same key can send another notification, even within a minute if the daemon restarted.
 
 Project writers can report a worker fault with `PUT /api/v1/projects/{project_id}/workers/{worker_id}/health-issues/{kind}` and an idempotency key. The body takes `state` (`open` or `resolved`) and optional short `detail`. A `controller_fault` may include a FireController ID as `reference` to track separate faults. URLs and opaque token-like text, including bare digests, are redacted before report storage and notification. Use the structured reference to identify the issue. Manual resolution notes use the same redaction before storage and in the response; they are not included in the clear push. Each project can have up to 20 open controller faults and open up to 20 episodes in a rolling 24-hour window. Updates and resolutions remain available at the limit. Within a notification pass, due daemon-detected warnings take priority over due worker reports. The daemon still processes the local (non-branch) pass before remote branch polling; this is not a global ordering across passes.
@@ -63,6 +67,8 @@ fc health report KIND --state open|resolved [--detail TEXT] [--reference ID] [--
 ```
 
 The browser’s optional Stuck Work view groups an open detector with a controller-fault report only when the current operation or attempt and its retained typed report identity match. An unavailable or unrelated report remains an independent Health issue. The original issue details and resolved history remain available in Health; the open list avoids duplicate cards while a report is shown in Stuck Work; the grouping does not change delivery, severity, or resolution. The list endpoint returns this bounded, read-only projection when called with `stuck_work=true` under the existing operations-home access rule.
+
+The Go client filters the first 50 stalled reviews across the instance to the selected project. If the response reaches that limit, the client sets `may_be_incomplete` even when no rows match the project. An empty list then cannot rule out a stalled review.
 
 The list defaults to open issues and a limit of 50 (range 1–100). `settings-set` replaces the full operator roster; omit `--operator` to set an empty roster. Use up to 16 distinct active workers. For reports, `KIND` is `wake_failed`, `wake_stuck` or `controller_fault`; only `controller_fault` takes `--reference`. If `--worker` is omitted, the client uses its bound worker. See the test-push retry exception above.
 

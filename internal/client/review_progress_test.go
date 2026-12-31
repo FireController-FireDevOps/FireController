@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/FireController-FireDevOps/FireController/internal/client"
@@ -95,5 +96,53 @@ func TestReviewProgressValidatesAllowanceDisplayCounters(t *testing.T) {
 				t.Fatalf("valid allowance display changed: %+v, %v", got, err)
 			}
 		})
+	}
+}
+
+func TestNextReviewsRejectsDuplicateChannels(t *testing.T) {
+
+	lane := client.NextReviewChannel{Channel: "cli", State: "held", Reason: "paused"}
+	reply := client.NextReviews{ProjectID: "project-one", Configured: true, ConfigurationRevision: 1, Queue: []int64{2}, Channels: []client.NextReviewChannel{lane}}
+	c := statusClient(t, "reviews/next", &reply)
+	if got, err := c.NextReviews(t.Context()); err != nil || len(got.Channels) != 1 {
+		t.Fatal(got, err)
+	}
+	reply.Channels = append(reply.Channels, lane)
+	if _, err := c.NextReviews(t.Context()); err == nil {
+		t.Fatal("duplicate lane")
+	}
+
+}
+
+func TestNextReviewDetails(t *testing.T) {
+	lane := client.NextReviewChannel{Channel: "cli", State: "ready", PullNumber: 2, HeadSHA: strings.Repeat("a", 40), BaseSHA: strings.Repeat("b", 40), BaseRef: "main", Selection: "automatic", CheckedAt: "2026-12-29T00:00:00Z"}
+	reply := client.NextReviews{ProjectID: "project-one", Configured: true, ConfigurationRevision: 1, Queue: []int64{2}, Channels: []client.NextReviewChannel{lane}}
+	c := statusClient(t, "reviews/next", &reply)
+	if _, err := c.NextReviews(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for _, queue := range [][]int64{{0}, {2, 2}, {-1}} {
+		reply.Queue = queue
+		if _, err := c.NextReviews(t.Context()); err == nil {
+			t.Fatalf("accepted queue %v", queue)
+		}
+	}
+	reply.Queue = []int64{2}
+	for _, mutate := range []func(*client.NextReviewChannel){
+		func(v *client.NextReviewChannel) { v.HeadSHA = "" },
+		func(v *client.NextReviewChannel) { v.BaseRef = "" },
+		func(v *client.NextReviewChannel) { v.CheckedAt = "never" },
+		func(v *client.NextReviewChannel) { v.State = "held"; v.Selection = ""; v.PullNumber = -1 },
+		func(v *client.NextReviewChannel) { v.BusyPullNumber = -2 },
+		func(v *client.NextReviewChannel) { v.QueuedPriority = &client.NextReviewPull{} },
+		func(v *client.NextReviewChannel) { v.FileLimitHolds = []client.NextReviewPull{{}} },
+		func(v *client.NextReviewChannel) { v.Selection = "invented" },
+		func(v *client.NextReviewChannel) { v.AccountWait = "invented" },
+	} {
+		reply.Channels[0] = lane
+		mutate(&reply.Channels[0])
+		if _, err := c.NextReviews(t.Context()); err == nil {
+			t.Fatalf("accepted %+v", reply)
+		}
 	}
 }

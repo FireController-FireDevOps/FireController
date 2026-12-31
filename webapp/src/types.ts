@@ -1,3 +1,8 @@
+export type { WorkerManagement, WorkerInbox, WorkerInboxes, WorkerWakeLocation } from './generated/api-types';
+export interface JobWriter {
+  writer: 'coordinator' | 'other_worker' | 'unknown';
+  worker_id?: string;
+}
 export type {
   Project,
   Worker,
@@ -64,6 +69,8 @@ export interface JobResumeChecklist {
   total: number;
 }
 export interface Job extends JobSummary {
+  created_by?: JobWriter;
+  instructions_by?: JobWriter;
   project_id: string;
   brief: string;
   created_at: string;

@@ -16,6 +16,7 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/presentation"
+	"github.com/FireController-FireDevOps/FireController/internal/workerview"
 )
 
 type RepositoryIdentity struct {
@@ -140,10 +141,11 @@ type projectValue struct {
 	ArchivedAt   string `json:"archived_at,omitempty"`
 }
 type workerValue struct {
-	Retired   bool   `json:"retired,omitempty"`
-	ID        string `json:"id"`
-	ProjectID string `json:"project_id"`
-	Name      string `json:"name"`
+	Management *workerview.Management `json:"management,omitempty"`
+	Retired    bool                   `json:"retired,omitempty"`
+	ID         string                 `json:"id"`
+	ProjectID  string                 `json:"project_id"`
+	Name       string                 `json:"name"`
 }
 
 func (a *api) createProject(w http.ResponseWriter, r *http.Request) {
