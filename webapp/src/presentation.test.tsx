@@ -467,11 +467,12 @@ describe('project appearance and metadata boundary', () => {
       ),
     ).toBe(true);
     const property = (selector: string, name: string) => {
-      const rules = [...styles.replace(/\/\*[\s\S]*?\*\//gu, '').matchAll(/([^{}]+)\{([^{}]+)\}/gu)].filter((rule) =>
-        rule[1]
-          .split(',')
-          .map((value) => value.trim())
-          .includes(selector),
+      const rules = [...compactCss(styles.replace(/\/\*[\s\S]*?\*\//gu, '')).matchAll(/([^{}]+)\{([^{}]+)\}/gu)].filter(
+        (rule) =>
+          rule[1]
+            .split(',')
+            .map((value) => value.trim())
+            .includes(selector),
       );
       return rules
         .flatMap((rule) => rule[2].split(';'))
