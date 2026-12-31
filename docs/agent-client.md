@@ -1,5 +1,11 @@
 # Agent and Client Contract
 
+## Job attachment client
+
+The upload client allows 45 seconds after identity verification. Only a validated service refusal for size (HTTP 413) or a body timeout (HTTP 408) confirms that this attempt saved nothing. A proxy can return either status and leave the outcome unknown, as can an interrupted upload. Check the job's files first. To recover a receipt, retry with the original file, caption, key and binding.
+
+The download client publishes a complete file with an exclusive hard link. Choose a new destination on a filesystem that supports hard links. The CLI parsers and MCP definitions are staged. This change does not register the commands, tools or server routes.
+
 ## Implementation status
 
 The [local CLI foundation](development.md) implements version output, explicit profile selection and local context inspection. The [local API](local-api.md) implements service authentication and instance inspection, scoped projects/workers, basic jobs and durable messages. The typed client and CLI verify the expected instance, authenticate scoped reads and explicit-key job/message mutations, and reject instance replacement on subsequent requests. The [stdio MCP adapter](mcp.md) exposes bound reads and explicit-key job/message mutations through the same typed client. The [incoming-message feed](message-events.md) provides scoped snapshot/replay and bounded waits through CLI/MCP, plus HTTP SSE. Local [profile creation and POSIX bound launchers](onboarding.md#private-agent-setup-commands) are implemented; the [quiet CLI/MCP wait](message-wait.md) now owns a persistent connection for one bounded call. The temporary legacy bootstrap is documented separately in [delivery](delivery.md). Codex host behavior has not yet been established by the application proof.

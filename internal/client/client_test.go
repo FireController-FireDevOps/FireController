@@ -720,3 +720,36 @@ func TestListProjectsPreservesOpaqueResponseIdentityAndCursor(t *testing.T) {
 		t.Fatalf("project list = %#v, %v; want intact IDs and cursor %#v", got, err, want)
 	}
 }
+func TestJobFileUploadRefusals(t *testing.T) {
+	for _, tc := range []struct {
+		status       int
+		code, reason string
+	}{
+		{413, "request_too_large", "too large"},
+		{408, "request_timeout", "timed out"},
+	} {
+		for _, proxy := range []bool{false, true} {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == "GET" {
+					handshake(w)
+					return
+				}
+				if proxy {
+					http.Error(w, "private proxy detail", tc.status)
+					return
+				}
+				core.WriteError(w, core.Fail(tc.code, "private service detail", tc.status))
+			}))
+			c := newClient(t, server)
+			_, err := c.AddJobFile(t.Context(), "key", "job", client.AddJobFileRequest{Caption: "Test", Data: "AAAA"})
+			server.Close()
+			var failure *client.Error
+			if !errors.As(err, &failure) || failure.Code != tc.code || failure.Status != tc.status || failure.OutcomeUnknown != proxy || !strings.Contains(failure.Message, tc.reason) || strings.Contains(failure.Message, "private") {
+				t.Fatalf("HTTP %d proxy=%v: %+v", tc.status, proxy, err)
+			}
+			if proxy && !strings.Contains(failure.Action, "original") || !proxy && !strings.Contains(failure.Message, "Nothing was added") {
+				t.Fatal(failure.Message, failure.Action)
+			}
+		}
+	}
+}

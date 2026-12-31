@@ -15,6 +15,10 @@ const MaxJobFileBytes = 1536 << 10
 
 const jobFileBudget = 30 * time.Second
 
+// JobFileUploadBudget allows for the server's 30-second read, processing
+// and transport. Identity verification has its own budget.
+const JobFileUploadBudget = 45 * time.Second
+
 // JobFile is a picture or web page an agent put on a job for people to look at.
 type JobFile struct {
 	ID    string `json:"id"`
@@ -81,13 +85,50 @@ func (c *Client) AddJobFile(ctx context.Context, key, jobID string, in AddJobFil
 	if err != nil {
 		return JobFileReceipt{}, mutationValidation()
 	}
-	if err := c.requestWithTimeout(ctx, http.MethodPost, c.projectPath("jobs", jobID, "files"), nil, true, key, body, http.StatusCreated, true, &out, maxResponseBytes, decodeResponse, nil, jobFileBudget); err != nil {
-		return JobFileReceipt{}, err
+	if err := c.requestWithTimeout(ctx, http.MethodPost, c.projectPath("jobs", jobID, "files"), nil, true, key, body, http.StatusCreated, true, &out, maxResponseBytes, decodeResponse, nil, JobFileUploadBudget); err != nil {
+		return JobFileReceipt{}, uploadError(err)
 	}
 	if !validID(out.ID) || out.JobID != jobID || out.Outcome != "added" {
 		return JobFileReceipt{}, unknownMutation("invalid_response", "The service returned an invalid file receipt; its outcome is unknown.", http.StatusCreated)
 	}
 	return out, nil
+}
+
+// A validated service refusal settles this attempt. A proxy status without
+// that receipt explains the problem but cannot confirm the outcome.
+func uploadError(err error) error {
+	failure, ok := err.(*Error)
+	if !ok {
+		return err
+	}
+	switch failure.Status {
+	case http.StatusRequestEntityTooLarge:
+		failure.Code = "request_too_large"
+		failure.Message = "The server or proxy rejected the upload as too large (HTTP 413)."
+		failure.Action = "Use a file up to 1.5 MiB. The proxy must allow 2052 KiB for the encoded request."
+	case http.StatusRequestTimeout:
+		failure.Code = "request_timeout"
+		failure.Message = "The server or proxy timed out receiving the upload (HTTP 408)."
+		failure.Action = "Check the connection."
+	default:
+		if failure.OutcomeUnknown && (failure.Code == "deadline_exceeded" || failure.Code == "canceled") {
+			failure.Message = "The upload was interrupted before a receipt arrived. It is unknown whether the file was saved."
+			if failure.Code == "deadline_exceeded" {
+				failure.Message = "The upload timed out before a receipt arrived. It is unknown whether the file was saved."
+			}
+		}
+		return err
+	}
+	if failure.OutcomeUnknown {
+		failure.Message += " It is unknown whether the file was saved."
+		failure.Action += " Check the job's files, then retry only with the original file, caption, key and binding."
+	} else {
+		failure.Message += " Nothing was added by this attempt."
+		if failure.Status == http.StatusRequestTimeout {
+			failure.Action += " Retry the same file, caption and key."
+		}
+	}
+	return failure
 }
 
 func (c *Client) RemoveJobFile(ctx context.Context, key, jobID, fileID string) (JobFileReceipt, error) {
