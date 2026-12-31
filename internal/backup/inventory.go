@@ -358,6 +358,12 @@ var ErrSnapshotSchemaOutdated = errors.New("backup snapshot uses older schema ve
 // validateSchema accepts only the schema a new database gets: the same
 // tables, indexes, views and triggers, and the same domain versions.
 func validateSchema(ctx context.Context, db sqlReader, allowInactive bool) (map[string]int, error) {
+	return validateBackupSchema(ctx, db, "", allowInactive)
+}
+
+// validateBackupSchema also takes the backup's ID, so that a refusal can name
+// the release that wrote it. An installation has none.
+func validateBackupSchema(ctx context.Context, db sqlReader, backupID string, allowInactive bool) (map[string]int, error) {
 	var version int
 	if err := db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
 		return nil, snapshotReadError(ctx, db, err, unavailable())
@@ -370,7 +376,7 @@ func validateSchema(ctx context.Context, db sqlReader, allowInactive bool) (map[
 		return nil, err
 	}
 	if version != core.SchemaVersion || !domainsMatch {
-		mismatch := releaseMismatch(ctx, db, version, versions)
+		mismatch := releaseMismatch(ctx, db, backupID, version, versions)
 		if version <= core.SchemaVersion && noNewerDomainVersions(versions) {
 			return nil, errors.Join(mismatch, ErrSnapshotSchemaOutdated)
 		}
@@ -381,7 +387,7 @@ func validateSchema(ctx context.Context, db sqlReader, allowInactive bool) (map[
 		return nil, snapshotReadError(ctx, db, err, invalid())
 	}
 	if !matches {
-		return nil, invalid()
+		return nil, definitionMismatch(ctx, db, backupID)
 	}
 	// Triggers constrain new bindings, not rows written before a restore.
 	// Recheck retained authority and cardinality independently. Revoked
@@ -551,7 +557,7 @@ func validateSnapshotContent(ctx context.Context, dataDir string, m Manifest, al
 	if err := checkContext(ctx); err != nil {
 		return err
 	}
-	versions, err := validateSchema(ctx, tx, allowInactive)
+	versions, err := validateBackupSchema(ctx, tx, m.ID, allowInactive)
 	if err != nil {
 		return err
 	}

@@ -38,6 +38,7 @@ type Summary struct {
 	DatabaseBytes      int64  `json:"database_bytes"`
 	ArtifactCount      int64  `json:"artifact_count"`
 	ArtifactBytes      int64  `json:"artifact_bytes"`
+	Origin
 	// UnreadableReviews lists the PRs, as project/pull, with a damaged review
 	// record that this copy still holds and that was already reported.
 	UnreadableReviews string `json:"unreadable_reviews,omitempty"`
@@ -84,10 +85,14 @@ func canonicalTime(s string) (time.Time, bool) {
 }
 
 // checkedSummary is summary for a copy whose database in dataDir has passed
-// its checks, so it can also name the reported damage the copy holds.
+// its checks, so it can also name
+// the release that wrote it and the reported damage the copy holds.
 func checkedSummary(ctx context.Context, m Manifest, dataDir, path, state string) (Summary, error) {
 	s, err := summary(m, path, state)
 	if err != nil {
+		return s, err
+	}
+	if s.Origin, err = readOrigin(ctx, dataDir, m.ID); err != nil {
 		return s, err
 	}
 	s.UnreadableReviews, err = unreadableReviews(ctx, dataDir, func(list string) bool {

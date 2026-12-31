@@ -99,7 +99,7 @@ func TestCreationDiagnosticsCompletePipeline(t *testing.T) {
 			}
 		}
 	}
-	want := []string{"preflight", "source_validation", "staging", "snapshot_vacuum", "database_hash", "capture_copy", "snapshot_metadata", "full_validation", "seal", "publication"}
+	want := []string{"preflight", "source_validation", "staging", "snapshot_vacuum", "snapshot_writer", "database_hash", "capture_copy", "snapshot_metadata", "full_validation", "seal", "publication"}
 	if !reflect.DeepEqual(started, want) || !reflect.DeepEqual(finished, want) {
 		t.Fatalf("unexpected creation phases: starts %v, outcomes %v", started, finished)
 	}

@@ -376,7 +376,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 		// Clients keep what they have; the service itself is unaffected.
 		diagnostic(stderr, "client_bundles_unavailable", "The client bundles beside this service could not be used: "+err.Error())
 	}
-	if err = store.RecordRelease(ctx, clientBundles.Release()); err != nil {
+	if err = store.RecordRelease(ctx, servingRelease(clientBundles)); err != nil {
 		diagnosticError(stderr, err)
 		return 3
 	}

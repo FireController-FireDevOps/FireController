@@ -28,6 +28,7 @@ type RestoreSummary struct {
 	Destination      string `json:"destination"`
 	EventSequence    int64  `json:"event_sequence"`
 	ArtifactCount    int64  `json:"artifact_count"`
+	Origin
 	// UnreadableReviews is Summary.UnreadableReviews for the restored copy.
 	UnreadableReviews string `json:"unreadable_reviews,omitempty"`
 }
@@ -187,6 +188,9 @@ func Restore(ctx context.Context, bundleDir, destination string) (RestoreSummary
 		return zero, err
 	}
 	summary := RestoreSummary{BundleID: m.ID, SourceInstanceID: m.SourceInstanceID, InstanceID: id, State: "inactive", Destination: destination, EventSequence: m.EventSequence, ArtifactCount: int64(len(m.Artifacts))}
+	if summary.Origin, err = readOrigin(ctx, destination, m.ID); err != nil {
+		return zero, err
+	}
 	if summary.UnreadableReviews, err = unreadableReviews(ctx, destination, func(list string) bool {
 		summary.UnreadableReviews = list
 		b, err := json.Marshal(summary)

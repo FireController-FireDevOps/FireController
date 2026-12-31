@@ -11,6 +11,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/FireController-FireDevOps/FireController/internal/backup"
+	"github.com/FireController-FireDevOps/FireController/internal/buildinfo"
+	"github.com/FireController-FireDevOps/FireController/internal/clientbundle"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
@@ -81,6 +83,10 @@ func runBackupCommand(ctx context.Context, command string, args []string, stdout
 	case "restore-activate":
 		summary, err = backup.Activate(operation, dataDir, backup.ActivationRequest{ExpectedInstanceID: expectedInstance, FencedPredecessorID: predecessor, AdminTokenFile: adminTokenFile})
 	case "backup":
+		// A container build knows its commit only from the bundles beside it.
+		if bundles, loadErr := clientbundle.Load(clientbundle.DefaultDirectory); loadErr == nil {
+			buildinfo.NameRelease(bundles.Release())
+		}
 		summary, err = backup.CreateFromDirectory(operation, dataDir, destination)
 	case "backup-status":
 		if err = backup.CheckDataDirectory(dataDir); err == nil {
@@ -128,6 +134,17 @@ func openGuardedDaemonStore(ctx context.Context, dataDir string, options ...core
 		return nil, err
 	}
 	return store, nil
+}
+
+// servingRelease settles which commit this daemon and its backups name. A
+// modified build isn't a release anyone can check out, so it names none.
+func servingRelease(bundles *clientbundle.Catalog) string {
+	buildinfo.NameRelease(bundles.Release())
+	commit, modified := buildinfo.Release()
+	if modified {
+		return ""
+	}
+	return commit
 }
 
 // Activation may already have committed even when the local result is lost.

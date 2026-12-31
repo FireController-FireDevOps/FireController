@@ -677,6 +677,10 @@ func createBundleWithID(ctx context.Context, sourceDB *sql.DB, identity, id, dat
 		return out, unavailable()
 	}
 	m.SnapshotFinishedAt = started.Add(since(started)).UTC().Format(time.RFC3339Nano)
+	diagnostics.next("snapshot_writer")
+	if err = recordWriter(ctx, filepath.Join(stage, "firecontroller.sqlite"), id); err != nil {
+		return out, err
+	}
 	diagnostics.next("database_hash")
 	m.Database, err = hashPrivate(ctx, filepath.Join(stage, "firecontroller.sqlite"), maxDatabaseBytes)
 	if err != nil {
