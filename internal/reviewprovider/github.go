@@ -379,7 +379,7 @@ func (g *GitHub) requestJSON(ctx context.Context, method, path string, query url
 	request.Header.Set("Accept", "application/vnd.github+json")
 	request.Header.Set("X-GitHub-Api-Version", "2022-11-28")
 	request.Header.Set("User-Agent", "FireController")
-	if method == http.MethodPost {
+	if method != http.MethodGet {
 		request.Header.Set("Content-Type", "application/json")
 	}
 	if g.token != "" {
@@ -387,21 +387,25 @@ func (g *GitHub) requestJSON(ctx context.Context, method, path string, query url
 	}
 	response, err := g.httpClient.Do(request)
 	if err != nil {
-		return providerTransportError(ctx, err, method == http.MethodPost)
+		return providerTransportError(ctx, err, method != http.MethodGet)
 	}
 	defer response.Body.Close()
 	if response.StatusCode != expectedStatus {
-		return statusError(response, method == http.MethodPost)
+		return statusError(response, method != http.MethodGet)
+	}
+	if dst == nil && method != http.MethodGet {
+		// The caller needs only the confirmed status, including bodyless writes.
+		return nil
 	}
 	data, err := io.ReadAll(io.LimitReader(response.Body, githubMaxBody+1))
 	if len(data) > githubMaxBody {
-		return invalidResponse(method == http.MethodPost, response.StatusCode)
+		return invalidResponse(method != http.MethodGet, response.StatusCode)
 	}
 	if err != nil {
-		return providerTransportError(ctx, err, method == http.MethodPost)
+		return providerTransportError(ctx, err, method != http.MethodGet)
 	}
 	if err := decodeProviderJSON(data, dst); err != nil {
-		return invalidResponse(method == http.MethodPost, response.StatusCode)
+		return invalidResponse(method != http.MethodGet, response.StatusCode)
 	}
 	return nil
 }

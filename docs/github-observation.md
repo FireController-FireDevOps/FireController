@@ -1,5 +1,11 @@
 # Automatic GitHub Observation
 
+## Pull request helpers
+
+The GitHub adapter can compare a pull request with the base recorded by a CI run, look up the run behind a pending status, and prepare requests for base changes, review thread resolution and merging. The service does not call these new helpers yet. They add no automatic retries or merge actions. Merge settings stay outside the saved pull request facts.
+
+When reading workflow runs, a null status does not prove completion and a null pull request list does not link the run to any PR. A null commit status description counts as empty and supplies no test merge evidence. These optional values do not invalidate other rows.
+
 ## Implemented boundary
 
 The service observes already visible, nonretired PRs in the selected project's execution queue. It updates retained lifecycle metadata and required-CI facts, and discovers completed external Hosted reviews. It never enrolls or reactivates a PR, requests a review, queries allowance or creates an execution attempt. Review-request pause does not disable observation. Restored provider holds prevent daemon worker startup until the operator releases the installation.
