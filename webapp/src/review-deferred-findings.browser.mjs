@@ -26,11 +26,19 @@ const deferred = {
 };
 client.setQueryData([...key, 'reviews', 'current', 'deferred-findings', 'all', ''], deferred);
 client.setQueryData([...key, 'reviews', 'current', 'deferred-findings', 'all', 'total'], deferred);
-client.setQueryData([...key, 'reviews', 'current', 'routed-findings', 'attention', ''], {
+const routedKey = [...key, 'reviews', 'current', 'routed-findings', 'attention', ''];
+client.setQueryData(routedKey, {
   project_id: 'p', view: 'attention', pull_number: 0, has_more: false,
   counts: { open: 0, fixed: 0, rejected: 0, resolved: 0 }, items: [],
 });
-const workspace = { key, home: '/fixture', session: {}, fail: error => { throw error; } };
+const failedRead = new Error('Synthetic routed read failed');
+const workspace = {
+  key, home: '/fixture',
+  session: { controller: new AbortController(), api: { reviewRoutedFindings: () => Promise.reject(failedRead) } },
+  fail: error => { if (error !== failedRead) throw error; },
+};
+// Only the synthetic routed-list read can fail; no service is contacted.
+window.failRoutedRead = () => client.refetchQueries({ queryKey: routedKey, exact: true });
 createRoot(document.getElementById('fixture')).render(
   h(QueryClientProvider, { client },
     h(MemoryRouter, null,
@@ -38,7 +46,7 @@ createRoot(document.getElementById('fixture')).render(
 );
 `;
 
-test('the Deferred count filters the routed findings list to deferred findings in a real DOM', async () => {
+test('the Deferred count filters the routed findings list to deferred findings in a real DOM', async (t) => {
   const server = await createServer({
     root,
     configFile: false,
@@ -90,6 +98,42 @@ test('the Deferred count filters the routed findings list to deferred findings i
     await filter.click();
     await panel.locator('li').first().waitFor({ state: 'detached' });
     assert.equal(await filter.getAttribute('aria-pressed'), 'false');
+
+    await t.test('preserves the focused selected filter while routed counts disappear', async () => {
+      await filter.click();
+      const original = await filter.elementHandle();
+      assert.ok(original);
+      await filter.focus();
+      await page.evaluate(() => window.failRoutedRead());
+      await panel.locator('[aria-label="All matching routed finding counts"]').waitFor({ state: 'detached' });
+      assert.equal(await original.evaluate(element => element.isConnected && document.activeElement === element), true);
+      assert.equal(await filter.getAttribute('aria-pressed'), 'true');
+      await filter.click();
+      await panel.getByText('Routed findings could not be checked', { exact: false }).waitFor();
+    });
+
+    await t.test('moves focus to the expanded heading if the folded control disappears', async () => {
+      await page.reload();
+      const folded = page.getByRole('button', { name: 'Routed Findings Deferred: 2' });
+      await folded.focus();
+      await page.evaluate(() => window.failRoutedRead());
+      const heading = panel.getByRole('heading', { name: 'Routed Findings' });
+      await heading.waitFor();
+      assert.equal(await heading.evaluate(element => document.activeElement === element), true);
+    });
+
+    await t.test('keeps the explicit open and close focus destinations', async () => {
+      await page.reload();
+      const folded = page.getByRole('button', { name: 'Routed Findings Deferred: 2' });
+      await folded.focus();
+      await folded.click();
+      const heading = panel.getByRole('heading', { name: 'Routed Findings' });
+      assert.equal(await heading.evaluate(element => document.activeElement === element), true);
+      const close = panel.getByRole('button', { name: 'Close' });
+      await close.focus();
+      await close.click();
+      assert.equal(await folded.evaluate(element => document.activeElement === element), true);
+    });
   } finally {
     try { await browser?.close(); } finally { await server.close(); }
   }
