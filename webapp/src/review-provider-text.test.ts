@@ -1200,7 +1200,8 @@ describe('findings CodeRabbit writes as one HTML list item', () => {
         lines: ['- One', '- Two'],
       },
       {
-        source: '<li><div>Steps:</div><ul><li><div>One</div>\n      <div>More</div></li><li><div>Two</div></li></ul></li>',
+        source:
+          '<li><div>Steps:</div><ul><li><div>One</div>\n      <div>More</div></li><li><div>Two</div></li></ul></li>',
         lines: ['- One', '  More', '- Two'],
       },
       {
@@ -1238,5 +1239,31 @@ describe('findings CodeRabbit writes as one HTML list item', () => {
   it('leaves the same tags alone in any other text', () => {
     const source = 'Wrap it in <div>one</div> and <li>two</li>.';
     expect(reviewProviderText(source, '').full).toBe(source);
+  });
+});
+
+describe('provider wrapper literal preservation', () => {
+  it('keeps inline Markdown code in a provider list paragraph', () => {
+    const detail = '<li><div>Use `<div>` rather than `<li>`.</div></li>';
+    expect(reviewProviderText(detail, '').full).toBe('Use `<div>` rather than `<li>`.');
+    expect(reviewProviderText(detail, '').rationale).toBe('Use `<div>` rather than `<li>`.');
+  });
+  it('keeps tilde-fenced literal markup in a provider list paragraph', () => {
+    const example = '~~~html\n<div>Heading</div>\n~~~';
+    const detail = '<li><div>Example:</div>\n\n' + example + '\n\n<div>Follow up.</div></li>';
+    const output = reviewProviderText(detail, '');
+    expect(output.full).toContain(example);
+    expect(output.full).toContain('Follow up.');
+    expect(output.rationale).not.toContain('<div>Heading</div>');
+    expect(output.rationale).toContain('Follow up.');
+  });
+  it('does not mistake a leading indented code block for a provider wrapper', () => {
+    const detail = '    <li><div>Item</div></li>';
+    expect(reviewProviderText(detail, '').full).toBe(detail);
+  });
+  it('keeps a literal closing tag at the end of an unfinished fence', () => {
+    const example = '~~~html\n<div>Heading</div>\n</li>';
+    const result = reviewProviderText('<li><div>Example:</div>\n\n' + example, '');
+    expect(result.full).toContain(example);
   });
 });
