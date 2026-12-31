@@ -82,11 +82,11 @@ func parseSubmittedReviewLoose(body, head string) (run string, count int, select
 			headSeen = true
 		}
 		if strings.Contains(line.text, "Actionable comments posted") {
-			match := publicationActionable.FindStringSubmatch(line.text)
-			if match == nil {
+			read, ok := publicationActionableCount(line.text)
+			if !ok {
 				return "", -1, nil, false
 			}
-			count = publicationActionableCount(match)
+			count = read
 			counts++
 		}
 		if match := looseSelectedHeader.FindStringSubmatch(strings.TrimSpace(looseTag.ReplaceAllString(line.text, ""))); match != nil && strings.HasPrefix(line.text, "<summary>") {

@@ -3,7 +3,6 @@ package reviewprovider
 import (
 	"reflect"
 	"regexp"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -160,13 +159,15 @@ func sameHistoricalAnnotationReview(baseline, current HostedReview) bool {
 	if reflect.DeepEqual(baseline, current) {
 		return true
 	}
-	count, ok := publicationRootCount(baseline.Body)
+	_, ok := publicationRootCount(baseline.Body)
 	if !ok || !publicationCountAbsent(HostedPublication{EligibleReviews: []HostedReview{current}}) {
 		return false
 	}
-	heading := "\n\n**Actionable comments posted: " + strconv.Itoa(count) + "**"
-	if strings.Count(baseline.Body, heading) != 1 {
-		heading = "\n\n**Actionable comments posted (" + strconv.Itoa(count) + ")**"
+	heading := ""
+	for _, line := range publicationVisibleLines(baseline.Body) {
+		if _, counted := publicationActionableCount(line); counted {
+			heading = "\n\n" + line
+		}
 	}
 	if strings.Count(baseline.Body, heading) != 1 || strings.Replace(baseline.Body, heading, "", 1) != current.Body {
 		return false

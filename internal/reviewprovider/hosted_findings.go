@@ -1086,7 +1086,8 @@ func (d *findingDecoder) strictSummary(review HostedReview, selected bool) {
 		if !selected {
 			continue
 		} // Markerless status/chatter remains retained, not a new batch.
-		if publicationMarker.MatchString(l.text) || publicationActionable.MatchString(l.text) || l.text == "---" || l.quote == 1 && (l.text == "[!CAUTION]" || strings.HasPrefix(l.text, "Some comments are outside the diff")) || strings.HasPrefix(l.text, "- [ ] <!-- {\"checkboxId\":") {
+		_, counted := publicationActionableCount(l.text)
+		if publicationMarker.MatchString(l.text) || counted || l.text == "---" || l.quote == 1 && (l.text == "[!CAUTION]" || strings.HasPrefix(l.text, "Some comments are outside the diff")) || strings.HasPrefix(l.text, "- [ ] <!-- {\"checkboxId\":") {
 			continue
 		}
 		d.fail("summary_format_unsupported")

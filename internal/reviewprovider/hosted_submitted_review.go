@@ -213,11 +213,11 @@ func parseSubmittedReviewScope(body, head string, current, marked, additionalOnl
 	} else if !infoOnly {
 		if line, _ := p.next(); !current || line.text != "---" {
 			claim, valid := p.text()
-			match := publicationActionable.FindStringSubmatch(claim)
-			if !valid || match == nil {
+			read, counted := publicationActionableCount(claim)
+			if !valid || !counted {
 				return
 			}
-			count = publicationActionableCount(match)
+			count = read
 			if count < 1 || count > 200 || !p.caution(body) {
 				return
 			}

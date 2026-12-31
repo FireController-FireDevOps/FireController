@@ -56,12 +56,24 @@ const publicationUUID = `[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9
 var publicationMarker = regexp.MustCompile(`^<!-- coderabbit-review-publication v1 publication=(` + publicationUUID + `) attempt=(` + publicationUUID + `) batch=([1-9][0-9]{0,2})/([1-9][0-9]{0,2}) -->$`)
 
 // CodeRabbit writes the count as "posted: N" or, since December 2026, "posted (N)".
-var publicationActionable = regexp.MustCompile(`^\*\*Actionable comments posted(?:: (0|[1-9][0-9]{0,2})| \((0|[1-9][0-9]{0,2})\))\*\*$`)
+var publicationActionable = regexp.MustCompile(`^Actionable comments posted(?:: (0|[1-9][0-9]{0,2})| \((0|[1-9][0-9]{0,2})\))$`)
+var publicationHeadingMark = regexp.MustCompile(`^#{1,6}[ \t]+`)
 
-// publicationActionableCount reads either count form from a matched heading.
-func publicationActionableCount(match []string) int {
+// publicationActionableCount reads the count from a line that says nothing
+// else. CodeRabbit changes the markup around it (bold; since 31 Dec 2026 a
+// heading whose number is a link), so the text is compared as it renders.
+// Unformatted text is prose, not CodeRabbit's heading.
+func publicationActionableCount(line string) (int, bool) {
+	line = strings.TrimRight(line, " \t")
+	text := publicationHeadingMark.ReplaceAllString(line, "")
+	text = submittedCountMarkdownLink.ReplaceAllString(text, "${1}")
+	text = strings.NewReplacer("*", "", "_", "").Replace(submittedRenderedCountText(text))
+	match := publicationActionable.FindStringSubmatch(strings.TrimSpace(text))
+	if match == nil || text == line {
+		return 0, false
+	}
 	count, _ := strconv.Atoi(match[1] + match[2])
-	return count
+	return count, true
 }
 
 var publicationHTMLBlockTag = regexp.MustCompile(`(?i)</?(pre|blockquote)(?:[ \t/>]|$)`)
@@ -257,11 +269,11 @@ func publicationRootCount(body string) (int, bool) {
 		if !strings.Contains(line, "Actionable comments posted") {
 			continue
 		}
-		match := publicationActionable.FindStringSubmatch(line)
-		if match == nil {
+		read, ok := publicationActionableCount(line)
+		if !ok {
 			return 0, false
 		}
-		count = publicationActionableCount(match)
+		count = read
 		matches++
 	}
 	return count, matches == 1 && count <= 200
