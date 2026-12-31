@@ -277,18 +277,24 @@ function unwrapHTMLItem(text: string): string {
   // An indented code block can have exactly the provider wrapper's spelling.
   // Keep it literal instead of treating its first line as raw HTML.
   const beginning = text.search(/\S/u);
-  const codeRanges = outline(text).code;
+  const sourceOutline = outline(text);
+  const codeRanges = sourceOutline.code;
   if (codeRanges.some(({ start, end }) => start <= beginning && beginning < end)) return text;
   const references = new Map<string, string>();
   const lists: {
     ordered: boolean;
+    delimiter: string;
     items: number;
     itemStart: number;
+    contentStart: number;
     paragraphEnd: number;
     divDepth: number;
   }[] = []; // the open lists, outermost first
-  let innerEnd = -1; // where the last list inside another one ended
-  const marker = (list: { ordered: boolean; items: number }) => (list.ordered ? `${list.items}. ` : '- ');
+  let innerEnd = -1; // where the last emitted list ended
+  let closedChild: { ordered: boolean; delimiter: string } | undefined;
+  const marker = (list: { ordered: boolean; delimiter: string; items: number }) =>
+    list.ordered ? `${list.items}${list.delimiter} ` : `${list.delimiter} `;
+  const contentIndent = () => ' '.repeat(lists.reduce((width, list) => width + marker(list).length, 0));
   const bodyStart = text.match(/^\s*<li>/u)![0].length;
   const end = text.trimEnd().length;
   const closing = end - '</li>'.length;
@@ -299,102 +305,215 @@ function unwrapHTMLItem(text: string): string {
       ? closing
       : text.length;
   const body = text.slice(bodyStart, bodyEnd);
+  const structural = ['<li>', '</li>', '<ol>', '</ol>', '<ul>', '</ul>', '<div>', '</div>', '<hr>', '<pre><code'];
+  const continuesItemAt = (at: number) => at < body.length && !structural.some((prefix) => body.startsWith(prefix, at));
   // Preserve parsed Markdown code before interpreting display tags. Callback
   // offsets are relative to the stripped body, not the original source.
   let nextCode = 0;
-  return body.replace(
+  // Map only existing parser-classified line starts onto the emitted text.
+  // Raw gaps and unchanged match fragments keep their bytes; the ordinary
+  // renderer remains the sole owner of recognition, escapes and literals.
+  type LayoutStart = { at: number; kind: 'paragraph' | 'heading' | 'fence' | 'code' };
+  const starts: LayoutStart[] = [];
+  const start = (at: number, kind: LayoutStart['kind']) => {
+    if (at >= bodyStart && at < bodyEnd) starts.push({ at: at - bodyStart, kind });
+  };
+  for (const block of sourceOutline.blocks.values()) {
+    if (block.inList || lineStart(text, block.start) !== block.start) continue;
+    if (block.level === undefined) {
+      start(block.start, 'paragraph');
+    } else {
+      // The outline already owns the heading's full range, including a
+      // Setext underline. Apply the same outer item column to each line.
+      start(block.start, 'heading');
+      const source = text.slice(block.start, block.end);
+      for (let lf = source.indexOf('\n'); lf >= 0 && lf + 1 < source.length; lf = source.indexOf('\n', lf + 1))
+        start(block.start + lf + 1, 'heading');
+    }
+  }
+  for (const block of codeRanges) {
+    // The parser has already classified this complete block. Limit layout to
+    // unindented fenced blocks; do not recognize new code or change its data.
+    if (
+      !block.block ||
+      lineStart(text, block.start) !== block.start ||
+      (text[block.start] !== '`' && text[block.start] !== '~') ||
+      escapedMarker(text, block.start)
+    )
+      continue;
+    start(block.start, 'fence');
+    const source = text.slice(block.start, block.end);
+    for (let lf = source.indexOf('\n'); lf >= 0 && lf + 1 < source.length; lf = source.indexOf('\n', lf + 1))
+      start(block.start + lf + 1, 'code');
+  }
+  starts.sort((a, b) => a.at - b.at);
+  const layout = new Edits();
+  let nextLayout = 0;
+  let renderedDelta = 0;
+  let from = 0;
+  let lineIndent: number | undefined = 0;
+  const trackLine = (value: string) => {
+    const lf = value.lastIndexOf('\n');
+    if (lf >= 0) lineIndent = 0;
+    const tail = value.slice(lf + 1);
+    if (lineIndent !== undefined) lineIndent = /^ *$/u.test(tail) ? lineIndent + tail.length : undefined;
+  };
+  type ItemLayout = { contentStart: number; indent: string };
+  const itemLayout = (end: number): ItemLayout | undefined => {
+    const open = lists.at(-1);
+    return nextLayout < starts.length && starts[nextLayout].at < end && open && open.itemStart >= 0
+      ? { contentStart: open.contentStart, indent: contentIndent() }
+      : undefined;
+  };
+  const layoutSegment = (begin: number, end: number, item: ItemLayout | undefined) => {
+    while (nextLayout < starts.length && starts[nextLayout].at < end) {
+      const { at, kind } = starts[nextLayout++];
+      if (!item || at < begin || ((kind === 'paragraph' || kind === 'heading') && at === item.contentStart)) continue;
+      // A first-content fence needs its own line, just like the existing
+      // HTML pre renderer. Else preserve indentation already emitted for a
+      // structural tag instead of adding a second outer content column.
+      const firstFence = kind === 'fence' && at === item.contentStart;
+      const existing = at === begin ? lineIndent : 0;
+      const padding = firstFence ? '\n' + item.indent : existing === undefined ? '' : item.indent.slice(existing);
+      if (padding) layout.add(at + renderedDelta, at + renderedDelta, padding);
+    }
+  };
+  const rawGap = (end: number) => {
+    layoutSegment(from, end, itemLayout(end));
+    trackLine(body.slice(from, end));
+  };
+  type RenderPart = (
+    part: string,
+    language: string | undefined,
+    code: string | undefined,
+    href: string | undefined,
+    label: string,
+    closing: string | undefined,
+    tag: string | undefined,
+    at: number,
+  ) => string;
+  const withLayout =
+    (render: RenderPart) =>
+    (...args: Parameters<RenderPart>) => {
+      const [part, , , , , , , at] = args;
+      rawGap(at);
+      const end = at + part.length;
+      const item = itemLayout(end);
+      const emitted = render(...args);
+      // Apply layout to preserved source bytes only. Transformed structural
+      // tokens already own their boundaries.
+      layoutSegment(at, end, emitted === part ? item : undefined);
+      trackLine(emitted);
+      renderedDelta += emitted.length - part.length;
+      from = end;
+      return emitted;
+    };
+  const emitted = body.replace(
     htmlItemParts,
-    (
-      part: string,
-      language: string | undefined,
-      code: string | undefined,
-      href: string | undefined,
-      label: string,
-      closing: string | undefined,
-      tag: string | undefined,
-      at: number,
-    ) => {
-      if (part.startsWith('```')) return part;
-      const markerAt = bodyStart + at + part.search(/\S/u);
-      while (nextCode < codeRanges.length && codeRanges[nextCode].end <= markerAt) nextCode++;
-      const literalCode = codeRanges[nextCode];
-      if (literalCode && literalCode.start <= markerAt && markerAt < literalCode.end) return part;
-      if (escapedMarker(text, markerAt)) return part;
-      if (href !== undefined)
-        return `[${label.replace(/[\\\x60*_[\]]/gu, (character) => '\\' + character)}](<${href}>)`;
-      const open = lists.at(-1);
-      if (tag === 'li' && open) {
-        if (closing) {
-          open.itemStart = -1;
-          return at === innerEnd ? '' : '\n';
-        }
-        open.items++;
-        open.itemStart = at + part.length;
-        open.paragraphEnd = -1;
-        open.divDepth = 0;
-        const indent = lists.slice(0, -1).reduce((width, list) => width + marker(list).length, 0);
-        return ' '.repeat(indent) + marker(open);
-      }
-      if (tag === 'ol' || tag === 'ul') {
-        if (!closing) {
-          const level = lists.push({ ordered: tag === 'ol', items: 0, itemStart: -1, paragraphEnd: -1, divDepth: 0 });
-          return level > 1 ? '\n' : '\n\n';
-        }
-        lists.pop();
-        if (lists.length) {
-          innerEnd = at + part.length;
-          // The child list already ended its last item with a line break.
-          // Bare continuation text belongs to the parent, not that last
-          // child. Add a paragraph boundary at the parent's content column.
-          // Existing structural tags emit their own boundaries (or close the
-          // item), so retain the sibling-list and wrapped-paragraph behavior.
-          const parent = lists.at(-1)!;
-          const structural = [
-            '<li>',
-            '</li>',
-            '<ol>',
-            '</ol>',
-            '<ul>',
-            '</ul>',
-            '<div>',
-            '</div>',
-            '<hr>',
-            '<pre><code',
-          ];
-          if (
-            parent.itemStart >= 0 &&
-            innerEnd < body.length &&
-            !structural.some((prefix) => body.startsWith(prefix, innerEnd))
-          ) {
-            return '\n' + ' '.repeat(lists.reduce((width, list) => width + marker(list).length, 0));
+    withLayout(
+      (
+        part: string,
+        language: string | undefined,
+        code: string | undefined,
+        href: string | undefined,
+        label: string,
+        closing: string | undefined,
+        tag: string | undefined,
+        at: number,
+      ) => {
+        if (part.startsWith('```')) return part;
+        const markerAt = bodyStart + at + part.search(/\S/u);
+        while (nextCode < codeRanges.length && codeRanges[nextCode].end <= markerAt) nextCode++;
+        const literalCode = codeRanges[nextCode];
+        if (literalCode && literalCode.start <= markerAt && markerAt < literalCode.end) return part;
+        if (escapedMarker(text, markerAt)) return part;
+        if (href !== undefined)
+          return `[${label.replace(/[\\\x60*_[\]]/gu, (character) => '\\' + character)}](<${href}>)`;
+        const open = lists.at(-1);
+        if (tag === 'li' && open) {
+          if (closing) {
+            open.itemStart = -1;
+            return at === innerEnd ? '' : '\n';
           }
-          return '';
+          open.items++;
+          open.itemStart = at + part.length;
+          open.contentStart = open.itemStart;
+          open.paragraphEnd = -1;
+          open.divDepth = 0;
+          const indent = lists.slice(0, -1).reduce((width, list) => width + marker(list).length, 0);
+          return ' '.repeat(indent) + marker(open);
         }
-      }
-      if (open && open.itemStart >= 0) {
-        if (part === '<div>') {
-          if (open.divDepth++ > 0) return '\n\n';
-          // The first wrapper belongs beside the marker. Later paragraphs
-          // remain indented within this item's content column.
-          if (at === open.itemStart) return '';
-          const indent = lists.reduce((width, list) => width + marker(list).length, 0);
-          return (at === open.paragraphEnd ? '' : '\n\n') + ' '.repeat(indent);
+        if (tag === 'ol' || tag === 'ul') {
+          if (!closing) {
+            const ordered = tag === 'ol';
+            // Adjacent Markdown lists with the same delimiter collapse into one.
+            // Alternate the ordinary delimiter for immediately adjacent lists of that type.
+            const previous = at === innerEnd && closedChild?.ordered === ordered ? closedChild : undefined;
+            const delimiter = ordered
+              ? previous?.delimiter === '.'
+                ? ')'
+                : '.'
+              : previous?.delimiter === '-'
+                ? '+'
+                : '-';
+            const level = lists.push({
+              ordered,
+              delimiter,
+              items: 0,
+              itemStart: -1,
+              contentStart: -1,
+              paragraphEnd: -1,
+              divDepth: 0,
+            });
+            return level > 1 ? '\n' : '\n\n';
+          }
+          const closed = lists.pop();
+          innerEnd = at + part.length;
+          closedChild = closed;
+          if (lists.length) {
+            // The child list already ended its last item with a line break.
+            // Bare continuation text belongs to the parent, not that last
+            // child. Add a paragraph boundary at the parent's content column.
+            // Existing structural tags emit their own boundaries (or close the
+            // item), so retain the sibling-list and wrapped-paragraph behavior.
+            const parent = lists.at(-1)!;
+            if (parent.itemStart >= 0 && continuesItemAt(innerEnd)) return '\n' + contentIndent();
+            return '';
+          }
         }
-        if (part === '</div>' && open.divDepth > 0) {
-          open.divDepth--;
-          if (open.divDepth === 0) open.paragraphEnd = at + part.length;
+        if (open && open.itemStart >= 0) {
+          if (part === '<div>') {
+            const depth = open.divDepth++;
+            // Leading wrappers contain no item content; keep an initial block beside its marker.
+            if (at === open.contentStart) {
+              open.contentStart = at + part.length;
+              return '';
+            }
+            if (depth > 0) return '\n\n' + contentIndent();
+            return (at === open.paragraphEnd ? '' : '\n\n') + contentIndent();
+          }
+          if (part === '</div>' && open.divDepth > 0) {
+            open.divDepth--;
+            const after = at + part.length;
+            if (open.divDepth === 0) open.paragraphEnd = after;
+            if (open.divDepth > 0 || continuesItemAt(after)) return '\n\n' + contentIndent();
+          }
         }
-      }
-      if (code === undefined) return '\n\n';
-      const codeBody = decodeReferences(code, references).replace(/\n$/u, '');
-      let fence = '```';
-      while (codeBody.includes(fence)) fence += '`';
-      const indent =
-        open && open.itemStart >= 0 ? ' '.repeat(lists.reduce((width, list) => width + marker(list).length, 0)) : '';
-      const lines = [fence + (language ?? ''), ...codeBody.split('\n'), fence];
-      return '\n\n' + lines.map((line) => indent + line).join('\n') + '\n\n';
-    },
+        if (code === undefined) return '\n\n';
+        const codeBody = decodeReferences(code, references).replace(/\n$/u, '');
+        let fence = '```';
+        while (codeBody.includes(fence)) fence += '`';
+        const inItem = !!open && open.itemStart >= 0;
+        const indent = inItem ? contentIndent() : '';
+        const lines = [fence + (language ?? ''), ...codeBody.split('\n'), fence];
+        const before = open && inItem && at === open.contentStart ? '\n' : '\n\n';
+        const after = inItem && continuesItemAt(at + part.length) ? indent : '';
+        return before + lines.map((line) => indent + line).join('\n') + '\n\n' + after;
+      },
+    ),
   );
+  rawGap(body.length);
+  return layout.apply(emitted);
 }
 
 function codeSpan(value: string): string {

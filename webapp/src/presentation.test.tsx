@@ -485,8 +485,10 @@ describe('project appearance and metadata boundary', () => {
       surface_text: ['#755018'],
       surface_muted: ['#677659', '#a75c4d', '#a9a4a0'],
       surface_border: ['#a8272c', '#ac5c50', '#deb0a3', '#d2af9f'],
-      canvas_muted: ['#9b9297'],
-      completed_text: ['#237451', '#67805d'],
+      // The last one is for the queue's fact badges, where the palette colour
+      // is just too light on its tint to read well.
+      canvas_muted: ['#9b9297', '#646672'],
+      completed_text: ['#237451', '#67805d', '#556c44'],
       // Queue rails and the incoming state.
       parked_background: ['#f1dfc4', '#f1e8d5'],
       parked_text: ['#977033', '#82704c'],
