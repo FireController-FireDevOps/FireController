@@ -8,6 +8,7 @@ import (
 )
 
 var hostedAddressedRangeFooter = regexp.MustCompile(`^\n\n✅ Addressed in commits [a-f0-9]{7,40} to ([a-f0-9]{7,40})\n?$`)
+var hostedAnyAddressedFooter = regexp.MustCompile(`\n\n✅ Addressed in (?:commits? [a-f0-9]{7,40}(?: to [a-f0-9]{7,40})?|the latest update)\n?$`)
 var hostedAddressedFooter = regexp.MustCompile(`^\n\n✅ Addressed in commit ([a-f0-9]{7,40})\n?$`)
 
 // ExtractHostedFindingsWithBaseline permits only proven historical annotations
@@ -114,8 +115,10 @@ func extractHostedFindingsWithBaseline(snapshot, baseline HostedPublicationSnaps
 	// omitted edit no later than its finished acknowledgment keeps annotations
 	// inside that proven window without duplicating the closing-window logic.
 	positiveInline := len(fallback.Findings) > 0 && publicationInlineInventory(fallback.Publication)
-	positiveSplit := fallback.Publication.SubmittedReview != nil && len(fallback.Publication.Batches) == 2
-	if fallbackErr == nil && fallback.Complete && (fallback.Publication.StandingZero != nil || fallback.Publication.markedWithoutRoots || summaryOnly || positiveInline || positiveSplit) &&
+	// A submitted review is complete only when its roots match the count it
+	// states, if any.
+	positiveSubmitted := fallback.Publication.SubmittedReview != nil && len(fallback.Findings) > 0
+	if fallbackErr == nil && fallback.Complete && (fallback.Publication.StandingZero != nil || fallback.Publication.markedWithoutRoots || summaryOnly || positiveInline || positiveSubmitted) &&
 		!lastOmitted.After(fallback.Publication.FinishedAt) {
 		return fallback, nil
 	}
@@ -123,7 +126,9 @@ func extractHostedFindingsWithBaseline(snapshot, baseline HostedPublicationSnaps
 }
 
 func sameAnnotatedRoot(current, baseline ReviewComment, head string) bool {
-	suffix, ok := strings.CutPrefix(current.Body, baseline.Body)
+	// An earlier review may already have marked the root; the new mark replaces
+	// the old one.
+	suffix, ok := strings.CutPrefix(current.Body, hostedAnyAddressedFooter.ReplaceAllString(baseline.Body, ""))
 	footer := hostedAddressedFooter.FindStringSubmatch(suffix)
 	if footer == nil {
 		// A range footer is only a presentation annotation on an otherwise
