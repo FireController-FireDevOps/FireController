@@ -2,6 +2,8 @@ package reviewexec
 
 import (
 	"context"
+	"strings"
+	"sync"
 	"testing"
 
 	"github.com/FireController-FireDevOps/FireController/internal/githubhook"
@@ -22,9 +24,19 @@ func TestQueuedWebhookHintsAcceptWhileBusyAndMerge(t *testing.T) {
 	d.hints[lifecycleEnrichment] = lifecycleHint{}
 	s.due[key] = d
 
+	// Hold the workers too: one could otherwise take the first hint off the
+	// queue before the next identical one arrives.
+	q := &f.e.webhookHints
+	q.workers = cap(webhookHintSlots)
 	for range cap(webhookHintSlots) {
 		webhookHintSlots <- struct{}{}
 	}
+	release := sync.OnceFunc(func() {
+		for range cap(webhookHintSlots) {
+			<-webhookHintSlots
+		}
+	})
+	t.Cleanup(release)
 	hint := githubhook.Hint{RepositoryID: 801, CI: true, HeadSHA: pull.HeadSHA, Started: true}
 	for range 50 {
 		if err := f.e.QueueGitHubHint(t.Context(), hint); err != nil {
@@ -35,21 +47,31 @@ func TestQueuedWebhookHintsAcceptWhileBusyAndMerge(t *testing.T) {
 	if err := f.e.QueueGitHubHint(t.Context(), hint); err != nil {
 		t.Fatal(err)
 	}
-	f.e.webhookHints.mu.Lock()
-	queued := len(f.e.webhookHints.pending)
-	f.e.webhookHints.mu.Unlock()
+	q.mu.Lock()
+	queued := len(q.pending)
+	q.mu.Unlock()
 	if queued != 1 {
 		t.Fatal("identical hints did not merge", queued)
 	}
 	for range cap(webhookHintSlots) {
-		<-webhookHintSlots
+		go f.e.runWebhookHints()
 	}
+	release()
 	f.e.waitWebhookHints()
 	s.mu.Lock()
 	wanted := s.due[key].hints[lifecycleEnrichment].wanted
 	s.mu.Unlock()
 	if wanted != 1 {
 		t.Fatal("merged hint lost its finished check, or was admitted more than once", wanted)
+	}
+}
+
+func TestWebhookHintKeyKeepsFieldsApart(t *testing.T) {
+	head := strings.Repeat("a", 40)
+	push := githubhook.Hint{RepositoryID: 1, Metadata: true, HeadSHA: head, BranchRef: "main"}
+	deleted := githubhook.Hint{RepositoryID: 1, Metadata: true, BranchRef: head + "main"}
+	if webhookHintKey(push) == webhookHintKey(deleted) {
+		t.Fatal("a branch deletion absorbs a push to another branch")
 	}
 }
 

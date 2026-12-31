@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 	"github.com/FireController-FireDevOps/FireController/internal/reviews"
 )
 
@@ -140,5 +141,18 @@ func TestMergeGateHoldTextNamesEveryReason(t *testing.T) {
 	}
 	if text, failed := MergeGateHoldText([]string{"unknown"}); failed || !strings.Contains(text, "cannot name") {
 		t.Fatal(text, failed)
+	}
+}
+
+// A run that waits for a deployment approval may never go on, so it must not
+// stop the gate from starting the required check.
+func TestCIWaitsOnlyForWorkflowsThatWillGoOn(t *testing.T) {
+	for status, waits := range map[string]bool{"queued": true, "in_progress": true, "waiting": false, "completed": false} {
+		o := reviewprovider.CIObservation{State: "unproven", Reason: "ci_required_checks_unproven",
+			Actions: &reviewprovider.ActionsHeadInventory{Runs: []reviewprovider.ActionsHeadRun{{Event: "pull_request", Status: status}}}}
+		o.Assessment.Checks = []reviewprovider.RequiredCIAssessmentCheck{{Context: "Test", State: "unproven", Reason: "ci_required_check_missing"}}
+		if CIWaitingForRequiredWorkflow(o) != waits {
+			t.Errorf("%s: want waiting %t", status, waits)
+		}
 	}
 }

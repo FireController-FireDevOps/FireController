@@ -1,6 +1,7 @@
 package githubhook
 
 import (
+	"bufio"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -9,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -434,5 +436,48 @@ func TestOnlyCompletedWorkflowRunSelectsWaiters(t *testing.T) {
 		if err != nil || ignored || !got.CI || got.CompletedRunID != tc.want {
 			t.Fatal(tc, got, ignored, err)
 		}
+	}
+}
+
+// Anyone can claim a large body. One that never sends it must give up the slot
+// before the next large delivery stops waiting.
+func TestStalledLargeBodyGivesUpItsSlot(t *testing.T) {
+	if largeBodyRead >= largeBodyWait {
+		t.Fatal("a stalled sender outlasts the wait for its slot")
+	}
+	h := mustHandler(t, func(context.Context, Hint) error { return nil })
+	h.largeRead = 50 * time.Millisecond
+	s := httptest.NewServer(h)
+	defer s.Close()
+	conn, err := net.Dial("tcp", s.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	fmt.Fprintf(conn, "POST /hook HTTP/1.1\r\nHost: hook\r\nContent-Type: application/json\r\nContent-Length: %d\r\nX-Hub-Signature-256: sha256=%s\r\n\r\n", 2<<20, strings.Repeat("0", 64))
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	response, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil || response.StatusCode != http.StatusBadRequest || len(h.large) != 0 {
+		t.Fatal("the stalled sender kept its slot", err)
+	}
+	body := `{"repository":{"id":42},"sha":"` + testSHA + `","description":"` + strings.Repeat("a", 2<<20) + `"}`
+	request := signed("status", body, testDelivery)
+	request.RequestURI, request.URL.Scheme, request.URL.Host = "", "http", s.Listener.Addr().String()
+	accepted, err := http.DefaultClient.Do(request)
+	if err != nil || accepted.StatusCode != http.StatusAccepted {
+		t.Fatal("the next large delivery was refused", err)
+	}
+	accepted.Body.Close()
+}
+
+func TestCancelledSlotWaitIsNotASuccess(t *testing.T) {
+	h := mustHandler(t, func(context.Context, Hint) error { return nil })
+	h.large <- struct{}{}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, signed("status", strings.Repeat("a", largeBodyBytes+1), testDelivery).WithContext(ctx))
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatal(w.Code)
 	}
 }

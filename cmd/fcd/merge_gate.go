@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"time"
 
@@ -27,6 +28,8 @@ type mergeGateConfig struct {
 type mergeGateProject struct {
 	project mergegate.Project
 	gate    *mergegate.Reconciler
+	// installation is the App's installation on the repository's account.
+	installation int64
 }
 
 var mergeGateProjectID = regexp.MustCompile(`^project_[a-f0-9]{32}$`)
@@ -65,7 +68,8 @@ func loadMergeGateConfig(path, dataDir string) (mergeGateConfig, error) {
 			} `json:"review_race"`
 			NativeChecks []struct {
 				Context string `json:"context"`
-				AppID   int64  `json:"app_id"`
+				// AppID must be written out: zero accepts any App.
+				AppID *int64 `json:"app_id"`
 			} `json:"native_checks"`
 		} `json:"projects"`
 	}
@@ -80,7 +84,6 @@ func loadMergeGateConfig(path, dataDir string) (mergeGateConfig, error) {
 	}
 	defer clear(key)
 	var config mergeGateConfig
-	installations := map[string]int64{}
 	ids, repositories := map[string]bool{}, map[string]bool{}
 	for _, p := range file.Projects {
 		installation := file.InstallationID
@@ -90,7 +93,6 @@ func loadMergeGateConfig(path, dataDir string) (mergeGateConfig, error) {
 		if installation <= 0 {
 			return invalid()
 		}
-		installations[p.Repository] = installation
 		repo := strings.ToLower(p.Repository)
 		if !mergeGateProjectID.MatchString(p.ID) || p.RepositoryID <= 0 || ids[p.ID] || repositories[repo] ||
 			!mergeGateRepository.MatchString(p.Repository) || strings.HasSuffix(repo, "/.") || strings.HasSuffix(repo, "/..") ||
@@ -114,17 +116,21 @@ func loadMergeGateConfig(path, dataDir string) (mergeGateConfig, error) {
 		for _, check := range p.NativeChecks {
 			label := strings.ToLower(check.Context)
 			if label == "" || strings.TrimSpace(label) != label || strings.EqualFold(label, mergegate.CheckName) ||
-				len(label) > 255 || contexts[label] || check.AppID < 0 {
+				len(label) > 255 || contexts[label] || check.AppID == nil || *check.AppID < 0 {
 				return invalid()
 			}
 			contexts[label] = true
-			project.NativeChecks = append(project.NativeChecks, reviewprovider.RequiredCheck{Context: check.Context, AppID: check.AppID})
+			project.NativeChecks = append(project.NativeChecks, reviewprovider.RequiredCheck{Context: check.Context, AppID: *check.AppID})
 		}
 		gate, err := mergegate.NewReconciler(filepath.Join(dataDir, "merge-gate-"+p.ID+".json"), p.RepositoryID)
 		if err != nil {
 			return invalid()
 		}
-		config.projects = append(config.projects, mergeGateProject{project, gate})
+		config.projects = append(config.projects, mergeGateProject{project, gate, installation})
+	}
+	installations := make(map[string]int64, len(config.projects))
+	for _, p := range config.projects {
+		installations[p.project.Repository] = p.installation
 	}
 	if config.publisher, err = mergegate.NewGitHubApp(file.AppID, installations, key, nil); err != nil {
 		return invalid()
@@ -139,7 +145,7 @@ func readMergeGateFile(path string) ([]byte, error) {
 		return nil, invalid
 	}
 	before, err := os.Lstat(path)
-	if err != nil || !before.Mode().IsRegular() || before.Mode().Perm()&0077 != 0 || before.Size() > limit {
+	if err != nil || !before.Mode().IsRegular() || runtime.GOOS != "windows" && before.Mode().Perm()&0077 != 0 || before.Size() > limit {
 		return nil, invalid
 	}
 	f, err := os.Open(path)
@@ -148,7 +154,7 @@ func readMergeGateFile(path string) ([]byte, error) {
 	}
 	defer f.Close()
 	opened, err := f.Stat()
-	if err != nil || !os.SameFile(before, opened) || opened.Mode().Perm()&0077 != 0 {
+	if err != nil || !os.SameFile(before, opened) || runtime.GOOS != "windows" && opened.Mode().Perm()&0077 != 0 {
 		return nil, invalid
 	}
 	data, err := io.ReadAll(io.LimitReader(f, limit+1))

@@ -365,7 +365,7 @@ func evaluate(ctx context.Context, store ReviewStore, inv inventory, config Proj
 			if err != nil {
 				text = ciUnread
 			}
-			d.hold = gateHold{message: holdText(pull.Number, text)}
+			d.hold = gateHold{message: holdText(pull.Number, text), settled: true}
 		}
 		return d
 	}
@@ -402,7 +402,7 @@ func (r *Reconciler) endFailedPass(ctx context.Context, store ReviewStore, proje
 		return
 	}
 	if d.ciPassed {
-		d.ciPassed, d.hold = false, gateHold{message: holdText(d.number, ciPassEnded), final: true}
+		d.ciPassed, d.hold = false, gateHold{message: holdText(d.number, ciPassEnded), settled: true, final: true}
 	}
 	if err := store.MergeGateCIFailed(ctx, project, d.number, d.head); err != nil {
 		if r.failedCI == nil {
@@ -637,7 +637,11 @@ func retireUnselected(ctx context.Context, publisher Publisher, inv inventory, s
 		if _, ok := approved[check.SHA]; ok {
 			continue
 		}
-		if err := publisher.Publish(ctx, inv.repo.FullName, check); err != nil {
+		if err := publisher.Publish(ctx, inv.repo.FullName, check); errors.Is(err, errForeignStatus) {
+			// The latest status here is somebody else's, so there is no approval
+			// of ours to take back. It must not hold the PRs this pass judged.
+			slog.WarnContext(ctx, "merge gate left another account's status in place", "repository", inv.repo.FullName, "commit", check.SHA)
+		} else if err != nil {
 			return err
 		}
 	}
