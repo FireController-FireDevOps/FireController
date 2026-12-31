@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/computers"
 )
 
 type fakePause struct{ value client.WorkerPause }
@@ -141,6 +142,16 @@ func TestDeliverIfWorkingNeverStartsAChat(t *testing.T) {
 	if len(got) != 0 {
 		t.Fatal("a sleeping session was sent something")
 	}
+
+	// An unreadable key means nothing was sent, so a computer's ask stays pending.
+	key := filepath.Join(sessions, fmt.Sprintf("%d.x.key", os.Getpid()))
+	if err := errors.Join(os.Remove(key), os.Mkdir(key, 0o700)); err != nil {
+		t.Fatal(err)
+	}
+	ask := []computers.Ask{{ID: "ask", ChatKind: "claude", ChatID: "chat", Text: "hello"}}
+	if answers := passOnAsks(t.Context(), config, ask); len(answers) != 0 {
+		t.Fatalf("answered an ask nobody could have been told: %+v", answers)
+	}
 }
 
 func TestResumeCountsAsWaitingMessages(t *testing.T) {
@@ -190,15 +201,17 @@ func TestPauseRetriesOnlyConfirmedWorkingLookupFailure(t *testing.T) {
 		if calls != 2 {
 			t.Fatal("replayed a confirmed pause notice")
 		}
-		reader.value.Revision++
-		calls = 0
-		sendIfWorking = func(context.Context, *Config, client.WakeLocation, string) (bool, error) {
-			calls++
-			return false, errClaudeReplyUnknown
-		}
-		askToPause(t.Context(), &Config{}, w, reader, locate)
-		if calls != 1 {
-			t.Fatal("immediately repeated a pause notice after an uncertain reply")
+		for _, uncertain := range []error{errClaudeReplyUnknown, fmt.Errorf("%w: connection closed", errSteerUnknown)} {
+			reader.value.Revision++
+			calls = 0
+			sendIfWorking = func(context.Context, *Config, client.WakeLocation, string) (bool, error) {
+				calls++
+				return false, uncertain
+			}
+			askToPause(t.Context(), &Config{}, w, reader, locate)
+			if calls != 1 {
+				t.Fatalf("immediately repeated a pause notice after %v", uncertain)
+			}
 		}
 		reader.value.Revision++
 		calls = 0

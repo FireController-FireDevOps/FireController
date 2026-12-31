@@ -29,14 +29,24 @@ var errPermanent = errors.New("permanent")
 
 func permanent(err error) bool { return errors.Is(err, errPermanent) }
 
-// A timed-out routine request is retryable on either endpoint.
-func permanentRoutineStatus(status int) bool {
-	return status >= 400 && status < http.StatusTooManyRequests && status != http.StatusRequestTimeout
+// permanentStatus says a refusal will not change by trying again. A timed-out or
+// rate-limited request can be retried.
+func permanentStatus(status int) bool {
+	return status >= 400 && status < 500 && status != http.StatusRequestTimeout && status != http.StatusTooManyRequests
 }
 
 // errBusy marks a chat that cannot take a wake yet (busy, or an earlier wake
 // is still waiting); the notifier keeps the attention and tries again later.
 var errBusy = errors.New("busy")
+
+// unconfirmed marks a message the chat may already have. Don't repeat it at once.
+func unconfirmed(err error) bool {
+	return errors.Is(err, errSteerUnknown) || errors.Is(err, errClaudeReplyUnknown)
+}
+
+// errNotStarted marks a restarted chat that has not come back yet. The wake
+// waits like a busy one, but it is a failure: nothing in the chat holds it.
+var errNotStarted = errors.New("chat not started")
 
 // errUnclaimed marks a worker whose agent has not claimed a chat yet; that is
 // not a failure.
@@ -397,7 +407,7 @@ func deliverRoutine(ctx context.Context, id, tokenFile, text string) error {
 	switch {
 	case response.StatusCode == http.StatusOK:
 		return nil
-	case permanentRoutineStatus(response.StatusCode):
+	case permanentStatus(response.StatusCode):
 		return fmt.Errorf("%w: routine fire %d", errPermanent, response.StatusCode)
 	default:
 		return fmt.Errorf("routine fire %d", response.StatusCode)
@@ -448,7 +458,7 @@ func deliverRoutineRun(ctx context.Context, id string) error {
 	switch {
 	case response.StatusCode == http.StatusOK:
 		return nil
-	case permanentRoutineStatus(response.StatusCode):
+	case permanentStatus(response.StatusCode):
 		return fmt.Errorf("%w: routine run %d: %s", errPermanent, response.StatusCode, reply)
 	default:
 		return fmt.Errorf("routine run %d: %s", response.StatusCode, reply)
@@ -479,16 +489,43 @@ func findClaudeBackgroundJob(sessionID string) (claudeBackgroundJob, bool) {
 	return claudeBackgroundJob{}, false
 }
 
+// respawnWait is how long a restarted session may take to register before it is
+// restarted again.
+const respawnWait = 5 * time.Minute
+
+// respawned holds when each background session was last restarted.
+var respawned sync.Map
+
+// respawnClaude restarts the session unless a restart is still under way:
+// claude respawn also restarts a running session, so repeating it could keep a
+// slow one from ever starting.
+func respawnClaude(ctx context.Context, shortID string) error {
+	// One chat may serve several workers, so only one caller may restart it.
+	now := time.Now()
+	if at, loaded := respawned.LoadOrStore(shortID, now); loaded &&
+		(now.Sub(at.(time.Time)) < respawnWait || !respawned.CompareAndSwap(shortID, at, now)) {
+		return nil
+	}
+	out, err := wakeCommand(ctx, claudeBinary(), "respawn", shortID).CombinedOutput()
+	if err != nil {
+		if ctx.Err() == nil {
+			respawned.Delete(shortID) // it said no, so nothing is starting
+		}
+		return fmt.Errorf("respawn Claude session %s: %v: %s", shortID, err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
 // resumeClaudeBackground restarts the stopped session under its own ID with
 // its original flags (claude respawn), waits for it to register, then sends
 // the wake through its messaging socket like any running session.
 func resumeClaudeBackground(ctx context.Context, job claudeBackgroundJob, text string) error {
-	out, err := wakeCommand(ctx, claudeBinary(), "respawn", job.ShortID).CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("respawn Claude session %s: %v: %s", job.ShortID, err, strings.TrimSpace(string(out)))
+	if err := respawnClaude(ctx, job.ShortID); err != nil {
+		return err
 	}
 	for range 30 {
 		if _, _, err := findClaudeSession(job.SessionID); err == nil {
+			respawned.Delete(job.ShortID)
 			log.Printf("claude: restarted stopped background session %s to run its wake", job.SessionID)
 			return deliverClaude(ctx, job.SessionID, text)
 		}
@@ -498,5 +535,5 @@ func resumeClaudeBackground(ctx context.Context, job claudeBackgroundJob, text s
 		case <-time.After(time.Second):
 		}
 	}
-	return fmt.Errorf("%w: restarted Claude session %s did not come back", errBusy, job.SessionID)
+	return fmt.Errorf("%w: restarted Claude session %s did not come back", errNotStarted, job.SessionID)
 }

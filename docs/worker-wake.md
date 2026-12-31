@@ -109,11 +109,18 @@ bodies or pause reasons.
 
 When a claimed chat does not exist on this host, the staged notifier tells
 the coordinator once per claim. It rechecks the original claim and tries the
-last chat that worked here for that worker and chat kind. The wake explains
-how to correct the claim. If another worker in the same project also has
+last chat that took a wake here for that worker. The helper saves one such
+chat per worker, so it can fall back only when that chat is the same kind as
+the missing one. The wake explains how to correct the claim. If the report to
+the coordinator fails, the helper retries the report alone every minute. If another worker in the same project also has
 that chat saved, the notifier leaves the wake pending. Codex usage and quiet
 hours still apply. A failed fallback leaves the wake pending too. The current
 executable still uses the host loop described above.
+
+The notifier reads the claim again just before each send, including a retry,
+and holds the wake if the claim changed. A restarted Claude session gets five
+minutes to come back before the helper restarts it again, and that time counts
+towards the failed-wake alert.
 
 After a reminder, the notifier retries a failed save every minute without
 sending another wake. A restart before the save succeeds can repeat a
@@ -129,13 +136,17 @@ reminders with the turn checks described below.
 The helper ignores a cached Claude reading with invalid usage windows.
 The optional Claude usage timer stops on reported model use, a charge or
 output over 1 MiB. The helper discards the reading and saves a stop marker.
-Check the installed command before clearing the marker. If a timeout cuts
+If the marker cannot be saved, the timer stops only until the helper next
+starts, and a restart could run the command and be charged again. Turn off
+`claude_usage` before restarting the helper in that case. Check the installed
+command before clearing the marker. If a timeout cuts
 off a report before the helper detects use, a charge or overflow, the timer
 retries after 15 minutes. The missing data could hide a charge.
 
 A new exhausted reading without a reset time replaces the old estimate.
 A failed read then keeps the hold in place. The helper checks quiet hours
-before sending each direct usage notice. A recovery that is still due when
+before sending each direct usage notice. It sends notices in the background,
+one at a time, so a coordinator chat that stalls does not hold up any wake. A recovery that is still due when
 another hold starts waits for the next recovery, once per chat.
 
 Before sending a Codex usage recovery notice, the helper looks up the

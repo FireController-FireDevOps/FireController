@@ -168,3 +168,66 @@ func TestRecoveryCombinesOverlappingRecipients(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+// A coordinator whose chat stalls must not hold up anybody's wake.
+func TestStalledUsageNoticeDoesNotBlockWakes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r, _ := newUsageRig(t)
+		r.gate.background = func(send func()) { go send() }
+		send, stalled := r.gate.send, make(chan struct{})
+		calls := 0
+		r.gate.send = func(ctx context.Context, c *Config, l client.WakeLocation, text string) error {
+			calls++
+			<-stalled
+			return send(ctx, c, l, text)
+		}
+		r.fine(12)
+		for _, chat := range []string{"a", "b", "c"} {
+			if wait := r.gate.admit(t.Context(), chat); wait != 0 {
+				t.Fatalf("%s held for %v", chat, wait)
+			}
+			synctest.Wait()
+		}
+		if calls != 1 {
+			t.Fatalf("%d notices in flight, want one", calls)
+		}
+		// Usage runs out while the first warning is still on its way.
+		r.now = r.now.Add(time.Minute)
+		r.out(r.now.Add(time.Hour))
+		if r.gate.admit(t.Context(), "a") <= 0 {
+			t.Fatal("wake sent without usage")
+		}
+		close(stalled)
+		synctest.Wait()
+		if got := r.takeSent(); got != "coord low, coord out" {
+			t.Fatal(got)
+		}
+		r.now = r.now.Add(time.Hour + time.Minute)
+		r.fine(90)
+		r.gate.admit(t.Context(), "a")
+		synctest.Wait()
+		if got := r.takeSent(); got != "coord back" {
+			t.Fatal(got)
+		}
+	})
+}
+
+// Usage can come back while the notice that it ran out is still being sent.
+func TestOutageNoticeOverlappingRecoveryIsFollowedUp(t *testing.T) {
+	r, _ := newUsageRig(t)
+	send := r.gate.send
+	r.gate.send = func(ctx context.Context, c *Config, l client.WakeLocation, text string) error {
+		if !r.usage.out {
+			return send(ctx, c, l, text)
+		}
+		r.now = r.now.Add(time.Hour)
+		r.fine(90)
+		r.gate.admit(t.Context(), "a")
+		return send(ctx, c, l, text)
+	}
+	r.out(r.now.Add(time.Hour))
+	r.admit(t, "a")
+	if got := r.takeSent(); got != "coord out, coord back" {
+		t.Fatal(got)
+	}
+}

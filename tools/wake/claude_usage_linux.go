@@ -135,7 +135,12 @@ func storeClaude(home string, now time.Time, five, week *claudeLimit, session st
 		return
 	}
 	state, err := readClaudeState(path)
-	if (err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, errCorruptClaudeCache)) || state.Latest.Sampled > sample.Sampled {
+	if err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, errCorruptClaudeCache) {
+		return
+	}
+	// Keep a newer reading, unless the clock has gone back since: readers
+	// ignore one from the future, so it must not block new ones.
+	if state.Latest.Sampled > sample.Sampled && state.Latest.Sampled <= sample.Sampled+computers.ClockSkew {
 		return
 	}
 	if session != "" {
