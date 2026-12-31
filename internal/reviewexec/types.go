@@ -148,6 +148,7 @@ type Engine struct {
 	pendingScanTimeout         [2]pendingScanPosition
 	runWake                    chan struct{}
 	mergeGateWake              chan struct{}
+	webhookHints               webhookHintQueue
 	runRunning                 atomic.Bool
 	hostedObserverMu           sync.Mutex
 	hostedObservers            map[string]*hostedObserverEntry

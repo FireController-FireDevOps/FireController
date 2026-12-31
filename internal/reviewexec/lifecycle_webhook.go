@@ -23,6 +23,10 @@ func hasPendingLifecycleHint(due lifecycleDue) bool {
 		due.hints[lifecycleEnrichment].wanted > due.hints[lifecycleEnrichment].done
 }
 
+// webhookHintSlots bounds concurrent webhook hint reads, so a burst of CI
+// deliveries can't take every database reader.
+var webhookHintSlots = make(chan struct{}, 2)
+
 // HintGitHub queues acquisition, never provider facts. Only already enrolled,
 // visible PRs in the asserted stable repository can receive these local hints.
 func (e *Engine) HintGitHub(ctx context.Context, hint githubhook.Hint) error {
@@ -31,6 +35,14 @@ func (e *Engine) HintGitHub(ctx context.Context, hint githubhook.Hint) error {
 	}
 	if hint.RepositoryID <= 0 || !hint.Metadata && !hint.CI || len(hint.PullNumbers) > 100 || hint.HeadSHA != "" && !sha.MatchString(hint.HeadSHA) {
 		return nil
+	}
+	// Waiting here holds no reader. A hint that gets no slot before its request
+	// ends is dropped, and ordinary polling still covers it.
+	select {
+	case webhookHintSlots <- struct{}{}:
+		defer func() { <-webhookHintSlots }()
+	case <-ctx.Done():
+		return lifecycleHintUnavailable()
 	}
 	e.lifecycleMu.RLock()
 	watchSchedule := e.lifecycleSchedule
@@ -75,11 +87,13 @@ func (e *Engine) HintGitHub(ctx context.Context, hint githubhook.Hint) error {
 			if len(p.c.Queue) == 0 {
 				continue
 			}
+			// CROSS JOIN keeps the short queue as the outer loop. SQLite otherwise
+			// may start from every membership the project ever had.
 			rows, err := tx.QueryContext(ctx, `SELECT p.number,v.head_sha,v.base_sha,v.base_ref
  FROM json_each(?2) ordered
- JOIN review_current_pulls p ON (p.project_id,p.number)=(?1,ordered.value)
- JOIN review_pull_memberships m ON (m.project_id,m.number,m.start_revision,m.position)=(p.project_id,p.number,p.start_revision,p.position)
- JOIN review_pull_versions v ON (v.project_id,v.number,v.version_revision)=(m.project_id,m.number,m.version_revision)
+ CROSS JOIN review_current_pulls p ON (p.project_id,p.number)=(?1,ordered.value)
+ CROSS JOIN review_pull_memberships m ON (m.project_id,m.number,m.start_revision,m.position)=(p.project_id,p.number,p.start_revision,p.position)
+ CROSS JOIN review_pull_versions v ON (v.project_id,v.number,v.version_revision)=(m.project_id,m.number,m.version_revision)
  WHERE NOT EXISTS(SELECT 1 FROM review_current_retired r WHERE (r.project_id,r.number)=(p.project_id,p.number))
  ORDER BY ordered.key`, p.id, encoded(p.c.Queue))
 			if err != nil {
