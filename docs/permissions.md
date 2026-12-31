@@ -159,7 +159,7 @@ These rows cover classified Client, Private and Public registrations, including 
 | `POST /api/v1/projects/{project_id}/jobs` | client | write | |
 | `POST /api/v1/projects/{project_id}/map/entries` | client | write | |
 | `POST /api/v1/projects/{project_id}/messages` | client | write | |
-| `POST /api/v1/projects/{project_id}/messages/{message_id}/ack` | client | write | |
+| `POST /api/v1/projects/{project_id}/messages/{message_id}/ack` | client | write | Acknowledging for another worker also requires project management. |
 | `POST /api/v1/projects/{project_id}/messages/{message_id}/seen` | client | write | |
 | `POST /api/v1/projects/{project_id}/notes` | client | write | |
 | `POST /api/v1/projects/{project_id}/publication/preview` | private | manager | |
@@ -251,7 +251,7 @@ Tools that call the service inherit native authorization. The MCP read-only anno
 | `health_settings_read` | read | Needs instance administration, or, in the operations home project, management or a configured operator worker. |
 | `health_settings_replace` | write | Needs instance administration. |
 | `health_test_push` | write | Needs instance administration, or, in the operations home project, management or a configured operator worker. |
-| `inbox_ack` | write | |
+| `inbox_ack` | write | Acknowledging for another worker also requires project management. |
 | `inbox_delivery_read` | read | |
 | `inbox_events` | read | |
 | `inbox_list` | read | |
