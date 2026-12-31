@@ -1871,3 +1871,122 @@ describe('code beside list tags in an HTML finding', () => {
     expect(output.rationale).toBe(rationale);
   });
 });
+
+describe('HTML finding ordinary Markdown list layout', () => {
+  const prose = (value: string) => ({
+    type: 'paragraph',
+    children: [{ value }],
+  });
+  const item = (...children: unknown[]) => ({ type: 'listItem', children });
+  const list = (ordered: boolean, ...children: unknown[]) => ({
+    type: 'list',
+    ordered,
+    children,
+  });
+  const steps = prose('Steps:');
+
+  it.each([
+    ['- Child\n- Second child', false],
+    ['1. Child\n2. Second child', true],
+  ] as const)('keeps a Markdown child list and following paragraph in their HTML item (%j)', (child, ordered) => {
+    const detail = '<li><div>Steps:</div><ul><li>Parent\n\n' + child + '\n\nTail</li><li>Next</li></ul></li>';
+    const expected = [
+      steps,
+      list(
+        false,
+        item(prose('Parent'), list(ordered, item(prose('Child')), item(prose('Second child'))), prose('Tail')),
+        item(prose('Next')),
+      ),
+    ];
+    const output = reviewProviderText(detail, '');
+    for (const value of [output.full, output.rationale]) expect(fromMarkdown(value).children).toMatchObject(expected);
+  });
+
+  it('retains relative Markdown nesting inside an HTML ordered child item', () => {
+    const detail =
+      '<li><div>Steps:</div><ul><li>Outer<ol><li>Parent\n\n- Child\n  - Grandchild\n\nTail</li><li>Next</li></ol></li><li>Another</li></ul></li>';
+    const expected = [
+      steps,
+      list(
+        false,
+        item(
+          prose('Outer'),
+          list(
+            true,
+            item(
+              prose('Parent'),
+              list(false, item(prose('Child'), list(false, item(prose('Grandchild'))))),
+              prose('Tail'),
+            ),
+            item(prose('Next')),
+          ),
+        ),
+        item(prose('Another')),
+      ),
+    ];
+    const output = reviewProviderText(detail, '');
+    for (const value of [output.full, output.rationale]) expect(fromMarkdown(value).children).toMatchObject(expected);
+  });
+
+  it('leaves a Markdown list outside the HTML list at the top level', () => {
+    const detail = '<li><div>Steps:</div><ul><li>First</li></ul>\n\n1. Outside\n\nTail</li>';
+    const expected = [steps, list(false, item(prose('First'))), list(true, item(prose('Outside'))), prose('Tail')];
+    const output = reviewProviderText(detail, '');
+    for (const value of [output.full, output.rationale]) expect(fromMarkdown(value).children).toMatchObject(expected);
+  });
+});
+
+describe('HTML finding structure', () => {
+  // Each block with the list items around it, so layout can't move one unseen.
+  const shape = (value: string) => {
+    const found: string[] = [];
+    const visit = (node: Nodes, path: string) => {
+      if (node.type === 'paragraph' || node.type === 'heading' || node.type === 'code')
+        found.push(
+          `${path} ${node.type}: ${value.slice(node.position!.start.offset, node.position!.end.offset)}`.trim(),
+        );
+      else if ('children' in node)
+        node.children.forEach((child, index) => visit(child, node.type === 'list' ? `${path}/${index}` : path));
+    };
+    visit(fromMarkdown(value), '');
+    return found;
+  };
+
+  it('does not start a code block at an opener quoted in inline code', () => {
+    const output = reviewProviderText(
+      '<li><div>Use `<pre><code>` as the opener.</div><pre><code>x</code></pre><ul><li>After</li></ul></li>',
+      '',
+    );
+    expect(output.full).toBe('Use `<pre><code>` as the opener.\n\n```\nx\n```\n\n- After');
+    expect(output.rationale).toBe('Use `<pre><code>` as the opener.\n\n- After');
+  });
+
+  it.each([
+    [
+      'lists touching across a wrapper',
+      '<ul><li>a</li></ul><div><ul><li>b</li></ul></div>',
+      ['/0 paragraph: a', '/0 paragraph: b'],
+    ],
+    [
+      'a child after an empty one',
+      '<ul><li>a<ul><li></li><li>b</li></ul></li></ul>',
+      ['/0 paragraph: a', '/0/0 paragraph: b'],
+    ],
+    ['p tags', '<ul><li><p>a</p><p>b</p></li></ul>', ['/0 paragraph: a', '/0 paragraph: b']],
+    [
+      'a disclosure in an item',
+      '<ul><li>a<details><summary>More</summary>b</details>c</li></ul>',
+      ['/0 paragraph: a', '/0 paragraph: More', '/0 paragraph: b', '/0 paragraph: c'],
+    ],
+    ['an unclosed item', '<ul><li>a<li>b<ul><li>c', ['/0 paragraph: a', '/1 paragraph: b', '/1/0 paragraph: c']],
+  ])('keeps the place of %s', (_name, body, expected) => {
+    const output = reviewProviderText(`<li><div>Steps:</div>${body}</li>`, '');
+    for (const value of [output.full, output.rationale]) expect(shape(value).slice(1)).toEqual(expected);
+  });
+
+  it('keeps the rest of an item when the rationale empties the list that began it', () => {
+    const code = '<pre><code>x</code></pre>';
+    const detail = `<li><div>Steps:</div><ul><li><ul><li>${code}</li></ul>after</li><li>b<ul><li>${code}</li></ul></li></ul></li>`;
+    expect(reviewProviderText(detail, '').rationale).toBe('Steps:\n\n- after\n- b');
+  });
+});
