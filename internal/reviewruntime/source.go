@@ -232,7 +232,14 @@ func resolveReviewSource(ctx context.Context, engine *reviewexec.Engine, reads *
 	if comparison.Covered && !rounds {
 		return plan, nil, reviewHold("target_already_covered")
 	}
-	if configuration.Mode != "stacked" || operation.AllowOutOfOrder {
+	if configuration.Mode != "stacked" {
+		return plan, nil, nil
+	}
+	if operation.AllowOutOfOrder {
+		// Admission still needs the parent queued; say so before asking a provider.
+		if parent := plan.ParentPullNumber; parent != 0 && !slices.Contains(configuration.Queue, parent) {
+			return plan, nil, reviewPredecessorHold(parent, "not_in_queue")
+		}
 		return plan, nil, nil
 	}
 

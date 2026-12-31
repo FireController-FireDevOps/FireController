@@ -3,14 +3,22 @@ package reviewruntime
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
 )
 
 func configureExplicitStack(t *testing.T, f *cliDriverFixture) {
+	t.Helper()
+	configureExplicitStackQueue(t, f, 2, 3, 4)
+}
+
+func configureExplicitStackQueue(t *testing.T, f *cliDriverFixture, queue ...int64) {
 	t.Helper()
 	parent := f.reader.pulls[3]
 	parent.HeadSHA = f.baseSHA
@@ -19,7 +27,7 @@ func configureExplicitStack(t *testing.T, f *cliDriverFixture) {
 	target := f.reader.pulls[4]
 	target.BaseSHA, target.BaseRef = parent.HeadSHA, "synthetic-parent"
 	f.reader.pulls[4] = target
-	f.configure(t, "stacked", []int64{2, 3, 4})
+	f.configure(t, "stacked", queue)
 }
 
 func startExplicitOperation(t *testing.T, f *cliDriverFixture, channel, key string) (reviewexec.Operation, reviewexec.Attempt, reviewexec.Configuration) {
@@ -120,6 +128,22 @@ func TestExplicitOrderRunsSyntheticCLIAndHostedDrivers(t *testing.T) {
 			t.Fatal("Hosted inspected the completion prefix or lost fresh target/parent reads", f.reader.calls)
 		}
 	})
+}
+
+func TestExplicitOrderNamesUnqueuedParentBeforeProviderWork(t *testing.T) {
+	f := newHostedDriverFixture(t)
+	configureExplicitStackQueue(t, f.cliDriverFixture, 2, 4)
+	f.provider.pullNumber = 4
+	op, attempt, configuration := startExplicitOperation(t, f.cliDriverFixture, "hosted", "explicit-unqueued-parent")
+	_, err := f.hosted.Prepare(t.Context(), op, configuration, attempt)
+	assertCoreErrorCode(t, err, "review_held")
+	var failure *core.Error
+	if !errors.As(err, &failure) || !reflect.DeepEqual(failure.Details, map[string]string{"reason": "predecessor_unfinished", "pull_number": "3", "cause": "not_in_queue"}) {
+		t.Fatal("explicit request did not name its unqueued parent", err)
+	}
+	if f.provider.queries != 0 || f.provider.reviews != 0 {
+		t.Fatal("unqueued parent reached the provider", f.provider.queries, f.provider.reviews)
+	}
 }
 
 func TestExplicitOrderFreshParentMovementRefusesBeforeAction(t *testing.T) {
