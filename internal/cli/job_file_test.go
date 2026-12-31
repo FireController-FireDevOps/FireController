@@ -23,6 +23,13 @@ func TestJobFileClientBoundsAndSelectors(t *testing.T) {
 			if ok || call == nil || call.argumentDiagnostic == nil {
 				t.Fatalf("size %d should produce a local diagnostic", size)
 			}
+			want := "A job takes files of at most 1.5 MiB. Crop a larger picture or save it as JPEG."
+			if size == 0 {
+				want = "The file in --file is empty. Select a nonempty file."
+			}
+			if got := call.argumentDiagnostic.Message; got != want {
+				t.Fatalf("size %d diagnostic = %q, want %q", size, got, want)
+			}
 			continue
 		}
 		if !ok || call.key != "original" || call.id != "job-one" || call.file.Caption != "Page" || call.file.Data != base64.StdEncoding.EncodeToString([]byte(content)) {
