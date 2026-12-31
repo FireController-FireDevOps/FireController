@@ -399,14 +399,20 @@ try {
   await page.getByRole('heading', {name:'Packaged smoke', exact:true}).waitFor();
   need(metadataStreams === 1 && presentationReads === 1);
   phase = 'metadata-reconnect';
+  checkpoint = 'reconnect-heading';
   await reconnect.click();
   const heading = page.getByRole('heading', {name:title, exact:true});
   await heading.waitFor();
+  checkpoint = 'reconnect-accent';
   await expect.poll(async () => (await appearance()).accent, {timeout:5000}).toBe('#fffffe');
+  checkpoint = 'reconnect-names';
   need((await appearance()).brand === 'Smoke <literal>' && (await appearance()).title === title + ' · FireController');
+  checkpoint = 'reconnect-indicator';
   const themedIndicators = await indicatorColors();
   need(themedIndicators.status === 'rgb(0, 0, 0)' && themedIndicators.status !== themedIndicators.surface);
+  checkpoint = 'reconnect-literal';
   need(await page.locator('literal').count() === 0);
+  checkpoint = 'reconnect-fits';
   const fits = await heading.evaluate(element => {
     const range = document.createRange(); range.selectNodeContents(element);
     const rectangles = [...range.getClientRects()];
@@ -428,12 +434,18 @@ try {
   });
   need(fits);
 
+  checkpoint = 'reconnect-notice';
   await expect(reconnect).toHaveCount(0);
+  checkpoint = 'reconnect-inbox';
   await page.getByText('Live inbox connected', {exact:true}).waitFor();
+  checkpoint = 'reconnect-counts';
   await expect.poll(() => metadataStreams, {timeout:5000}).toBe(2);
   need(metadataStreams === 2 && presentationReads === 2 && inboxStreams === 1 && sessionPosts === 1);
+  checkpoint = 'reconnect-binding';
   need(await page.evaluate(key => sessionStorage.getItem(key), bindingKey) === binding);
+  checkpoint = 'reconnect-worker';
   await expect(page.getByRole('button', {name:'Open Builder inbox', exact:true})).toHaveAttribute('aria-pressed', 'true');
+  checkpoint = 'none';
   phase = 'metadata-live-update';
   const extendedAppearance = {
     worker_order: [config.worker, config.other_worker],
