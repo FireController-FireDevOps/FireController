@@ -236,3 +236,27 @@ func TestOperationAttentionCompletedEvidenceRequiresOriginalBinding(t *testing.T
 		})
 	}
 }
+
+// Settled reviews are nearly all of history. Reading each one's saved findings
+// pushed this list past its two second limit on live (1 Jan 2027).
+func TestOperationAttentionSkipsSettledReviewsUnread(t *testing.T) {
+	f, a, evidence := adjudicationFixture(t, 0, false)
+	if _, err := f.e.Advance(t.Context(), attemptProject, a.ID, a.Revision, "completed", "capture_settled", ""); err != nil {
+		t.Fatal(err)
+	}
+	assertAutoFinalizedAndPublished(t, f, evidence, 1, FindingCounts{})
+	if n := attemptCount(t, f.store, `SELECT count(*) FROM review_comparison_proofs WHERE operation_id=? AND state='ready'`, a.OperationID); n != 1 {
+		t.Fatal("a settled review has no ready proof", n)
+	}
+	path := "/api/v1/projects/" + attemptProject + "/reviews/operations?status=attention"
+	// Any change to the saved decisions takes the ready mark away, so the list
+	// reads them again: here it can't, and says so.
+	admissionSQL(t, f, `UPDATE review_adjudication_state SET body_json='unreadable' WHERE evidence_id=?`, evidence)
+	if w := f.request("GET", path, f.reader, "", ""); w.Code == 200 {
+		t.Fatal("a changed review was still taken as settled", w.Body.String())
+	}
+	admissionSQL(t, f, `UPDATE review_comparison_proofs SET state='ready' WHERE operation_id=?`, a.OperationID)
+	if page := listOperationPage(t, f, "?status=attention"); len(page.Items) != 0 || page.HasMore {
+		t.Fatal(page)
+	}
+}
