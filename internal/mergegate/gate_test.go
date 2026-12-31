@@ -551,6 +551,26 @@ func TestMergeGatePublishesOneStatusForSharedTestMerge(t *testing.T) {
 	}
 }
 
+// A branch can start at another PR's test merge. That commit has one status,
+// which must neither fail the pass nor lose the test merge's own hold.
+func TestMergeGateKeepsOneClaimWhenAHeadIsAnotherTestMerge(t *testing.T) {
+	f := newGateFixture()
+	f.pulls[1].BaseRef, f.pulls[1].BaseSHA = f.repo.DefaultBranch, f.pulls[0].BaseSHA
+	shared := f.pulls[0].MergeHint
+	f.pulls[1].HeadSHA = shared
+	gate := &Reconciler{}
+	f.reconcile(t, gate)
+	claim := comparisonCheck(f.repo.ID, shared).ExternalID
+	if got := f.statuses[shared]; got.Conclusion != "success" || got.ExternalID != claim || f.statuses[f.pulls[1].MergeHint].Conclusion != "success" {
+		t.Fatalf("passing PRs were not both approved under one claim: %+v", f.statuses)
+	}
+	f.badReview = 1
+	f.reconcile(t, gate)
+	if got := f.statuses[shared]; got.Conclusion != "" || got.ExternalID != claim || !strings.Contains(got.Summary, "PR #1") {
+		t.Fatalf("PR 2's head approval replaced PR 1's hold: %+v", got)
+	}
+}
+
 func TestMergeGatePublishesSpecificReviewHold(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
