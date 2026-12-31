@@ -260,8 +260,10 @@ function htmlCodeValue(body: string, references: Map<string, string>): string {
 // <div> per paragraph (FireController #236, 24 Dec 2026). Only that exact shape
 // is unwrapped here, to the Markdown its other findings use.
 const htmlItem = /^\s*<li><div>/u;
+// The lookbehind tries a run of whitespace before a list tag once, from its
+// start, rather than again from every position in it.
 const htmlItemParts =
-  /```[\s\S]*?```|<pre><code(?: class="language-([\w-]+)")?>([\s\S]*?)<\/code><\/pre>|<a href="([^"<>\s]+)">([^<>]*)<\/a>|\s*<(\/?)(ol|ul|li)>\s*|<\/?div>|<hr>/gu;
+  /```[\s\S]*?```|<pre><code(?: class="language-([\w-]+)")?>([\s\S]*?)<\/code><\/pre>|<a href="([^"<>\s]+)">([^<>]*)<\/a>|(?:(?<!\s)\s+)?<(\/?)(ol|ul|li)>\s*|<\/?div>|<hr>/gu;
 
 // Markdown escapes literal punctuation when preceded by an odd backslash run.
 function escapedMarker(text: string, at: number): boolean {

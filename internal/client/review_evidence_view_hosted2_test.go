@@ -27,9 +27,7 @@ func TestCompactFindingDetailRetainsUnsupportedLineEndingsAndContainers(t *testi
 		"<li><div>Example</div><pre><code>first&#13;second</code></pre></li>",
 		"Prose\n<!-- metadata -->\r\r    <!-- keep -->",
 		"- > ~~~\n  > <!-- keep -->\n  > ~~~",
-		"- Prose\n  > ~~~\n  > <!-- keep -->\n  > ~~~\n<!-- metadata -->",
 		"> - > ~~~\n>   > <!-- keep -->\n>   > ~~~",
-		"> - Prose\n>   > ~~~\n>   > <!-- keep -->\n>   > ~~~\n<!-- metadata -->",
 		"- - > ~~~\n    > <!-- keep -->\n    > ~~~",
 	} {
 		if got := CompactFindingDetail(input); got != input {
@@ -39,6 +37,10 @@ func TestCompactFindingDetailRetainsUnsupportedLineEndingsAndContainers(t *testi
 	for _, want := range []string{
 		"Prose\r\n\r\n    <!-- keep -->",
 		"> - ~~~\n>   <!-- keep -->\n>   ~~~",
+		"- Prose\n  > ~~~\n  > <!-- keep -->\n  > ~~~",
+		"> - Prose\n>   > ~~~\n>   > <!-- keep -->\n>   > ~~~",
+		"- > ~~~\n  > <!-- keep -->\n  > ~~~",
+		"- - > ~~~\n    > <!-- keep -->\n    > ~~~",
 		"- Item\n\n> ~~~\n> <!-- keep -->\n> ~~~",
 	} {
 		if got := CompactFindingDetail(want + "\n<!-- metadata -->"); got != want {

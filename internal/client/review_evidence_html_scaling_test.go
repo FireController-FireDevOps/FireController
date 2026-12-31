@@ -44,16 +44,14 @@ func TestCompactFindingDetailKeepsRepeatedPicturesWithEscapedCloser(t *testing.T
 }
 
 func BenchmarkCompactFindingDetailMaxUnmatchedHTML(b *testing.B) {
-	// This near-transport-limit case is deliberately separate from the
-	// small scaling benchmark so the old quadratic baseline can be measured
-	// without running its pathological full-size input.
+	// The longest detail that is compacted.
 	for _, tc := range []struct{ name, opener string }{
 		{"code", "<code>"},
 		{"comment", "<!--"},
 		{"picture", "<picture>"},
 	} {
 		b.Run(tc.name, func(b *testing.B) {
-			input := strings.Repeat(tc.opener, (4<<20)/len(tc.opener))
+			input := strings.Repeat(tc.opener, maxCompactDetail/len(tc.opener))
 			b.SetBytes(int64(len(input)))
 			b.ReportAllocs()
 			for b.Loop() {
