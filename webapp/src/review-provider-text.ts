@@ -289,7 +289,7 @@ function unwrapHTMLItem(text: string): string {
     paragraphEnd: number;
     divDepth: number;
   }[] = []; // the open lists, outermost first
-  let innerEnd = -1; // where the last list inside another one ended
+  let innerEnd = -1; // where the last emitted list ended
   let closedChild: { ordered: boolean; delimiter: string } | undefined;
   const marker = (list: { ordered: boolean; delimiter: string; items: number }) =>
     list.ordered ? `${list.items}${list.delimiter} ` : `${list.delimiter} `;
@@ -359,8 +359,8 @@ function unwrapHTMLItem(text: string): string {
         if (!closing) {
           const ordered = tag === 'ol';
           // Adjacent Markdown lists with the same delimiter collapse into one.
-          // Alternate the ordinary delimiter only for immediately adjacent child lists of that type.
-          const previous = lists.length && at === innerEnd && closedChild?.ordered === ordered ? closedChild : undefined;
+          // Alternate the ordinary delimiter for immediately adjacent lists of that type.
+          const previous = at === innerEnd && closedChild?.ordered === ordered ? closedChild : undefined;
           const delimiter = ordered
             ? previous?.delimiter === '.' ? ')' : '.'
             : previous?.delimiter === '-' ? '+' : '-';
@@ -376,9 +376,9 @@ function unwrapHTMLItem(text: string): string {
           return level > 1 ? '\n' : '\n\n';
         }
         const closed = lists.pop();
+        innerEnd = at + part.length;
+        closedChild = closed;
         if (lists.length) {
-          innerEnd = at + part.length;
-          closedChild = closed;
           // The child list already ended its last item with a line break.
           // Bare continuation text belongs to the parent, not that last
           // child. Add a paragraph boundary at the parent's content column.

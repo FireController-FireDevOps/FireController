@@ -1568,3 +1568,43 @@ describe('HTML finding block boundaries in list items', () => {
     for (const value of [output.full, output.rationale]) expect(fromMarkdown(value).children).toMatchObject(expected);
   });
 });
+
+describe('HTML finding top-level list boundaries', () => {
+  it.each(['ol', 'ul'])('keeps three adjacent %s lists distinct', (tag) => {
+    const list = (word: string) => `<${tag}><li>${word}</li></${tag}>`;
+    const detail = '<li><div>Steps:</div>' + list('First') + list('Second') + list('Third') + '</li>';
+    const expected = [
+      { type: 'paragraph', children: [{ value: 'Steps:' }] },
+      ...['First', 'Second', 'Third'].map((word) => ({
+        type: 'list',
+        ordered: tag === 'ol',
+        ...(tag === 'ol' ? { start: 1 } : {}),
+        children: [{ type: 'listItem', children: [{ type: 'paragraph', children: [{ value: word }] }] }],
+      })),
+    ];
+    const output = reviewProviderText(detail, '');
+    for (const value of [output.full, output.rationale]) expect(fromMarkdown(value).children).toMatchObject(expected);
+  });
+
+  it('preserves a paragraph between two top-level lists', () => {
+    const detail = '<li><div>Steps:</div><ol><li>First</li></ol><div>Between</div><ol><li>Second</li></ol></li>';
+    const expected = [
+      { type: 'paragraph', children: [{ value: 'Steps:' }] },
+      {
+        type: 'list',
+        ordered: true,
+        start: 1,
+        children: [{ type: 'listItem', children: [{ type: 'paragraph', children: [{ value: 'First' }] }] }],
+      },
+      { type: 'paragraph', children: [{ value: 'Between' }] },
+      {
+        type: 'list',
+        ordered: true,
+        start: 1,
+        children: [{ type: 'listItem', children: [{ type: 'paragraph', children: [{ value: 'Second' }] }] }],
+      },
+    ];
+    const output = reviewProviderText(detail, '');
+    for (const value of [output.full, output.rationale]) expect(fromMarkdown(value).children).toMatchObject(expected);
+  });
+});
