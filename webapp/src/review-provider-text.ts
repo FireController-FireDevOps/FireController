@@ -293,22 +293,45 @@ type ItemList = { kind: 'list'; ordered: boolean; items: ItemBlock[][] };
 const listMarker = /^ {0,3}(?:[-+*]|\d{1,9}[.)])[ \t]/u;
 const fenceLine = /^(?:```[^`\n]*(?:\n|$)|~~~)/u;
 
+// Classify an adjacent Markdown list using the existing bounded parser. Only
+// its marker influences the delimiter of the generated HTML list; the source
+// Markdown is left exactly where it is.
+function markdownListEdge(block: ItemBlock | undefined, last: boolean): string {
+  if (block?.kind !== 'text') return '';
+  const node = parse(block.text).children.at(last ? -1 : 0);
+  if (node?.type !== 'list' || node.position?.start.offset === undefined) return '';
+  return listMarker.exec(block.text.slice(node.position.start.offset))?.[0].trimEnd().at(-1) ?? '';
+}
+
 function renderBlocks(blocks: ItemBlock[], depth = 0): string {
   if (depth > maxContainerDepth) throw new ReviewMarkdownBudgetExceeded();
   let out = '';
   let previous: ItemBlock | undefined;
   let delimiter = '';
-  for (const block of blocks) {
+  for (const [blockIndex, block] of blocks.entries()) {
     let text: string;
     if (block.kind === 'list') {
-      // Touching Markdown lists with one delimiter are a single list.
-      const [first, second] = block.ordered ? ['.', ')'] : ['-', '+'];
-      delimiter = delimiter === first ? second : first;
+      // Touching Markdown lists with one delimiter are a single list. Avoid
+      // markers used by either neighbouring list where the syntax allows it.
+      const markers = block.ordered ? ['.', ')'] : ['-', '+', '*'];
+      const before = previous?.kind === 'list' ? delimiter : markdownListEdge(previous, true);
+      const after = markdownListEdge(blocks[blockIndex + 1], false);
+      delimiter =
+        markers.find((marker) => marker !== before && marker !== after) ?? markers.find((marker) => marker !== before)!;
       text = block.items
         .map((item, index) => {
           const marker = block.ordered ? `${index + 1}${delimiter} ` : `${delimiter} `;
           const content = renderBlocks(item, depth + 1);
-          const ownLine = (item[0] && item[0].kind !== 'text') || fenceLine.test(content) || listMarker.test(content);
+          const firstBlock = item[0];
+          const leadingBreak =
+            firstBlock?.kind === 'text' &&
+            thematicBreak.test(firstBlock.text.split('\n', 1)[0]) &&
+            parse(firstBlock.text).children[0]?.type === 'thematicBreak';
+          const ownLine =
+            (firstBlock && firstBlock.kind !== 'text') ||
+            fenceLine.test(content) ||
+            listMarker.test(content) ||
+            leadingBreak;
           const indented = content.replace(/^(?=.)/gmu, ' '.repeat(marker.length));
           return marker + (ownLine ? '\n' + indented : indented.trimStart());
         })
@@ -332,17 +355,13 @@ function unwrapHTMLItem(text: string): string {
   // An indented code block can have exactly the provider wrapper's spelling.
   // Keep it literal instead of treating its first line as raw HTML.
   const beginning = text.search(/\S/u);
-  const code = outline(text).code;
+  const { code, html } = outline(text);
+  const tags = new Set(html.map(({ start }) => start));
   if (code.some(({ start, end }) => start <= beginning && beginning < end)) return text;
   const bodyStart = text.match(/^\s*<li>/u)![0].length;
   const end = text.trimEnd().length;
   const closing = end - '</li>'.length;
-  const bodyEnd =
-    text.slice(closing, end) === '</li>' &&
-    !escapedMarker(text, closing) &&
-    !code.some(({ start, end }) => start <= closing && closing < end)
-      ? closing
-      : text.length;
+  const bodyEnd = text.slice(closing, end) === '</li>' && tags.has(closing) ? closing : text.length;
 
   const references = new Map<string, string>();
   const root: ItemBlock[] = [];
@@ -377,27 +396,25 @@ function unwrapHTMLItem(text: string): string {
 
   let from = bodyStart;
   let scan = bodyStart;
-  let guard = 0;
+  let misread = 0;
   while (scan < bodyEnd) {
     htmlItemTag.lastIndex = scan;
     const match = htmlItemTag.exec(text);
     if (!match || match.index >= bodyEnd) break;
     const at = match.index;
-    while (guard < code.length && code[guard].end <= at) guard++;
-    if (guard < code.length && code[guard].start <= at) {
-      scan = code[guard].end;
-      continue;
-    }
-    if (escapedMarker(text, at)) {
+    // Only what the parser reads as a tag counts: not code, an escape or a link's
+    // address or title.
+    if (!tags.has(at) && (at >= misread || escapedMarker(text, at))) {
       scan = at + 1;
       continue;
     }
     const [tag, language, body, href, label, slash, name] = match;
     append(from, at);
     from = scan = at + tag.length;
-    // What looked like Markdown code inside HTML code is part of it.
-    while (nextCode < code.length && code[nextCode].start < from) nextCode++;
-    guard = Math.max(guard, nextCode);
+    // What looked like Markdown code inside HTML code is part of it, even if it
+    // seemed to run on past the end.
+    for (; nextCode < code.length && code[nextCode].start < from; nextCode++)
+      misread = Math.max(misread, code[nextCode].end);
     if (href !== undefined) {
       pending += `[${label.replace(/[\\\x60*_[\]]/gu, (character) => '\\' + character)}](<${href}>)`;
       continue;
