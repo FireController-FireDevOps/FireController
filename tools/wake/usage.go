@@ -219,6 +219,8 @@ type usageGate struct {
 	turn     func(context.Context, string, int64) (codexTurn, error)
 	queued   func(context.Context, string) (bool, error)
 	every    time.Duration // how often a delivered wake's turn is checked
+	// background runs the notice sender; tests run it at once.
+	background func(func())
 
 	mu       sync.Mutex
 	state    usageState
@@ -230,13 +232,17 @@ type usageGate struct {
 	chatsAt  time.Time
 	gaveUp   map[outageChat]bool
 	errShown string
+	low      string // the low-usage warning to give, if any
+	// One notice sender runs at a time, and passes again when asked.
+	noticing, noticesAgain bool
 }
 
 func newUsageGate(config *Config, store *cursorStore) *usageGate {
 	g := &usageGate{
 		config: config, store: store, now: time.Now, read: readCodexUsage, send: deliver,
 		turn: wakeCodexTurn, queued: codexWakeWaiting, every: turnWatchEvery, gaveUp: map[outageChat]bool{},
-		lookup: func(ctx context.Context) ([]outageChat, error) { return allCoordinatorChats(ctx, config) },
+		background: func(send func()) { go send() },
+		lookup:     func(ctx context.Context) ([]outageChat, error) { return allCoordinatorChats(ctx, config) },
 	}
 	if store != nil {
 		_ = json.Unmarshal([]byte(store.get(usageStateKey)), &g.state)
@@ -258,6 +264,7 @@ func (g *usageGate) save() {
 }
 
 // admit says how long a wake for this Codex chat must wait; zero sends it now.
+// It never waits for a notice to a coordinator.
 func (g *usageGate) admit(ctx context.Context, chat string) time.Duration {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -266,18 +273,16 @@ func (g *usageGate) admit(ctx context.Context, chat string) time.Duration {
 	if !ok {
 		return 0 // no reading and no known hold before its reset
 	}
+	defer g.startNotices(ctx)
 	if g.holding(u) {
-		g.hold(ctx, u, now)
+		g.hold(u, now)
 		g.wait(chat, now)
 		g.save()
 		return g.heldWait(now)
 	}
-	g.warn(ctx, u)
+	g.warn(u)
 	if !g.state.HeldSince.IsZero() {
-		g.back(ctx, now)
-	} else if len(g.state.Told) > 0 {
-		g.retryRecovery(ctx)
-		g.save()
+		g.back(now)
 	}
 	if g.state.BackSince.IsZero() {
 		return 0
@@ -351,8 +356,8 @@ func (g *usageGate) startHold(now time.Time) {
 	clear(g.gaveUp)
 }
 
-// hold starts or continues a hold and tells coordinators once.
-func (g *usageGate) hold(ctx context.Context, u codexUsage, now time.Time) {
+// hold starts or continues a hold.
+func (g *usageGate) hold(u codexUsage, now time.Time) {
 	if g.state.HeldSince.IsZero() {
 		g.startHold(now)
 		log.Printf("codex usage: out of usage until %s, holding Codex wakes", whenText(u.resetsAt))
@@ -361,20 +366,11 @@ func (g *usageGate) hold(ctx context.Context, u codexUsage, now time.Time) {
 	g.state.ResetsAt = u.resetsAt
 	// A hold during a staged release stops it; the order is kept.
 	g.state.BackSince, g.state.Released = time.Time{}, nil
-	for _, chat := range g.coordinators(ctx) {
-		// A coordinator that lives in Codex can't read the notice now.
-		if chat.Kind == "codex" || slices.Contains(g.state.Told, chat) || g.gaveUp[chat] {
-			continue
-		}
-		if g.tell(ctx, chat, usageOutText(g.state.ResetsAt)) {
-			g.state.Told = append(g.state.Told, chat)
-		}
-	}
 }
 
-// back ends a hold, tells the coordinators that were told, and starts the
-// staged release.
-func (g *usageGate) back(ctx context.Context, now time.Time) {
+// back ends a hold, owes the coordinators that were told a recovery notice,
+// and starts the staged release.
+func (g *usageGate) back(now time.Time) {
 	log.Printf("codex usage: back, held since %s; waking %d held Codex chats a few at a time", g.state.HeldSince.UTC().Format(time.RFC3339), len(g.state.Waiting))
 	for _, chat := range g.state.PendingBack {
 		if !slices.Contains(g.state.Told, chat) {
@@ -382,7 +378,6 @@ func (g *usageGate) back(ctx context.Context, now time.Time) {
 		}
 	}
 	g.state.PendingBack = nil
-	g.retryRecovery(ctx)
 	g.state.HeldSince, g.state.ResetsAt = time.Time{}, time.Time{}
 	g.state.BackSince, g.state.Released = now, nil
 	if len(g.state.Waiting) == 0 {
@@ -391,27 +386,10 @@ func (g *usageGate) back(ctx context.Context, now time.Time) {
 	g.save()
 }
 
-// Retry transient failures on later admissions, independently of the hold.
-func (g *usageGate) retryRecovery(ctx context.Context) {
-	if len(g.state.Told) == 0 {
-		return
-	}
-	// The cached list can predate a pause or a move. A failed lookup
-	// leaves the original recipients pending for the next admission.
-	current, err := g.lookup(ctx)
-	if err != nil {
-		log.Printf("codex usage: recovery recipients not read: %s", describe(err))
-		return
-	}
-	g.chats, g.chatsAt = current, g.now()
-	g.state.Told = slices.DeleteFunc(g.state.Told, func(chat outageChat) bool {
-		delete(g.gaveUp, chat) // Only a permanent failure of this recovery ends its retries.
-		return !slices.Contains(current, chat) || g.tell(ctx, chat, usageBackText()) || g.gaveUp[chat]
-	})
-}
-
-// Warn once per recipient and reset. The reset can drift by a few seconds.
-func (g *usageGate) warn(ctx context.Context, u codexUsage) {
+// warn notes whether coordinators are owed a low-usage warning, once per
+// recipient and reset. The reset can drift by a few seconds.
+func (g *usageGate) warn(u codexUsage) {
+	g.low = ""
 	if u.out || u.weeklyLeft < 0 || u.weeklyLeft > usageWarnLeft || u.weeklyResets.IsZero() {
 		return
 	}
@@ -419,12 +397,7 @@ func (g *usageGate) warn(ctx context.Context, u codexUsage) {
 		g.state.WarnedFor = u.weeklyResets
 		g.state.Warned = nil
 	}
-	for _, chat := range g.coordinators(ctx) {
-		if !slices.Contains(g.state.Warned, chat) && g.tell(ctx, chat, usageLowText(u.weeklyLeft, u.weeklyResets)) {
-			g.state.Warned = append(g.state.Warned, chat)
-			g.save()
-		}
-	}
+	g.low = usageLowText(u.weeklyLeft, u.weeklyResets)
 }
 
 func (g *usageGate) wait(chat string, now time.Time) {
@@ -494,39 +467,196 @@ func (g *usageGate) limitHit(chat string) {
 	g.save()
 }
 
-func (g *usageGate) coordinators(ctx context.Context) []outageChat {
-	if g.chatsAt.IsZero() || g.now().Sub(g.chatsAt) >= usageChatRefresh {
-		chats, err := g.lookup(ctx)
-		if err != nil {
-			log.Printf("codex usage: coordinators not read: %s", describe(err))
-		} else {
-			g.chats, g.chatsAt = chats, g.now()
-		}
-	}
-	return g.chats
+type usageNoticeKind int
+
+const (
+	usageOut usageNoticeKind = iota
+	usageLow
+	usageBack
+)
+
+type usageNotice struct {
+	kind usageNoticeKind
+	chat outageChat
 }
 
-func (g *usageGate) tell(ctx context.Context, chat outageChat, text string) bool {
+// startNotices sends owed notices outside the admission lock, which its caller
+// holds. One sender runs at a time; an admission during it asks for another pass.
+func (g *usageGate) startNotices(ctx context.Context) {
+	stale := g.chatsStale() && (!g.state.HeldSince.IsZero() || g.low != "")
+	owesBack := g.state.HeldSince.IsZero() && len(g.state.Told) > 0
+	if _, owed := g.nextNotice(g.chats, false, nil); !owed && !stale && !owesBack {
+		return
+	}
+	g.noticesAgain = true
+	if g.noticing {
+		return
+	}
+	g.noticing = true
+	// A notice outlives the wake that found it owed.
+	ctx = context.WithoutCancel(ctx)
+	g.background(func() {
+		for g.anotherPass() {
+			g.sendNotices(ctx)
+		}
+	})
+}
+
+func (g *usageGate) anotherPass() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.noticing, g.noticesAgain = g.noticesAgain, false
+	return g.noticing
+}
+
+func (g *usageGate) chatsStale() bool {
+	return g.chatsAt.IsZero() || g.now().Sub(g.chatsAt) >= usageChatRefresh
+}
+
+func (g *usageGate) sendNotices(ctx context.Context) {
+	if err := activity.RLock(ctx); err != nil {
+		return
+	}
+	defer activity.RUnlock()
+	chats, fresh := g.noticeChats(ctx)
+	tried := map[usageNotice]bool{}
+	for {
+		g.mu.Lock()
+		notice, ok := g.nextNotice(chats, fresh, tried)
+		text, held, warned := g.noticeText(notice.kind), g.state.HeldSince, g.state.WarnedFor
+		g.mu.Unlock()
+		if !ok {
+			return
+		}
+		tried[notice] = true
+		told, refused := g.tell(ctx, notice.chat, text)
+		g.mu.Lock()
+		g.noticeSent(notice, told, refused, held, warned)
+		g.mu.Unlock()
+	}
+}
+
+// noticeChats reads the coordinators. The cached list can predate a pause or a
+// move, so a recovery needs a fresh one; a failed lookup leaves its original
+// recipients pending.
+func (g *usageGate) noticeChats(ctx context.Context) (chats []outageChat, fresh bool) {
+	g.mu.Lock()
+	chats = g.chats
+	refresh := g.chatsStale() || g.state.HeldSince.IsZero() && len(g.state.Told) > 0
+	g.mu.Unlock()
+	if !refresh {
+		return chats, false
+	}
+	current, err := g.lookup(ctx)
+	if err != nil {
+		log.Printf("codex usage: coordinators not read: %s", describe(err))
+		return chats, false
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.chats, g.chatsAt = current, g.now()
+	return current, true
+}
+
+// nextNotice picks one owed notice from the current state, so a hold that
+// starts or ends between two notices changes what the next one says.
+func (g *usageGate) nextNotice(chats []outageChat, fresh bool, tried map[usageNotice]bool) (usageNotice, bool) {
+	if !g.state.HeldSince.IsZero() {
+		for _, chat := range chats {
+			notice := usageNotice{usageOut, chat}
+			// A coordinator that lives in Codex can't read the notice now.
+			if chat.Kind != "codex" && !slices.Contains(g.state.Told, chat) && !g.gaveUp[chat] && !tried[notice] {
+				return notice, true
+			}
+		}
+		return usageNotice{}, false
+	}
+	if g.low != "" {
+		for _, chat := range chats {
+			notice := usageNotice{usageLow, chat}
+			if !slices.Contains(g.state.Warned, chat) && !tried[notice] {
+				return notice, true
+			}
+		}
+	}
+	if fresh {
+		told := len(g.state.Told)
+		g.state.Told = slices.DeleteFunc(g.state.Told, func(chat outageChat) bool { return !slices.Contains(chats, chat) })
+		if len(g.state.Told) != told {
+			g.save()
+		}
+		for _, chat := range g.state.Told {
+			if notice := (usageNotice{usageBack, chat}); !tried[notice] {
+				return notice, true
+			}
+		}
+	}
+	return usageNotice{}, false
+}
+
+func (g *usageGate) noticeText(kind usageNoticeKind) string {
+	switch kind {
+	case usageOut:
+		return usageOutText(g.state.ResetsAt)
+	case usageLow:
+		return g.low
+	default:
+		return usageBackText()
+	}
+}
+
+// noticeSent records one attempt. The hold or the weekly reset it was about
+// can have changed while the notice was on its way.
+func (g *usageGate) noticeSent(notice usageNotice, told, refused bool, held, warned time.Time) {
+	chat := notice.chat
+	switch notice.kind {
+	case usageOut:
+		if refused && g.state.HeldSince.Equal(held) {
+			g.gaveUp[chat] = true
+		}
+		if !told {
+			return
+		}
+		if !slices.Contains(g.state.Told, chat) {
+			g.state.Told = append(g.state.Told, chat)
+		}
+		// Usage came back meanwhile: this chat is owed that news too.
+		g.noticesAgain = g.noticesAgain || g.state.HeldSince.IsZero()
+	case usageLow:
+		if !told || !g.state.WarnedFor.Equal(warned) {
+			return
+		}
+		g.state.Warned = append(g.state.Warned, chat)
+	case usageBack:
+		if !told && !refused {
+			return
+		}
+		same := func(c outageChat) bool { return c == chat }
+		g.state.Told = slices.DeleteFunc(g.state.Told, same)
+		g.state.PendingBack = slices.DeleteFunc(g.state.PendingBack, same)
+	}
+	g.save()
+}
+
+// tell sends one notice and says whether it arrived, or was refused for good.
+func (g *usageGate) tell(ctx context.Context, chat outageChat, text string) (told, refused bool) {
 	// The Controller message itself wakes a login-backed routine. Calling
 	// /run here would wake it a second time without the reason.
 	if chat.Kind == "routine" && len(g.config.hostWakeSources) > 0 && g.config.storedPrompt(chat.Target) {
-		return true
+		return true, false
 	}
 	if g.config.QuietHours != nil && !g.config.quietUntil(g.now()).IsZero() {
-		return false
+		return false, false
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	err := g.send(ctx, g.config, client.WakeLocation{WakeLocationClaim: client.WakeLocationClaim{Kind: chat.Kind, Host: chat.Host, Target: chat.Target}}, text)
 	if err != nil {
-		if permanent(err) || errors.Is(err, errNoChat) || errors.Is(err, errElsewhere) {
-			g.gaveUp[chat] = true
-		}
 		log.Printf("codex usage: %s %s not told: %v", chat.Kind, chat.Target, err)
-		return false
+		return false, permanent(err) || errors.Is(err, errNoChat) || errors.Is(err, errElsewhere)
 	}
 	log.Printf("codex usage: told %s %s", chat.Kind, chat.Target)
-	return true
+	return true, false
 }
 
 func whenText(at time.Time) string {

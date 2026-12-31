@@ -37,6 +37,9 @@ func deliverIfWorking(ctx context.Context, config *Config, location client.WakeL
 	case "claude":
 		session, key, err := findClaudeSession(location.Target)
 		if working, lookupErr := workingClaudeStatus(session.Status, err); !working {
+			if lookupErr != nil && !errors.Is(lookupErr, errPermanent) {
+				lookupErr = fmt.Errorf("%w: %w", errBeforeMessage, lookupErr)
+			}
 			return false, lookupErr
 		}
 		err = sendClaudeSession(ctx, session, key, text)
@@ -74,7 +77,7 @@ func askToPause(ctx context.Context, config *Config, w *Worker, reader pauseRead
 			}
 			return
 		}
-		if errors.Is(err, errClaudeReplyUnknown) {
+		if unconfirmed(err) {
 			log.Printf("worker %s: pause notice delivery unconfirmed", w.name())
 			return
 		}

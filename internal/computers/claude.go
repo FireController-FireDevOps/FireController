@@ -28,9 +28,12 @@ func (u ClaudeUsage) Valid() bool {
 	return true
 }
 
+// ClockSkew is how many seconds ahead of the clock a reading may be.
+const ClockSkew = 60
+
 // Unexpired keeps the original observation time, even across helper restarts.
 func (u *ClaudeUsage) Unexpired(now time.Time) *ClaudeUsage {
-	if u == nil || !u.Valid() || u.Sampled > now.Unix()+60 {
+	if u == nil || !u.Valid() || u.Sampled > now.Unix()+ClockSkew {
 		return nil
 	}
 	out := &ClaudeUsage{Sampled: u.Sampled}

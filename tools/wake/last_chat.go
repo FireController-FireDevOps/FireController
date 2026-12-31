@@ -104,11 +104,19 @@ func (n *notifier) sendWake(ctx context.Context, location client.WakeLocation, m
 // reportMissingChat tells the coordinator once per claim. The service
 // also keeps one notice per claim, so a helper restart does not repeat it.
 func (n *notifier) reportMissingChat(parent context.Context, location client.WakeLocation, last string) {
+	n.missingRetry = nil
 	if n.missingReported == location {
 		return
 	}
+	// The wake itself may be done, so nothing else would report it. The
+	// service drops a report for a claim that has changed since.
+	retry := func() {
+		n.missingOwed, n.missingOwedLast = location, last
+		n.missingRetry = time.After(time.Minute)
+	}
 	c, worker := n.worker.reporter()
 	if c == nil {
+		retry() // not connected at the moment
 		return
 	}
 	ctx, cancel := context.WithTimeout(parent, 15*time.Second)
@@ -117,6 +125,11 @@ func (n *notifier) reportMissingChat(parent context.Context, location client.Wak
 	claim := client.WakeLocationClaim{Kind: location.Kind, Host: location.Host, Target: location.Target}
 	if err := c.ReportMissingWakeChat(ctx, key, worker, claim, last); err != nil {
 		log.Printf("worker %s: missing chat not reported: %s", n.worker.name(), describe(err))
+		var refusal *client.Error
+		if errors.As(err, &refusal) && permanentStatus(refusal.Status) {
+			return // refused, such as for a retired worker
+		}
+		retry()
 		return
 	}
 	n.missingReported = location
