@@ -699,8 +699,10 @@
   color: var(--fc-hero_text, #fff);
   text-decoration: underline;
 }
-.project-identity .project-introduction-link:hover {
-  color: var(--fc-hero_text, #fff);
+@media (hover: hover) {
+  .project-identity .project-introduction-link:hover {
+    color: var(--fc-hero_text, #fff);
+  }
 }
 @media (max-width: 650px) {
   .delivery-hero > .project-introduction .hero-project {
