@@ -2,8 +2,10 @@ package cli
 
 import (
 	"encoding/base64"
+	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -81,5 +83,44 @@ func TestJobFilePublishFailureAndRetry(t *testing.T) {
 	}
 	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 1 {
 		t.Fatalf("unexpected extra files: %v %v", entries, err)
+	}
+}
+
+func TestJobFilePublishReportsMovedFolder(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows keeps an open folder from being renamed")
+	}
+	for _, replace := range []bool{false, true} {
+		root := t.TempDir()
+		dir, moved := filepath.Join(root, "out"), filepath.Join(root, "moved")
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		err := publishJobFile(filepath.Join(dir, "page.html"), func(f *os.File) error {
+			if err := os.Rename(dir, moved); err != nil {
+				t.Fatal(err)
+			}
+			if replace {
+				if err := os.Mkdir(dir, 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, "page.html"), []byte("other"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, err := f.WriteString("complete")
+			return err
+		})
+		if !errors.Is(err, errJobFileFolderMoved) {
+			t.Fatalf("replaced=%t: error = %v", replace, err)
+		}
+		if entries, err := os.ReadDir(moved); err != nil || len(entries) != 0 {
+			t.Fatalf("left files in the moved folder: %v %v", entries, err)
+		}
+		if replace {
+			if data, err := os.ReadFile(filepath.Join(dir, "page.html")); err != nil || string(data) != "other" {
+				t.Fatalf("changed the other file: %q %v", data, err)
+			}
+		}
 	}
 }

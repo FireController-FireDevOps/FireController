@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -126,14 +127,20 @@ func saveJobFile(ctx context.Context, service *client.Client, read *jobFileRead)
 		_, err := f.Write(data)
 		return err
 	})
+	if errors.Is(err, errJobFileFolderMoved) {
+		return savedJobFile{}, &diagnostic{Code: "output_failed", Message: "The folder in --out was moved or replaced while the file was being saved, so nothing was saved there.", Action: "Check the folder in --out and run it again."}, nil
+	}
 	if err != nil {
 		return savedJobFile{}, &diagnostic{Code: "output_failed", Message: "The file in --out could not be written, or already exists.", Action: "Choose a new path in a folder you can write to."}, nil
 	}
 	return savedJobFile{body.File(), read.out}, nil, nil
 }
 
+var errJobFileFolderMoved = errors.New("job file folder moved")
+
 // publishJobFile uses the same exclusive link as other CLI exports. A write
-// or close failure never leaves partial data at the requested destination.
+// or close failure never leaves partial data at the requested destination, and
+// success means the new file is at path, even if its folder moved meanwhile.
 func publishJobFile(path string, write func(*os.File) error) error {
 	parent, name := filepath.Split(path)
 	if parent == "" {
@@ -154,12 +161,12 @@ func publishJobFile(path string, write func(*os.File) error) error {
 		_ = f.Close()
 		return err
 	}
-	owned := func() bool {
-		info, err := dir.Lstat(stage)
+	owned := func(name string) bool {
+		info, err := dir.Lstat(name)
 		return err == nil && os.SameFile(original, info)
 	}
 	defer func() {
-		if owned() {
+		if owned(stage) {
 			_ = dir.Remove(stage)
 		}
 	}()
@@ -170,8 +177,17 @@ func publishJobFile(path string, write func(*os.File) error) error {
 	if err != nil {
 		return err
 	}
-	if !owned() {
+	if !owned(stage) {
 		return os.ErrInvalid
 	}
-	return dir.Link(stage, name)
+	if err := dir.Link(stage, name); err != nil {
+		return err
+	}
+	if saved, err := os.Lstat(path); err != nil || !os.SameFile(original, saved) {
+		if owned(name) {
+			_ = dir.Remove(name)
+		}
+		return errJobFileFolderMoved
+	}
+	return nil
 }
