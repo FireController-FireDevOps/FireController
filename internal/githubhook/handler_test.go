@@ -470,6 +470,29 @@ func TestStalledLargeBodyGivesUpItsSlot(t *testing.T) {
 	accepted.Body.Close()
 }
 
+// A body over the limit that never ends must still be answered and let go.
+func TestOversizedUnfinishedBodyIsRefusedInTime(t *testing.T) {
+	h := mustHandler(t, func(context.Context, Hint) error { return nil })
+	h.largeRead = 3 * time.Second
+	s := httptest.NewServer(h)
+	defer s.Close()
+	conn, err := net.Dial("tcp", s.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(15 * time.Second))
+	size := MaxBodyBytes + 1
+	fmt.Fprintf(conn, "POST /hook HTTP/1.1\r\nHost: hook\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nX-Hub-Signature-256: sha256=%s\r\n\r\n%x\r\n", strings.Repeat("0", 64), size)
+	if _, err := io.WriteString(conn, strings.Repeat("a", size)+"\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	response, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil || response.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Fatal("the oversized sender kept its connection", err)
+	}
+}
+
 func TestCancelledSlotWaitIsNotASuccess(t *testing.T) {
 	h := mustHandler(t, func(context.Context, Hint) error { return nil })
 	h.large <- struct{}{}

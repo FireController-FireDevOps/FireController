@@ -176,14 +176,16 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "The delivery body is unavailable.", http.StatusBadRequest)
 		return
 	}
-	if large {
-		_ = http.NewResponseController(w).SetReadDeadline(time.Time{})
-	}
 	body := buffer.Bytes()
 	if len(body) > MaxBodyBytes {
 		outcome = "too_large"
 		http.Error(w, "The delivery body is too large.", http.StatusRequestEntityTooLarge)
 		return
+	}
+	// Only a body read to its end is done with the connection's deadline. The
+	// server drains a refused one before it answers, and must not wait forever.
+	if large {
+		_ = http.NewResponseController(w).SetReadDeadline(time.Time{})
 	}
 	mac := hmac.New(sha256.New, h.secret)
 	_, _ = mac.Write(body)
