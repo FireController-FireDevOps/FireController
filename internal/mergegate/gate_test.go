@@ -1096,3 +1096,52 @@ func TestMergeGateIgnoresAnotherAccountsStatusOnAnUnqueuedPR(t *testing.T) {
 		}
 	}
 }
+
+// An approved PR that leaves the queue after another account posted over its
+// approval must not stop the PRs still in the queue.
+func TestMergeGateForgetsAnApprovalAnotherAccountReplaced(t *testing.T) {
+	f := newGateFixture()
+	config := Project{ID: "project_a", Repository: f.repo.FullName, RepositoryID: f.repo.ID, Branch: "main", NativeChecks: []reviewprovider.RequiredCheck{{Context: "Test", AppID: 1}}}
+	gate := &Reconciler{}
+	f.reconcile(t, gate)
+	merge := f.pulls[0].MergeHint
+	if _, ok := gate.ledger[merge]; !ok {
+		t.Fatal("the PR was not approved")
+	}
+	f.pulls = nil
+	if err := gate.Reconcile(t.Context(), f, func(string) Source { return f }, foreignPublisher{f, merge}, config); err != nil || len(gate.ledger) != 0 {
+		t.Fatalf("a replaced approval still blocks the project: ledger %v, %v", gate.ledger, err)
+	}
+}
+
+// A pass that could not take an approval back is repeated at the next sweep,
+// not at the next scheduled pass.
+func TestMergeGateSweepRepeatsAnUnfinishedRevocation(t *testing.T) {
+	f := newGateFixture()
+	config := Project{ID: "project_a", Repository: f.repo.FullName, RepositoryID: f.repo.ID, Branch: "main", NativeChecks: []reviewprovider.RequiredCheck{{Context: "Test", AppID: 1}}}
+	gate := &Reconciler{}
+	f.reconcile(t, gate)
+	sweep := func(want bool) {
+		t.Helper()
+		if refresh, err := gate.Sweep(t.Context(), f, func(string) Source { return f }, f, config); err != nil || refresh != want {
+			t.Fatalf("refresh %t, want %t: %v", refresh, want, err)
+		}
+	}
+	sweep(false)
+	f.badReview = 1
+	if err := gate.Reconcile(t.Context(), f, func(string) Source { return f }, refusingPublisher{}, config); err == nil || len(gate.ledger) == 0 {
+		t.Fatal("the refused revocation was forgotten", err)
+	}
+	sweep(true)
+	f.reconcile(t, gate)
+	if len(gate.ledger) != 0 {
+		t.Fatal("the approval was not taken back", gate.ledger)
+	}
+	sweep(false)
+}
+
+type refusingPublisher struct{}
+
+func (refusingPublisher) Publish(context.Context, string, Check) error {
+	return errors.New("GitHub is unavailable")
+}
