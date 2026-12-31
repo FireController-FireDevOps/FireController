@@ -19,6 +19,7 @@ vi.mock('react', async (original) => {
   };
 });
 vi.mock('./browser-actions', () => ({
+  useActionRevision: () => {},
   ActionNotice: ({ children }: { children?: unknown }) => children ?? null,
   useBrowserAction: (_slot: string, _send: unknown, sent: (receipt: unknown) => Promise<void>) => {
     fixture.sent.push(sent);

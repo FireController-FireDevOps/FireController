@@ -189,7 +189,8 @@ export function recoverBrowserActions(
   return recovery.actions;
 }
 
-function useActionRevision(actions: BrowserActionMemory): void {
+/** Render again when a retained action starts, settles or goes away. */
+export function useActionRevision(actions: BrowserActionMemory): void {
   useSyncExternalStore(
     useCallback((listener: () => void) => actions.subscribe(listener), [actions]),
     () => actions.revision,
