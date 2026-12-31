@@ -1990,3 +1990,28 @@ describe('HTML finding structure', () => {
     expect(reviewProviderText(detail, '').rationale).toBe('Steps:\n\n- after\n- b');
   });
 });
+
+describe('HTML finding thematic breaks and ordinary adjacent list boundaries', () => {
+  const prose = (value: string) => ({ type: 'paragraph', children: [{ value }] });
+  const item = (...children: unknown[]) => ({ type: 'listItem', children });
+  const list = (ordered: boolean, ...children: unknown[]) => ({ type: 'list', ordered, children });
+  const steps = prose('Steps:');
+
+  it.each(['---', '***', '___'])('keeps a leading thematic break inside its HTML item (%j)', (mark) => {
+    const detail = '<li><div>Steps:</div><ul><li>' + mark + '\n\nTail</li><li>Next</li></ul></li>';
+    const expected = [steps, list(false, item({ type: 'thematicBreak' }, prose('Tail')), item(prose('Next')))];
+    const output = reviewProviderText(detail, '');
+    for (const value of [output.full, output.rationale]) expect(fromMarkdown(value).children).toMatchObject(expected);
+  });
+
+  it.each([
+    ['<ol><li>First</li></ol>\n\n1. Outside', true],
+    ['<ul><li>First</li></ul>\n\n- Outside', false],
+    ['1. First\n\n<ol><li>Outside</li></ol>', true],
+    ['- First\n\n<ul><li>Outside</li></ul>', false],
+  ] as const)('keeps an HTML list distinct from adjacent Markdown (%j)', (body, ordered) => {
+    const output = reviewProviderText('<li><div>Steps:</div>' + body + '</li>', '');
+    const expected = [steps, list(ordered, item(prose('First'))), list(ordered, item(prose('Outside')))];
+    for (const value of [output.full, output.rationale]) expect(fromMarkdown(value).children).toMatchObject(expected);
+  });
+});
