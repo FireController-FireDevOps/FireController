@@ -298,7 +298,7 @@ func TestCooldownWaitProgressAndWireOptIn(t *testing.T) {
 	}
 }
 
-func TestOperationHTTPPreservesReservedFlagsWithoutExposingThem(t *testing.T) {
+func TestOperationHTTPShowsRetainedRequestChoices(t *testing.T) {
 	f := supervisorFixture(t)
 	receipt := f.enqueue(t, attemptProject, "reserved-operation-flags", "cli", 2, 1)
 	admissionSQL(t, f, `UPDATE review_operations SET state='held',reason='synthetic_hold',allow_out_of_order=1,override_file_limit=1 WHERE id=?`, receipt.ID)
@@ -324,8 +324,8 @@ func TestOperationHTTPPreservesReservedFlagsWithoutExposingThem(t *testing.T) {
 				if w.Code != http.StatusOK {
 					t.Fatal(w.Code, w.Body.String())
 				}
-				if strings.Contains(w.Body.String(), `"allow_out_of_order"`) || strings.Contains(w.Body.String(), `"override_file_limit"`) {
-					t.Fatal("reserved flags escaped without a negotiated contract", w.Body.String())
+				if !strings.Contains(w.Body.String(), `"allow_out_of_order":true`) || !strings.Contains(w.Body.String(), `"override_file_limit":true`) {
+					t.Fatal("the operation hid the choices its request made", w.Body.String())
 				}
 				var legacy client.ReviewOperation
 				decoder := json.NewDecoder(w.Body)

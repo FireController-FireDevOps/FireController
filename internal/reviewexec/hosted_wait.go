@@ -55,9 +55,6 @@ func operationWaitForResponse(wait *OperationWait, channel, version string, sour
 
 // Keep engine-level held facts intact while preserving older strict HTTP shapes.
 func operationForResponse(operation Operation, version string, sourceRetry bool) Operation {
-	// These columns preserve later-schema storage, but none of this slice's
-	// response capabilities negotiates their public request/response contract.
-	operation.AllowOutOfOrder, operation.OverrideFileLimit = false, false
 	operation.Wait = operationWaitForResponse(operation.Wait, operation.Channel, version, sourceRetry)
 	if version != "3" && version != "5" {
 		operation.Allowance = nil

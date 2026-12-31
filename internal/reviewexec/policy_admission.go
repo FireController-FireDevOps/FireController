@@ -242,7 +242,7 @@ func (e *Engine) verifyAction(ctx context.Context, tx *sql.Tx, project, attemptI
 // verifyPredecessors uses the final action's existing SQL snapshot. Fresh
 // provider facts are supplied by the driver; no provider work occurs here.
 func verifyPredecessors(ctx context.Context, tx *sql.Tx, project string, current ExecutionContext, target Anchor, predecessors []SourcePlan) error {
-	if current.Configuration.Mode == "independent" {
+	if current.Operation.AllowOutOfOrder || current.Configuration.Mode == "independent" {
 		if len(predecessors) != 0 {
 			return invalid()
 		}
