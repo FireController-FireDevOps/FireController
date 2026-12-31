@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"regexp"
 
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
@@ -109,8 +110,8 @@ func publicEvidence(value ReviewEvidence) evidenceResponse {
 	}
 }
 
-func (e *Engine) evidenceHTTPScope(w http.ResponseWriter, r *http.Request, permission string) (core.Scope, string, bool) {
-	scope, err := e.store.Scope(r, permission)
+func (e *Engine) evidenceHTTPScope(w http.ResponseWriter, r *http.Request) (core.Scope, string, bool) {
+	scope, err := apiroutes.Authorize(e.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return core.Scope{}, "", false
@@ -128,7 +129,7 @@ func (e *Engine) evidenceHTTPScope(w http.ResponseWriter, r *http.Request, permi
 }
 
 func (e *Engine) readEvidenceHTTP(w http.ResponseWriter, r *http.Request) {
-	scope, id, ok := e.evidenceHTTPScope(w, r, "read")
+	scope, id, ok := e.evidenceHTTPScope(w, r)
 	if !ok {
 		return
 	}
@@ -141,7 +142,7 @@ func (e *Engine) readEvidenceHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (e *Engine) readAdjudicationHTTP(w http.ResponseWriter, r *http.Request) {
-	scope, id, ok := e.evidenceHTTPScope(w, r, "read")
+	scope, id, ok := e.evidenceHTTPScope(w, r)
 	if !ok {
 		return
 	}
@@ -154,7 +155,7 @@ func (e *Engine) readAdjudicationHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (e *Engine) decideEvidenceHTTP(w http.ResponseWriter, r *http.Request) {
-	scope, id, ok := e.evidenceHTTPScope(w, r, "write")
+	scope, id, ok := e.evidenceHTTPScope(w, r)
 	if !ok {
 		return
 	}
@@ -183,7 +184,7 @@ func (e *Engine) decideEvidenceHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (e *Engine) fixEvidenceHTTP(w http.ResponseWriter, r *http.Request) {
-	scope, id, ok := e.evidenceHTTPScope(w, r, "write")
+	scope, id, ok := e.evidenceHTTPScope(w, r)
 	if !ok {
 		return
 	}
@@ -211,7 +212,7 @@ func (e *Engine) fixEvidenceHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (e *Engine) finalizeEvidenceHTTP(w http.ResponseWriter, r *http.Request) {
-	scope, id, ok := e.evidenceHTTPScope(w, r, "write")
+	scope, id, ok := e.evidenceHTTPScope(w, r)
 	if !ok {
 		return
 	}

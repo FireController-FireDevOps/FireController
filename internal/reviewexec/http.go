@@ -72,7 +72,7 @@ func (e *Engine) Register(mux apiroutes.Registrar) {
 }
 
 func (e *Engine) configureHTTP(w http.ResponseWriter, r *http.Request) {
-	scope, err := e.store.AdminScope(r)
+	scope, err := apiroutes.Authorize(e.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -116,7 +116,7 @@ func (e *Engine) enqueueHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Add("Vary", operationWaitHeader)
 	w.Header().Add("Vary", operationSourceRetryHeader)
 	w.Header().Add("Vary", "Prefer")
-	scope, err := e.store.Scope(r, "write")
+	scope, err := apiroutes.Authorize(e.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -196,7 +196,7 @@ func (e *Engine) readOperationHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Add("Vary", operationSourceRetryHeader)
 	w.Header().Add("Vary", "X-FC-Hosted-Observer")
 	w.Header().Add("Vary", "Prefer")
-	scope, err := e.store.Scope(r, "read")
+	scope, err := apiroutes.Authorize(e.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -234,7 +234,7 @@ func (e *Engine) readOperationHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (e *Engine) readExecutionConfigurationHTTP(w http.ResponseWriter, r *http.Request) {
-	scope, err := e.store.Scope(r, "read")
+	scope, err := apiroutes.Authorize(e.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return

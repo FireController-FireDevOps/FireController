@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strconv"
 
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
@@ -21,7 +22,7 @@ type hostedAttemptDiagnostic struct {
 // The browser reads only an exact retained attempt already selected by its
 // archive view. Neither this handler nor the projection contacts the provider.
 func (e *Engine) readHostedAttemptDiagnosticHTTP(w http.ResponseWriter, r *http.Request) {
-	scope, err := e.store.Scope(r, "read")
+	scope, err := apiroutes.Authorize(e.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return
