@@ -1466,7 +1466,7 @@ export function Connect({
           autoComplete="off"
           disabled={busy}
         />
-        <p className="field-note">Sign in again after 24 hours away or 90 days from sign-in, whichever comes first.</p>
+        <p className="field-note">Sign in again after 30 days away or 90 days from sign-in, whichever comes first.</p>
         <button className="primary" type="submit" disabled={busy}>
           {busy ? 'Connecting…' : projectId ? 'Connect to project' : 'Sign in'}
         </button>

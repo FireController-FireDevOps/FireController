@@ -92,7 +92,7 @@ try {
     need(current.status === 200 && view && typeof view === 'object' && !Array.isArray(view) && Object.keys(view).length === fields.length + 1 && fields.every(field => Object.hasOwn(view, field)));
     need(Array.isArray(projects) && projects.length >= 1 && projects[0].id === config.project && projects.every(item => item && Object.keys(item).length === 3 && typeof item.id === 'string' && typeof item.handle === 'string' && typeof item.name === 'string'));
     need(view.session_id === posted.session_id && view.project_id === config.project && view.instance_id === config.instance && view.allow_writes === allowWrites && view.can_edit_presentation === canEditPresentation);
-    need(typeof view.expires_at === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?Z$/u.test(view.expires_at) && Number.isFinite(Date.parse(view.expires_at)) && Date.parse(view.expires_at) > Date.now() && Date.parse(view.expires_at) <= Date.now() + 86400000 + 300000);
+    need(typeof view.expires_at === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?Z$/u.test(view.expires_at) && Number.isFinite(Date.parse(view.expires_at)) && Date.parse(view.expires_at) > Date.now() && Date.parse(view.expires_at) <= Date.now() + 30 * 86400000 + 300000);
     need(binding.version === 1 && Object.keys(binding).length === bindingFields.length && bindingFields.every(field => Object.hasOwn(binding, field)) && binding.projectHandle === handle && binding.expiresAt === view.expires_at && /^[a-f0-9]{32}$/u.test(binding.login) && typeof binding.selectedworkerID === 'string' && (binding.selectedworkerID === '' || /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/u.test(binding.selectedworkerID)));
     return view;
   };
@@ -1580,7 +1580,7 @@ try {
     current_shape_valid:currentShape,
     current_identity_matches:currentShape && currentView.session_id === sessionID && currentView.project_id === config.project && currentView.instance_id === config.instance,
     current_read_only:currentShape && currentView.allow_writes === false && currentView.can_edit_presentation === false,
-    current_expiry_valid:currentExpiry && Date.parse(currentView.expires_at) > Date.now() && Date.parse(currentView.expires_at) <= Date.now() + 86400000 + 300000,
+    current_expiry_valid:currentExpiry && Date.parse(currentView.expires_at) > Date.now() && Date.parse(currentView.expires_at) <= Date.now() + 30 * 86400000 + 300000,
     // Cookies use Unix seconds; a same-second renewal need not change expiry.
     current_expiry_nondecreasing:currentExpiry && Date.parse(currentView.expires_at) >= Date.parse(originalBinding.expiresAt),
     storage_matches_current:false,
@@ -1597,7 +1597,7 @@ try {
   need(retained.version === 1 && Object.keys(retained).length === bindingFields.length && bindingFields.every(field => Object.hasOwn(retained, field)));
   need(retained.projectID === config.project && retained.projectHandle === handle && retained.instanceID === config.instance && retained.sessionID === sessionID);
   checkpoint = 'reload-expiry-window';
-  need(Date.parse(retained.expiresAt) > Date.now() && Date.parse(retained.expiresAt) <= Date.now() + 86400000 + 300000);
+  need(Date.parse(retained.expiresAt) > Date.now() && Date.parse(retained.expiresAt) <= Date.now() + 30 * 86400000 + 300000);
   checkpoint = 'reload-cookie-rotated';
   const resumed = (await context.cookies()).find(value => value.name === cookieName);
   need(resumed?.value !== cookie.value && resumed?.httpOnly && resumed?.sameSite === 'Strict' && sessionPosts === 1);
@@ -1624,7 +1624,7 @@ try {
 
   beginPhase('renewal-activity');
   // Advance only Chromium's clock across client throttle admission. The real
-  // daemon still issues and checks its ordinary24-hour cookies.
+  // daemon still issues and checks its ordinary 30-day cookies.
   await page.clock.fastForward(300001);
   await new Promise(resolve => setTimeout(resolve, 100));
   need(sessionRenewals === 1); // Timers and SSE alone are not user activity.
@@ -1690,7 +1690,7 @@ try {
     recoveryView.view.allow_writes === false && recoveryView.view.can_edit_presentation === false);
   const recoveryExpiry = Date.parse(recoveryView.view.expires_at);
   need(Number.isFinite(recoveryExpiry) && recoveryExpiry >= Date.parse(previousRecoveryBinding.expiresAt) &&
-    recoveryExpiry > Date.now() && recoveryExpiry <= Date.now() + 86400000 + 300000);
+    recoveryExpiry > Date.now() && recoveryExpiry <= Date.now() + 30 * 86400000 + 300000);
   await expect.poll(async () => JSON.parse(await page.evaluate(key => sessionStorage.getItem(key), bindingKey))?.expiresAt, {timeout:5000}).toBe(recoveryView.view.expires_at);
   const recoveredBinding = JSON.parse(await page.evaluate(key => sessionStorage.getItem(key), bindingKey));
   need(recoveredBinding.sessionID === sessionID && recoveredBinding.instanceID === config.instance &&

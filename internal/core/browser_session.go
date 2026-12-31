@@ -15,7 +15,8 @@ import (
 	"github.com/gorilla/securecookie"
 )
 
-const browserSessionLifetime = 24 * time.Hour
+// A sign-in ends after this long without use.
+const browserSessionLifetime = 30 * 24 * time.Hour
 
 var browserSessionID = regexp.MustCompile(`^[0-9a-f]{32}$`)
 var browserCredentialHash = regexp.MustCompile(`^[0-9a-f]{64}$`)

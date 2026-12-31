@@ -18,6 +18,10 @@ import (
 // project switches. Its random ID is never the public tab or login selector.
 const browserMaximumAge = 90 * 24 * time.Hour
 
+// browserLegacyLifetime is how long a cookie from before the cutover could
+// last. It stays fixed, so a longer session lifetime never revives old cookies.
+const browserLegacyLifetime = 24 * time.Hour
+
 // browserRevocationsTable lists the browser sign-ins that Sign out ended.
 const browserRevocationsTable = `CREATE TABLE browser_revocations(
  family TEXT PRIMARY KEY,
@@ -58,7 +62,7 @@ func (s *Store) decodeBrowserCookie(codec *securecookie.SecureCookie, name, valu
 		// rolled back, which dropped the record of what was signed out.
 		return claims.Picture || (claims.Family != "" && claims.ExpiresAt <= claims.Deadline && claims.Deadline >= oldest)
 	}
-	if !time.Now().Before(cutover.Add(browserSessionLifetime)) || s.browserCodec("v1").Decode(name, value, claims) != nil {
+	if !time.Now().Before(cutover.Add(browserLegacyLifetime)) || s.browserCodec("v1").Decode(name, value, claims) != nil {
 		return false
 	}
 	mac := hmac.New(sha256.New, s.signingKey)
