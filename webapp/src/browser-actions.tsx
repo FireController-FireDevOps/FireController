@@ -68,11 +68,16 @@ export function actionErrorText(error: unknown): string {
   return 'The action could not be confirmed. Retry the retained action before starting another.';
 }
 
+/** Render again when a retained action starts, settles or goes away. */
+export function useActionRevision(actions: BrowserActionMemory): void {
+  useSyncExternalStore(useCallback((listener: () => void) => actions.subscribe(listener), [actions]), () => actions.revision, () => actions.revision);
+}
+
 export function useBrowserAction<T, R>(slot: string, execute: (input: T, key: string, signal: AbortSignal) => Promise<R>, success: (result: R) => void | Promise<void>) {
   const { session, fail } = useWorkspace();
   const controller = useRef(new AbortController());
   const active = useRef(true);
-  useSyncExternalStore(useCallback(listener => session.actions.subscribe(listener), [session.actions]), () => session.actions.revision, () => session.actions.revision);
+  useActionRevision(session.actions);
   const [error, setError] = useState<unknown>();
   const [done, setDone] = useState(false);
   useEffect(() => { active.current = true; controller.current = new AbortController(); return () => { active.current = false; controller.current.abort(); }; }, []);

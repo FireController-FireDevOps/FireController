@@ -4,7 +4,7 @@ import { useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { BrowserMessageReceipt } from './api';
-import { ActionNotice, useBrowserAction } from './browser-actions';
+import { ActionNotice, useActionRevision, useBrowserAction } from './browser-actions';
 import { EditorialMarkdown } from './editorial-markdown';
 import { JobBar, Message } from './question-zones';
 import { WorkerLink } from './record-names';
@@ -240,7 +240,12 @@ export function AskAboutThis({
   const items = read.data?.items ?? [];
   // Someone writing here goes on with their own newest conversation.
   const own = items.find((item) => item.mine);
-  const unconfirmed = Boolean(read.data && session.actions.get(askSlot(target, own?.conversation_id ?? '')));
+  useActionRevision(session.actions);
+  // A first message still being confirmed keeps its form when its conversation
+  // shows up, because only that form can finish or repeat the exact send.
+  const first = Boolean(session.actions.get(askSlot(target, '')));
+  const conversationId = first ? undefined : own?.conversation_id;
+  const unconfirmed = Boolean(read.data && session.actions.get(askSlot(target, conversationId ?? '')));
   const composing = canAsk && read.data && (own || open || unconfirmed);
   const unread = own ? unreadReplies(own.questions) : [];
   return (
@@ -281,9 +286,9 @@ export function AskAboutThis({
             )}
             {composing && (
               <Compose
-                key={own?.conversation_id ?? ''}
+                key={conversationId ?? ''}
                 target={target}
-                conversationId={own?.conversation_id}
+                conversationId={conversationId}
                 readReplyIds={unread}
                 to={read.data.to}
                 focus={open && !own}
