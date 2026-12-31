@@ -265,6 +265,11 @@ const htmlItemParts =
 
 function unwrapHTMLItem(text: string): string {
   if (!htmlItem.test(text)) return text;
+  // An indented code block can have exactly the provider wrapper's spelling.
+  // Keep it literal instead of treating its first line as raw HTML.
+  const beginning = text.search(/\S/u);
+  const codeRanges = outline(text).code;
+  if (codeRanges.some(({ start, end }) => start <= beginning && beginning < end)) return text;
   const references = new Map<string, string>();
   const lists: {
     ordered: boolean;
@@ -275,68 +280,80 @@ function unwrapHTMLItem(text: string): string {
   }[] = []; // the open lists, outermost first
   let innerEnd = -1; // where the last list inside another one ended
   const marker = (list: { ordered: boolean; items: number }) => (list.ordered ? `${list.items}. ` : '- ');
-  return text
-    .replace(/^\s*<li>/u, '')
-    .replace(/<\/li>\s*$/u, '')
-    .replace(
-      htmlItemParts,
-      (
-        part: string,
-        language: string | undefined,
-        code: string | undefined,
-        href: string | undefined,
-        label: string,
-        closing: string | undefined,
-        tag: string | undefined,
-        at: number,
-      ) => {
-        if (part.startsWith('```')) return part;
-        if (href !== undefined) return `[${label}](<${href}>)`;
-        const open = lists.at(-1);
-        if (tag === 'li' && open) {
-          if (closing) {
-            open.itemStart = -1;
-            return at === innerEnd ? '' : '\n';
-          }
-          open.items++;
-          open.itemStart = at + part.length;
-          open.paragraphEnd = -1;
-          open.divDepth = 0;
-          const indent = lists.slice(0, -1).reduce((width, list) => width + marker(list).length, 0);
-          return ' '.repeat(indent) + marker(open);
+  const bodyStart = text.match(/^\s*<li>/u)![0].length;
+  const end = text.trimEnd().length;
+  const closing = end - '</li>'.length;
+  const bodyEnd =
+    text.slice(closing, end) === '</li>' && !codeRanges.some(({ start, end }) => start <= closing && closing < end)
+      ? closing
+      : text.length;
+  const body = text.slice(bodyStart, bodyEnd);
+  // Preserve parsed Markdown code before interpreting display tags. Callback
+  // offsets are relative to the stripped body, not the original source.
+  let nextCode = 0;
+  return body.replace(
+    htmlItemParts,
+    (
+      part: string,
+      language: string | undefined,
+      code: string | undefined,
+      href: string | undefined,
+      label: string,
+      closing: string | undefined,
+      tag: string | undefined,
+      at: number,
+    ) => {
+      if (part.startsWith('```')) return part;
+      const markerAt = bodyStart + at + part.search(/\S/u);
+      while (nextCode < codeRanges.length && codeRanges[nextCode].end <= markerAt) nextCode++;
+      const literalCode = codeRanges[nextCode];
+      if (literalCode && literalCode.start <= markerAt && markerAt < literalCode.end) return part;
+      if (href !== undefined) return `[${label}](<${href}>)`;
+      const open = lists.at(-1);
+      if (tag === 'li' && open) {
+        if (closing) {
+          open.itemStart = -1;
+          return at === innerEnd ? '' : '\n';
         }
-        if (tag === 'ol' || tag === 'ul') {
-          if (!closing) {
-            const level = lists.push({ ordered: tag === 'ol', items: 0, itemStart: -1, paragraphEnd: -1, divDepth: 0 });
-            return level > 1 ? '\n' : '\n\n';
-          }
-          lists.pop();
-          if (lists.length) {
-            innerEnd = at + part.length;
-            return '';
-          }
+        open.items++;
+        open.itemStart = at + part.length;
+        open.paragraphEnd = -1;
+        open.divDepth = 0;
+        const indent = lists.slice(0, -1).reduce((width, list) => width + marker(list).length, 0);
+        return ' '.repeat(indent) + marker(open);
+      }
+      if (tag === 'ol' || tag === 'ul') {
+        if (!closing) {
+          const level = lists.push({ ordered: tag === 'ol', items: 0, itemStart: -1, paragraphEnd: -1, divDepth: 0 });
+          return level > 1 ? '\n' : '\n\n';
         }
-        if (open && open.itemStart >= 0) {
-          if (part === '<div>') {
-            if (open.divDepth++ > 0) return '\n\n';
-            // The first wrapper belongs beside the marker. Later paragraphs
-            // remain indented within this item's content column.
-            if (at === open.itemStart) return '';
-            const indent = lists.reduce((width, list) => width + marker(list).length, 0);
-            return (at === open.paragraphEnd ? '' : '\n\n') + ' '.repeat(indent);
-          }
-          if (part === '</div>' && open.divDepth > 0) {
-            open.divDepth--;
-            if (open.divDepth === 0) open.paragraphEnd = at + part.length;
-          }
+        lists.pop();
+        if (lists.length) {
+          innerEnd = at + part.length;
+          return '';
         }
-        if (code === undefined) return '\n\n';
-        const body = decodeReferences(code, references).replace(/\n$/u, '');
-        let fence = '```';
-        while (body.includes(fence)) fence += '`';
-        return `\n\n${fence}${language ?? ''}\n${body}\n${fence}\n\n`;
-      },
-    );
+      }
+      if (open && open.itemStart >= 0) {
+        if (part === '<div>') {
+          if (open.divDepth++ > 0) return '\n\n';
+          // The first wrapper belongs beside the marker. Later paragraphs
+          // remain indented within this item's content column.
+          if (at === open.itemStart) return '';
+          const indent = lists.reduce((width, list) => width + marker(list).length, 0);
+          return (at === open.paragraphEnd ? '' : '\n\n') + ' '.repeat(indent);
+        }
+        if (part === '</div>' && open.divDepth > 0) {
+          open.divDepth--;
+          if (open.divDepth === 0) open.paragraphEnd = at + part.length;
+        }
+      }
+      if (code === undefined) return '\n\n';
+      const body = decodeReferences(code, references).replace(/\n$/u, '');
+      let fence = '```';
+      while (body.includes(fence)) fence += '`';
+      return `\n\n${fence}${language ?? ''}\n${body}\n${fence}\n\n`;
+    },
+  );
 }
 
 function codeSpan(value: string): string {
