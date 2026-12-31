@@ -107,6 +107,8 @@ type ReviewProgressItem struct {
 	IncomingRoutesPending *int64                  `json:"incoming_routes_pending,omitempty"`
 	// Unreadable says a saved review record of this PR cannot be read; it has no channels.
 	Unreadable bool `json:"unreadable,omitempty"`
+	// FullCIStackWait says reviews closed but the head's full CI waits for this PR's place in its stack.
+	FullCIStackWait bool `json:"full_ci_stack_wait,omitempty"`
 }
 
 type ReviewProgressChannel struct {

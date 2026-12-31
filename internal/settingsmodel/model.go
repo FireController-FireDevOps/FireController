@@ -27,14 +27,17 @@ const (
 	FullCILabel    = Prefix + "review.full_ci_label"
 	FullCIStatus   = Prefix + "review.full_ci_status"
 	// FullCIMore lists further workflow, label and status sets, as JSON.
-	FullCIMore      = Prefix + "review.full_ci_more"
-	HostedDispatch  = Prefix + "review.hosted_dispatch"
-	CLIDispatch     = Prefix + "review.cli_dispatch"
-	On              = "on"
-	Off             = "off"
-	Hold            = "hold"
-	Quiet           = "quiet"
-	CoordinatorFeed = Prefix + "coordinator.feed"
+	FullCIMore = Prefix + "review.full_ci_more"
+	// FullCIStackDepth limits full CI on review close to the first PRs of
+	// each stack; 0 means every depth.
+	FullCIStackDepth = Prefix + "review.full_ci_stack_depth"
+	HostedDispatch   = Prefix + "review.hosted_dispatch"
+	CLIDispatch      = Prefix + "review.cli_dispatch"
+	On               = "on"
+	Off              = "off"
+	Hold             = "hold"
+	Quiet            = "quiet"
+	CoordinatorFeed  = Prefix + "coordinator.feed"
 
 	JobQuietTimeout      = Prefix + "jobs.quiet_timeout_seconds"
 	WorkerLaunchDeadline = Prefix + "workers.launch_deadline_seconds"
@@ -169,6 +172,7 @@ var registry = []spec{
 	{key: FullCILabel, description: "PR label that asks the project's CI for its full checks, for example full-ci. FireController adds it before the rerun and removes it once the head's full-CI status is no longer pending, so later pushes start quick again. Empty turns this off.", boundary: "before_full_ci_rerun", def: "", text: true, scopes: projectScope},
 	{key: FullCIStatus, description: "Commit status context the project's CI sets on a PR head: pending after quick checks only, success or failure after the full checks, for example Full CI. Empty turns this off.", boundary: "before_full_ci_rerun", def: "", text: true, scopes: projectScope},
 	{key: FullCIMore, description: "More full-CI sets beside the one the three settings above name, as JSON, for example [{\"workflow\":\"smoke.yml\",\"label\":\"run-smoke\",\"status\":\"Smoke\"}]. Each works the same way on its own: when a queued PR's reviews close while the head's status is pending, FireController adds that label and reruns that workflow. As many sets as fit in 240 bytes, usually up to three, with labels and statuses distinct from each other and from the first set. Empty means none.", boundary: "before_full_ci_rerun", def: "", text: true, scopes: projectScope},
+	{key: FullCIStackDepth, description: "Start full CI on review close only for the first this many PRs of each stack, counting the PR based on the delivery branch as 1. A deeper PR whose reviews closed waits for its place: once PRs below it merge and it moves up, its full run starts by itself. 0 means every depth.", boundary: "before_full_ci_rerun", def: "0", scopes: projectScope, min: 0, max: 100, unit: "PRs"},
 	{key: CLIDispatch, description: "Admit new CLI provider processes.", boundary: "before_cli_process_launch", def: On, values: []string{On, Hold}, scopes: bothScopes, stop: Hold},
 	{key: HostedDispatch, description: "Admit new Hosted allowance queries and review posts.", boundary: "before_hosted_allowance_query_or_review_post", def: On, values: []string{On, Hold}, scopes: bothScopes, stop: Hold},
 	{key: SummaryPosts, description: "Post review summaries to GitHub. Hold keeps finished summaries queued until released.", boundary: "before_review_summary_post", def: On, values: []string{On, Hold}, scopes: bothScopes, stop: Hold},

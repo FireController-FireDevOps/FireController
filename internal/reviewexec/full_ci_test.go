@@ -194,12 +194,17 @@ func TestFullCISettingsValidate(t *testing.T) {
 
 func setFullCISetting(t *testing.T, f *attemptFixture, key, value string) {
 	t.Helper()
+	setFullCISettingAt(t, f, key, value, 0)
+}
+
+func setFullCISettingAt(t *testing.T, f *attemptFixture, key, value string, revision int64) {
+	t.Helper()
 	mux := http.NewServeMux()
 	opvars.Register(mux, f.store)
-	body := fmt.Sprintf(`{"scope":"project","value":%q,"expected_revision":0}`, value)
+	body := fmt.Sprintf(`{"scope":"project","value":%q,"expected_revision":%d}`, value, revision)
 	req := httptest.NewRequest(http.MethodPut, "/api/v1/projects/"+attemptProject+"/settings/"+key, strings.NewReader(body))
 	req.Header.Set("Authorization", "Bearer "+f.admin)
-	req.Header.Set("Idempotency-Key", "full-ci-"+key)
+	req.Header.Set("Idempotency-Key", fmt.Sprintf("full-ci-%s-%d", key, revision))
 	w := httptest.NewRecorder()
 	mux.ServeHTTP(w, req)
 	if w.Code != 200 {
@@ -229,6 +234,7 @@ func fullCIQueueFixture(t *testing.T, queue ...int64) (*attemptFixture, func() [
 		defer restacks.mu.Unlock()
 		clear(fullCI.last)
 		clear(fullCI.labelled)
+		clear(fullCI.stackWait)
 		delete(fullCINextPosition, attemptProject)
 	})
 	var calls []FullCITarget
@@ -335,5 +341,78 @@ func TestFullCIMissingRunKeepsLabelAndExplainsComparison(t *testing.T) {
 	defer restacks.mu.Unlock()
 	if fullCI.labelled[fullCIPullKey(target.ProjectID, 2, target.Label)] != target.Head || !fullCI.last[fullCIKey(target.ProjectID, 2, target.Head, target.Status)].startedAt.IsZero() {
 		t.Fatal("lost the label or consumed the rerun")
+	}
+}
+
+// Only the first PRs of a stack get their full run. A deeper one waits for its
+// place, shows that on its card, and gets its look as soon as it moves up.
+func TestFullCIStackDepthHoldsDeeperPRs(t *testing.T) {
+	f, _ := fullCIQueueFixture(t, 2, 4, 6)
+	pulls := publishQueueTopology(t, f)
+	var calls []FullCITarget
+	f.e.SetFullCIRunner("test-capability", func(_ context.Context, target FullCITarget) (FullCIOutcome, error) {
+		calls = append(calls, target)
+		if target.StackWaiting {
+			return FullCIOutcome{Outcome: "stack_waiting", State: "pending"}, nil
+		}
+		return FullCIOutcome{Outcome: "started", State: "pending"}, nil
+	})
+	pass := func() []FullCITarget {
+		t.Helper()
+		calls = nil
+		f.e.fullCIPass(t.Context(), io.Discard)
+		return calls
+	}
+	for _, n := range []int64{2, 4, 6} {
+		closeLanes(t, f, n)
+	}
+
+	// Every depth by default.
+	if got := pass(); len(got) != 3 || got[0].StackWaiting || got[1].StackWaiting || got[2].StackWaiting {
+		t.Fatalf("default depth: %+v", got)
+	}
+	restacks.mu.Lock()
+	clear(fullCI.last)
+	clear(fullCI.labelled)
+	restacks.mu.Unlock()
+
+	// #2 is based on main (place 1), #4 on #2 (place 2), #6 on main.
+	setFullCISetting(t, f, settingsmodel.FullCIStackDepth, "1")
+	got := pass()
+	if len(got) != 3 {
+		t.Fatalf("depth 1: %+v", got)
+	}
+	for _, target := range got {
+		if target.StackWaiting != (target.PullNumber == 4) {
+			t.Fatalf("depth 1 held the wrong PR: %+v", got)
+		}
+	}
+	progress, err := f.e.ReadRoundProgress(t.Context(), evidenceReadScope(t, f, attemptProject, f.reader), []int64{2, 4, 6})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range progress.Items {
+		if item.FullCIStackWait != (item.PullNumber == 4) {
+			t.Fatalf("card shows the wrong wait: %+v", progress.Items)
+		}
+	}
+	for _, b := range fullCIBlocked(time.Now().Add(5 * time.Hour)) {
+		if b.PullNumber == 4 {
+			t.Fatalf("a PR waiting for its place is reported overdue: %+v", b)
+		}
+	}
+	if !fullCIStackWaiting(attemptProject, 4, pulls[4].HeadSHA) {
+		t.Fatal("wait not remembered for the head")
+	}
+
+	// Moving up (here: a deeper allowance) gets its look on the next pass,
+	// without waiting for the recheck.
+	setFullCISettingAt(t, f, settingsmodel.FullCIStackDepth, "2", 1)
+	got = pass()
+	if len(got) != 1 || got[0].PullNumber != 4 || got[0].StackWaiting || !got[0].Rerun {
+		t.Fatalf("moved-up PR not started: %+v", got)
+	}
+	if fullCIStackWaiting(attemptProject, 4, pulls[4].HeadSHA) {
+		t.Fatal("card still shows a wait after the run started")
 	}
 }

@@ -416,6 +416,15 @@ export function reviewQueueBadge(
       text: 'Review status unknown',
       description: 'New rounds are closed, but the stage of existing pending reviews is unavailable.',
     };
+  // Only the first PRs of a stack get their full CI run; a deeper one waits
+  // for its place, so say so rather than look stuck.
+  if (progress?.pull_number === pull.number && progress.full_ci_stack_wait)
+    return {
+      kind: 'closed',
+      text: 'Review closed · full CI waits',
+      description:
+        'Current configured channels allow no further rounds. Its full CI runs once it moves up to one of the first PRs in its stack; this is not a merge-readiness verdict.',
+    };
   return {
     kind: 'closed',
     text: 'Review closed',

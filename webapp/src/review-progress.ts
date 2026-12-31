@@ -73,6 +73,8 @@ export interface ReviewProgressItem {
   subagent_pending?: number;
   /** A saved review record of this PR can’t be read, so it has no channels. */
   unreadable?: boolean;
+  /** Reviews closed, but the head's full CI waits for this PR's place in its stack. */
+  full_ci_stack_wait?: boolean;
   hostedLaneHold?: HostedLaneHold;
   hostedCooldownUntil?: string;
   hostedCooldownChatLimit?: boolean;

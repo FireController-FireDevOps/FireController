@@ -120,7 +120,7 @@ var fields = map[string]map[string]string{
 		"project_id": slug, "evaluated_at": show, "items": inside("ReviewProgressItem"),
 		"hosted_lane_hold": omit, "hosted_cooldown_until": omit, "hosted_cooldown_chat_limit": omit,
 	},
-	"ReviewProgressItem": {"pull_number": show, "channels": inside("ReviewRoundProgress"), "unreadable": show, "subagent_pending": omit, "incoming_routes_pending": omit},
+	"ReviewProgressItem": {"pull_number": show, "channels": inside("ReviewRoundProgress"), "unreadable": show, "subagent_pending": omit, "incoming_routes_pending": omit, "full_ci_stack_wait": show},
 	"ReviewRoundProgress": {
 		"channel": show, "configured": show, "revision": show, "epoch": show, "closed": show, "minimum": show, "maximum": show,
 		"maximum_unbounded": show, "taper": show, "used": show, "dry": show, "tapered": show, "pending": show, "pending_execution": show,

@@ -350,6 +350,11 @@ describe('current review position badges', () => {
   it('uses current controls for closure without converting missing controls into completion', () => {
     const progress: ReviewProgressItem = { pull_number: 2, channels: [control('hosted', true), control('cli', true)] };
     expect(reviewQueueBadge(pull(2), progress)?.text).toBe('Review closed');
+    // A deeper stacked PR says its full CI waits for its place, so it does not look stuck.
+    expect(reviewQueueBadge(pull(2), { ...progress, full_ci_stack_wait: true })).toMatchObject({
+      kind: 'closed',
+      text: 'Review closed · full CI waits',
+    });
     // Open incoming routes keep a closed PR from looking finished.
     expect(reviewQueueBadge(pull(2), { ...progress, incoming_routes_pending: 3 })).toMatchObject({
       kind: 'incoming',

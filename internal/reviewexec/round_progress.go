@@ -70,6 +70,9 @@ type RoundProgressItem struct {
 	// Unreadable marks a PR with a saved review record that cannot be read.
 	// Its channels are empty; the other PRs keep theirs.
 	Unreadable bool `json:"unreadable,omitempty"`
+	// FullCIStackWait: reviews closed but the head's full run waits for
+	// this PR's place in its stack (settings.review.full_ci_stack_depth).
+	FullCIStackWait bool `json:"full_ci_stack_wait,omitempty"`
 }
 
 type RoundProgress struct {
@@ -172,6 +175,9 @@ func (e *Engine) readRoundProgress(ctx context.Context, scope core.Scope, number
 				return err
 			}
 			out.Items = append(out.Items, item)
+		}
+		if err := addFullCIStackWaits(ctx, tx, scope.ProjectID, out.Items); err != nil {
+			return err
 		}
 		if (view.queueDetails || view.queuePlace) && queueRevision > 0 {
 			// Preserve the actual wait and round status if optional tooltip

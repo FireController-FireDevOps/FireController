@@ -132,6 +132,27 @@
     "restart_required": false
   },
   {
+    "key": "settings.review.full_ci_stack_depth",
+    "type": "integer",
+    "read_authority": "project_read",
+    "write_authority": {
+      "project": "project_admin"
+    },
+    "description": "Start full CI on review close only for the first this many PRs of each stack, counting the PR based on the delivery branch as 1. A deeper PR whose reviews closed waits for its place: once PRs below it merge and it moves up, its full run starts by itself. 0 means every depth.",
+    "default": "0",
+    "values": [],
+    "scopes": [
+      "project"
+    ],
+    "effect": "live",
+    "effect_boundary": "before_full_ci_rerun",
+    "instance_off_veto": false,
+    "restart_required": false,
+    "minimum": 0,
+    "maximum": 100,
+    "unit": "PRs"
+  },
+  {
     "key": "settings.review.cli_dispatch",
     "type": "enum",
     "read_authority": "project_read",

@@ -25,7 +25,8 @@ type fullCIProvider interface {
 // labelled. A finished status whose description names another test merge
 // ("merge <SHA>") than the PR's current one is stale: the base moved without
 // a new head, and a rerun would only repeat the old merge, so it is reported
-// as stale_merge. See docs/review-source.md#full-ci-on-review-close.
+// as stale_merge. A pending head deeper in its stack than the project allows
+// is reported as stack_waiting and left alone. See docs/review-source.md#full-ci-on-review-close.
 func NewFullCIRunner(provider fullCIProvider) reviewexec.FullCIRunner {
 	return func(ctx context.Context, t reviewexec.FullCITarget) (reviewexec.FullCIOutcome, error) {
 		repo, err := provider.Repository(ctx, t.RepositoryID)
@@ -50,6 +51,9 @@ func NewFullCIRunner(provider fullCIProvider) reviewexec.FullCIRunner {
 				}
 				return reviewexec.FullCIOutcome{Outcome: "stale_merge", State: state}, nil
 			}
+		}
+		if state == "pending" && t.ReviewsClosed && t.StackWaiting {
+			return reviewexec.FullCIOutcome{Outcome: "stack_waiting", State: state}, nil
 		}
 		if state == "pending" && t.ReviewsClosed {
 			if err := provider.AddPullLabel(ctx, repo.FullName, t.PullNumber, t.Label); err != nil {
