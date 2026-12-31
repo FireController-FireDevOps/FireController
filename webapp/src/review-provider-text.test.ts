@@ -1,3 +1,4 @@
+import type { Nodes } from 'mdast';
 import { fromMarkdown } from 'mdast-util-from-markdown';
 import { describe, expect, it } from 'vitest';
 import { reviewMarkdownNeedsLiteral, reviewProviderText, reviewTextExcerpt } from './review-provider-text';
@@ -1819,5 +1820,54 @@ describe('HTML finding heading layout', () => {
       steps,
       list(false, item(prose('First'), { type: 'code', value: '# Heading' }, prose('Tail'))),
     ]);
+  });
+});
+
+describe('code beside list tags in an HTML finding', () => {
+  const code = (value: string) => {
+    const found: { value: string; path: string }[] = [];
+    const visit = (node: Nodes, path: string) => {
+      if (node.type === 'code') found.push({ value: node.value, path });
+      if ('children' in node) for (const child of node.children) visit(child, `${path}/${node.type}`);
+    };
+    visit(fromMarkdown(value), '');
+    return found;
+  };
+  const inItem = '/root/list/listItem';
+
+  it('reads the list after a longer fence that holds a shorter one', () => {
+    const detail =
+      '<li><div>Example:</div>\n\n````text\n```\n````\n\n<ul><li>After</li></ul>\n\n```text\nx\n```\n</li>';
+    const output = reviewProviderText(detail, '');
+    expect(output.full).toBe('Example:\n\n````text\n```\n````\n\n- After\n\n```text\nx\n```');
+    expect(output.rationale).toBe('Example:\n\n- After');
+  });
+
+  it.each([
+    ['first in an item', '<ul><li>\n\n    x\n\n</li></ul>', 'x', inItem, ''],
+    ['several lines first', '<ol><li>\n\n    x\n\n      y\n\nafter</li></ol>', 'x\n\n  y', inItem, '1. after'],
+    ['after text', '<ul><li>Text\n\n    x\n\nafter</li></ul>', 'x', inItem, '- Text\n\n  after'],
+    ['indented with a tab', '<ol><li>Text\n\n\tx\n</li></ol>', 'x', inItem, '1. Text'],
+    ['after a wrapper', '<ul><li><div>\n\n    x\n\nafter</div></li></ul>', 'x', inItem, '- after'],
+    ['after a nested list', '<ul><li>a<ul><li>b</li></ul>\n\n    x\n\nc</li></ul>', 'x', inItem, '- a\n  - b\n\n  c'],
+    ['after a whole list', '<ul><li>a</li></ul>\n\n    x\n\nend', 'x', '/root', '- a\n\nend'],
+    ['holding list tags', '<ul><li>\n\n    <li>x</li>\n\nafter</li></ul>', '<li>x</li>', inItem, '- after'],
+  ])('keeps indented code %s', (_name, list, value, path, rationale) => {
+    const output = reviewProviderText(`<li><div>Steps:</div>${list}</li>`, '');
+    expect(code(output.full)).toEqual([{ value, path }]);
+    expect(output.rationale).toBe(`Steps:\n\n${rationale}`.trim());
+  });
+
+  it.each([
+    ['- ```\n  x\n  ```\n\n  after\n- b', '- after\n- b'],
+    ['-\n  ```\n  x\n  ```\n\n  after\n\n  more', '- after\n\n  more'],
+    ['-     x\n\n  after', '- after'],
+    ['1. ```\n   x\n   ```\n\n   ```\n   y\n   ```\n\n   after', '1. after'],
+    ['- a\n  - ```\n    x\n    ```\n\n    after', '- a\n  - after'],
+    ['- ```\n  x\n  ```', ''],
+  ])('keeps the rest of an item in it when the rationale omits its first code (%j)', (detail, rationale) => {
+    const output = reviewProviderText(detail, '');
+    expect(output.full).toBe(detail);
+    expect(output.rationale).toBe(rationale);
   });
 });
