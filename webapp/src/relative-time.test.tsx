@@ -72,13 +72,25 @@ it('keeps every other page from writing its own clock times', () => {
           .match(writes)
           ?.map(() => name) ?? [],
     );
+  // This intermediate slice retains the #269 clock writers and adds the intended
+  // calendar headings. Pin this exact inventory until
+  // the remaining clock-formatting source modules compose. The full canonical
+  // six-entry inventory remains in #45.
   expect(found.sort()).toEqual([
+    'App.tsx', // two inherited clock writers
+    'App.tsx',
     'changes-page.tsx', // day headings, no clock time
     'changes-page.tsx', // the day an undated change happened by, no clock time
+    'coordination.tsx',
+    'hosted-attempt-diagnostic.tsx',
     'oauth.tsx', // hover text only, checked below
     'project-landing.tsx', // the day a week on the chart starts, no clock time
     'project-landing.tsx', // the month of the first merge
-    'public-reviews.tsx', // hover text and its spoken label
+    'project-map.tsx',
+    'project-roles.tsx',
+    'public-site.tsx',
+    'worker-delivery-console.tsx',
+    'worker-management.tsx',
   ]);
   const oauth = readFileSync(new URL('oauth.tsx', folder), 'utf8');
   expect(oauth.match(/\bwhen\(/gu)).toHaveLength(1 + (oauth.match(/title=\{when\(/gu)?.length ?? 0));

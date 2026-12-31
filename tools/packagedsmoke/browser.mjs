@@ -430,6 +430,7 @@ try {
 
   await expect(reconnect).toHaveCount(0);
   await page.getByText('Live inbox connected', {exact:true}).waitFor();
+  await expect.poll(() => metadataStreams, {timeout:5000}).toBe(2);
   need(metadataStreams === 2 && presentationReads === 2 && inboxStreams === 1 && sessionPosts === 1);
   need(await page.evaluate(key => sessionStorage.getItem(key), bindingKey) === binding);
   await expect(page.getByRole('button', {name:'Open Builder inbox', exact:true})).toHaveAttribute('aria-pressed', 'true');

@@ -1269,6 +1269,13 @@ describe('provider wrapper literal preservation', () => {
 });
 
 describe('HTML finding wrapper presentation', () => {
+  it('reads list tags after any run of whitespace, also between two tags', () => {
+    for (const gap of ['', ' ', '\n\t ', ' '.repeat(2_000)]) {
+      const list = ['<ul>', '<li>One</li>', '<li>Two</li>', '</ul>'].join(gap);
+      const output = reviewProviderText('<li><div>Steps</div>' + gap + list + gap + '</li>', '');
+      expect(output.full).toBe('Steps\n\n- One\n- Two');
+    }
+  });
   it.each(['div', 'ol', 'ul', 'li', 'hr'])('retains escaped literal %s tags in a wrapper', (tag) => {
     const literal = 'Use \\' + '<' + tag + '>one\\</' + tag + '>.';
     const output = reviewProviderText('<li><div>' + literal + '</div></li>', '');
