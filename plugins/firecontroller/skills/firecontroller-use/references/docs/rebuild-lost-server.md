@@ -57,7 +57,7 @@ Without the browser build, `fcd` works but its website answers 503.
 
 ## 3. Fetch and restore
 
-Follow `how-to-restore/HOW-TO-RESTORE.txt` in the cloud folder. It gives the connection settings and a ready `offsite.json` for that destination. If the note is missing, write `/private/offsite.json` from the [example](https://github.com/FireController-FireDevOps/FireController/blob/58815b6f9a12b0e6628cb0798a23aff8533d6a61/examples/offsite/offsite.json):
+Follow `how-to-restore/HOW-TO-RESTORE.txt` in the cloud folder. It gives the connection settings and a ready `offsite.json` for that destination. If the note is missing, write `/private/offsite.json` from the [example](https://github.com/FireController-FireDevOps/FireController/blob/96d021293f2c7a36c12840ca4c6b2d75d035af3a/examples/offsite/offsite.json):
 
 - Set `rclone_binary` to `/private/rclone` and `rclone_config` to `/private/rclone.conf`. Recreate the provider login and matching crypt configuration in that private file using the saved backup key and the provider account. Keep both the file and its directory private.
 - Set `instance_id` to the old instance. List it with `/private/rclone --config /private/rclone.conf lsf REMOTE:`, using the encrypted remote and folder.
@@ -70,7 +70,7 @@ fcd backup-fetch --config /private/offsite.json --destination /private/fetched
 fcd restore --bundle /private/fetched/BACKUP_ID --data-dir /private/data --timeout 45m
 ```
 
-If `fcd` refuses the backup's layout, it names the release that can read it: follow [restoring an old backup](restore-old-backup.md). `restore` prints the new `instance_id`. Allow free space for about three times the unpacked backup.
+If `fcd` refuses the backup's layout, it names the release that wrote it, or says why it can't tell: follow [restoring an old backup](restore-old-backup.md). `restore` prints the new `instance_id`. Allow free space for about three times the unpacked backup.
 
 ## 4. Activate
 
@@ -104,7 +104,7 @@ Stop the step 5 daemon cleanly. Keep the old server fenced, the replacement Depl
 1. Inspect the saved Deployment's `/data` volume mount and trace it to the host path or persistent volume. Install the **entire** stopped `/private/data` directory in a fresh, empty volume there, or point the mount at the restored directory. Include the database, any SQLite sidecar files and the review captures. Never overlay a previous installation. Keep an untouched copy until the checks pass.
 2. Set the restored directory and contents to the controller's UID and GID (`65532:65532` in the supplied image). Preserve private permissions. Check that the controller can read and write the mounted directory.
 3. Restore the kit's `files/` with their owners. Check `kit.json` for skipped paths. Restore or recreate the offsite batch and destination settings under `/etc/firecontroller` before enabling timers. Check for custom paths in each unit and rebuild any settings stored elsewhere. Remove server-generated fields such as `status`, `uid` and `resourceVersion` from the objects in `kubernetes/` before applying them. Keep replicas at zero and leave ingress disabled. Certificates will be issued again. Without a kit, use `set-up-files.zip` from the cloud folder as a reference. Read [the omissions list](offsite-backups.md#the-key-beside-the-backups) if present. Recreate missing settings, including service commands, ConfigMaps and network rules, before applying any objects or starting services. Restore file ownership and recreate the logins as the cloud note describes.
-   **Keep the backup timers disabled.** On hosts managed by `deploy.py`, the kit saves the helper selector and service drop-ins but skips the `releases` directory. The controller image cannot supply those host executables. Under `/var/lib/firecontroller/operator-offsite-v1` (or the configured path), inspect `helper-generation.json` and stop if a rollout is pending. For each current and previous entry, install the verified host binary for its exact source as `releases/<source>/fcd` with mode `0555`. Use real directories and regular files. Compare each SHA-256 with the selector as [the launcher](https://github.com/FireController-FireDevOps/FireController/blob/58815b6f9a12b0e6628cb0798a23aff8533d6a61/tools/deploy/helper_generation.py) does. If a binary is unavailable or mismatched, keep the timers off until the generation is reconciled.
+   **Keep the backup timers disabled.** On hosts managed by `deploy.py`, the kit saves the helper selector and service drop-ins but skips the `releases` directory. The controller image cannot supply those host executables. Under `/var/lib/firecontroller/operator-offsite-v1` (or the configured path), inspect `helper-generation.json` and stop if a rollout is pending. For each current and previous entry, install the verified host binary for its exact source as `releases/<source>/fcd` with mode `0555`. Use real directories and regular files. Compare each SHA-256 with the selector as [the launcher](https://github.com/FireController-FireDevOps/FireController/blob/96d021293f2c7a36c12840ca4c6b2d75d035af3a/tools/deploy/helper_generation.py) does. If a binary is unavailable or mismatched, keep the timers off until the generation is reconciled.
 
    Restore the launcher and lease files with their original permissions. Run `systemctl daemon-reload` and inspect `systemctl cat firecontroller-backup-health.service firecontroller-offsite-batch.service`. Check that both effective commands use the restored launcher, selector and releases directory, and that the service accounts can use them. Resume timers only after step 7 and verify a fresh health report and batch result.
 
@@ -129,7 +129,7 @@ Check on GitHub what the old server did after the backup was taken, then stop th
 ## 8. Reconnect everyone
 
 - Each person and agent needs a new login and a profile with the new instance ID. Connected apps have to sign in again, and connector tokens have to be [made again](remote-mcp.md#operator-setup).
-- The [wake helper](https://github.com/FireController-FireDevOps/FireController/blob/58815b6f9a12b0e6628cb0798a23aff8533d6a61/tools/wake/README.md) uses those profiles; check it with `fc-wake -check`.
+- The [wake helper](https://github.com/FireController-FireDevOps/FireController/blob/96d021293f2c7a36c12840ca4c6b2d75d035af3a/tools/wake/README.md) uses those profiles; check it with `fc-wake -check`.
 - [Set up offsite backups](offsite-backups.md#installation-and-authentication) for the new instance ID, with new state folders, and run one round trip. The old copies stay where they are and are no longer thinned out.
 - Make a new server kit.
 
@@ -159,5 +159,7 @@ Later that day the same backup was fetched and restored three times, once from e
 | OneDrive | 4 min 23 s | 3 min 34 s |
 
 The server kit tool saved the real server later that day: 195 files, all matching the server apart from status files that change every minute and two that were removed in between. A kit has not yet been used to set up a new server.
+
+On 31 December 2026 the release choice was practised with synthetic data. A folder behind an encrypted rclone remote stood in for the cloud, and the source server was deleted first. A build with a newer layout refused the backup and named the commit that wrote it. That commit was fetched from GitHub and built, and it fetched, restored and activated the copy; the newer build then migrated it and served its project and job without a network. A backup from before this record was reported as "Version unknown" and still restored.
 
 Gaps found: the server's set-up was saved nowhere else (now the server kit), no page covered the whole job (now this one), the example offsite settings refused a backup this size, and the build steps for an old release left out the website.

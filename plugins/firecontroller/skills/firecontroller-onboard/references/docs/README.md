@@ -1,6 +1,6 @@
 # Design and delivery
 
-Start with the [project overview](https://github.com/FireController-FireDevOps/FireController/blob/58815b6f9a12b0e6628cb0798a23aff8533d6a61/README.md). For the user’s decisions, see the [behaviour register](behaviour-register.md).
+Start with the [project overview](https://github.com/FireController-FireDevOps/FireController/blob/96d021293f2c7a36c12840ca4c6b2d75d035af3a/README.md). For the user’s decisions, see the [behaviour register](behaviour-register.md).
 
 ## Start here
 

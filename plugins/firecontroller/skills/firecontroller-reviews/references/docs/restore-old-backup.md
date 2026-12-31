@@ -4,9 +4,17 @@ A release only inspects and restores a backup with its own database layout, and 
 
 ## 1. Find the release
 
-Run `fcd backup-fetch` ([offsite](offsite-backups.md#operator-commands)) or `fcd backup-inspect` with any release. If the layouts differ it refuses the backup and names the commit that wrote the backup, for example `Restore it with the release that wrote it, 24047d769….`
+Run `fcd backup-fetch` ([offsite](offsite-backups.md#operator-commands)) or `fcd backup-inspect` with any release that has [this record](backups.md#which-release-wrote-a-backup). Neither needs the old server.
 
-Backups made before releases recorded their commit are refused with the differing layout versions only. Use the listed release for the matching row. Version numbers alone cannot establish compatibility. Two builds can expect different table definitions under the same stamp. Keep the original archive untouched. Before using any other build, run its `fcd backup-inspect` on a private copy and confirm that both the versions and the [physical catalog](backups.md) pass validation.
+| What it says | What to do |
+| --- | --- |
+| It succeeds | Restore with the release you are running. `written_by` names the writer, or says `unknown`. |
+| `Restore it with the release that wrote it, COMMIT.` | Continue with [step 2](#2-build-it) and that commit. |
+| `A modified build of COMMIT wrote it` | Try that commit. Restore only if its `backup-inspect` accepts the backup. |
+| `Version unknown: …`, with a release that last served the database | Try that release first, but it may not be the writer. Restore only if its `backup-inspect` accepts the backup. |
+| `Version unknown: …`, without one | Use the versions in the message, as below. |
+
+Backups from before releases recorded any commit are refused with the differing layout versions only. Use the listed release for the matching row. Version numbers alone cannot establish compatibility. Two builds can expect different table definitions under the same stamp. Keep the original archive untouched. Before using any other build, run its `fcd backup-inspect` on a private copy and confirm that both the versions and the [physical catalog](backups.md) pass validation.
 
 The version numbers below come from `baselineDomainVersions` in each listed commit's `internal/core/schema_baseline.go`. They narrow the search for a compatible build. Check the full map and inspect the backup before restoring.
 
@@ -26,7 +34,7 @@ git show COMMIT:internal/core/schema_baseline.go | grep -A80 'baselineDomainVers
 
 ## 2. Build it
 
-The server keeps only the last few releases, under `operator-offsite-v1/releases/COMMIT/fcd`. Build any other from Git with the Go version in its `go.mod`:
+The server keeps only the last few releases, under `operator-offsite-v1/releases/COMMIT/fcd`. Build any other from Git with the Go version in its `go.mod`. If your clone doesn't have the commit, run `git fetch origin COMMIT` first, with all 40 characters:
 
 ```sh
 git worktree add --detach ../fc-COMMIT COMMIT
