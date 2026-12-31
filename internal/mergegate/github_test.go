@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"reflect"
@@ -528,5 +529,113 @@ func TestGitHubAppUsesEachRepositorysOwnInstallationOnly(t *testing.T) {
 		if _, err := NewGitHubApp(81, bad, keyPEM, nil); err == nil {
 			t.Fatalf("accepted installations %v", bad)
 		}
+	}
+}
+
+// A success that GitHub never stored must not hold the project for good. Until
+// it is too late for that write to land, nothing may be posted over it.
+func TestGitHubAppRecoversFromASuccessThatNeverLanded(t *testing.T) {
+	pending := Check{SHA: githubTestSHA, ExternalID: "comparison-5", Summary: "Waiting"}
+	success := pending
+	success.Conclusion, success.Summary = "success", "Reviewed"
+	current, lost, writes := githubTestStatus(pending), true, 0
+	client := newGitHubTestFixture(t, func(request *http.Request) (*http.Response, error) {
+		if request.Method == http.MethodGet {
+			return githubTestInventory(t, current), nil
+		}
+		writes++
+		if lost {
+			return nil, errors.New("connection lost")
+		}
+		var posted statusPayload
+		readGitHubTestRequest(t, request, &posted)
+		current = githubStatus{statusPayload: posted, ID: 130, Creator: githubTestActor}
+		return githubTestResponse(t, http.StatusCreated, current), nil
+	})
+	revoked := pending
+	revoked.Summary, revoked.OnlyExisting = "Withdrawn", true
+	if client.app.Publish(t.Context(), "owner/repo", success) == nil {
+		t.Fatal("accepted a lost success")
+	}
+	lost = false
+	client.now = client.now.Add(unknownWriteLimit - time.Second)
+	if client.app.Publish(t.Context(), "owner/repo", revoked) == nil || writes != 1 {
+		t.Fatal("posted over a success that could still land", writes)
+	}
+	client.now = client.now.Add(time.Second)
+	if err := client.app.Publish(t.Context(), "owner/repo", revoked); err != nil || current.Description != "Withdrawn" {
+		t.Fatal("the lost success still blocks its revocation", err, current)
+	}
+	if err := client.app.Publish(t.Context(), "owner/repo", success); err != nil || current.State != "success" {
+		t.Fatal("the lost success still blocks approval", err, current)
+	}
+}
+
+func TestGitHubAppLostHoldsLeaveRoomForRevocations(t *testing.T) {
+	check := Check{SHA: githubTestSHA, ExternalID: "comparison-5", Conclusion: "success", Summary: "Approved"}
+	current := githubTestStatus(check)
+	client := newGitHubTestFixture(t, func(request *http.Request) (*http.Response, error) {
+		if request.Method == http.MethodGet {
+			return githubTestInventory(t, current), nil
+		}
+		var posted statusPayload
+		readGitHubTestRequest(t, request, &posted)
+		current = githubStatus{statusPayload: posted, ID: 130, Creator: githubTestActor}
+		return githubTestResponse(t, http.StatusCreated, current), nil
+	})
+	fill := func(state string) {
+		for i := range maxUnknownWrites {
+			client.app.unknownWrites[fmt.Sprintf("owner/repo/%d", i)] = unknownWrite{statusPayload{State: state}, client.now}
+		}
+	}
+	check.Conclusion, check.OnlyExisting = "", true
+	fill("success")
+	if client.app.Publish(t.Context(), "owner/repo", check) == nil || len(client.app.unknownWrites) != maxUnknownWrites {
+		t.Fatal("forgot unconfirmed approvals")
+	}
+	fill("pending")
+	if err := client.app.Publish(t.Context(), "owner/repo", check); err != nil || current.State != "pending" {
+		t.Fatal("lost holds on old commits blocked a revocation", err)
+	}
+}
+
+// A commit that was once a test merge can become a PR's head. Approving it
+// moves the claim while the status still blocks.
+func TestGitHubAppApprovesAHeadThatWasAComparison(t *testing.T) {
+	current := githubTestStatus(Check{SHA: githubTestSHA, ExternalID: "comparison-5", Summary: "Revoked"})
+	client := newGitHubTestFixture(t, func(request *http.Request) (*http.Response, error) {
+		if request.Method == http.MethodGet {
+			return githubTestInventory(t, current), nil
+		}
+		var posted statusPayload
+		readGitHubTestRequest(t, request, &posted)
+		current = githubStatus{statusPayload: posted, ID: current.ID + 1, Creator: githubTestActor}
+		return githubTestResponse(t, http.StatusCreated, current), nil
+	})
+	head := headCheck(5, githubTestSHA)
+	head.OnlyExisting = false
+	for _, conclusion := range []string{"", "success"} {
+		head.Conclusion = conclusion
+		if err := client.app.Publish(t.Context(), "owner/repo", head); err != nil {
+			t.Fatalf("%q: %v", conclusion, err)
+		}
+	}
+	if current.State != "success" {
+		t.Fatalf("head left at %s", current.State)
+	}
+}
+
+func TestGitHubAppReportsAnotherAccountsStatus(t *testing.T) {
+	check := Check{SHA: githubTestSHA, ExternalID: "comparison-5", Summary: "Waiting", OnlyExisting: true}
+	foreign := githubTestStatus(check)
+	foreign.Creator.ID++
+	client := newGitHubTestFixture(t, func(request *http.Request) (*http.Response, error) {
+		if request.Method != http.MethodGet {
+			t.Fatal("wrote over another account's status")
+		}
+		return githubTestInventory(t, foreign), nil
+	})
+	if err := client.app.Publish(t.Context(), "owner/repo", check); !errors.Is(err, errForeignStatus) {
+		t.Fatal(err)
 	}
 }

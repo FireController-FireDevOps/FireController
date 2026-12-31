@@ -1049,3 +1049,30 @@ func TestMergeGateReportsWhatEachPassDecidedAndWithdrew(t *testing.T) {
 		t.Fatal("a failed pass still reports states")
 	}
 }
+
+type foreignPublisher struct {
+	*gateFixture
+	sha string
+}
+
+func (p foreignPublisher) Publish(ctx context.Context, repo string, check Check) error {
+	if check.SHA == p.sha {
+		return errForeignStatus
+	}
+	return p.gateFixture.Publish(ctx, repo, check)
+}
+
+// Another account's status on an unqueued PR is not the gate's to retire, and
+// must not cost the queued PRs their approval. On a PR being judged it still does.
+func TestMergeGateIgnoresAnotherAccountsStatusOnAnUnqueuedPR(t *testing.T) {
+	f := newGateFixture()
+	f.pulls = append(f.pulls, reviewprovider.MergeGatePull{Number: 9, HeadRepositoryID: 1, HeadRef: "other", BaseRef: "main", HeadSHA: gateSHA("8"), BaseSHA: gateSHA("c"), MergeHint: gateSHA("9")})
+	config := Project{ID: "project_a", Repository: f.repo.FullName, RepositoryID: f.repo.ID, Branch: "main", NativeChecks: []reviewprovider.RequiredCheck{{Context: "Test", AppID: 1}}}
+	for sha, approved := range map[string]bool{gateSHA("9"): true, gateSHA("d"): false} {
+		clear(f.statuses)
+		err := (&Reconciler{}).Reconcile(t.Context(), f, func(string) Source { return f }, foreignPublisher{f, sha}, config)
+		if (err == nil) != approved || (f.statuses[gateSHA("d")].Conclusion == "success") != approved {
+			t.Fatalf("status on %.1s: approved want %t, err %v, statuses %+v", sha, approved, err, f.statuses)
+		}
+	}
+}

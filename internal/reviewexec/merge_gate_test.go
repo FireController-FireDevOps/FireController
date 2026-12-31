@@ -3,6 +3,8 @@ package reviewexec
 import (
 	"slices"
 	"testing"
+
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 )
 
 func TestMergeGateUsesLaneCompletionAcrossComparisonChanges(t *testing.T) {
@@ -53,4 +55,17 @@ func TestMergeGateUsesLaneCompletionAcrossComparisonChanges(t *testing.T) {
 
 	assessmentPolicy(t, f, 2, []string{"cli", "hosted"})
 	assertReasons(number, "review_configuration_changed")
+}
+
+// A run that waits for a deployment approval may never go on, so it must not
+// stop the gate from starting the required check.
+func TestCIWaitsOnlyForWorkflowsThatWillGoOn(t *testing.T) {
+	for status, waits := range map[string]bool{"queued": true, "in_progress": true, "waiting": false, "completed": false} {
+		o := reviewprovider.CIObservation{State: "unproven", Reason: "ci_required_checks_unproven",
+			Actions: &reviewprovider.ActionsHeadInventory{Runs: []reviewprovider.ActionsHeadRun{{Event: "pull_request", Status: status}}}}
+		o.Assessment.Checks = []reviewprovider.RequiredCIAssessmentCheck{{Context: "Test", State: "unproven", Reason: "ci_required_check_missing"}}
+		if CIWaitingForRequiredWorkflow(o) != waits {
+			t.Errorf("%s: want waiting %t", status, waits)
+		}
+	}
 }

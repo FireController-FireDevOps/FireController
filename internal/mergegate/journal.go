@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 )
@@ -23,6 +24,12 @@ type journalEntry struct {
 	Basis      string
 }
 
+// ownerOnly reports a file no other account can use. Windows has no such mode
+// bits; there the operator restricts the file with an access list.
+func ownerOnly(info os.FileInfo) bool {
+	return runtime.GOOS == "windows" || info.Mode().Perm()&0077 == 0
+}
+
 // NewReconciler opens inert local revocation records. A malformed or unreadable
 // journal prevents publishing new approvals.
 func NewReconciler(path string, repositoryID int64) (*Reconciler, error) {
@@ -31,7 +38,7 @@ func NewReconciler(path string, repositoryID int64) (*Reconciler, error) {
 	if errors.Is(err, os.ErrNotExist) {
 		return r, nil
 	}
-	if err != nil || !before.Mode().IsRegular() || before.Mode().Perm()&0077 != 0 || before.Size() > journalLimit {
+	if err != nil || !before.Mode().IsRegular() || !ownerOnly(before) || before.Size() > journalLimit {
 		return nil, errors.New("merge gate revocation journal is unavailable or unsafe")
 	}
 	f, err := os.Open(path)
@@ -40,7 +47,7 @@ func NewReconciler(path string, repositoryID int64) (*Reconciler, error) {
 	}
 	defer f.Close()
 	after, err := f.Stat()
-	if err != nil || !os.SameFile(before, after) || after.Mode().Perm()&0077 != 0 {
+	if err != nil || !os.SameFile(before, after) || !ownerOnly(after) {
 		return nil, errors.New("merge gate revocation journal is unavailable or unsafe")
 	}
 	data, err := io.ReadAll(io.LimitReader(f, journalLimit+1))
@@ -118,6 +125,9 @@ func (r *Reconciler) save() error {
 	closeErr := f.Close()
 	if err != nil || closeErr != nil || os.Rename(f.Name(), r.journal) != nil {
 		return errors.New("merge gate revocation journal write failed")
+	}
+	if runtime.GOOS == "windows" {
+		return nil // Windows can't sync a directory.
 	}
 	d, err := os.Open(dir)
 	if err != nil {

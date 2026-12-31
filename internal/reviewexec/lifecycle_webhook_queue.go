@@ -44,7 +44,8 @@ type webhookHintQueue struct {
 func webhookHintKey(h githubhook.Hint) string {
 	pulls := slices.Clone(h.PullNumbers)
 	slices.Sort(pulls)
-	return fmt.Sprint(h.RepositoryID, h.Metadata, h.CI, h.HeadSHA, h.BaseRef, h.BranchRef, pulls, h.CheckName, h.Progress)
+	// Quoted, so text can't move from one field into the next.
+	return fmt.Sprintf("%d %t %t %q %q %q %d %q %t", h.RepositoryID, h.Metadata, h.CI, h.HeadSHA, h.BaseRef, h.BranchRef, pulls, h.CheckName, h.Progress)
 }
 
 // QueueGitHubHint accepts a webhook hint without waiting for its admission.

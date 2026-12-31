@@ -29,6 +29,10 @@ const MaxBodyBytes = 25 << 20
 // Bodies above largeBodyBytes, or of unknown size, are read one at a time.
 const largeBodyBytes = 1 << 20
 const largeBodyWait = 5 * time.Second
+
+// A sender is only verified once its body is in, so one that stalls gives up
+// the large slot before the next large delivery stops waiting for it.
+const largeBodyRead = 4 * time.Second
 const deliveryLimit = 4096
 const deliveryTTL = 10 * time.Minute
 
@@ -86,6 +90,7 @@ type Handler struct {
 	telemetry  hookTelemetry
 	large      chan struct{}
 	largeWait  time.Duration
+	largeRead  time.Duration
 	refused    atomic.Uint64
 }
 
@@ -95,7 +100,7 @@ func New(secret []byte, callback Callback) (*Handler, error) {
 	if len(secret) < 32 || len(secret) > 4096 || callback == nil {
 		return nil, errors.New("githubhook requires a 32..4096-byte secret and a callback")
 	}
-	return &Handler{secret: append([]byte(nil), secret...), callback: callback, deliveries: map[string]*delivery{}, now: time.Now, large: make(chan struct{}, 1), largeWait: largeBodyWait}, nil
+	return &Handler{secret: append([]byte(nil), secret...), callback: callback, deliveries: map[string]*delivery{}, now: time.Now, large: make(chan struct{}, 1), largeWait: largeBodyWait, largeRead: largeBodyRead}, nil
 }
 
 // Refused counts deliveries since start that carried a signature and were
@@ -141,7 +146,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "The delivery body is too large.", http.StatusRequestEntityTooLarge)
 		return
 	}
-	if r.ContentLength < 0 || r.ContentLength > largeBodyBytes {
+	large := r.ContentLength < 0 || r.ContentLength > largeBodyBytes
+	if large {
 		wait := time.NewTimer(h.largeWait)
 		defer wait.Stop()
 		select {
@@ -153,11 +159,15 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		case <-r.Context().Done():
 			outcome = "interrupted"
+			http.Error(w, "The delivery was interrupted.", http.StatusServiceUnavailable)
 			return
 		}
+		// A test recorder has no connection to set a deadline on.
+		_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(h.largeRead))
 	}
 	var buffer bytes.Buffer
-	if r.ContentLength > 0 {
+	if large && r.ContentLength > 0 {
+		// Only the one large delivery reserves its declared size up front.
 		// ReadFrom needs spare room to see the end without growing again.
 		buffer.Grow(int(r.ContentLength) + bytes.MinRead)
 	}
@@ -165,6 +175,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		outcome = "interrupted"
 		http.Error(w, "The delivery body is unavailable.", http.StatusBadRequest)
 		return
+	}
+	if large {
+		_ = http.NewResponseController(w).SetReadDeadline(time.Time{})
 	}
 	body := buffer.Bytes()
 	if len(body) > MaxBodyBytes {
