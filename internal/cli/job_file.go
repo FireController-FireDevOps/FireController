@@ -83,7 +83,10 @@ func readJobFile(path string) ([]byte, string) {
 	if err != nil || !info.Mode().IsRegular() {
 		return nil, "The file in --file can't be read."
 	}
-	if info.Size() == 0 || info.Size() > client.MaxJobFileBytes {
+	if info.Size() == 0 {
+		return nil, "The file in --file is empty. Select a nonempty file."
+	}
+	if info.Size() > client.MaxJobFileBytes {
 		return nil, "A job takes files of at most 1.5 MiB. Crop a larger picture or save it as JPEG."
 	}
 	f, err := os.Open(path)
