@@ -1167,7 +1167,7 @@ describe('findings CodeRabbit writes as one HTML list item', () => {
     expect(value.rationale.split('\n\n')).toEqual([
       '`docs/garden-map.md`, lines `70` · **Functional Correctness** · **Minor** · **Low value**',
       'Without `GARDEN_MAP_LEGEND`, the map uses the default colour labels. The description can be unclear unless a suitable legend already exists.',
-      "Document where to find the colour legend. The preferred labels depend on the reader's selected map style.",
+      'Document where to find the colour legend. The preferred labels depend on the reader&apos;s selected map style.',
     ]);
   });
 
@@ -1244,10 +1244,7 @@ describe('findings CodeRabbit writes as one HTML list item', () => {
 
 describe('provider wrapper literal preservation', () => {
   it.each(['', 'Tail'])('keeps nested paragraphs and following text inside their list item (%j)', (tail) => {
-    const source =
-      '<li><div>Steps:</div><ul><li><div>One<div>More</div>' +
-      tail +
-      '</div></li><li>Two</li></ul></li>';
+    const source = '<li><div>Steps:</div><ul><li><div>One<div>More</div>' + tail + '</div></li><li>Two</li></ul></li>';
     const output = reviewProviderText(source, '');
     for (const value of [output.full, output.rationale]) {
       expect(fromMarkdown(value).children).toMatchObject([
