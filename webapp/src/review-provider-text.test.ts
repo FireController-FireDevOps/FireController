@@ -1608,3 +1608,70 @@ describe('HTML finding top-level list boundaries', () => {
     for (const value of [output.full, output.rationale]) expect(fromMarkdown(value).children).toMatchObject(expected);
   });
 });
+
+describe('HTML finding Markdown block layout', () => {
+  const fence = '\n\n```text\n  x\ny\n```\n\n';
+  const prose = (value: string) => ({ type: 'paragraph', children: [{ value }] });
+  const code = { type: 'code', lang: 'text', value: '  x\ny' };
+  const item = (...children: unknown[]) => ({ type: 'listItem', children });
+  const list = (ordered: boolean, ...children: unknown[]) => ({ type: 'list', ordered, children });
+
+  it('keeps a preserved Markdown block and following plain paragraphs inside the same item', () => {
+    const detail = '<li><div>Steps:</div><ul><li>First' + fence + 'Tail\n\nMore</li><li>Second</li></ul></li>';
+    const output = reviewProviderText(detail, '');
+    expect(fromMarkdown(output.full).children).toMatchObject([
+      prose('Steps:'),
+      list(false, item(prose('First'), code, prose('Tail'), prose('More')), item(prose('Second'))),
+    ]);
+    expect(fromMarkdown(output.rationale).children).toMatchObject([
+      prose('Steps:'),
+      list(false, item(prose('First'), prose('Tail'), prose('More')), item(prose('Second'))),
+    ]);
+  });
+
+  it('keeps Markdown blocks and plain continuations in an ordered nested item', () => {
+    const detail =
+      '<li><div>Steps:</div><ul><li>Outer<ol><li>First' +
+      fence +
+      'Tail</li><li>Second</li></ol></li><li>Another</li></ul></li>';
+    expect(fromMarkdown(reviewProviderText(detail, '').full).children).toMatchObject([
+      prose('Steps:'),
+      list(
+        false,
+        item(prose('Outer'), list(true, item(prose('First'), code, prose('Tail')), item(prose('Second')))),
+        item(prose('Another')),
+      ),
+    ]);
+  });
+
+  it('keeps a Markdown block as the first content of a list item', () => {
+    const detail = '<li><div>Steps:</div><ul><li>' + fence + 'Tail</li><li>Second</li></ul></li>';
+    expect(fromMarkdown(reviewProviderText(detail, '').full).children).toMatchObject([
+      prose('Steps:'),
+      list(false, item(code, prose('Tail')), item(prose('Second'))),
+    ]);
+  });
+
+  it('leaves a top-level Markdown block outside an HTML list', () => {
+    const detail = '<li><div>Steps:</div>' + fence + '<ul><li>First</li></ul></li>';
+    expect(fromMarkdown(reviewProviderText(detail, '').full).children).toMatchObject([
+      prose('Steps:'),
+      code,
+      list(false, item(prose('First'))),
+    ]);
+  });
+
+  it('keeps an inline triple-backtick code span unchanged', () => {
+    const detail = '<li><div>Steps:</div><ul><li>Before ```word``` after</li></ul></li>';
+    expect(fromMarkdown(reviewProviderText(detail, '').full).children).toMatchObject([
+      prose('Steps:'),
+      list(
+        false,
+        item({
+          type: 'paragraph',
+          children: [{ value: 'Before ' }, { type: 'inlineCode', value: 'word' }, { value: ' after' }],
+        }),
+      ),
+    ]);
+  });
+});

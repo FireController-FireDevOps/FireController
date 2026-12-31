@@ -277,7 +277,8 @@ function unwrapHTMLItem(text: string): string {
   // An indented code block can have exactly the provider wrapper's spelling.
   // Keep it literal instead of treating its first line as raw HTML.
   const beginning = text.search(/\S/u);
-  const codeRanges = outline(text).code;
+  const sourceOutline = outline(text);
+  const codeRanges = sourceOutline.code;
   if (codeRanges.some(({ start, end }) => start <= beginning && beginning < end)) return text;
   const references = new Map<string, string>();
   const lists: {
@@ -321,9 +322,71 @@ function unwrapHTMLItem(text: string): string {
   // Preserve parsed Markdown code before interpreting display tags. Callback
   // offsets are relative to the stripped body, not the original source.
   let nextCode = 0;
-  return body.replace(
+  // Insert presentation indentation only after the ordinary renderer has
+  // kept an exact, already-parsed Markdown block unchanged. The recognizer,
+  // escapes and literal handling below remain the sole owners of its bytes.
+  const codeBlocks = new Map(codeRanges.filter(({ block }) => block).map((range) => [range.start, range]));
+  const layout = new Edits();
+  let renderedDelta = 0;
+  let following: { end: number; line: number; indent: string } | undefined;
+  const finishFollowing = (end: number) => {
+    if (!following) return;
+    const gap = body.slice(following.end, end);
+    let line = following.line;
+    for (let lf = gap.indexOf('\n'); lf >= 0; lf = gap.indexOf('\n', lf + 1)) {
+      const next = following.end + lf + 1;
+      if (next >= end) break;
+      const paragraph = sourceOutline.blocks.get(++line);
+      // Only plain, unindented paragraph starts in this unmatched gap.
+      // Existing Markdown list structure and other blocks are untouched.
+      if (paragraph && paragraph.level === undefined && !paragraph.inList && paragraph.start === bodyStart + next)
+        layout.add(next + renderedDelta, next + renderedDelta, following.indent);
+    }
+    following = undefined;
+  };
+  type RenderPart = (
+    part: string,
+    language: string | undefined,
+    code: string | undefined,
+    href: string | undefined,
+    label: string,
+    closing: string | undefined,
+    tag: string | undefined,
+    at: number,
+  ) => string;
+  const withLayout =
+    (render: RenderPart) =>
+    (...args: Parameters<RenderPart>) => {
+      const [part, , , , , , , at] = args;
+      finishFollowing(at);
+      const open = lists.at(-1);
+      const activeItem = !!open && open.itemStart >= 0;
+      const emitted = render(...args);
+      const markerAt = bodyStart + at;
+      const block = part.startsWith('```') ? codeBlocks.get(markerAt) : undefined;
+      if (
+        activeItem &&
+        emitted === part &&
+        block?.end === markerAt + part.length &&
+        lineStart(text, markerAt) === markerAt &&
+        !escapedMarker(text, markerAt)
+      ) {
+        const indent = contentIndent();
+        // Add the list's outer content column to each line, without changing
+        // any code characters or the block's own relative indentation.
+        const start = at + renderedDelta;
+        const before = open && at === open.contentStart ? '\n' : '';
+        layout.add(start, start, before + indent);
+        for (let lf = part.indexOf('\n'); lf >= 0; lf = part.indexOf('\n', lf + 1))
+          layout.add(start + lf + 1, start + lf + 1, indent);
+        following = { end: at + part.length, line: block.endLine, indent };
+      }
+      renderedDelta += emitted.length - part.length;
+      return emitted;
+    };
+  const emitted = body.replace(
     htmlItemParts,
-    (
+    withLayout((
       part: string,
       language: string | undefined,
       code: string | undefined,
@@ -417,8 +480,10 @@ function unwrapHTMLItem(text: string): string {
       const before = open && inItem && at === open.contentStart ? '\n' : '\n\n';
       const after = inItem && continuesItemAt(at + part.length) ? indent : '';
       return before + lines.map((line) => indent + line).join('\n') + '\n\n' + after;
-    },
+    }),
   );
+  finishFollowing(body.length);
+  return layout.apply(emitted);
 }
 
 function codeSpan(value: string): string {
