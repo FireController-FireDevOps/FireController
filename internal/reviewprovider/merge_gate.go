@@ -36,10 +36,7 @@ func (g *GitHub) ObserveMergeGateCI(ctx context.Context, target CITarget, gateRe
 
 	commits := make(map[string]githubCIMerge, 2)
 	candidate, err := g.pullCICandidate(ctx, target.Repository, target.RepositoryID, target.PullNumber, target.HeadSHA, commits)
-	if err == nil && ctx.Err() != nil {
-		err = providerTransportError(ctx, nil, false)
-	}
-	if err == nil && previousBase {
+	if previousBase {
 		candidate = PreviousBaseMerge(candidate)
 	}
 	out.Candidate, out.MergeState = &candidate, candidate.MergeState
@@ -72,7 +69,7 @@ func (g *GitHub) ObserveMergeGateCI(ctx context.Context, target CITarget, gateRe
 		return inventory, nil
 	}
 
-	if err = g.collectCIBodyWithGateContext(ctx, candidate, &out, &stage, read, gateContext); err != nil || out.State != "satisfied" {
+	if err = g.collectCIBodyWithResults(ctx, candidate, &out, &stage, read); err != nil || out.State != "satisfied" {
 		return out, err
 	}
 
@@ -81,10 +78,7 @@ func (g *GitHub) ObserveMergeGateCI(ctx context.Context, target CITarget, gateRe
 	out.State, out.Reason = "unproven", "ci_observation_changed"
 	stage = "candidate_recheck"
 	final, err := g.pullCICandidate(ctx, target.Repository, target.RepositoryID, target.PullNumber, target.HeadSHA, commits)
-	if err == nil && ctx.Err() != nil {
-		err = providerTransportError(ctx, nil, false)
-	}
-	if err == nil && previousBase {
+	if previousBase {
 		final = PreviousBaseMerge(final)
 	}
 	if err != nil || !sameCICandidate(candidate, final) {

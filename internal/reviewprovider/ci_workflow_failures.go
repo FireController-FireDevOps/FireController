@@ -112,7 +112,7 @@ func (g *GitHub) collectCIWorkflowAttention(ctx context.Context, target CITarget
 	attentionHead := observation.SelectedCommitSHA
 	if headOnly {
 		wanted, attentionHead = headWanted, target.HeadSHA
-		actions, readErr := g.ActionsRunsForHead(ctx, target.Repository, target.RepositoryID, target.HeadSHA)
+		actions, readErr := g.ActionsRunsForComparison(ctx, target, target.HeadSHA)
 		if readErr != nil {
 			return observation, failures, &CIWorkflowAttentionError{Cause: readErr}
 		}
@@ -226,7 +226,7 @@ func (g *GitHub) collectCIWorkflowAttention(ctx context.Context, target CITarget
 		needsRecheck = needsRecheck || older
 	}
 	if needsRecheck {
-		current, readErr := g.ActionsRunsForHead(ctx, actions.Repository, actions.RepositoryID, actions.HeadSHA)
+		current, readErr := g.ActionsRunsForComparison(ctx, target, actions.HeadSHA)
 		if readErr == nil {
 			_, readErr = LatestActionsRuns(current)
 		}

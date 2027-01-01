@@ -557,7 +557,7 @@ func qualifyBranchRerunsWithWitnesses(ctx context.Context, reader BranchCIReader
 		checks := make([]reviewprovider.CICheckRun, 0, len(a.Jobs))
 		for _, job := range a.Jobs {
 			checks = append(checks, reviewprovider.CICheckRun{
-				ID: job.CheckRunID, SuiteID: run.CheckSuiteID, Name: job.Name, IdentityName: job.IdentityName, HeadSHA: job.HeadSHA,
+				ID: job.CheckRunID, SuiteID: run.CheckSuiteID, Name: job.Name, HeadSHA: job.HeadSHA,
 				Status: job.Status, Conclusion: job.Conclusion, StartedAt: job.StartedAt, CompletedAt: job.CompletedAt,
 			})
 		}
@@ -676,15 +676,11 @@ func verdictOf(inv reviewprovider.CIResultInventory, workflows map[int64]reviewp
 			continue
 		}
 		observedSuites[c.SuiteID] = true
-		name := c.IdentityName
-		if name == "" {
-			name = c.Name
-		}
 		label, ok := reviewprovider.NormalizeActionsDiagnosticJobLabel(c.Name)
 		if !ok {
 			label = c.Name
 		}
-		key := identity{name: name, workflow: workflow.WorkflowID, checkID: c.ID}
+		key := identity{name: c.Name, workflow: workflow.WorkflowID, checkID: c.ID}
 		if key.workflow <= 0 {
 			key.suite = c.SuiteID
 		}

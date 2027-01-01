@@ -279,28 +279,6 @@ func TestWatchedBranchCancelledWorkflowKeepsKnownRed(t *testing.T) {
 	}
 }
 
-func TestWatchedBranchVerdictRetainsOriginalJobIdentityAcrossDiagnosticRead(t *testing.T) {
-	const original = "build\u2028linux"
-	base := reviewprovider.CICheckRun{
-		ID: 1, SuiteID: 10, Name: original, Status: "completed", Conclusion: "failure",
-	}
-	workflows := map[int64]reviewprovider.ActionsHeadRun{10: {WorkflowID: 100}}
-	first := verdictOf(reviewprovider.CIResultInventory{Checks: []reviewprovider.CICheckRun{base}}, workflows)
-	base.ID, base.Name, base.IdentityName = 2, "build linux", original
-	next := verdictOf(reviewprovider.CIResultInventory{Checks: []reviewprovider.CICheckRun{base}}, workflows)
-	if len(first.ids) != 1 || !slices.Equal(first.ids, next.ids) ||
-		!slices.Equal(first.failed, []string{"build linux"}) || !slices.Equal(first.failed, next.failed) {
-		t.Fatal("normalized diagnostic name changed the failure identity or display")
-	}
-	other := base
-	other.ID, other.IdentityName = 3, ""
-	distinct := verdictOf(reviewprovider.CIResultInventory{Checks: []reviewprovider.CICheckRun{base, other}}, workflows)
-	if !slices.Equal(distinct.ids, []string{"workflow:100:build linux", "workflow:100:" + original}) ||
-		!slices.Equal(distinct.failed, []string{"build linux (workflow 100) [check 2]", "build linux (workflow 100) [check 3]"}) {
-		t.Fatalf("distinct provider jobs lost stable IDs or display labels: %+v", distinct)
-	}
-}
-
 type redConfirmationInventoryFixture struct {
 	BranchCIReader
 	inventory reviewprovider.ActionsHeadInventory

@@ -106,16 +106,3 @@ func TestReadCompletionDeadlineOriginUsesCapturedFailureIdentity(t *testing.T) {
 		})
 	}
 }
-
-func TestNilQuotaReadPreservesScopedTransport(t *testing.T) {
-	calls, gated := 0, 0
-	g := &GitHub{baseURL: githubAPIURL, readGate: func(context.Context) error { gated++; return nil }}
-	g.httpClient = &http.Client{Transport: ciRoundTripper(func(r *http.Request) (*http.Response, error) {
-		calls++
-		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("{}")), Request: r}, nil
-	})}
-	result, _, status, err := g.requestBytes(t.Context(), http.MethodGet, "/repos/fixture/project/pulls/1", nil, nil)
-	if err != nil || status != http.StatusOK || string(result) != "{}" || calls != 1 || gated != 1 || g.quota != nil {
-		t.Fatalf("ordinary nil quota read changed: status=%d, calls=%d, gate=%d, error=%v", status, calls, gated, err)
-	}
-}

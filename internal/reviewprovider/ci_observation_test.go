@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -21,6 +22,8 @@ type ciObservationFixture struct {
 	paths     []string
 	counts    map[string]int
 	headWalks int
+	// Synthetic PR event bases for the successful and queued runs.
+	passBase, queuedBase string
 	// The commit of the latest Actions run query: a run's own resources
 	// carry the commit GitHub recorded it on.
 	runsHead string
@@ -47,6 +50,10 @@ func (f *ciObservationFixture) snapshot() ([]string, map[string]int) {
 	}
 	return paths, counts
 }
+func (f *ciObservationFixture) hasQueuedRun(head string) bool {
+	return f.mode == "newer_pending" || f.queuedBase != "" && head == candidateHead
+}
+
 func (f *ciObservationFixture) run(id int64, head string) map[string]any {
 	r := actionsRunFixture()
 	r["head_sha"] = head
@@ -58,6 +65,14 @@ func (f *ciObservationFixture) run(id int64, head string) map[string]any {
 	}
 	if id == 51 {
 		r["id"], r["check_suite_id"], r["run_number"], r["run_attempt"], r["status"], r["conclusion"] = int64(51), int64(42), int64(8), int64(1), "queued", nil
+	}
+	if head == candidateHead && f.passBase != "" && (id == 50 || id == 51) {
+		base := f.passBase
+		if id == 51 {
+			base = f.queuedBase
+			r["run_number"] = int64(6)
+		}
+		r["display_title"] = "CI — Validation pr-7 base-" + base + " head-" + head
 	}
 	return r
 }
@@ -77,7 +92,7 @@ func (f *ciObservationFixture) checks(head string, call int) []map[string]any {
 		check["conclusion"] = "failure"
 	}
 	rows := []map[string]any{check}
-	if f.mode == "newer_pending" {
+	if f.hasQueuedRun(head) {
 		pending := ciCheckFixture(1072)
 		pending["name"], pending["head_sha"], pending["check_suite"], pending["status"], pending["conclusion"], pending["started_at"], pending["completed_at"] = "build", head, map[string]any{"id": 42}, "queued", nil, nil, nil
 		rows = append(rows, pending)
@@ -185,12 +200,17 @@ func (f *ciObservationFixture) serve(w http.ResponseWriter, r *http.Request) {
 		if f.mode == "same_merge_content" {
 			tree = strings.Repeat("1", 40)
 		}
-		if head != candidateHead {
-			f.t.Error("compare for another head", r.URL.Path)
+		// The live base is a merge commit on that earlier base, so the head
+		// lacks one of its commits.
+		behind := 0
+		if head == candidateHead && base != sameContentParent {
+			behind = 1
+		} else if head != candidateHead && base != sameContentParent {
+			f.t.Error("unexpected compare", r.URL.Path)
 		}
-		body = map[string]any{"status": "ahead", "ahead_by": 1, "behind_by": 0,
+		body = map[string]any{"status": "ahead", "ahead_by": 1, "behind_by": behind,
 			"base_commit":       map[string]any{"sha": base, "commit": map[string]any{"tree": map[string]any{"sha": tree}}},
-			"merge_base_commit": map[string]any{"sha": strings.Repeat("e", 40)}}
+			"merge_base_commit": map[string]any{"sha": sameContentParent}}
 	case strings.HasPrefix(r.URL.Path, "/repos/owner/repo/commits/"):
 		parts := strings.Split(r.URL.Path, "/")
 		head, kind := parts[5], parts[6]
@@ -202,7 +222,7 @@ func (f *ciObservationFixture) serve(w http.ResponseWriter, r *http.Request) {
 		switch kind {
 		case "check-suites":
 			n := 2
-			if f.mode == "newer_pending" {
+			if f.hasQueuedRun(head) {
 				n = 3
 			}
 			if f.mode == "workflow_capacity" {
@@ -268,7 +288,7 @@ func (f *ciObservationFixture) serve(w http.ResponseWriter, r *http.Request) {
 				rows[0]["run_attempt"], rows[0]["status"], rows[0]["conclusion"] = 2, "in_progress", nil
 			}
 		}
-		if f.mode == "newer_pending" {
+		if f.hasQueuedRun(head) {
 			rows = append(rows, f.run(51, head))
 		}
 		if f.mode == "workflow_capacity" {
@@ -382,19 +402,6 @@ func TestObserveRequiredCISelectsMergeOrProvenEmptyHeadFallback(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-func TestObserveRequiredCIRemainsSatisfiedWithBranchAttributionDrift(t *testing.T) {
-	f := newCIObservationFixture(t, "branch_only_drift")
-	got, err := f.g.ObserveRequiredCI(t.Context(), ciObservationTarget())
-	if err != nil || got.State != "satisfied" || got.Assessment.State != "satisfied" || got.SelectedCommitSHA != candidateMerge || len(got.Attempts) != 1 || got.Attempts[0].RunID != 50 {
-		t.Fatal("branch-only attribution drift invalidated exact CI", got, err)
-	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.headWalks < 2 {
-		t.Fatal("did not reach changed confirmation inventory", f.headWalks)
 	}
 }
 
@@ -546,6 +553,19 @@ func TestObserveRequiredCISharedCallerDeadlineAndCancellation(t *testing.T) {
 	}
 }
 
+func TestObserveRequiredCIRemainsSatisfiedWithBranchAttributionDrift(t *testing.T) {
+	f := newCIObservationFixture(t, "branch_only_drift")
+	got, err := f.g.ObserveRequiredCI(t.Context(), ciObservationTarget())
+	if err != nil || got.State != "satisfied" || got.Assessment.State != "satisfied" || got.SelectedCommitSHA != candidateMerge || len(got.Attempts) != 1 || got.Attempts[0].RunID != 50 {
+		t.Fatal("branch-only attribution drift invalidated exact CI", got, err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.headWalks < 2 {
+		t.Fatal("did not reach changed confirmation inventory", f.headWalks)
+	}
+}
+
 func TestSameCIActionsIgnoresBranchAttributionOnly(t *testing.T) {
 	a := ActionsHeadInventory{Runs: []ActionsHeadRun{{ID: 9, Status: "completed", Conclusion: "success", HeadBranch: "feature"}}}
 	b := ActionsHeadInventory{Runs: []ActionsHeadRun{{ID: 9, Status: "completed", Conclusion: "success", HeadBranch: "main"}}}
@@ -555,5 +575,80 @@ func TestSameCIActionsIgnoresBranchAttributionOnly(t *testing.T) {
 	b.Runs[0].Conclusion = "failure"
 	if sameCIActions(a, b) {
 		t.Fatal("changed conclusion escaped CI evidence comparison")
+	}
+}
+
+func TestObserveRequiredCICompetingBases(t *testing.T) {
+	// Both runs have the same created_at and mutable pull_requests association.
+	// The successful run has the greater run number, even on the previous base.
+	for _, tc := range []struct {
+		name, pass, queued, state string
+		id                        int64
+	}{
+		{"current queued", candidateMerge, candidateBase, "pending", 51},
+		{"current passed", candidateBase, candidateMerge, "satisfied", 50},
+		{"old only", candidateMerge, "", "satisfied", 50},
+		{"same base", candidateBase, candidateBase, "satisfied", 50},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newCIObservationFixture(t, "fallback")
+			f.passBase, f.queuedBase = tc.pass, tc.queued
+			got, err := f.g.ObserveRequiredCI(t.Context(), ciObservationTarget())
+			if err != nil || got.State != tc.state || len(got.Attempts) != 1 || got.Attempts[0].RunID != tc.id {
+				t.Fatalf("state=%s reason=%s check=%+v err=%v", got.State, got.Reason, got.Assessment.Checks, err)
+			}
+			var saved CIObservation
+			if err := json.Unmarshal(fixtureJSON(t, got), &saved); err != nil {
+				t.Fatal(err)
+			}
+			replay, err := AssessRequiredCI(saved.Authority, *saved.Results, *saved.Actions, saved.Attempts)
+			if err != nil || replay.State != tc.state || len(replay.Checks) != 1 || replay.Checks[0].RunID != tc.id {
+				t.Fatalf("replay %+v: %v", replay, err)
+			}
+		})
+	}
+}
+
+func TestComparisonSelectionLeavesOtherEvidenceAlone(t *testing.T) {
+	title := func(pull, base string) string { return "CI pr-" + pull + " base-" + base + " head-" + headRunsSHA }
+	var rows []map[string]any
+	for i, name := range []string{
+		title("7", candidateBase), title("7", candidateMerge), title("7", candidateMerge),
+		title("8", candidateMerge), "Build", title("7", candidateMerge), title("7", candidateMerge) + " suffix",
+		"CI pr-7 base-" + candidateMerge + " head-" + candidateHead,
+	} {
+		r := headRunFixture(int64(i + 1))
+		r["display_title"] = name
+		rows = append(rows, r)
+	}
+	rows[2]["workflow_id"] = 31
+	rows[5]["event"] = "push"
+	g, _ := headRunServer(t, headRunJSON(headRunEnvelope(rows, len(rows))))
+	target := ciObservationTarget()
+	target.HeadSHA = headRunsSHA
+	got, err := g.ActionsRunsForComparison(t.Context(), target, target.HeadSHA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []int64
+	for _, r := range got.Runs {
+		ids = append(ids, r.ID)
+	}
+	if !slices.Equal(ids, []int64{1, 3, 4, 5, 6, 7, 8}) {
+		t.Fatalf("kept runs %v", ids)
+	}
+	checks := []CICheckRun{
+		{ID: 1, SuiteID: 1002, AppID: 10, Name: "validate"},
+		{ID: 2, SuiteID: 1003, AppID: 10, Name: "validate"},
+		{ID: 3, SuiteID: 1001, AppID: 11, Name: "validate"},
+		{ID: 4, SuiteID: 1001, AppID: 10, Name: "tests"},
+	}
+	raw := CIResultInventory{Checks: checks}
+	if selected := got.comparisonResults(raw); len(selected.Checks) != 4 {
+		t.Fatal("lost an unmatched gate")
+	}
+	raw.Checks = append(checks, CICheckRun{ID: 5, SuiteID: 1001, AppID: 10, Name: "validate"})
+	if selected := got.comparisonResults(raw); !slices.Equal(selected.Checks, raw.Checks[1:]) || raw.Checks[0].ID != 1 {
+		t.Fatal("wrong gate replacement or shared read mutated")
 	}
 }

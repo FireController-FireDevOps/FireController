@@ -140,103 +140,10 @@ func TestAssessRequiredCIAmbiguousLateCrossRunRerun(t *testing.T) {
 	}
 }
 
-// The parent reducer conservatively retained both same-suite attempts. Reading
-// that exact original result must not re-credit it under newer collection rules.
-func TestValidRetainedRequiredCISameSuiteAmbiguity(t *testing.T) {
-	f := requiredCIFixture()
-	addRetainedAttemptCheck(&f, "failure")
-	current, err := f.assess()
-	if err != nil || current.State != "satisfied" {
-		t.Fatal(current, err)
-	}
-	original := RequiredCIAssessment{Repository: f.Inventory.Repository, HeadSHA: f.Inventory.HeadSHA, State: "unproven", Reason: "ci_required_checks_unproven", Checks: []RequiredCIAssessmentCheck{{Context: "build", AppID: 400, State: "unproven", Reason: "ci_check_ambiguous"}}}
-	before := string(fixtureJSON(t, f))
-	if !ValidRetainedRequiredCIAssessment(f.Authority, f.Inventory, f.Actions, f.Attempts, original) {
-		t.Fatal("exact parent same-suite ambiguity rejected")
-	}
-	if string(fixtureJSON(t, f)) != before {
-		t.Fatal("original inventory rewritten")
-	}
-	for _, edit := range []func(*RequiredCIAssessment){
-		func(v *RequiredCIAssessment) { v.Checks[0].CheckRunID = 300 },
-		func(v *RequiredCIAssessment) { v.Checks[0].Reason = "ci_unknown" },
-		func(v *RequiredCIAssessment) { v.HeadSHA = f.Inventory.HeadSHA[:39] + "b" },
-	} {
-		changed := original
-		changed.Checks = append([]RequiredCIAssessmentCheck(nil), original.Checks...)
-		edit(&changed)
-		if ValidRetainedRequiredCIAssessment(f.Authority, f.Inventory, f.Actions, f.Attempts, changed) {
-			t.Fatal("changed parent facts accepted", changed)
-		}
-	}
-	// Reversed skipped intervals are newly supported facts, not facts that the
-	// original reducer could have admitted with its older conservative result.
-	f.Inventory.Checks[1].Conclusion = "skipped"
-	f.Inventory.Checks[1].StartedAt = f.Inventory.Checks[1].CompletedAt.Add(time.Second)
-	if ValidRetainedRequiredCIAssessment(f.Authority, f.Inventory, f.Actions, f.Attempts, original) {
-		t.Fatal("parent-only assessment accepted newly admitted timestamps")
-	}
-}
-
-func TestValidRetainedRequiredCIOriginHoldWithCurrentRerunReduction(t *testing.T) {
-	f := requiredCIFixture()
-	addRetainedAttemptCheck(&f, "failure")
-	addCIStatus(&f, 201, "success")
-	current, err := f.assess()
-	if err != nil || current.State != "satisfied" {
-		t.Fatal(current, err)
-	}
-	original := current
-	original.Checks = append([]RequiredCIAssessmentCheck(nil), current.Checks...)
-	original.State, original.Reason = "unproven", "ci_required_checks_unproven"
-	original.Checks[0].State, original.Checks[0].Reason = "unproven", "ci_status_origin_unproven"
-	if !ValidRetainedRequiredCIAssessment(f.Authority, f.Inventory, f.Actions, f.Attempts, original) {
-		t.Fatal("previously accepted origin-only hold rejected with retained same-suite checks")
-	}
-	changed := original
-	changed.Checks = append([]RequiredCIAssessmentCheck(nil), original.Checks...)
-	changed.Checks[0].CheckRunID = 301
-	if ValidRetainedRequiredCIAssessment(f.Authority, f.Inventory, f.Actions, f.Attempts, changed) {
-		t.Fatal("historical check substituted for original current check")
-	}
-	// Cancelled reversed intervals became admissible only in the new reducer.
-	// A conservative legacy hold cannot claim these newly admitted facts.
-	f.Inventory.Checks[1].Conclusion = "cancelled"
-	f.Inventory.Checks[1].StartedAt = f.Inventory.Checks[1].CompletedAt.Add(time.Second)
-	if ValidRetainedRequiredCIAssessment(f.Authority, f.Inventory, f.Actions, f.Attempts, original) {
-		t.Fatal("legacy hold accepted newly admitted cancellation timestamps")
-	}
-}
-
-// A legacy positive cannot replace a current unproven assessment while
-// retained consumers still present original assessments without projection.
-func TestValidRetainedRequiredCILegacyCrossRunPositiveIsNotCurrentProof(t *testing.T) {
-	f := requiredCIFixture()
-	legacy, err := f.assess()
-	if err != nil || legacy.State != "satisfied" {
-		t.Fatal(legacy, err)
-	}
-	older := f.Actions.Runs[0]
-	older.ID, older.CheckSuiteID, older.RunNumber, older.RunAttempt = 70, 89, 11, 2
-	older.CreatedAt = older.CreatedAt.Add(-time.Hour)
-	older.Conclusion = "failure"
-	f.Actions.Runs = append(f.Actions.Runs, older)
-	current, err := f.assess()
-	if err != nil || current.State != "unproven" || current.Checks[0].Reason != "ci_later_rerun_unproven" {
-		t.Fatal("legacy success overrode current ambiguous gate", current, err)
-	}
-	if ValidRetainedRequiredCIAssessment(f.Authority, f.Inventory, f.Actions, f.Attempts, legacy) {
-		t.Fatal("unprojected historical positive accepted")
-	}
-	legacy.Checks[0].RunID = older.ID
-	if ValidRetainedRequiredCIAssessment(f.Authority, f.Inventory, f.Actions, f.Attempts, legacy) {
-		t.Fatal("different historical witness accepted")
-	}
-}
-
-// A stale update on an active attempt is not terminal timing evidence, and a
-// previously credited success must not survive as an immutable retained proof.
-func TestValidRetainedRequiredCIActiveOlderRerunIsNotCurrentProof(t *testing.T) {
+// A stale update on an active attempt is not terminal timing evidence, so a
+// fresh assessment holds. A success saved under the earlier rule stays readable
+// as history; new evidence never passes through that path.
+func TestActiveOlderRerunHoldsFreshCIAndKeepsSavedHistoryReadable(t *testing.T) {
 	for _, status := range []string{"queued", "in_progress", "waiting", "pending", "requested"} {
 		t.Run(status, func(t *testing.T) {
 			f := requiredCIFixture()
@@ -255,8 +162,8 @@ func TestValidRetainedRequiredCIActiveOlderRerunIsNotCurrentProof(t *testing.T) 
 			if err != nil || current.State != "unproven" || current.Checks[0].Reason != "ci_later_rerun_unproven" {
 				t.Fatal("active older rerun mistaken for historical terminal evidence", current, err)
 			}
-			if ValidRetainedRequiredCIAssessment(f.Authority, f.Inventory, f.Actions, f.Attempts, legacy) {
-				t.Fatal("retained positive accepted while older rerun is active")
+			if !ValidRetainedRequiredCIAssessment(f.Authority, f.Inventory, f.Actions, f.Attempts, legacy) {
+				t.Fatal("success saved under the earlier rule became unreadable")
 			}
 			if !ValidRetainedRequiredCIAssessment(f.Authority, f.Inventory, f.Actions, f.Attempts, current) {
 				t.Fatal("exact conservative hold refused")
@@ -269,6 +176,42 @@ func TestValidRetainedRequiredCIActiveOlderRerunIsNotCurrentProof(t *testing.T) 
 			settled, err := f.assess()
 			if err != nil || settled.State != "satisfied" {
 				t.Fatal("terminal older failure incorrectly blocked later evidence", settled, err)
+			}
+		})
+	}
+}
+
+// The scoped stack verdict reads the checks of an unproven assessment one by
+// one, so an overlapping rerun must not leave one of them satisfied. A definite
+// failure or a pending check still decides the whole answer, and assessments
+// saved under the earlier rule stay readable.
+func TestOverlappingRerunHoldsACheckOfAnUnprovenAssessment(t *testing.T) {
+	for _, tc := range []struct{ lint, state, check string }{
+		{"unknown", "unproven", "unproven"},
+		{"failure", "failed", "satisfied"},
+		{"pending", "pending", "satisfied"},
+	} {
+		t.Run(tc.lint, func(t *testing.T) {
+			f := requiredCIFixture()
+			older := f.Actions.Runs[0]
+			older.ID, older.CheckSuiteID, older.RunNumber, older.RunAttempt = 70, 89, 11, 2
+			older.CreatedAt = older.CreatedAt.Add(-time.Hour)
+			older.Status, older.Conclusion = "queued", ""
+			f.Actions.Runs = append(f.Actions.Runs, older)
+			f.Authority.Checks = append(f.Authority.Checks, RequiredCheck{Context: "lint"})
+			f.Inventory.Statuses = append(f.Inventory.Statuses, CICommitStatus{ID: 61, Context: "lint", State: tc.lint, CreatedAt: f.Inventory.ObservedAt, UpdatedAt: f.Inventory.ObservedAt})
+			got, err := f.assess()
+			if err != nil || got.State != tc.state || got.Checks[0].State != tc.check || got.Checks[1].State != tc.state {
+				t.Fatalf("got %+v %v", got, err)
+			}
+			saved, err := assessRequiredCIWithPolicy(f.Authority, f.Inventory, f.Actions, f.Attempts, false, false, true)
+			if err != nil || saved.Checks[0].State != "satisfied" {
+				t.Fatalf("the earlier rule changed: %+v %v", saved, err)
+			}
+			for name, retained := range map[string]RequiredCIAssessment{"current": got, "saved": saved} {
+				if !ValidRetainedRequiredCIAssessment(f.Authority, f.Inventory, f.Actions, f.Attempts, retained) {
+					t.Errorf("%s assessment became unreadable", name)
+				}
 			}
 		})
 	}

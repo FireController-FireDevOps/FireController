@@ -69,12 +69,11 @@ func buildReviewExecution(store *core.Store, dataDir string, catalog reviewrunti
 			return nil, nil, err
 		}
 		group := groups[capability.ID]
-		provider, err := reviewprovider.NewGitHubWithReadGate(capability.GitHubCredential(), func(ctx context.Context) error {
-			return engine.SourceReadGate(ctx, group)
-		})
+		provider, err := reviewprovider.NewGitHub(capability.GitHubCredential())
 		if err != nil {
 			return nil, nil, err
 		}
+		provider.SetReadGate(func(ctx context.Context) error { return engine.SourceReadGate(ctx, group) })
 		if capability.NamedCIWatchReaderAccountID > 0 {
 			if !engine.NamedCIWatchEnabled() {
 				if err := core.EnsureNamedCIWatchSchema(context.Background(), store); err != nil {

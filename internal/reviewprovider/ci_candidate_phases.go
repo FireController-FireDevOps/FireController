@@ -154,7 +154,7 @@ func (p *ciCandidatePhases) acceptFinal(ctx context.Context, final githubCIPull,
 		return
 	}
 	if ctx.Err() != nil {
-		p.stop(providerTransportError(ctx, nil, false))
+		p.stop(providerError("provider_unavailable", "The provider request was canceled.", 0, 0, false))
 		return
 	}
 	if p.mergeVerified {

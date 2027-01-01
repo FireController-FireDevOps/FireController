@@ -96,10 +96,8 @@ func (g *GitHub) PullCICandidate(ctx context.Context, repository string, reposit
 	return g.pullCICandidate(ctx, repository, repositoryID, number, expectedHead, nil)
 }
 
-// commits opts a collection into exact immutable object reuse. It is confined
-// to one observation and repository. A nil map preserves the ordinary fresh
-// comparison contract, including when an opt-in cohort warmed mergeObjects.
-// PR and live-base brackets remain fresh in both paths.
+// commits is confined to one CI observation and one repository. Only exact
+// immutable Git objects may be reused; PR and live-base brackets stay fresh.
 func (g *GitHub) pullCICandidate(ctx context.Context, repository string, repositoryID, number int64, expectedHead string, commits map[string]githubCIMerge) (result CICandidate, err error) {
 	if ctx == nil || !validRepositorySelector(repository) || repositoryID <= 0 || !validPullNumber(number) || !lowerCISHA(expectedHead) {
 		return CICandidate{}, invalidSelector()
@@ -116,16 +114,12 @@ func (g *GitHub) pullCICandidate(ctx context.Context, repository string, reposit
 	var first githubCIPull
 	var readErr error
 	if ctx.Err() != nil {
-		// Shared reads must not turn an already-canceled request into an
-		// ordinary identity mismatch or consume another caller's one-use proof.
+		// Leave the shared one-use read for a caller that is still waiting.
 		readErr = providerTransportError(ctx, nil, false)
 	} else if data, ok := g.takePullRead(ctx, path); ok {
 		budget.bytes += len(data)
 		if budget.bytes > githubMaxAggregate || decodeProviderJSON(data, &first) != nil {
 			readErr = invalidResponse(false, 200)
-		}
-		if ctx.Err() != nil {
-			readErr = providerTransportError(ctx, nil, false)
 		}
 	} else {
 		_, readErr = g.actionsRead(ctx, path, nil, budget, &first)
@@ -137,7 +131,7 @@ func (g *GitHub) pullCICandidate(ctx context.Context, repository string, reposit
 	}
 	if p.phase == ciCandidateObject {
 		merge, reused := commits[*p.first.MergeCommitSHA]
-		if !reused && commits != nil {
+		if !reused {
 			merge, reused = g.mergeObjects.get(repository, *p.first.MergeCommitSHA)
 		}
 		fetched := !reused
@@ -146,7 +140,7 @@ func (g *GitHub) pullCICandidate(ctx context.Context, repository string, reposit
 			_, readErr = g.actionsRead(ctx, "/repos/"+repository+"/git/commits/"+*p.first.MergeCommitSHA, nil, budget, &merge)
 		}
 		p.acceptObject(merge, readErr, commits)
-		if commits != nil && fetched && readErr == nil && p.phase == ciCandidateAfter && merge.SHA == *p.first.MergeCommitSHA {
+		if fetched && readErr == nil && p.phase == ciCandidateAfter && merge.SHA == *p.first.MergeCommitSHA {
 			g.mergeObjects.put(repository, merge)
 		}
 	}

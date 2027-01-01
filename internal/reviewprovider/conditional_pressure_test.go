@@ -55,11 +55,10 @@ func conditionalPressureCITrace(t *testing.T) []string {
 	if err != nil || value.State != "satisfied" {
 		t.Fatal("CI trace did not prove its selected gate", value.State, err)
 	}
-	paths, counts := f.snapshot()
-	// Ordinary complete observations retain both exact immutable candidate
-	// commit reads. The second read repeats a cache key, not a new key.
-	if len(paths) != 26 || counts[candidateCommitPath] != 2 {
-		t.Fatalf("one-workflow green CI reads = %d (candidate commit %d), want 26 (2); review pressure assumptions", len(paths), counts[candidateCommitPath])
+	paths, _ := f.snapshot()
+	// Exact immutable merge-object reuse saves one request; mutable brackets remain.
+	if len(paths) != 25 {
+		t.Fatalf("one-workflow green CI reads = %d, want 25; review pressure assumptions", len(paths))
 	}
 	return paths
 }
@@ -142,11 +141,8 @@ func TestConditionalGETRetainsEnrolledSweepWorkingSet(t *testing.T) {
 			if len(g.cache) != len(seen) {
 				t.Fatalf("small-body working set did not fit: retained=%d, keys=%d", len(g.cache), len(seen))
 			}
-			// Five sweeps each make four metadata and three review/comment
-			// reads per PR. One CI sweep adds 26 reads and a final repo read.
-			const warmReadsPerPull = 5*(4+3) + 26 + 1
-			if full != warmFull || same-warmSame != warmReadsPerPull*number {
-				t.Fatalf("stable warm sweep: full responses=%d, conditional 304=%d, want 0/%d; keys=%d", full-warmFull, same-warmSame, warmReadsPerPull*number, len(seen))
+			if full != warmFull || same-warmSame != 61*number {
+				t.Fatalf("stable warm sweep: full responses=%d, conditional 304=%d, want 0/%d; keys=%d", full-warmFull, same-warmSame, 61*number, len(seen))
 			}
 			t.Logf("keys=%d, warmed five-sweep reads=%d, full responses=0; every read revalidated", len(seen), same-warmSame)
 		})

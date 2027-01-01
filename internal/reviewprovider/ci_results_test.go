@@ -29,79 +29,95 @@ func ciSuiteCountFixture(total int) map[string]any {
 	return map[string]any{"total_count": total, "check_suites": rows}
 }
 
-func TestCIStatusesRetainsStatusOnlyExactHeadContract(t *testing.T) {
-	row := ciStatusFixture(1)
-	row["creator"] = map[string]any{"login": "fixture-app[bot]", "type": "Bot"}
-	g, calls := ciFixtureServer(t, `{"total_count":0,"check_runs":[]}`, ciJSON([]map[string]any{row}))
-	got, err := g.CIStatuses(t.Context(), "owner/repo", ciHead)
-	if err != nil || got.HeadSHA != ciHead || got.Repository != "owner/repo" || got.ObservedAt.IsZero() || got.Checks != nil || len(got.Statuses) != 1 || got.Statuses[0].ID != 1 || got.Statuses[0].AppID != 0 || calls.Load() != 1 {
-		t.Fatal("status-only read changed", got, err, calls.Load())
-	}
-	if _, err := g.CIStatuses(t.Context(), "owner/repo", strings.ToUpper(ciHead)); err == nil || calls.Load() != 1 {
-		t.Fatal("invalid selector performed provider I/O", err, calls.Load())
-	}
-}
-
-func TestCIResultsDoNotAttributeHistoricalStatusToCurrentAppSlug(t *testing.T) {
-	var rounds atomic.Int32
-	var appLookups atomic.Int32
+func TestStatusAppNegativeCacheExpiresAndPositiveIdentityStaysReused(t *testing.T) {
+	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case ciSuitesPath:
-			_ = json.NewEncoder(w).Encode(ciSuiteCountFixture(0))
-		case ciChecksPath:
-			_, _ = w.Write([]byte(`{"total_count":0,"check_runs":[]}`))
-		case ciStatusesPath:
-			previous := ciStatusFixture(1)
-			previous["context"] = "build"
-			previous["creator"] = map[string]any{"login": "fixture-app[bot]", "type": "Bot", "id": 101}
-			if rounds.Add(1) == 1 {
-				_ = json.NewEncoder(w).Encode([]map[string]any{previous})
-				return
-			}
-			// Same name, distinct actor. An App may now have this slug even though
-			// the old status was published by someone with an earlier name binding.
-			current := ciStatusFixture(2)
-			current["context"] = "build"
-			current["creator"] = map[string]any{"login": "fixture-app[bot]", "type": "Bot", "id": 202}
-			_ = json.NewEncoder(w).Encode([]map[string]any{current, previous})
-		case "/apps/fixture-app":
-			appLookups.Add(1)
-			id := 400
-			if rounds.Load() > 1 {
-				id = 401
-			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"id": id, "slug": "fixture-app"})
-		default:
-			t.Error("unexpected request", r.URL.Path)
-			http.NotFound(w, r)
+		if r.URL.Path != "/apps/fixture-app" {
+			t.Error("wrong App lookup", r.URL.Path)
 		}
+		if calls.Add(1) == 1 {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write([]byte(`{"id":42,"slug":"fixture-app"}`))
 	}))
 	defer server.Close()
 	g := testGitHub(server, "synthetic")
-	for round := 1; round <= 2; round++ {
-		got, err := g.CIResults(t.Context(), "owner/repo", ciHead)
-		if err != nil || len(got.Statuses) != round {
-			t.Fatalf("inventory round %d: %+v %v", round, got, err)
-		}
-		for _, status := range got.Statuses {
-			if status.AppID != 0 {
-				t.Fatalf("round %d: mutable slug attributed historical status %+v", round, status)
-			}
-		}
-		// Both the old and new App ID must fail required-check attribution: not
-		// even a first read can establish the historical creator/App association.
-		for _, app := range []int64{400, 401} {
-			authority := RequiredCheckAuthority{State: "complete", Repository: "owner/repo", Branch: "main", ObservedAt: got.ObservedAt, Checks: []RequiredCheck{{Context: "build", AppID: app}}}
-			actions := ActionsHeadInventory{Repository: "owner/repo", RepositoryID: 200, HeadSHA: ciHead, ObservedAt: got.ObservedAt, Runs: []ActionsHeadRun{}}
-			assessed, err := AssessRequiredCI(authority, got, actions, []ActionsAttempt{})
-			if err != nil || len(assessed.Checks) != 1 || assessed.Checks[0].State != "unproven" || assessed.Checks[0].StatusID != got.Statuses[0].ID {
-				t.Fatalf("round %d app %d: unsafe required check result %+v %v", round, app, assessed, err)
-			}
+	lookup := func(want int64, requests, pages int) {
+		t.Helper()
+		budget := &actionsBudget{}
+		got, err := g.statusAppID(t.Context(), "fixture-app", budget)
+		if err != nil || got != want || int(calls.Load()) != requests || budget.pages != pages {
+			t.Fatalf("App lookup = %d / %v, physical requests=%d budget pages=%d; want %d/%d/%d", got, err, calls.Load(), budget.pages, want, requests, pages)
 		}
 	}
-	if appLookups.Load() != 0 {
-		t.Fatalf("mutable App slug looked up %d times", appLookups.Load())
+	lookup(0, 1, 1)
+	g.cacheMu.Lock()
+	negative := g.statusApps["fixture-app"]
+	g.cacheMu.Unlock()
+	if negative.id != 0 || !negative.retryAfter.After(time.Now()) || negative.retryAfter.After(time.Now().Add(statusAppNegativeTTL)) {
+		t.Fatal("negative answer did not get a bounded expiry", negative)
+	}
+	lookup(0, 1, 0)
+	g.cacheMu.Lock()
+	negative.retryAfter = time.Now().Add(-time.Second)
+	g.statusApps["fixture-app"] = negative
+	g.cacheMu.Unlock()
+	lookup(42, 2, 1)
+	lookup(42, 2, 0)
+}
+
+func TestStatusAppDelayedNotFoundCannotOverwritePositive(t *testing.T) {
+	var calls atomic.Int32
+	first, release := make(chan struct{}), make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 1 {
+			close(first)
+			<-release
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write([]byte(`{"id":42,"slug":"fixture-app"}`))
+	}))
+	defer server.Close()
+	g := testGitHub(server, "synthetic")
+	type result struct {
+		id  int64
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		id, err := g.statusAppID(t.Context(), "fixture-app", &actionsBudget{})
+		done <- result{id, err}
+	}()
+	<-first
+	id, err := g.statusAppID(t.Context(), "fixture-app", &actionsBudget{})
+	close(release)
+	late := <-done
+	if id != 42 || err != nil || late.id != 42 || late.err != nil {
+		t.Fatalf("delayed 404 replaced established attribution: first=%+v second=%d/%v", late, id, err)
+	}
+	if id, err := g.statusAppID(t.Context(), "fixture-app", &actionsBudget{}); err != nil || id != 42 || calls.Load() != 2 {
+		t.Fatalf("positive App identity was not retained: %d/%v requests=%d", id, err, calls.Load())
+	}
+}
+
+func TestStatusAppTransientErrorIsNotNegativeCached(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if calls.Add(1) == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = w.Write([]byte(`{"id":42,"slug":"fixture-app"}`))
+	}))
+	defer server.Close()
+	g := testGitHub(server, "synthetic")
+	if id, err := g.statusAppID(t.Context(), "fixture-app", &actionsBudget{}); err == nil || id != 0 {
+		t.Fatalf("provider failure became attributed: %d/%v", id, err)
+	}
+	if id, err := g.statusAppID(t.Context(), "fixture-app", &actionsBudget{}); err != nil || id != 42 || calls.Load() != 2 {
+		t.Fatalf("transient failure became a cached absence: %d/%v requests=%d", id, err, calls.Load())
 	}
 }
 
@@ -527,6 +543,46 @@ func assertNoCIInventory(t *testing.T, result CIResultInventory, err error) {
 	}
 }
 
+func TestCIResultsCommitStatusPageAlias(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case ciSuitesPath:
+			_ = json.NewEncoder(w).Encode(ciSuiteCountFixture(0))
+		case ciChecksPath:
+			_ = json.NewEncoder(w).Encode(ciEnvelope([]map[string]any{}, 0))
+		case ciStatusesPath:
+			last, first := 3, 1
+			switch r.URL.Query().Get("page") {
+			case "1":
+				w.Header().Set("Link", "<http://"+r.Host+"/repositories/42/statuses/"+ciHead+"?per_page=100&page=2>; rel=next")
+				last, first = 103, 4
+			case "2":
+			default:
+				t.Error(r.URL)
+			}
+			var rows []map[string]any
+			for id := last; id >= first; id-- {
+				rows = append(rows, ciStatusFixture(int64(id)))
+			}
+			_ = json.NewEncoder(w).Encode(rows)
+		default:
+			t.Error("followed a different repository or collection", r.URL)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	got, err := testGitHub(server, "").CIResults(t.Context(), "owner/repo", ciHead)
+	if err != nil || len(got.Statuses) != 103 || got.Statuses[102].ID != 1 {
+		t.Fatalf("got %d statuses: %v", len(got.Statuses), err)
+	}
+	for _, suffix := range []string{"statuses/" + strings.Repeat("b", 40), "statuses/" + ciHead + "/", "statuses/HEAD", "check-runs/" + ciHead} {
+		link := "<" + server.URL + "/repositories/42/" + suffix + "?per_page=100&page=2>; rel=next"
+		if _, _, err := nextPage([]string{link}, server.URL, ciStatusesPath, 1); err == nil {
+			t.Errorf("allowed changed collection %s", suffix)
+		}
+	}
+}
+
 func TestCIResultsExactHeadAllPagesRetainHistoryAndAppIdentity(t *testing.T) {
 	var origin string
 	var paths []string
@@ -643,28 +699,20 @@ func TestCIResultsProvenEmptyAndLifecycleFacts(t *testing.T) {
 	}
 }
 
-// Long check names are not exact required contexts. Keep authority strict;
-// diagnostic job display may shorten names without feeding required proof.
-func TestCIResultsRejectsLongCheckNameWithoutAuthorityAlias(t *testing.T) {
+// A skipped job keeps its unevaluated name expression, 361 bytes on FireMUD's
+// develop, 23 Dec 2026. It must not hide the head's other checks.
+func TestCIResultsShortensALongCheckName(t *testing.T) {
 	first, second, plain := ciCheckFixture(1), ciCheckFixture(2), ciCheckFixture(3)
 	long := strings.Repeat("é", 200)
 	first["name"], second["name"], plain["name"] = long+" && 'a'", long+" && 'b'", strings.Repeat("x", 255)
-	for _, row := range []map[string]any{first, second} {
-		g, _ := ciFixtureServer(t, ciJSON(ciEnvelope([]map[string]any{row, plain}, 2)), `[]`)
-		got, err := g.CIResults(t.Context(), "owner/repo", ciHead)
-		assertNoCIInventory(t, got, err)
-	}
-	g, _ := ciFixtureServer(t, ciJSON(ciEnvelope([]map[string]any{plain}, 1)), `[]`)
+	g, _ := ciFixtureServer(t, ciJSON(ciEnvelope([]map[string]any{first, second, plain}, 3)), `[]`)
 	got, err := g.CIResults(t.Context(), "owner/repo", ciHead)
-	if err != nil || len(got.Checks) != 1 || got.Checks[0].IdentityName != plain["name"] || got.Checks[0].Name != plain["name"] {
-		t.Fatal("exact 255-byte identity was lost", got, err)
+	if err != nil || len(got.Checks) != 3 {
+		t.Fatal("a long name hid the checks", got, err)
 	}
-	encoded, err := json.Marshal(got.Checks[0])
-	withoutIdentity := got.Checks[0]
-	withoutIdentity.IdentityName = ""
-	want, wantErr := json.Marshal(withoutIdentity)
-	if err != nil || wantErr != nil || string(encoded) != string(want) {
-		t.Fatal("transient identity changed persisted CI bytes", err, wantErr)
+	a, b := got.Checks[0].Name, got.Checks[1].Name
+	if !validRequiredContext(a) || !validRequiredContext(b) || a == b || !strings.HasPrefix(a, strings.Repeat("é", 100)) || got.Checks[2].Name != plain["name"] {
+		t.Fatal("names", a, b, got.Checks[2].Name)
 	}
 }
 
@@ -683,9 +731,7 @@ func TestCIResultsInvalidCheckFactsFailWholeInventory(t *testing.T) {
 		"suite_alias":               func(r map[string]any) { delete(r, "check_suite"); r["checkSuite"] = map[string]any{"id": 20} },
 		"name_empty":                func(r map[string]any) { r["name"] = " " },
 		"name_control":              func(r map[string]any) { r["name"] = "build\u0085" },
-		"name_long":                 func(r map[string]any) { r["name"] = strings.Repeat("x", 256) },
 		"name_long_control":         func(r map[string]any) { r["name"] = "\u0085" + strings.Repeat("x", 256) },
-		"long_name_control_suffix":  func(r map[string]any) { r["name"] = strings.Repeat("x", 256) + "\u0085" },
 		"unknown_status":            func(r map[string]any) { r["status"] = "future" },
 		"unknown_conclusion":        func(r map[string]any) { r["conclusion"] = "passed" },
 		"completed_null_conclusion": func(r map[string]any) { r["conclusion"] = nil },

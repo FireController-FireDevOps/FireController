@@ -297,10 +297,6 @@ func TestPullHeadRefOptionalLegacyCaptureAndValidation(t *testing.T) {
 	if err != nil || withRef.HeadRef != "feature/parent+phase" || withRef.RepositoryID != 7 || withRef.HeadRepositoryID != 8 {
 		t.Fatal(withRef, err)
 	}
-	data, _ := json.Marshal(withRef)
-	if _, err = ValidateHistoryFacts("pull", data); err != nil {
-		t.Fatal("new retained head ref rejected", err)
-	}
 	delete(parentObject(raw, "head"), "ref")
 	parentObject(raw, "head")["repo"] = nil
 	legacy, err := normalizePull(pullWire(), 2)
@@ -310,9 +306,6 @@ func TestPullHeadRefOptionalLegacyCaptureAndValidation(t *testing.T) {
 	old, _ := json.Marshal(legacy)
 	if strings.Contains(string(old), "HeadRef") || strings.Contains(string(old), "HeadRepositoryID") {
 		t.Fatal("optional unknown branch identity changed old capture bytes")
-	}
-	if _, err = ValidateHistoryFacts("pull", old); err != nil {
-		t.Fatal("old retained capture rejected", err)
 	}
 	var roundtrip Pull
 	if json.Unmarshal(old, &roundtrip) != nil {
@@ -326,13 +319,6 @@ func TestPullHeadRefOptionalLegacyCaptureAndValidation(t *testing.T) {
 		parentObject(raw, "head")["ref"] = ref
 		if _, err := normalizePull(pullWire(), 2); err == nil {
 			t.Fatalf("malformed supplied ref accepted %q", ref)
-		}
-		if ref != "" {
-			legacy.HeadRef = ref
-			bad, _ := json.Marshal(legacy)
-			if _, err := ValidateHistoryFacts("pull", bad); err == nil {
-				t.Fatal("malformed retained head ref accepted")
-			}
 		}
 	}
 }

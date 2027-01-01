@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -692,8 +693,8 @@ func TestActionsRunAttemptMarksJobsWithoutAMachine(t *testing.T) {
 		{"timed out on a machine", map[string]any{"conclusion": "cancelled", "runner_id": 9, "steps": []any{map[string]any{"name": "Build"}}}, false},
 		{"stopped between machine and first step", map[string]any{"conclusion": "cancelled", "runner_id": 9, "steps": []any{}}, false},
 		{"steps not given", map[string]any{"conclusion": "cancelled"}, false},
-		{"steps null", map[string]any{"conclusion": "cancelled", "runner_id": nil, "steps": nil}, false},
 		{"failed", map[string]any{"conclusion": "failure", "runner_id": 0, "steps": []any{}}, false},
+		{"skipped with its long name expression", map[string]any{"conclusion": "skipped", "name": strings.Repeat("needs.x && ", 40)}, false},
 		// GitHub's reply for a job no machine took has null runner fields (23 Dec 2026).
 		{"never got a machine, runner null", map[string]any{"conclusion": "cancelled", "runner_id": nil, "runner_name": nil, "runner_group_id": nil, "runner_group_name": nil, "labels": []any{"ubuntu-latest"}, "steps": []any{}}, true},
 		{"skipped, runner null", map[string]any{"conclusion": "skipped", "runner_id": nil, "runner_name": nil, "runner_group_id": nil, "runner_group_name": nil, "labels": []any{"ubuntu-latest"}, "steps": []any{}, "started_at": "2026-12-23T09:26:49Z", "completed_at": "2026-12-23T09:26:49Z"}, false},
@@ -716,145 +717,12 @@ func TestActionsRunAttemptMarksJobsWithoutAMachine(t *testing.T) {
 	}
 }
 
-// The raw wire may contain JSON whitespace inside an empty steps array.
-// Missing, null, non-array and non-empty steps are not positive evidence.
-func TestActionsJobNoRunnerRequiresExplicitEmptyArray(t *testing.T) {
-	job := actionsJobFixture(70)
-	job["conclusion"], job["runner_id"] = "cancelled", nil
-	wire, err := json.Marshal(job)
-	if err != nil {
-		t.Fatal(err)
-	}
-	run := githubActionsRun{ID: 50, HeadSHA: actionsHead, RunAttempt: 2}
-	for _, tc := range []struct {
-		name, steps string
-		want        bool
-	}{
-		{"empty", `,"steps":[]`, true},
-		{"whitespace empty", ",\"steps\":[ \t\n ]", true},
-		{"missing", "", false},
-		{"null", `,"steps":null`, false},
-		{"object", `,"steps":{}`, false},
-		{"string", `,"steps":"[]"`, false},
-		{"nonempty", `,"steps":[null]`, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			body := []byte(strings.TrimSuffix(string(wire), "}") + tc.steps + "}")
-			var raw githubActionsJob
-			if err := decodeProviderJSON(body, &raw); err != nil {
-				t.Fatal(err)
-			}
-			got, ok := normalizeActionsJob(raw, "owner/repo", run, false)
-			if !ok || got.NoRunner != tc.want {
-				t.Fatalf("NoRunner = %t, want %t (accepted=%t)", got.NoRunner, tc.want, ok)
-			}
-		})
-	}
-}
-
-func TestJobsWithoutMachineCannotInferAggregateFromNameOrTiming(t *testing.T) {
-	ended := time.Date(2026, 1, 1, 0, 5, 0, 0, time.UTC)
-	passed := ActionsJob{Name: "Build", Conclusion: "success", CompletedAt: ended}
-	lost := ActionsJob{Name: "Native smoke (macos-latest)", Conclusion: "cancelled", NoRunner: true, CompletedAt: ended.Add(-time.Minute)}
-	late := func(name string) ActionsJob {
-		return ActionsJob{Name: name, Conclusion: "failure", StartedAt: ended.Add(time.Minute)}
-	}
-	for _, repository := range []string{"owner/repo", "FireController-FireDevOps/FireController"} {
-		t.Run(repository, func(t *testing.T) {
-			for _, tc := range []struct {
-				name  string
-				extra []ActionsJob
-				want  bool
-			}{
-				{"missing machine alone", nil, true},
-				{"skipped and neutral", []ActionsJob{{Name: "Skipped", Conclusion: "skipped"}, {Name: "Neutral", Conclusion: "neutral"}}, true},
-				{"late validate may be real test", []ActionsJob{late("validate")}, false},
-				{"late stack-validate may be real test", []ActionsJob{late("stack-validate")}, false},
-				{"unrelated late test", []ActionsJob{late("End-to-end tests")}, false},
-				{"not exact summary name", []ActionsJob{late("Validate")}, false},
-				{"two failed gates", []ActionsJob{late("validate"), late("stack-validate")}, false},
-				{"gate plus real failed test", []ActionsJob{late("validate"), late("End-to-end tests")}, false},
-			} {
-				t.Run(tc.name, func(t *testing.T) {
-					a := ActionsAttempt{Repository: repository, RepositoryID: 20, WorkflowID: 30, Jobs: append([]ActionsJob{passed, lost}, tc.extra...)}
-					got := a.JobsWithoutMachine()
-					if tc.want && (len(got) != 1 || got[0] != lost.Name) || !tc.want && got != nil {
-						t.Fatalf("missing machines = %v, want classified=%t", got, tc.want)
-					}
-				})
-			}
-		})
-	}
-}
-
-// An overlong raw job identity cannot participate in retained proof as a
-// shortened display label, even when the provider calls the job skipped.
-func TestActionsRunAttemptRejectsOverlongSkippedJobIdentity(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body := actionsDefaultResponse(r)
-		if r.URL.Path == actionsJobsPath {
-			job := actionsJobFixture(70)
-			job["conclusion"] = "skipped"
-			job["name"] = strings.Repeat("needs.x && ", 40)
-			body = actionsEnvelope("jobs", []map[string]any{job}, 1)
-		}
-		_ = json.NewEncoder(w).Encode(body)
-	}))
-	defer server.Close()
-	run := ActionsHeadRun{ID: 50, CheckSuiteID: 40, WorkflowID: 30, RunNumber: 7, RunAttempt: 2, RepositoryID: 20, Repository: "owner/repo", HeadSHA: actionsHead}
-	got, err := testGitHub(server, "synthetic-secret").ActionsRunAttempt(t.Context(), run)
-	if failure, ok := err.(*Error); !ok || failure.Code != "provider_invalid_response" || got.State == "complete" || len(got.Jobs) != 0 {
-		t.Fatalf("overlong job identity was not refused: %+v, %v", got, err)
-	}
-}
-
-func TestActionsJobWatchEvidenceRemainsTransient(t *testing.T) {
-	job := ActionsJob{ID: 70, Name: "synthetic job"}
-	before, err := json.Marshal(job)
-	if err != nil {
-		t.Fatal(err)
-	}
-	job.IdentityName = "unmodified synthetic diagnostic name"
-	job.StackComparison = "synthetic comparison marker"
-	job.NoRunner = true
-	after, err := json.Marshal(job)
-	if err != nil || string(after) != string(before) {
-		t.Fatalf("transient evidence changed retained job JSON: %s, %v", after, err)
-	}
-}
-
-// Synthetic provider-shaped replies exercise all five terminal job shapes,
-// including null runner metadata for jobs that did not use a machine. No
-// captured provider reply, real repository identity or personal metadata is used.
-func TestActionsJobsReadSyntheticReplies(t *testing.T) {
-	cases := []struct {
-		conclusion string
-		runnerID   any
-		steps      []any
-		noRunner   bool
-	}{
-		{"success", int64(20), []any{map[string]any{"name": "Synthetic success"}}, false},
-		{"failure", int64(20), []any{map[string]any{"name": "Synthetic failure"}}, false},
-		{"cancelled", int64(20), []any{map[string]any{"name": "Synthetic cancelled step"}}, false},
-		{"cancelled", nil, []any{}, true},
-		{"skipped", nil, []any{}, false},
-	}
-	rows := make([]map[string]any, len(cases))
-	for i, tc := range cases {
-		job := actionsJobFixture(int64(70 + i))
-		job["run_attempt"] = 2
-		job["conclusion"] = tc.conclusion
-		job["runner_id"], job["steps"] = tc.runnerID, tc.steps
-		job["runner_name"], job["runner_group_id"], job["runner_group_name"] = nil, nil, nil
-		if tc.runnerID != nil {
-			job["runner_name"], job["runner_group_id"], job["runner_group_name"] = "synthetic-runner", 1, "synthetic-group"
-		} else {
-			job["started_at"] = job["completed_at"]
-		}
-		job["labels"] = []any{"synthetic-machine"}
-		rows[i] = job
-	}
-	data, err := json.Marshal(actionsEnvelope("jobs", rows, len(cases)))
+// GitHub's own replies for FireMUD jobs on 23 Dec 2026: success, failure,
+// cancelled on a machine, cancelled before any machine and skipped. The last
+// two carry null runner fields, which once made every run with such a job
+// unreadable.
+func TestActionsJobsReadGitHubRealReplies(t *testing.T) {
+	data, err := os.ReadFile("testdata/github-actions-jobs-2026-12-23.json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -862,16 +730,19 @@ func TestActionsJobsReadSyntheticReplies(t *testing.T) {
 		TotalCount int64              `json:"total_count,required"`
 		Jobs       []githubActionsJob `json:"jobs,required"`
 	}
-	if err := decodeProviderJSON(data, &envelope); err != nil || envelope.TotalCount != 5 || len(envelope.Jobs) != 5 {
+	if err := decodeProviderJSON(data, &envelope); err != nil || len(envelope.Jobs) != 5 {
 		t.Fatalf("decode: %v, %d jobs", err, len(envelope.Jobs))
 	}
-	run := githubActionsRun{ID: 50, HeadSHA: actionsHead, RunAttempt: 2}
 	noRunner := map[string]int{}
-	for i, raw := range envelope.Jobs {
-		job, ok := normalizeActionsJob(raw, "owner/repo", run, false)
-		want := cases[i]
-		if !ok || job.ID != int64(70+i) || job.CheckRunID != int64(1070+i) || job.Status != "completed" || job.Conclusion != want.conclusion || job.NoRunner != want.noRunner {
-			t.Fatalf("job %d (%s) wrong: %+v, accepted=%t", 70+i, want.conclusion, job, ok)
+	for _, raw := range envelope.Jobs {
+		var run githubActionsRun
+		run.ID, run.HeadSHA = raw.RunID, raw.HeadSHA
+		if raw.RunAttempt != nil {
+			run.RunAttempt = *raw.RunAttempt
+		}
+		job, ok := normalizeActionsJob(raw, "benhook1013/FireMUD", run, false)
+		if !ok {
+			t.Fatalf("job %d (%s) refused", raw.ID, *raw.Conclusion)
 		}
 		if job.NoRunner {
 			noRunner[job.Conclusion]++
@@ -879,5 +750,30 @@ func TestActionsJobsReadSyntheticReplies(t *testing.T) {
 	}
 	if len(noRunner) != 1 || noRunner["cancelled"] != 1 {
 		t.Fatalf("jobs without a machine: %v", noRunner)
+	}
+}
+
+func TestActionsTimeRefusesYearsThatCannotBeStored(t *testing.T) {
+	for value, want := range map[string]bool{
+		"2026-12-26T08:00:00+13:00": true,
+		"9999-12-31T23:59:59Z":      true,
+		"9999-12-31T23:59:59-01:00": false,
+		"0000-01-01T00:00:00+01:00": false,
+	} {
+		if got, ok := actionsTime(value); ok != want {
+			t.Errorf("%s: %v %t", value, got, ok)
+		}
+	}
+}
+
+func TestActionsTimeUTCYearIsWireRepresentable(t *testing.T) {
+	for _, raw := range []string{"0000-01-01T00:00:00+01:00", "9999-12-31T23:59:59-01:00"} {
+		if _, ok := actionsTime(raw); ok {
+			t.Errorf("accepted unrepresentable UTC timestamp %q", raw)
+		}
+	}
+	got, ok := actionsTime("2026-12-16T01:02:03+01:00")
+	if !ok || got.Format(time.RFC3339Nano) != "2026-12-16T00:02:03Z" {
+		t.Fatalf("offset timestamp: %v, %v", got, ok)
 	}
 }

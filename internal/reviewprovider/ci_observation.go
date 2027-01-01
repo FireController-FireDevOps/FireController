@@ -100,10 +100,9 @@ func (g *GitHub) observeCIWithAuthorityReuse(ctx context.Context, target CITarge
 		out.Reason = "ci_required_context_capacity"
 		return out, nil
 	}
-	// Ordinary observations retain independent, fresh immutable and mutable
-	// witnesses. Only the explicit optimized gate/cohort paths reuse commits.
+	commits := make(map[string]githubCIMerge, 2)
 	stage = "candidate"
-	candidate, err := g.pullCICandidate(ctx, target.Repository, target.RepositoryID, target.PullNumber, target.HeadSHA, nil)
+	candidate, err := g.pullCICandidate(ctx, target.Repository, target.RepositoryID, target.PullNumber, target.HeadSHA, commits)
 	if err == nil {
 		candidate, err = g.provenPreviousBase(ctx, candidate)
 	}
@@ -131,7 +130,7 @@ func (g *GitHub) observeCIWithAuthorityReuse(ctx context.Context, target CITarge
 		err = g.recheckFailedAuthority(ctx, gateRef, &out, &stage)
 		return out, err
 	}
-	err = g.finishCIProof(ctx, gateRef, candidate, nil, &out, &stage)
+	err = g.finishCIProof(ctx, gateRef, candidate, commits, &out, &stage)
 	return out, err
 }
 
@@ -180,11 +179,7 @@ func relevantCIWorkflows(required []RequiredCheck, results CIResultInventory, ac
 	relevant := map[int64]bool{}
 	for _, check := range results.Checks {
 		for _, need := range required {
-			name := check.Name
-			if check.IdentityName != "" {
-				name = check.IdentityName
-			}
-			if name == need.Context && (need.AppID == 0 || check.AppID == need.AppID) && suites[check.SuiteID] > 0 {
+			if check.Name == need.Context && (need.AppID == 0 || check.AppID == need.AppID) && suites[check.SuiteID] > 0 {
 				relevant[suites[check.SuiteID]] = true
 			}
 		}
@@ -210,7 +205,8 @@ func sameCIResults(a, b CIResultInventory) bool {
 func sameCIActions(a, b ActionsHeadInventory) bool {
 	a.ObservedAt, b.ObservedAt = time.Time{}, time.Time{}
 	a.Runs, b.Runs = slices.Clone(a.Runs), slices.Clone(b.Runs)
-	// Branch attribution is only used by watched-branch health; named-pull attribution is only used by the named watch.
+	// Neither the branch name nor named-pull attribution is CI evidence: only
+	// branch health and the named watch use them.
 	for i := range a.Runs {
 		a.Runs[i].HeadBranch = ""
 		a.Runs[i].namedPull = namedRunPull{}
