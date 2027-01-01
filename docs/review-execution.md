@@ -98,6 +98,19 @@ Scheduling has no fixed PR count ceiling. The full configuration request remains
 
 Resolve the selected project repository by its stable identity and obtain its current canonical name. Refresh the selected PR and the predecessor/default-base facts required by the configured queue; do not refresh unrelated queue members or recapture completed evidence on every request. Cached observations retain time and completeness. Provider pagination must terminate completely before a collection can support admission.
 
+### Requests that skip one check
+
+A direct review request can skip one check, for that PR, channel and head only. Omitting a choice, or sending `false`, keeps the check.
+
+| Choice | CLI | HTTP and MCP | What it skips |
+| --- | --- | --- | --- |
+| Out of order | `--out-of-order` | `allow_out_of_order: true` | In a stacked project, the wait for the PRs below it to finish their reviews. The PR is still compared with its actual parent, and its place in the queue doesn't change. That parent must be in the review queue, or the request is held as `not_in_queue`. |
+| Over the file limit | `--override-file-limit` | `override_file_limit: true` | The project's own `max_review_files` limit. The provider's limits still apply. |
+
+Every other check still applies: pauses, rounds, the PR's own findings and unread evidence, incoming-route holds, source checks, reservations and review allowance. The CLI flags also take `=true` or `=false`, once each.
+
+The operation keeps the choice through restarts and recovery, and reads show it. Repeating the same key with a different choice is a conflict. A held request stays held, so skipping its check needs a new request with a new key. `reviews start` and automatic selection refuse both choices.
+
 The expected PR/head are assertions. Admission verifies current lifecycle, repository identity, candidate head, effective parent/base and canonical patch identity, applicable active-provider activity, operator stops, required fresh facts and observed account allowance. It records the exact evidence used. A mismatch or incomplete fact holds the request without falling back to another PR.
 
 Before an external action, atomically reserve `(provider, repository_id, PR, action_class)` and retain the attempt intent. Provider-account scheduling is separate from that target reservation. Conflicts remain opaque across project grants. Recheck the external target at the final action boundary; record the admitted identity even if a later provider result belongs to an older head. No provider call or subprocess wait occupies a database transaction.

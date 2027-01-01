@@ -14,6 +14,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/publicsite"
 	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
@@ -151,7 +152,7 @@ func validateQueueEdit(req *QueueEditRequest) error {
 
 func editQueue(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, err := store.AdminScope(r)
+		scope, err := apiroutes.Authorize(store, r)
 		if err != nil {
 			core.WriteError(w, err)
 			return

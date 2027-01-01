@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"slices"
 
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
@@ -27,7 +28,7 @@ func (a *api) grantMultiProjectBrowserCredential(w http.ResponseWriter, r *http.
 }
 
 func (a *api) grantMultiProjectCredential(w http.ResponseWriter, r *http.Request, connector bool) {
-	scope, err := a.store.AdminScope(r)
+	scope, err := apiroutes.Authorize(a.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return

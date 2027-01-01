@@ -23,7 +23,7 @@ The local `make test-race` uses duration-balanced workers. `make test` also runs
 
 Run `make ci-selection-check` on Linux or WSL. Its deploy tests depend on Linux `/proc` interfaces, so this target is not supported on native macOS.
 
-The exact names listed by `ORDINARY_BUDGET_TESTS` in the [Makefile](../Makefile) run as full ordinary-runtime or scale proofs. `make test-budgets` requires exact discovery and fresh execution whenever an owning package is selected, and also runs the existing ordinary maximum HTTP review-transfer test. The complete mixed import, review summary and publication limits, retained round occupancy and Hosted polling checks use their real database fixtures. Smaller behavior and corruption checks still run with race instrumentation.
+The exact names listed by `ORDINARY_BUDGET_TESTS` in the [Makefile](../Makefile) run as full ordinary-runtime or scale proofs. `make test-budgets` requires exact discovery and fresh execution whenever an owning package is selected, and also runs the existing ordinary maximum HTTP review-transfer test. The review summary and publication limits, retained round occupancy and Hosted polling checks use their real database fixtures. Smaller behavior and corruption checks still run with race instrumentation.
 
 CI supersedes older runs for the same PR or push branch; runs for different PRs and branches can run concurrently. The [CI scheduling contract](../tools/ci/scheduling.md) owns the workflow policy.
 

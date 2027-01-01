@@ -23,11 +23,11 @@ type importHistoryAdmission func(context.Context, chan struct{}, func() (Page[Im
 
 func registerImportWithAdmission(mux apiroutes.Registrar, store *core.Store, admit importHistoryAdmission) {
 	base := "/api/v1/projects/{project_id}/map"
-	apiroutes.Private(mux).HandleFunc("POST "+base+"/import/preview", previewPreparedImport(store))
-	apiroutes.Private(mux).HandleFunc("POST "+base+"/import", applyImportHTTP(store))
-	apiroutes.Private(mux).HandleFunc("GET "+base+"/imports/{source_key}", readImportHTTP(store, false))
-	apiroutes.Private(mux).HandleFunc("GET "+base+"/imports/{source_key}/history", importHistoryHTTP(store, admit))
-	apiroutes.Private(mux).HandleFunc("GET "+base+"/imports/{source_key}/history/{revision}", readImportHTTP(store, true))
+	mux.HandleFunc("POST "+base+"/import/preview", previewPreparedImport(store))
+	mux.HandleFunc("POST "+base+"/import", applyImportHTTP(store))
+	mux.HandleFunc("GET "+base+"/imports/{source_key}", readImportHTTP(store, false))
+	mux.HandleFunc("GET "+base+"/imports/{source_key}/history", importHistoryHTTP(store, admit))
+	mux.HandleFunc("GET "+base+"/imports/{source_key}/history/{revision}", readImportHTTP(store, true))
 }
 func importScope(store *core.Store, w http.ResponseWriter, r *http.Request, write bool, keys ...string) (core.Scope, bool) {
 	var scope core.Scope

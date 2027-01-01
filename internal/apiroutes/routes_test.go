@@ -3,10 +3,51 @@ package apiroutes
 import (
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/FireController-FireDevOps/FireController/internal/permissions"
 )
+
+// These tests mount made-up routes, which the permission table rightly lacks.
+func TestMain(m *testing.M) {
+	listed := ruleFor
+	ruleFor = func(pattern string, kind classification) (permissions.Rule, bool) {
+		if rule, ok := listed(pattern, kind); ok {
+			return rule, true
+		}
+		return permissions.Rule{Level: permissions.Public}, true
+	}
+	listedRule = listed
+	os.Exit(m.Run())
+}
+
+var listedRule func(string, classification) (permissions.Rule, bool)
+
+func TestRouteWithoutMatchingPermissionRowCannotBeMounted(t *testing.T) {
+	madeUp := ruleFor
+	ruleFor = listedRule
+	defer func() { ruleFor = madeUp }()
+	const pattern = "GET /api/v1/projects/{project_id}/jobs/{job_id}"
+	h := func(http.ResponseWriter, *http.Request) {}
+	Client(New()).HandleFunc(pattern, h)
+	for name, mount := range map[string]func(){
+		"no row":      func() { Client(New()).HandleFunc("GET /api/v1/projects/{project_id}/made-up", h) },
+		"other class": func() { Private(New()).HandleFunc(pattern, h) },
+		"plain mux":   func() { Client(http.NewServeMux()).HandleFunc("GET /api/v1/projects/{project_id}/made-up", h) },
+	} {
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Errorf("%s: route was mounted", name)
+				}
+			}()
+			mount()
+		}()
+	}
+}
 
 func TestRegistrationParity(t *testing.T) {
 	r := New()

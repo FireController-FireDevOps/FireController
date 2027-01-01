@@ -1,10 +1,13 @@
 package mcpadapter
 
 import (
-	"github.com/FireController-FireDevOps/FireController/internal/profile"
-	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"maps"
 	"slices"
 	"testing"
+
+	"github.com/FireController-FireDevOps/FireController/internal/permissions"
+	"github.com/FireController-FireDevOps/FireController/internal/profile"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 // Inspect the mounted SDK metadata without calling a tool, loading a profile
@@ -65,6 +68,15 @@ func TestMountedSDKToolInventory(t *testing.T) {
 			_, connectorProjects := seen[connectorProjectsTool]
 			if connectorProjects != remote {
 				t.Fatal("connector-only discovery changed")
+			}
+			// Mounting already refuses a tool the table lacks or contradicts.
+			// The connector discovers every row; a bound worker, all but one.
+			want := permissions.MCPNames()
+			if !remote {
+				want = slices.DeleteFunc(want, func(name string) bool { return name == connectorProjectsTool })
+			}
+			if got := slices.Sorted(maps.Keys(seen)); !slices.Equal(got, want) {
+				t.Fatalf("mounted tools and the permission table differ:\nmounted %v\ntable   %v", got, want)
 			}
 			names := make([]string, 0, len(seen))
 			for name := range seen {

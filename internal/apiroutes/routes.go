@@ -1,5 +1,6 @@
 // Package apiroutes records discovery metadata at the point a route is mounted.
-// Classification affects metadata only, never routing or handler authorization.
+// Classification controls discovery only. The permission table decides who may
+// call a route, and a route without a row there cannot be mounted.
 package apiroutes
 
 import (
@@ -10,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/permissions"
 	"github.com/FireController-FireDevOps/FireController/internal/removed"
 )
 
@@ -41,6 +43,12 @@ type classified struct {
 	kind classification
 }
 
+// ruleFor is replaced only by this package's tests, which mount made-up routes.
+var ruleFor = func(pattern string, kind classification) (permissions.Rule, bool) {
+	route, ok := permissions.HTTP(pattern)
+	return route.Rule, ok && route.Class == string(kind)
+}
+
 func (c classified) Handle(pattern string, handler http.Handler) {
 	// An explicit exclusion is sticky across wrapper composition. Conflicting
 	// discoverable kinds must not quietly advertise as whichever wraps last.
@@ -61,6 +69,11 @@ func (c classified) Handle(pattern string, handler http.Handler) {
 	if conflict && kind != private {
 		panic("apiroutes: conflicting discovery classifications: " + pattern)
 	}
+	rule, ok := ruleFor(pattern, kind)
+	if !ok {
+		panic("apiroutes: no " + string(kind) + " rule in the permission table: " + pattern)
+	}
+	handler = withPermission(rule, handler)
 	if recorder, ok := mux.(*Recorder); ok {
 		recorder.register(pattern, handler, kind)
 		return
@@ -239,7 +252,7 @@ func (r *Recorder) Index() Index {
 // RegisterIndex uses the same authentication entry point as GET /api/v1/instance.
 func RegisterIndex(r *Recorder, store *core.Store) {
 	Client(r).HandleFunc("GET /api/v1", func(w http.ResponseWriter, req *http.Request) {
-		if _, err := store.Authenticate(req); err != nil {
+		if _, err := Authorize(store, req); err != nil {
 			core.WriteError(w, err)
 			return
 		}

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"net/http"
 
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
@@ -27,7 +28,7 @@ func workerRead[T any](store *core.Store, read func(context.Context, *sql.Tx, st
 
 func currentWorkerRead[T any](store *core.Store, queryCode string, read func(context.Context, *sql.Tx, string, string) (T, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, err := store.Scope(r, "read")
+		scope, err := apiroutes.Authorize(store, r)
 		if err != nil {
 			core.WriteError(w, err)
 			return
@@ -54,7 +55,7 @@ func currentWorkerRead[T any](store *core.Store, queryCode string, read func(con
 
 func workerHistory[T any](store *core.Store, name, query string, scan func(*sql.Rows, *T) (int64, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, err := store.Scope(r, "read")
+		scope, err := apiroutes.Authorize(store, r)
 		if err != nil {
 			core.WriteError(w, err)
 			return

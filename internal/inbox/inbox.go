@@ -56,7 +56,7 @@ type receipt struct {
 }
 
 func (h *handler) send(w http.ResponseWriter, r *http.Request) {
-	scope, err := h.store.Scope(r, "write")
+	scope, err := apiroutes.Authorize(h.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -208,7 +208,7 @@ func (h *handler) list(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) listMessages(w http.ResponseWriter, r *http.Request, direction messageDirection) {
-	scope, err := h.store.Scope(r, "read")
+	scope, err := apiroutes.Authorize(h.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -284,7 +284,7 @@ type inboxSnapshot struct {
 }
 
 func (h *handler) snapshot(w http.ResponseWriter, r *http.Request) {
-	scope, err := h.store.Scope(r, "read")
+	scope, err := apiroutes.Authorize(h.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -553,7 +553,7 @@ type conversationPage struct {
 }
 
 func (h *handler) conversation(w http.ResponseWriter, r *http.Request) {
-	scope, err := h.store.Scope(r, "read")
+	scope, err := apiroutes.Authorize(h.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -631,7 +631,7 @@ func (h *handler) seen(w http.ResponseWriter, r *http.Request) { h.transition(w,
 func (h *handler) ack(w http.ResponseWriter, r *http.Request)  { h.transition(w, r, true) }
 
 func (h *handler) transition(w http.ResponseWriter, r *http.Request, ack bool) {
-	scope, err := h.store.Scope(r, "write")
+	scope, err := apiroutes.Authorize(h.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -813,7 +813,7 @@ func boolFilter(r *http.Request, key string) (bool, error) {
 // readMessage reads one immutable body without loading a conversation or changing
 // recipient receipt state. Project read authority matches conversation reads.
 func (h *handler) readMessage(w http.ResponseWriter, r *http.Request) {
-	scope, err := h.store.Scope(r, "read")
+	scope, err := apiroutes.Authorize(h.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -932,7 +932,7 @@ func forwardedReceiptHasRoom(seen, acknowledged bool, revision int64) bool {
 // Delivery is an explicit project read, independent of the reading worker. A
 // missing receipt is inconsistent storage, never evidence of an unread message.
 func (h *handler) readDelivery(w http.ResponseWriter, r *http.Request) {
-	scope, err := h.store.Scope(r, "read")
+	scope, err := apiroutes.Authorize(h.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return

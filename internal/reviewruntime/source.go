@@ -57,11 +57,11 @@ func reviewHold(reason string) error {
 }
 
 func sameOperation(left, right reviewexec.Operation) bool {
-	return left.ID == right.ID && left.ProjectID == right.ProjectID && left.ActorID == right.ActorID && left.WorkerID == right.WorkerID && left.ConfigurationRevision == right.ConfigurationRevision && left.PolicyRevision == right.PolicyRevision && left.CapabilityFingerprint == right.CapabilityFingerprint && left.PullNumber == right.PullNumber && left.HeadSHA == right.HeadSHA && left.Channel == right.Channel
+	return left.ID == right.ID && left.ProjectID == right.ProjectID && left.ActorID == right.ActorID && left.WorkerID == right.WorkerID && left.ConfigurationRevision == right.ConfigurationRevision && left.PolicyRevision == right.PolicyRevision && left.CapabilityFingerprint == right.CapabilityFingerprint && left.PullNumber == right.PullNumber && left.HeadSHA == right.HeadSHA && left.Channel == right.Channel && left.AllowOutOfOrder == right.AllowOutOfOrder && left.OverrideFileLimit == right.OverrideFileLimit
 }
 
 func operationRequest(operation reviewexec.Operation) reviewexec.Request {
-	return reviewexec.Request{ExpectedConfigurationRevision: operation.ConfigurationRevision, PullNumber: operation.PullNumber, HeadSHA: operation.HeadSHA, Channel: operation.Channel}
+	return reviewexec.Request{ExpectedConfigurationRevision: operation.ConfigurationRevision, PullNumber: operation.PullNumber, HeadSHA: operation.HeadSHA, Channel: operation.Channel, AllowOutOfOrder: operation.AllowOutOfOrder, OverrideFileLimit: operation.OverrideFileLimit}
 }
 
 // Each phase has its own memoizer. Repeated stack-resolution reads within one
@@ -189,6 +189,13 @@ func resolveReviewSource(ctx context.Context, engine *reviewexec.Engine, reads *
 	if configuration.Mode != "stacked" {
 		return plan, nil, nil
 	}
+	if operation.AllowOutOfOrder {
+		// Admission still needs the parent queued; say so before asking a provider.
+		if parent := plan.ParentPullNumber; parent != 0 && !slices.Contains(configuration.Queue, parent) {
+			return plan, nil, reviewPredecessorHold(parent, "not_in_queue")
+		}
+		return plan, nil, nil
+	}
 
 	predecessors := []reviewexec.SourcePlan{}
 	seen := map[int64]bool{operation.PullNumber: true}
@@ -271,7 +278,7 @@ func prepareReviewWorkspace(ctx context.Context, fetch func(context.Context, int
 	if err != nil || count <= 0 {
 		return reviewworkspace.Workspace{}, 0, reviewHold("comparison_unavailable")
 	}
-	if ceiling := current.Policy.Policy.MaxReviewFiles; ceiling > 0 && count > ceiling {
+	if ceiling := current.Policy.Policy.MaxReviewFiles; !current.Operation.OverrideFileLimit && ceiling > 0 && count > ceiling {
 		return reviewworkspace.Workspace{}, 0, reviewHold("project_file_limit")
 	}
 	return workspace, count, nil

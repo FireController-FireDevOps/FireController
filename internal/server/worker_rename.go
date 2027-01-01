@@ -5,12 +5,13 @@ import (
 	"database/sql"
 	"net/http"
 
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
 // renameWorker needs the same project write access as creating a worker.
 func (a *api) renameWorker(w http.ResponseWriter, r *http.Request) {
-	scope, err := a.store.Scope(r, "write")
+	scope, err := apiroutes.Authorize(a.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return

@@ -242,10 +242,11 @@ func (e *Engine) verifyAction(ctx context.Context, tx *sql.Tx, project, attemptI
 // verifyPredecessors uses the final action's existing SQL snapshot. Fresh
 // provider facts are supplied by the driver; no provider work occurs here.
 func verifyPredecessors(ctx context.Context, tx *sql.Tx, project string, current ExecutionContext, target Anchor, predecessors []SourcePlan) error {
-	if current.Configuration.Mode == "independent" {
-		if len(predecessors) != 0 {
-			return invalid()
-		}
+	independent := current.Configuration.Mode == "independent"
+	if (independent || current.Operation.AllowOutOfOrder) && len(predecessors) != 0 {
+		return invalid()
+	}
+	if independent {
 		return nil
 	}
 	// Resolve source with the retained configuration, but require every actual
@@ -267,6 +268,10 @@ func verifyPredecessors(ctx context.Context, tx *sql.Tx, project string, current
 	}
 	if !compatible {
 		return invalid()
+	}
+	// Out of order skips the ancestors' progress, not the parent's enrollment.
+	if current.Operation.AllowOutOfOrder {
+		return nil
 	}
 	number, head, branch := target.ParentPullNumber, target.ParentSHA, target.BaseRef
 	seen := map[int64]bool{current.Operation.PullNumber: true}
