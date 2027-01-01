@@ -556,6 +556,16 @@ class RestoreProofManagedScratchGuard(unittest.TestCase):
 
 class RestoreProofScratchCleanup(unittest.TestCase):
     def setUp(self):
+        # These fixtures use a fixed custody/deadline pair. Keep the wall
+        # clock at custody acquisition while tests exercise monotonic time.
+        class FixtureDateTime(datetime.datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return cls(2026, 12, 7, tzinfo=datetime.timezone.utc).astimezone(tz)
+
+        wall_clock = patch.object(restore_proof.datetime, "datetime", FixtureDateTime)
+        wall_clock.start()
+        self.addCleanup(wall_clock.stop)
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)

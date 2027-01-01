@@ -197,8 +197,10 @@ class DeployCiSeamTest(unittest.TestCase):
                     queued.assert_called_once_with()
                     if ci_selects_live:
                         verify.assert_called_once_with(proposed, options)
+                        scope["require_gate_for_noop"].assert_called_once_with(proposed)
                     else:
                         verify.assert_not_called()
+                        scope["require_gate_for_noop"].assert_not_called()
                     if complete:
                         postflight.assert_not_called()
                     else:
