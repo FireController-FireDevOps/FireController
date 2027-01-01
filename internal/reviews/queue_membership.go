@@ -15,61 +15,6 @@ import (
 
 const QueueMembershipDomain = "review_queue_membership"
 
-var queueMembershipSchema = []core.SchemaObject{
-	{Type: "table", Name: "review_queue_versions", Table: "review_queue_versions", SQL: `CREATE TABLE review_queue_versions (
- project_id TEXT NOT NULL REFERENCES projects(id),
- id TEXT NOT NULL CHECK(length(id)=64),
- queue_json TEXT NOT NULL CHECK(json_valid(queue_json) AND json_type(queue_json)='array'),
- PRIMARY KEY(project_id,id)
-)`},
-	{Type: "table", Name: "review_queue_snapshots", Table: "review_queue_snapshots", SQL: `CREATE TABLE review_queue_snapshots (
- project_id TEXT NOT NULL,
- snapshot_id TEXT NOT NULL,
- queue_version TEXT NOT NULL,
- PRIMARY KEY(project_id,snapshot_id),
- FOREIGN KEY(project_id,snapshot_id) REFERENCES review_snapshots(project_id,snapshot_id) ON DELETE CASCADE,
- FOREIGN KEY(project_id,queue_version) REFERENCES review_queue_versions(project_id,id)
-)`},
-	{Type: "index", Name: "review_queue_snapshot_versions", Table: "review_queue_snapshots", SQL: `CREATE INDEX review_queue_snapshot_versions ON review_queue_snapshots(project_id,queue_version,snapshot_id)`},
-}
-
-func ValidateQueueMembershipSchema(ctx context.Context, q HistoryQuery) error {
-	if err := core.ValidateSchemaObjects(ctx, q, QueueMembershipDomain, queueMembershipSchema, sameDDL); err != nil {
-		return err
-	}
-	return validateQueueMembershipIndexes(ctx, q)
-}
-
-// Canonical storage owns only the two composite primary keys. Additional
-// uniqueness can refuse a legitimate queue version or snapshot link.
-func validateQueueMembershipIndexes(ctx context.Context, q HistoryQuery) error {
-	var additional bool
-	err := q.QueryRowContext(ctx, `SELECT
- EXISTS(SELECT 1 FROM pragma_index_list('review_queue_versions') WHERE "unique"=1 AND origin<>'pk')
- OR EXISTS(SELECT 1 FROM pragma_index_list('review_queue_snapshots') WHERE "unique"=1 AND origin<>'pk')`).Scan(&additional)
-	if err != nil {
-		return err
-	}
-	if additional {
-		return core.Fail("schema_invalid", "Queue membership storage has an additional unique index.", 500)
-	}
-	return nil
-}
-
-// ValidateAbsentQueueMembershipSchema checks that the absent domain can be installed.
-func ValidateAbsentQueueMembershipSchema(ctx context.Context, q HistoryQuery) error {
-	for _, object := range queueMembershipSchema {
-		var occupied bool
-		if err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name=? COLLATE NOCASE)`, object.Name).Scan(&occupied); err != nil {
-			return err
-		}
-		if occupied {
-			return core.Fail("schema_invalid", "An unstamped "+QueueMembershipDomain+" schema already has storage objects.", 500)
-		}
-	}
-	return nil
-}
-
 func EnsureQueueMembershipSchema(ctx context.Context, store *core.Store) error {
 	return store.EnsureSchema(ctx, QueueMembershipDomain)
 }

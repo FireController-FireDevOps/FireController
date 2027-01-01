@@ -13,51 +13,7 @@ import (
 
 const ExternalHostedIdentityDomain = "review_external_hosted_identities"
 
-const externalHostedIdentitySchema = `CREATE TABLE review_external_hosted_identities (
- project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE CHECK(typeof(project_id)='text' AND length(CAST(project_id AS BLOB)) BETWEEN 1 AND 1024),
- run_id TEXT NOT NULL CHECK(typeof(run_id)='text' AND length(run_id)=43),
- origin_snapshot_id TEXT NOT NULL CHECK(typeof(origin_snapshot_id)='text' AND length(origin_snapshot_id)=48),
- origin_revision INTEGER NOT NULL CHECK(typeof(origin_revision)='integer' AND origin_revision>0),
- origin_event_sequence INTEGER NOT NULL CHECK(typeof(origin_event_sequence)='integer' AND origin_event_sequence>0),
- repository_id INTEGER NOT NULL CHECK(typeof(repository_id)='integer' AND repository_id>0),
- pull_number INTEGER NOT NULL CHECK(typeof(pull_number)='integer' AND pull_number BETWEEN 1 AND 2147483647),
- source_run_id TEXT NOT NULL CHECK(typeof(source_run_id)='text' AND length(source_run_id) BETWEEN 40 AND 48),
- head_sha TEXT NOT NULL CHECK(typeof(head_sha)='text' AND length(head_sha)=40),
- provider_attempt_id TEXT NOT NULL CHECK(typeof(provider_attempt_id)='text' AND length(provider_attempt_id) IN (0,36)),
- review_ids_json TEXT NOT NULL CHECK(typeof(review_ids_json)='text' AND length(CAST(review_ids_json AS BLOB)) BETWEEN 2 AND 8192),
- PRIMARY KEY(project_id,run_id)
-);`
-
 var externalHostedOriginSnapshot = regexp.MustCompile(`^review_snapshot_[0-9a-f]{32}$`)
-
-// The deployed observer ledger owns exact external Hosted identity tuples.
-func ensureExternalHostedIdentitySchema(ctx context.Context, store *core.Store) error {
-	return store.EnsureCurrentSchema(ctx, ExternalHostedIdentityDomain, 1, []core.SchemaObject{
-		{Type: "table", Name: ExternalHostedIdentityDomain, Table: ExternalHostedIdentityDomain, SQL: externalHostedIdentitySchema},
-	}, sameDDL, func(ctx context.Context, conn *sql.Conn) error {
-		if err := ValidateExternalHostedIdentityLayout(ctx, conn, true); err != nil {
-			return err
-		}
-		return ValidateExternalHostedIdentitySnapshot(ctx, conn)
-	})
-}
-
-// ValidateExternalHostedIdentityLayout rejects any unexpected canonical-name
-// object or extra trigger/index. Implicit keys are bound by the table DDL.
-func ValidateExternalHostedIdentityLayout(ctx context.Context, q HistoryQuery, present bool) error {
-	var catalog, canonical int
-	err := q.QueryRowContext(ctx, `SELECT count(*),coalesce(sum(CASE WHEN type='table' AND name=?1 AND tbl_name=?1 AND sql=?2 THEN 1 ELSE 0 END),0)
- FROM (SELECT type,name,tbl_name,CASE WHEN length(CAST(sql AS BLOB))<=8192 THEN sql END AS sql
- FROM sqlite_schema WHERE (name=?1 COLLATE NOCASE OR tbl_name=?1 COLLATE NOCASE) AND (type<>'index' OR sql IS NOT NULL) LIMIT 2)`,
-		ExternalHostedIdentityDomain, reviewSchemaDefinition(externalHostedIdentitySchema)).Scan(&catalog, &canonical)
-	if err != nil {
-		return err
-	}
-	if (!present && catalog != 0) || (present && (catalog != 1 || canonical != 1)) {
-		return historyInconsistent()
-	}
-	return nil
-}
 
 type retainedHostedIdentity struct {
 	project, run, snapshot, reviewIDs string

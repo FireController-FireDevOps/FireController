@@ -8,6 +8,7 @@ import (
 	"flag"
 	"io"
 	"maps"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -34,8 +35,7 @@ func (v migrationSchemaState) same(other migrationSchemaState) bool {
 }
 
 // readMigrationSchemaState is used only on a checked private, regular DB file.
-// The exact hot-journal recovery exception matches the existing v7 cutover.
-// The caller owns any later schema transition.
+// Only SQLite's exact hot-journal refusal reopens it writable, to recover.
 func readMigrationSchemaState(ctx context.Context, dir string) (migrationSchemaState, error) {
 	path := filepath.Join(dir, "firecontroller.sqlite")
 	info, err := os.Lstat(path)
@@ -48,22 +48,22 @@ func readMigrationSchemaState(ctx context.Context, dir string) (migrationSchemaS
 	if err = core.CheckPrivateDataDirectory(dir); err != nil {
 		return migrationSchemaState{}, err
 	}
-	version, err := probeCutoverVersion(ctx, path, "ro")
+	version, err := probeSchemaVersion(ctx, path, "ro")
 	var coded interface{ Code() int }
 	if errors.As(err, &coded) && coded.Code() == sqlite3.SQLITE_READONLY_ROLLBACK {
-		version, err = probeCutoverVersion(ctx, path, "rw")
+		version, err = probeSchemaVersion(ctx, path, "rw")
 	}
 	if err != nil {
 		return migrationSchemaState{}, core.NormalizeStorageError(err)
 	}
-	if version != 0 && version != installedSchemaVersion && version != core.BaseSchemaVersion {
+	if version != 0 && version != core.SchemaVersion {
 		return migrationSchemaState{}, core.Fail("schema_unsupported", "The database uses an unsupported FireController base schema.", 500)
 	}
 	if version == 0 {
 		// core.Open will distinguish a pristine database from unrelated state.
 		return migrationSchemaState{}, nil
 	}
-	db, err := openCutoverDB(path, "ro")
+	db, err := openSchemaDB(path, "ro")
 	if err != nil {
 		return migrationSchemaState{}, core.NormalizeStorageError(err)
 	}
@@ -75,17 +75,6 @@ func readMigrationSchemaState(ctx context.Context, dir string) (migrationSchemaS
 	if state.version != version {
 		return migrationSchemaState{}, core.Fail("schema_unsupported", "The database catalog changed during migration inspection; retry with exclusive access.", 500)
 	}
-	if state.version == installedSchemaVersion {
-		// An unsupported legacy catalog may lack metadata; the v7 cutover
-		// must own that refusal, rather than the inspection inventing one.
-		var hasMetadata bool
-		if err = db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='metadata')`).Scan(&hasMetadata); err != nil {
-			return migrationSchemaState{}, core.NormalizeStorageError(err)
-		}
-		if !hasMetadata {
-			return state, nil
-		}
-	}
 	var pending bool
 	if err = db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM metadata WHERE key GLOB 'backfill:*')`).Scan(&pending); err != nil {
 		return migrationSchemaState{}, core.NormalizeStorageError(err)
@@ -93,12 +82,7 @@ func readMigrationSchemaState(ctx context.Context, dir string) (migrationSchemaS
 	if pending {
 		return migrationSchemaState{}, core.Fail("schema_unsupported", "The database has a pending backfill this service does not know; use a compatible binary.", 500)
 	}
-	if state.version == installedSchemaVersion {
-		// A successful v7 cutover changes base version; the converter owns
-		// exact legacy stamp validation and retained-row conversion.
-		return state, nil
-	}
-	// Like the v7 catalog reader, require bounded, exact domain stamp evidence.
+	// Require bounded, exact domain stamp evidence.
 	// Validate lengths before fetching text so corrupt metadata cannot inflate it.
 	rows, err := db.QueryContext(ctx, `SELECT CASE WHEN length(CAST(key AS BLOB))<=256 THEN key END,
 	 CASE WHEN length(CAST(value AS BLOB))<=64 THEN value END FROM metadata WHERE key LIKE 'schema:%' ORDER BY key LIMIT 129`)
@@ -121,6 +105,34 @@ func readMigrationSchemaState(ctx context.Context, dir string) (migrationSchemaS
 		return migrationSchemaState{}, core.NormalizeStorageError(err)
 	}
 	return state, nil
+}
+
+// probeSchemaVersion leaves driver errors intact so the caller can distinguish
+// SQLite's exact hot-journal refusal from a generic read-only or storage error.
+func probeSchemaVersion(ctx context.Context, path, mode string) (int, error) {
+	db, err := openSchemaDB(path, mode)
+	if err != nil {
+		return 0, err
+	}
+	var version int
+	err = db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version)
+	return version, errors.Join(err, db.Close())
+}
+
+func openSchemaDB(path, mode string) (*sql.DB, error) {
+	path = filepath.ToSlash(path)
+	if !strings.HasPrefix(path, "/") {
+		path = "/" + path
+	}
+	u := url.URL{Scheme: "file", Path: path, RawQuery: url.Values{
+		"mode": {mode}, "_txlock": {"exclusive"},
+		"_pragma": {"foreign_keys(0)", "synchronous(FULL)", "busy_timeout(0)"},
+	}.Encode()}
+	db, err := sql.Open("sqlite", u.String())
+	if db != nil {
+		db.SetMaxOpenConns(1)
+	}
+	return db, err
 }
 
 // migrationQuickCheck distinguishes an interrupted query from an integrity
@@ -204,12 +216,6 @@ func runMigrateCommand(ctx context.Context, args []string, stdout, stderr io.Wri
 	}
 	schemaStarted := time.Now()
 	option := core.WithSchemaMigrationTimeout(*domainTimeout)
-	if before.version == installedSchemaVersion {
-		if err = upgradeInstalledV7(ctx, dir, *domainTimeout, option); err != nil {
-			diagnosticError(stderr, err)
-			return 3
-		}
-	}
 	store, err := openGuardedDaemonStore(ctx, dir, option, reviews.WithIntegratedQueueAuthority())
 	if err != nil {
 		diagnosticError(stderr, err)
@@ -246,7 +252,7 @@ func runMigrateCommand(ctx context.Context, args []string, stdout, stderr io.Wri
 		diagnosticError(stderr, err)
 		return 3
 	}
-	if after.version != core.BaseSchemaVersion {
+	if after.version != core.SchemaVersion {
 		diagnostic(stderr, "schema_unsupported", "The database catalog changed during migration; retry with exclusive access.")
 		return 3
 	}

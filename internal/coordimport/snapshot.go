@@ -131,9 +131,6 @@ type SnapshotReader interface {
 // ValidateSnapshot checks provenance and original native rows, not current
 // equality: normal later edits must remain valid and must survive restore.
 func ValidateSnapshot(ctx context.Context, db SnapshotReader) error {
-	if err := ValidatePhysicalSchema(ctx, db); err != nil {
-		return err
-	}
 	// Only a concrete caller-owned transaction can retain SQL programs and
 	// compose independent local edges without intervening snapshot changes.
 	// Other SnapshotReader implementations keep the full ancestry path.

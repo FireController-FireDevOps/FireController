@@ -125,7 +125,7 @@ func TestConnectorBackupPreservesBindingsAndRevokesInactiveCopy(t *testing.T) {
 	}
 	defer db.Close()
 	var copiedVersion, live int
-	if err = db.QueryRow(`PRAGMA user_version`).Scan(&copiedVersion); err != nil || copiedVersion != core.BaseSchemaVersion {
+	if err = db.QueryRow(`PRAGMA user_version`).Scan(&copiedVersion); err != nil || copiedVersion != core.SchemaVersion {
 		t.Fatal("restore migrated the base schema", copiedVersion, err)
 	}
 	if err = db.QueryRow(`SELECT count(*) FROM credentials WHERE revoked<>1`).Scan(&live); err != nil || live != 0 {
@@ -147,7 +147,7 @@ func TestConnectorBackupRejectsResealedSchemaAndBindingCorruption(t *testing.T) 
 	bundle := restoreBundle(t, f)
 	cases := []struct{ name, statement string }{
 		{"future_base", `PRAGMA user_version=99`},
-		{"wrong_base_layout", fmt.Sprintf(`PRAGMA user_version=%d`, core.BaseSchemaVersion-1)},
+		{"wrong_base_layout", fmt.Sprintf(`PRAGMA user_version=%d`, core.SchemaVersion-1)},
 		{"missing_table", `DROP TABLE connector_credentials`},
 		{"extra_index", `CREATE INDEX connector_extra ON connector_credentials(worker_id)`},
 		{"admin_binding", `UPDATE credentials SET is_admin=1 WHERE id='` + credential + `'`},

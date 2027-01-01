@@ -5,11 +5,9 @@ import (
 	"context"
 	"database/sql"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
-	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
 const (
@@ -242,25 +240,4 @@ func canonicalQueueWindowEpoch(s string) bool {
 func ValidateQueueWindowCacheEpoch(ctx context.Context, q HistoryQuery) error {
 	_, _, err := queueWindowCacheEpoch(ctx, q)
 	return err
-}
-
-func ensureQueueWindowCacheSchema(ctx context.Context, store *core.Store) error {
-	definitions := QueueWindowCacheSchemaSQL()
-	return store.EnsureSchemaVersion(ctx, QueueWindowCacheDomain, 1, definitions,
-		func(ctx context.Context, conn *sql.Conn) error {
-			if err := ValidateQueueWindowCacheEpoch(ctx, conn); err != nil {
-				return err
-			}
-			for _, definition := range definitions {
-				name := strings.Fields(definition)[2]
-				var sqlText string
-				if err := conn.QueryRowContext(ctx, `SELECT sql FROM sqlite_schema WHERE type='trigger' AND name=?`, name).Scan(&sqlText); err != nil {
-					return err
-				}
-				if sqlText != strings.TrimSuffix(definition, ";") {
-					return historyInconsistent()
-				}
-			}
-			return nil
-		})
 }

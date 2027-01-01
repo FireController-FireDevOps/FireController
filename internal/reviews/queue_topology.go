@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
-	"strconv"
 	"time"
 )
 
@@ -404,13 +403,8 @@ func readDetailParent(ctx context.Context, tx *sql.Tx, meta snapshotMeta, child 
 	if b != nil && child.base == b.DeliveryRef {
 		return queueNode{}, nil
 	}
-	var schema string
-	err := tx.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key='schema:reviews'`).Scan(&schema)
-	if errors.Is(err, sql.ErrNoRows) || err == nil && (schema != strconv.Itoa(ReviewRetirementOwnershipSchemaVersion) || meta.Revision < 1 || meta.RepositoryID < 1) {
+	if meta.Revision < 1 || meta.RepositoryID < 1 {
 		return queueNode{}, historyInconsistent()
-	}
-	if err != nil {
-		return queueNode{}, err
 	}
 	if b == nil || b.DeliveryRef == "" {
 		veto, err := readDetailTopologyClaim(ctx, tx, meta, reviewTopologyKey{"delivery", 0, child.base})

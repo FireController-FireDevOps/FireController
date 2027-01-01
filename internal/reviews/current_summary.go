@@ -117,18 +117,8 @@ func validSummaryTotals(totals summaryTotals) bool {
 // verifies derived values against exact current versions, never grants native
 // execution authority, and is deliberately a full maintenance scan.
 func ValidateCurrentSummaries(ctx context.Context, q HistoryQuery) error {
-	var version int
-	if err := q.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key='schema:reviews'`).Scan(&version); err != nil {
+	if err := validateChannelRunCounts(ctx, q); err != nil {
 		return err
-	}
-	columns := summaryAttemptColumns
-	if version < 8 {
-		columns = summaryAttemptColumnsV7 + `,''`
-	}
-	if version >= 9 {
-		if err := validateChannelRunCounts(ctx, q, version); err != nil {
-			return err
-		}
 	}
 	queries := []string{
 		`SELECT 1 FROM review_current_pulls p LEFT JOIN review_current_totals t ON t.project_id=p.project_id AND t.pull_number=p.number WHERE t.project_id IS NULL LIMIT 1`,

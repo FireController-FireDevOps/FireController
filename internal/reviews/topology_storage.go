@@ -9,69 +9,6 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
-// ReviewTopologySchemaVersion is an additive startup fence. Every writer
-// publishing a workspace revision must also publish its topology boundaries.
-const ReviewTopologySchemaVersion = 17
-
-// ReviewTopologySchemaSQL is the exact, additive persisted topology layout.
-// Its sparse intervals do not pin snapshots that precede the readable floor.
-func ReviewTopologySchemaSQL() []string {
-	return []string{
-		`CREATE TABLE review_topology_claims (
- project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
- kind TEXT NOT NULL CHECK(kind IN ('head','delivery','all_head')),
- repository_id INTEGER NOT NULL CHECK(typeof(repository_id)='integer' AND ((kind IN ('head','all_head') AND repository_id>0) OR (kind='delivery' AND repository_id=0))),
- ref TEXT NOT NULL CHECK(typeof(ref)='text' AND length(CAST(ref AS BLOB)) BETWEEN 1 AND 255),
- start_revision INTEGER NOT NULL CHECK(typeof(start_revision)='integer' AND start_revision>=1),
- end_revision INTEGER CHECK(end_revision IS NULL OR (typeof(end_revision)='integer' AND end_revision>start_revision)),
- claims INTEGER NOT NULL CHECK(typeof(claims)='integer' AND claims BETWEEN 1 AND 2147483647),
- sum_open_pull_numbers INTEGER NOT NULL CHECK(typeof(sum_open_pull_numbers)='integer' AND sum_open_pull_numbers BETWEEN 0 AND 2305843008139952128 AND sum_open_pull_numbers<=claims*2147483647 AND (kind='head' OR (kind='all_head' AND sum_open_pull_numbers>=claims) OR (kind='delivery' AND sum_open_pull_numbers=0))),
- PRIMARY KEY(project_id,kind,repository_id,ref,start_revision)
-);`,
-		`CREATE UNIQUE INDEX review_topology_claims_open ON review_topology_claims(project_id,kind,repository_id,ref) WHERE end_revision IS NULL;`,
-		`CREATE INDEX review_topology_claims_ended ON review_topology_claims(project_id,end_revision,kind,repository_id,ref,start_revision) WHERE end_revision IS NOT NULL;`,
-	}
-}
-
-// ReviewTopologyLayout proves the exact table and index definitions and rejects
-// extra objects attached to this projection, including executable triggers.
-func ReviewTopologyLayout(ctx context.Context, q HistoryQuery, required bool) error {
-	definitions := ReviewTopologySchemaSQL()
-	expected := map[string]struct{ kind, ddl string }{
-		"review_topology_claims":       {"table", definitions[0]},
-		"review_topology_claims_open":  {"index", definitions[1]},
-		"review_topology_claims_ended": {"index", definitions[2]},
-	}
-	incompatible := func() error {
-		return core.Fail("schema_incompatible", "The retained review topology witness does not match its schema version.", 500)
-	}
-	rows, err := q.QueryContext(ctx, `SELECT type,name,CASE WHEN length(CAST(sql AS BLOB))<=4096 THEN sql END FROM sqlite_schema
- WHERE lower(name) GLOB 'review_topology_claims*' OR (lower(tbl_name)='review_topology_claims' AND sql IS NOT NULL)`)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var kind, name string
-		var ddl sql.NullString
-		if err := rows.Scan(&kind, &name, &ddl); err != nil {
-			return err
-		}
-		exact, ok := expected[name]
-		if !required || !ok || !ddl.Valid || kind != exact.kind || reviewSchemaDefinition(ddl.String) != reviewSchemaDefinition(exact.ddl) {
-			return incompatible()
-		}
-		delete(expected, name)
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	if required && len(expected) != 0 {
-		return incompatible()
-	}
-	return nil
-}
-
 type reviewTopologyKey struct {
 	kind string
 	repo int64

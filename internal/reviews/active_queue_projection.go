@@ -38,104 +38,8 @@ func activeQueueProjectionCanonical(ctx context.Context, q HistoryQuery) (bool, 
 	return canonical, err
 }
 
-// EnsureActiveQueueProjectionSchema installs the current projection and seeds it
-// from retained facts inside the catalog transaction.
 func EnsureActiveQueueProjectionSchema(ctx context.Context, store *core.Store) error {
 	return store.EnsureSchema(ctx, ActiveQueueProjectionDomain)
-}
-
-// ValidateInstalledActiveQueueProjectionSchema checks the optional current
-// projection before startup without allocating any of its objects.
-func ValidateInstalledActiveQueueProjectionSchema(ctx context.Context, store *core.Store) error {
-	tx, err := store.DB().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
-	if err != nil {
-		return core.NormalizeStorageError(err)
-	}
-	defer tx.Rollback()
-	var stamp string
-	err = tx.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key='schema:review_active_queue_projection'`).Scan(&stamp)
-	if errors.Is(err, sql.ErrNoRows) {
-		return core.NormalizeStorageError(ValidateActiveQueueProjectionLayout(ctx, tx, false))
-	}
-	if err != nil {
-		return core.NormalizeStorageError(err)
-	}
-	if stamp != "3" {
-		return core.Fail("schema_unsupported", "The active review queue projection uses an unsupported catalog.", 500)
-	}
-	if err := core.ValidateSchemaObjects(ctx, tx, ActiveQueueProjectionDomain, activeQueueCurrentSchema(), sameDDL); err != nil {
-		return err
-	}
-	return core.NormalizeStorageError(validateActiveQueueProjectionObjects(ctx, tx))
-}
-
-func activeQueueCurrentSchema() []core.SchemaObject {
-	return []core.SchemaObject{
-		{Type: "table", Name: "review_active_queue_versions", Table: "review_active_queue_versions", SQL: activeQueueProjectionDDL[0]},
-		{Type: "table", Name: "review_active_queue_positions", Table: "review_active_queue_positions", SQL: activeQueueProjectionDDL[1]},
-		{Type: "table", Name: "review_active_queue_snapshots", Table: "review_active_queue_snapshots", SQL: strings.Replace(activeQueueProjectionDDL[2], "version_id TEXT NOT NULL,", "version_id TEXT NOT NULL, "+projectionSnapshotRevisionColumn+",", 1)},
-		{Type: "index", Name: "review_active_queue_snapshot_versions", Table: "review_active_queue_snapshots", SQL: activeQueueProjectionDDL[3]},
-		{Type: "index", Name: "review_active_queue_gc_versions", Table: "review_active_queue_versions", SQL: activeQueueProjectionDDL[4]},
-		{Type: "index", Name: "review_active_queue_snapshot_revision", Table: "review_active_queue_snapshots", SQL: projectionSnapshotRevisionIndex},
-		{Type: "table", Name: "review_active_queue_nodes", Table: "review_active_queue_nodes", SQL: reviewqueueprojection.TreeNodeTable},
-		{Type: "index", Name: "review_active_queue_nodes_left", Table: "review_active_queue_nodes", SQL: reviewqueueprojection.TreeLeftIndex},
-		{Type: "index", Name: "review_active_queue_nodes_right", Table: "review_active_queue_nodes", SQL: reviewqueueprojection.TreeRightIndex},
-		{Type: "table", Name: "review_active_queue_roots", Table: "review_active_queue_roots", SQL: reviewqueueprojection.TreeRootsTable},
-		{Type: "index", Name: "review_active_queue_roots_node", Table: "review_active_queue_roots", SQL: reviewqueueprojection.TreeRootIndex},
-		{Type: "table", Name: "review_active_queue_node_gc", Table: "review_active_queue_node_gc", SQL: reviewqueueprojection.TreeGCTable},
-	}
-}
-
-func validateActiveQueueProjectionObjects(ctx context.Context, q HistoryQuery) error {
-	var malformed bool
-	err := q.QueryRowContext(ctx, `SELECT EXISTS(
- SELECT 1 FROM sqlite_schema
- WHERE tbl_name IN ('review_active_queue_versions','review_active_queue_positions','review_active_queue_snapshots',
-  'review_active_queue_nodes','review_active_queue_roots','review_active_queue_node_gc')
-   AND sql IS NOT NULL AND name NOT IN ('review_active_queue_versions','review_active_queue_positions',
-       'review_active_queue_snapshots','review_active_queue_snapshot_versions','review_active_queue_gc_versions','review_active_queue_snapshot_revision',
-       'review_active_queue_nodes','review_active_queue_nodes_left','review_active_queue_nodes_right',
-       'review_active_queue_roots','review_active_queue_roots_node','review_active_queue_node_gc')
- )`).Scan(&malformed)
-	if err != nil {
-		return err
-	}
-	if malformed {
-		return historyInconsistent()
-	}
-	return nil
-}
-
-const projectionSnapshotRevisionColumn = "snapshot_revision INTEGER NOT NULL DEFAULT 0 CHECK(snapshot_revision>=0)"
-const projectionSnapshotRevisionIndex = `CREATE UNIQUE INDEX review_active_queue_snapshot_revision ON review_active_queue_snapshots(project_id,snapshot_revision)`
-
-var activeQueueProjectionDDL = []string{
-	`CREATE TABLE review_active_queue_versions (
- project_id TEXT NOT NULL REFERENCES projects(id),
- id TEXT NOT NULL CHECK(length(id)=64),
- member_count INTEGER NOT NULL CHECK(member_count>=0),
- gc_pending INTEGER NOT NULL DEFAULT 0 CHECK(gc_pending IN (0,1)),
- PRIMARY KEY(project_id,id)
-) WITHOUT ROWID`,
-	`CREATE TABLE review_active_queue_positions (
- project_id TEXT NOT NULL,
- version_id TEXT NOT NULL,
- position INTEGER NOT NULL CHECK(position>=0),
- number INTEGER NOT NULL CHECK(number>0 AND number<=2147483647),
- PRIMARY KEY(project_id,version_id,position),
- UNIQUE(project_id,version_id,number),
- FOREIGN KEY(project_id,version_id) REFERENCES review_active_queue_versions(project_id,id) ON DELETE CASCADE
-) WITHOUT ROWID`,
-	`CREATE TABLE review_active_queue_snapshots (
- project_id TEXT NOT NULL,
- snapshot_id TEXT NOT NULL,
- version_id TEXT NOT NULL,
- PRIMARY KEY(project_id,snapshot_id),
- FOREIGN KEY(project_id,snapshot_id) REFERENCES review_snapshots(project_id,snapshot_id) ON DELETE CASCADE,
- FOREIGN KEY(project_id,version_id) REFERENCES review_active_queue_versions(project_id,id)
-) WITHOUT ROWID`,
-	`CREATE INDEX review_active_queue_snapshot_versions ON review_active_queue_snapshots(project_id,version_id)`,
-	`CREATE INDEX review_active_queue_gc_versions ON review_active_queue_versions(project_id,gc_pending,id)`,
 }
 
 const activeQueueProjectionHistoricalPairs = `SELECT p.position,p.number FROM review_pulls p
@@ -158,19 +62,7 @@ func activeQueueProjectionReadPairsSQL(ctx context.Context, q HistoryQuery, cano
 	if canonical {
 		return activeQueueProjectionCanonicalPairs, nil
 	}
-	var ddl string
-	if err := q.QueryRowContext(ctx, `SELECT sql FROM sqlite_schema WHERE type='view' AND name='review_pulls'`).Scan(&ddl); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return activeQueueProjectionHistoricalPairs, nil
-		}
-		return "", err
-	}
-	for _, obj := range reviewsCurrentSchema {
-		if obj.Name == "review_pulls" && sameDDL(ddl, obj.SQL) {
-			return activeQueueProjectionDerivedPairs, nil
-		}
-	}
-	return activeQueueProjectionHistoricalPairs, nil
+	return activeQueueProjectionDerivedPairs, nil
 }
 
 // The writer has installed these exact references and advanced the workspace
@@ -292,14 +184,6 @@ func activeQueueProjectedItems(ctx context.Context, tx *sql.Tx, project string, 
 		return nil, false, err
 	}
 	if *consumed < 0 {
-		var restart bool
-		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM metadata WHERE key=?)",
-			v7ActiveQueueRestartPrefix+project+":"+snapshot.SnapshotID).Scan(&restart); err != nil {
-			return nil, false, err
-		}
-		if restart {
-			return nil, false, validationError("The active review queue positions changed. Restart paging without a cursor.")
-		}
 		// One compatibility read for a signed position-only cursor. Subsequent
 		// pages carry the count and seek directly, without prefix rescans.
 		rank, err := activeQueueProjectionRank(ctx, tx, project, version, position)
@@ -507,46 +391,6 @@ func validateActiveQueueProjectionSnapshot(ctx context.Context, tx HistoryQuery,
 var activeQueueProjectionCanonicalPairs = strings.Replace(strings.Replace(
 	activeQueueProjectionHistoricalPairs, "FROM review_pulls p", "FROM review_queue_pulls p", 1),
 	" AND p.delivery_selected=1", "", 1)
-
-// The signed inventory owner must authenticate the envelope, validate exact
-// domain stamps and require ordinary foreign_key_check before this helper.
-// Predecessors must not carry a partially installed projection.
-func ValidateActiveQueueProjectionLayout(ctx context.Context, q HistoryQuery, present bool) error {
-	objects := activeQueueCurrentSchema()
-	if !present {
-		for _, object := range objects {
-			if err := requireAvailableActiveQueueName(ctx, q, object.Name); err != nil {
-				return err
-			}
-		}
-		return nil
-	}
-	var stamp string
-	if err := q.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key='schema:review_active_queue_projection'`).Scan(&stamp); err != nil {
-		return err
-	}
-	if stamp != "3" {
-		return historyInconsistent()
-	}
-	if err := core.ValidateSchemaObjects(ctx, q, ActiveQueueProjectionDomain, objects, sameDDL); err != nil {
-		return err
-	}
-	return validateActiveQueueProjectionObjects(ctx, q)
-}
-
-// A legally absent projection name must be free in SQLite's shared table,
-// index and view namespace. Installed objects still require exact definitions.
-func requireAvailableActiveQueueName(ctx context.Context, q HistoryQuery, name string) error {
-	var occupied bool
-	if err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_schema
- WHERE type IN ('table','index','view') AND name COLLATE NOCASE = ?)`, name).Scan(&occupied); err != nil {
-		return err
-	}
-	if occupied {
-		return historyInconsistent()
-	}
-	return nil
-}
 
 // Verify the complete authenticated image in bounded keyset batches without
 // holding an open rows handle across the individual snapshot checks. New

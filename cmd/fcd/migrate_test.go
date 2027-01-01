@@ -49,7 +49,7 @@ func TestMigrateCreatesSchemaAndIsIdempotent(t *testing.T) {
 	defer db.Close()
 	var base, boots int
 	var jobStamp string
-	if err = db.QueryRow(`PRAGMA user_version`).Scan(&base); err != nil || base != core.BaseSchemaVersion {
+	if err = db.QueryRow(`PRAGMA user_version`).Scan(&base); err != nil || base != core.SchemaVersion {
 		t.Fatalf("wrong base catalog: %d %v", base, err)
 	}
 	if err = db.QueryRow(`SELECT value FROM metadata WHERE key='schema:jobs'`).Scan(&jobStamp); err != nil || jobStamp != strconv.Itoa(jobs.SchemaVersion) || jobStamp != "14" {

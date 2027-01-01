@@ -429,17 +429,8 @@ func (w *historySnapshotWrite) applyCurrent(ctx context.Context, tx *sql.Tx, sna
 		keys = append(keys, key)
 	}
 	sort.Strings(keys)
-	// Production always installs the writer fence during exclusive startup.
-	// A version check also keeps this journal helper usable when building a
-	// genuine pre-v16 writer fixture without the new derived state.
-	var reviewsVersion int64
-	if err := w.scan(ctx, tx, `SELECT CAST(value AS INTEGER) FROM metadata WHERE key='schema:reviews'`, nil, &reviewsVersion); err != nil {
+	if err := w.stageReviewSizeCompletion(ctx, tx, previousRevision, keys); err != nil {
 		return err
-	}
-	if reviewsVersion >= ReviewSizeCompletionSchemaVersion {
-		if err := w.stageReviewSizeCompletion(ctx, tx, previousRevision, keys); err != nil {
-			return err
-		}
 	}
 	// Delete all touched references before inserting replacements so valid
 	// swaps of queue positions do not collide with the old unique ordering.
@@ -515,10 +506,8 @@ func (w *historySnapshotWrite) applyCurrent(ctx context.Context, tx *sql.Tx, sna
 			return err
 		}
 	}
-	if reviewsVersion >= ReviewTopologySchemaVersion {
-		if err := w.stageReviewTopology(ctx, tx, snapshot, previousRevision, keys); err != nil {
-			return err
-		}
+	if err := w.stageReviewTopology(ctx, tx, snapshot, previousRevision, keys); err != nil {
+		return err
 	}
 	enabled, err := activeQueueProjectionEnabled(ctx, tx)
 	if err != nil {

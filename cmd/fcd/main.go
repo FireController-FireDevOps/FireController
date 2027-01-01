@@ -193,10 +193,6 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 	}()
 	_, existingErr := os.Lstat(filepath.Join(*dataDir, "firecontroller.sqlite"))
 	if existingErr == nil {
-		if err := upgradeInstalledV7(ctx, *dataDir, migrationTimeout, storeOption); err != nil {
-			diagnosticError(stderr, err)
-			return 3
-		}
 		var err error
 		store, err = openGuardedDaemonStore(ctx, *dataDir, storeOption, reviews.WithIntegratedQueueAuthority())
 		if err != nil {
