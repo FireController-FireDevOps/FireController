@@ -126,11 +126,10 @@ func coverageProof(ctx context.Context, tx EvidenceQuery, evidence ReviewEvidenc
 			if err != nil {
 				return false, err
 			}
-			resolved, err := receivingRouteResolved(route)
-			if err != nil {
+			// A routed finding is its receiver's to settle.
+			if _, err := receivingRouteResolved(route); err != nil {
 				return false, err
 			}
-			ready = ready && resolved
 			continue
 		}
 		if finding.OperationalProof != nil {

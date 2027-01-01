@@ -1870,6 +1870,16 @@ describe('code beside list tags in an HTML finding', () => {
     expect(output.full).toBe(detail);
     expect(output.rationale).toBe(rationale);
   });
+
+  it.each([
+    ['\n\n  after\n- b', '- after\n- b'],
+    ['\n\n  ```\n  y\n  ```\n\n  after', '- after'],
+    ['', ''],
+  ])('removes a technical disclosure that follows the first code (%j)', (rest, rationale) => {
+    const disclosure = '<details>\n  <summary>Tools</summary>\n  diagnostic output\n  </details>';
+    const detail = `- \`\`\`\n  x\n  \`\`\`\n\n  ${disclosure}${rest}`;
+    expect(reviewProviderText(detail, '').rationale).toBe(rationale);
+  });
 });
 
 describe('HTML finding ordinary Markdown list layout', () => {
