@@ -163,6 +163,10 @@ func TestRemovedFeatureRecordsRefuseDamage(t *testing.T) {
 	refused("history/completed-early", `UPDATE history_collections SET state='completed',reason=''`+paused)
 	refused("history/body-hash", `UPDATE history_collection_pages SET body_sha256='`+strings.Repeat("0", 64)+`' WHERE sequence=2`)
 	refused("history/rehashed-body", rehash("history_collection_pages", "body_json", "body_sha256", `id=(SELECT min(id) FROM history_collection_pages WHERE sequence=2)`, `"repository_id":992`, `"repository_id":993`))
+	other := strings.Repeat("0", 64)
+	completed := `(SELECT id FROM history_collections WHERE state='completed')`
+	refused("history/page-reader", `UPDATE history_collection_pages SET reader_fingerprint='`+other+`' WHERE sequence=1 AND collection_id=`+completed)
+	refused("history/revision", `UPDATE history_collections SET revision=1 WHERE state='completed'`)
 	refused("history/index", `DROP INDEX history_collection_pending`)
 	refused("history/schema", schema("history_collection_pages", "body_json TEXT NOT NULL", "body_json TEXT"))
 

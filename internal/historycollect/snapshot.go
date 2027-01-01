@@ -313,7 +313,10 @@ func validateOperationPages(ctx context.Context, tx *sql.Tx, r retainedOperation
 				}
 			} else {
 				expected.Page = 1
-				if position != expected {
+				// Moving on to the next resource spends one pass itself. Only
+				// a separate resume, with its own pass, can change the reader.
+				automatic := position.Resource != previousPosition.Resource || position.PullIndex != previousPosition.PullIndex
+				if position != expected || automatic && item.PassNumber-pass == 1 && reader != previousReader {
 					return storageError()
 				}
 			}
@@ -338,7 +341,8 @@ func validateOperationPages(ctx context.Context, tx *sql.Tx, r retainedOperation
 	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM history_collection_seen WHERE project_id=? AND collection_id=?`, r.ProjectID, r.ID).Scan(&seenCount); err != nil {
 		return err
 	}
-	if pages != r.PageCount || records != r.RecordCount || seenCount != records || r.PassNumber < pass {
+	// Each stored page took two revisions, its claim and its capture.
+	if pages != r.PageCount || pages > (r.Revision-1)/2 || records != r.RecordCount || seenCount != records || r.PassNumber < pass {
 		return storageError()
 	}
 	if previous == nil {
@@ -357,9 +361,13 @@ func validateOperationPages(ctx context.Context, tx *sql.Tx, r retainedOperation
 		return storageError()
 	}
 	expected := *previous.Next
+	automatic := expected.Resource != previousPosition.Resource || expected.PullIndex != previousPosition.PullIndex
 	if r.PassNumber > pass {
+		if automatic && r.PassNumber-pass == 1 && r.fingerprint != previousReader {
+			return storageError()
+		}
 		expected.Page = 1
-	} else if expected.Resource != previousPosition.Resource || expected.PullIndex != previousPosition.PullIndex || r.fingerprint != previousReader {
+	} else if automatic || r.fingerprint != previousReader {
 		return storageError()
 	}
 	if r.Position != expected {
