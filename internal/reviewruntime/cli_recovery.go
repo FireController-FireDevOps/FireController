@@ -126,7 +126,7 @@ func (d *CLIDriver) recoverOneRawCLI(ctx context.Context, a reviewexec.Attempt) 
 	if err != nil {
 		return err
 	}
-	_, err = retainCLI(ctx, d.captures, d.engine, d.manager, a, w, record.Capture, record.StartedAt, record.FinishedAt, true)
+	_, err = RetainCLI(ctx, d.captures, d.engine, d.manager, a, w, record.Capture, record.StartedAt, record.FinishedAt)
 	return err
 }
 

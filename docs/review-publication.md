@@ -24,14 +24,14 @@ Local publication journal transitions use one effective UTC recording time at le
 
 ## Payload and recovery
 
-The deterministic visible summary names the CLI or Hosted channel, followed by the original found/accepted/routed totals. For example:
+The deterministic visible summary names CodeRabbit and its CLI or Hosted channel, followed by the original found, accepted and routed counts. For example:
 
 ```text
-CLI: Found 4, Accepted 2, Routed 0; head 0123456789abcdef0123456789abcdef01234567; files 84; duration 260 seconds
-Original source counts; current review coverage and readiness are assessed separately.
+CodeRabbit CLI — 4 Found, 2 Accepted, 0 Routed
+84 files · 4m 20s · captured commit
 ```
 
-The published comment contains frozen totals, not an accepted severity partition. CLI file counts use the captured reviewed-file inventory; Hosted file counts are omitted by this revision. When both capture timestamps are valid, duration is shown in whole seconds. The unquoted original full commit SHA lets GitHub link and abbreviate it. A hidden version-one FireController marker binds an opaque `review_publication_` identity and semantic SHA-256. The digest binds immutable source evidence/capture/comparison/count identity and optional known display facts; it is not a merge certificate.
+When nothing was accepted the line says `0/0/0 Accepted (Major/Minor/Trivial)`. The totals are frozen; the accepted severities are shown only once their original split is recorded. CLI file counts use the captured reviewed-file inventory; Hosted file counts are omitted by this revision. When both capture timestamps are valid, the duration is shown in seconds, minutes and hours. The unquoted original full commit SHA lets GitHub link and abbreviate it. A hidden version-one FireController marker binds an opaque `review_publication_` identity and semantic SHA-256. The digest binds immutable source evidence/capture/comparison/count identity and optional known display facts; it is not a merge certificate.
 
 For Hosted source attribution only, the service may project one verified editorial change to an older native checkpoint without treating it as a competing review command. This attribution-only exception requires the complete same-attempt pre-trigger baseline, exact posting actor and comment identity, a published checkpoint journal and original intent matching that baseline, and only the verified original file-count insertion. A marker alone, changed summary, wrong count or unknown comment cannot qualify. Raw captures, bodies and publication intent remain unchanged.
 
