@@ -65,7 +65,6 @@ type invocation struct {
 	actionsJobLog          *client.ActionsJobLogOptions
 	actionsDiagnostic      *client.ActionsDiagnosticOptions
 	actionsRunDiagnostic   *client.ActionsRunDiagnosticOptions
-	history                *historyInvocation
 	ownerManagement        *ownerManagementInvocation
 	includeRetired         bool
 	includeBlockers        bool
@@ -82,31 +81,29 @@ type invocation struct {
 	rounds                 *reviewRoundsInvocation
 	reviewCIDiagnostics    bool
 	options
-	command            string
-	subcommand         string
-	position           []string
-	limit              int
-	waitMS             int
-	cursor             string
-	worker             string
-	status             string
-	unread             bool
-	newest             bool
-	unack              bool
-	attention          bool
-	assignments        bool
-	assignmentAfter    string
-	snapshot           string
-	pullNumber         int64
-	mutation           *mutationInvocation
-	setup              *profileSetupInvocation
-	notes              *noteInvocation
-	projectMap         *projectMapInvocation
-	coordinationImport *coordinationImportInvocation
-	mapImport          *mapImportInvocation
-	presentation       *presentationInvocation
-	health             *healthInvocation
-	publication        *publicationInvocation
+	command         string
+	subcommand      string
+	position        []string
+	limit           int
+	waitMS          int
+	cursor          string
+	worker          string
+	status          string
+	unread          bool
+	newest          bool
+	unack           bool
+	attention       bool
+	assignments     bool
+	assignmentAfter string
+	snapshot        string
+	pullNumber      int64
+	mutation        *mutationInvocation
+	setup           *profileSetupInvocation
+	notes           *noteInvocation
+	projectMap      *projectMapInvocation
+	presentation    *presentationInvocation
+	health          *healthInvocation
+	publication     *publicationInvocation
 
 	reviewImport      *reviewImportInvocation
 	reviewTransfer    *reviewTransferInvocation
@@ -126,7 +123,7 @@ func Run(args []string, env map[string]string, stdout, stderr io.Writer) int {
 // under one five-second budget covering identity verification and the operation.
 func RunContext(ctx context.Context, args []string, env map[string]string, stdout, stderr io.Writer) int {
 	// Retired public operations refuse before credentials, file reads, or
-	// service access. The old parsing helpers remain for retained fixtures.
+	// service access.
 	if _, words, valid := splitInvocationOptions(args); valid && len(words) != 0 {
 		if len(words) > 1 && (words[0] == "help" || words[0] == "--help" || words[0] == "-h") {
 			words = words[1:]
@@ -156,14 +153,6 @@ func RunContext(ctx context.Context, args []string, env map[string]string, stdou
 		}
 		return report(stderr, ExitUsage, "invalid_arguments", "The command or its arguments are not supported.", action)
 	}
-	if call.history != nil && call.history.operation == "export-page" {
-		if err := ctx.Err(); err != nil {
-			return report(stderr, ExitCancelled, "cancelled", "The command was cancelled before preparing the export.", "No service operation was sent; retry when cancellation is no longer requested.")
-		}
-		if err := prepareHistoryExport(call.history); err != nil {
-			return reportClientError(stderr, err, ctx)
-		}
-	}
 	if call.ownerManagement != nil {
 		if err := prepareOwnerManagement(ctx, call.ownerManagement); err != nil {
 			return reportClientError(stderr, err, ctx)
@@ -184,16 +173,7 @@ func RunContext(ctx context.Context, args []string, env map[string]string, stdou
 	if call.rounds != nil && call.rounds.operation == "help" {
 		return emitReviewRoundsHelp(call.rounds, stdout, stderr)
 	}
-	if call.coordinationImport != nil {
-		if err := prepareCoordinationImport(ctx, call.coordinationImport); err != nil {
-			return reportClientError(stderr, err, ctx)
-		}
-	}
-	if call.mapImport != nil {
-		if err := prepareMapImport(ctx, call.mapImport); err != nil {
-			return reportClientError(stderr, err, ctx)
-		}
-	}
+
 	if call.projectMap != nil {
 		if err := prepareProjectMap(ctx, call.projectMap); err != nil {
 			return reportClientError(stderr, err, ctx)
@@ -281,9 +261,6 @@ func RunContext(ctx context.Context, args []string, env map[string]string, stdou
 		return reportClientError(stderr, err, ctx)
 	}
 	defer service.Close()
-	if call.history != nil {
-		return executeHistory(requestCtx, ctx, service, call.history, stdout, stderr)
-	}
 	if call.reviewRun != nil {
 		return executeReviewRun(requestCtx, ctx, service, call.reviewRun, stdout, stderr)
 	}
@@ -318,12 +295,7 @@ func RunContext(ctx context.Context, args []string, env map[string]string, stdou
 	if call.reviewImport != nil {
 		return executeReviewImport(requestCtx, ctx, service, call.reviewImport, stdout, stderr)
 	}
-	if call.coordinationImport != nil {
-		return executeCoordinationImport(requestCtx, ctx, service, call.coordinationImport, stdout, stderr)
-	}
-	if call.mapImport != nil {
-		return executeMapImport(requestCtx, ctx, service, call.mapImport, stdout, stderr)
-	}
+
 	if call.projectMap != nil {
 		value, err := executeProjectMap(requestCtx, service, call.projectMap)
 		if err != nil {
@@ -513,16 +485,6 @@ func serviceRequestContext(ctx context.Context, call invocation) (context.Contex
 	}
 	if call.reviewRun != nil {
 		timeout = client.ReviewOperationBudget(call.reviewRun.waitSeconds)
-	}
-	if call.history != nil && (call.subcommand == "collect" || call.subcommand == "collection") {
-		budget := client.HistoryCollectionBudget
-		if call.subcommand == "collect" {
-			budget = client.HistoryCollectionEnqueueBudget
-		}
-		timeout = budget(call.history.waitSeconds) + 2*serviceTimeout
-	}
-	if call.history != nil && call.history.operation == "export-page" {
-		timeout = client.HistoryCaptureCommandBudget()
 	}
 	// Identity recovery gets up to ten seconds; operations keep their own limits.
 	if call.actionsRunDiagnostic != nil {
@@ -725,14 +687,6 @@ func parseInvocation(args []string) (invocation, bool) {
 		call.roleRead = &worker
 		return call, true
 	}
-	if call.command == "import" {
-		return parseCoordinationImport(call, operationArgs)
-	}
-	if call.command == "map" && strings.HasPrefix(call.subcommand, "import-") {
-		var ok bool
-		call.mapImport, ok = parseMapImport(call.subcommand, operationArgs)
-		return call, ok
-	}
 	if call.command == "search" {
 		if searchOperation(call.subcommand) && len(operationArgs) == 1 && operationArgs[0] == "--help" {
 			call.operationHelp = "search " + call.subcommand
@@ -750,11 +704,6 @@ func parseInvocation(args []string) (invocation, bool) {
 		}
 		var ok bool
 		call.changesDays, ok = parseJobChanges(operationArgs)
-		return call, ok
-	}
-	if call.command == "history" {
-		var ok bool
-		call.history, ok = parseHistory(call.subcommand, operationArgs)
 		return call, ok
 	}
 	if ownerManagementOperation(call.command + " " + call.subcommand) {

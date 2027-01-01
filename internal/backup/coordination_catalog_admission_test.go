@@ -10,7 +10,7 @@ import (
 )
 
 func TestCoordinationCatalogStartupAndBackupAdmitTextAndOrdinaryMessageLookup(t *testing.T) {
-	f, _, _ := messageBackupFixture(t, true)
+	f := removedRecordsFixture(t)
 	var kind, stamp string
 	if err := f.store.DB().QueryRow(`SELECT typeof(value),value FROM metadata WHERE key='schema:coordination_import'`).Scan(&kind, &stamp); err != nil || kind != "text" || stamp != strconv.Itoa(coordimport.SchemaVersion) {
 		t.Fatalf("first install did not write the current TEXT stamp: %s %q (%v)", kind, stamp, err)
