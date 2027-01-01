@@ -88,6 +88,9 @@ describe('compact review scheduling controls', () => {
       expect(html).toContain('Provider hold');
       expect(html).toContain('Reviews paused');
       expect(html).toContain('Prepared &lt;fixes&gt;');
+      expect(html).toContain('<span class="review-pause-reason">Prepared &lt;fixes&gt;</span>');
+      expect(html).toContain('<summary>Paused by</summary>principal_one');
+      expect(html).toContain('<time dateTime="2026-11-01T00:00:00Z"');
       expect(html.includes('<summary>Scheduling</summary>')).toBe(writes);
       expect(html.includes('title="Pause new Hosted and CLI reviews. Reviews already running can finish."')).toBe(
         writes,
@@ -104,6 +107,20 @@ describe('compact review scheduling controls', () => {
       );
       for (const read of [f.api.reviewScheduling, f.api.pullScheduling, f.api.workers])
         expect(read).not.toHaveBeenCalled();
+    } finally {
+      f.client.clear();
+    }
+  });
+  it('keeps a pause without a reason or attribution free of empty details', () => {
+    const f = fixture(false, false);
+    try {
+      f.client.setQueryData(reviewSchedulingKey(['scheduling', 'project_one']), {
+        paused_pulls: [{ pull_number: 7, paused: true, reason: '' }],
+      });
+      const html = f.render();
+      expect(html).toContain('>Reviews paused</div>');
+      expect(html).not.toContain('review-pause-reason');
+      expect(html).not.toContain('Paused by');
     } finally {
       f.client.clear();
     }
