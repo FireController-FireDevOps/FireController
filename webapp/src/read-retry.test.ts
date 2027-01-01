@@ -1,6 +1,6 @@
 import { QueryClient, QueryObserver } from '@tanstack/react-query';
 import { afterEach, expect, it, vi } from 'vitest';
-import { ApiError } from './api';
+import { Api, ApiError } from './api';
 import {
   isRecoverableRead,
   openingRead,
@@ -15,7 +15,10 @@ const refused = new ApiError('overloaded', 'Busy', 503);
 const restarting = new ApiError('service_restarting', 'Restarting', 502);
 const failed = (error: unknown) => ({ state: { status: 'error', error } });
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
 
 it('retries only a refused read, a few times', () => {
   expect([0, 3, 4].map((failures) => retryOverloaded(failures, refused))).toEqual([true, true, false]);
@@ -26,6 +29,25 @@ it('retries only a refused read, a few times', () => {
 it('keeps asking while the service restarts', () => {
   expect([0, 3, 4].map((failures) => retryOverloaded(failures, restarting))).toEqual([true, true, false]);
   expect(recoverOverloaded(failed(restarting))).toBe(15_000);
+});
+
+it('asks again after a gateway page, but not after an unknown service error', async () => {
+  vi.stubGlobal('location', { origin: 'https://service.example' });
+  const failure = async (status: number, body: string, type: string) => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(body, { status, headers: { 'content-type': type } })),
+    );
+    return (await new Api('token', 'project_one').connect().catch((error: unknown) => error)) as ApiError;
+  };
+  for (const status of [502, 503, 504]) {
+    const error = await failure(status, '<html>Bad Gateway</html>', 'text/html');
+    expect(error).toMatchObject({ code: 'service_restarting', status });
+    expect(retryOverloaded(0, error)).toBe(true);
+  }
+  const busy = JSON.stringify({ error: { code: 'overloaded', message: 'Busy' } });
+  expect(await failure(503, busy, 'application/json')).toMatchObject({ code: 'overloaded', status: 503 });
+  expect(retryOverloaded(0, await failure(502, '{"error":{"code":"other"}}', 'application/json'))).toBe(false);
 });
 
 it('spreads retries that were refused together', () => {
