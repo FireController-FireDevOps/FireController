@@ -78,7 +78,7 @@ func TestManagedOwnedTransactionRollbackStop(t *testing.T) {
 				t.Fatalf("load retained stop=%v want=%v err=%v", managedStop(ctx, err), tc.stop, err)
 			}
 			for _, readCtx := range []context.Context{ctx, observed} {
-				_, err = validateSchemaMode(readCtx, tx, false, false, false)
+				_, err = validateSchema(readCtx, tx, false)
 				backupCode(t, err, "backup_unavailable")
 				if managedStop(ctx, err) != tc.stop {
 					t.Errorf("owned schema read stop=%v want=%v err=%v", managedStop(ctx, err), tc.stop, err)
@@ -94,16 +94,12 @@ func TestManagedOwnedTransactionRollbackStop(t *testing.T) {
 			if got := ownedSchemaReadError(ctx, m.store.DB(), failure); got != failure || managedStop(ctx, got) != backupphase.NoStop {
 				t.Fatal("non-owned schema read acquired rollback provenance", got)
 			}
-			for _, validate := range []func(context.Context, sqlReader) error{validateProjectUpsertKeys, validateReviewOrderRows} {
+			for _, validate := range []func(context.Context, sqlReader) error{validateReviewOrderRows} {
 				err = validate(observed, tx)
 				backupCode(t, err, "backup_unavailable")
 				if managedStop(ctx, err) != tc.stop {
 					t.Errorf("owned follow-on schema/review-order read stop=%v want=%v err=%v", managedStop(ctx, err), tc.stop, err)
 				}
-			}
-			err = validateInstalledRetainedReviewProjections(observed, tx, false)
-			if managedStop(ctx, err) != tc.stop {
-				t.Fatalf("retained review projection stop=%v want=%v err=%v", managedStop(ctx, err), tc.stop, err)
 			}
 			raw := reviews.ValidateHistoryReferences(observed, tx)
 			if raw != sql.ErrTxDone {
@@ -132,7 +128,7 @@ func TestManagedOwnedTransactionRollbackStop(t *testing.T) {
 	if err = tx.Rollback(); err != nil {
 		t.Fatal(err)
 	}
-	_, err = validateSchemaMode(t.Context(), tx, false, false, false)
+	_, err = validateSchema(t.Context(), tx, false)
 	backupCode(t, err, "backup_unavailable")
 	if managedStop(t.Context(), err) != backupphase.NoStop {
 		t.Fatal("independently closed schema transaction became a stop", err)

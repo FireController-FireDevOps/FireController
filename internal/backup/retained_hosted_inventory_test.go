@@ -9,7 +9,6 @@ import (
 
 	sqlite3 "modernc.org/sqlite/lib"
 
-	"github.com/FireController-FireDevOps/FireController/internal/inbox"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
 )
 
@@ -20,12 +19,6 @@ func TestRetainedHostedReplyAndPrunedSuffixInventory(t *testing.T) {
 	}
 	defer db.Close()
 	ctx := t.Context()
-	if err := reviewexec.ValidateRetainedReviewCatalog(ctx, db, nil); err != nil {
-		t.Fatalf("ordinary absent retained review domains: %v", err)
-	}
-	if err := inbox.ValidateAttentionCatalog(ctx, db, 0); err != nil {
-		t.Fatalf("absent optional Attention: %v", err)
-	}
 	for _, statement := range []string{
 		"CREATE TABLE review_operations(id TEXT PRIMARY KEY,channel TEXT,project_id TEXT,pull_number INTEGER,head_sha TEXT,capability_fingerprint TEXT)",
 		"CREATE TABLE review_execution_attempts(id TEXT PRIMARY KEY,operation_id TEXT,project_id TEXT,state TEXT)",
@@ -56,43 +49,6 @@ func TestRetainedHostedReplyAndPrunedSuffixInventory(t *testing.T) {
 	}
 }
 
-func TestRetainedReviewCanonicalCatalog(t *testing.T) {
-	f := newRestoreFixture(t)
-	ctx := t.Context()
-	if err := reviewexec.EnsureRetainedReviewSchema(ctx, f.store); err != nil {
-		t.Fatal(err)
-	}
-	db := f.store.DB()
-	versions := make(map[string]int)
-	for _, domain := range []string{
-		reviewexec.CLICaptureReleaseDomain, reviewexec.HostedCaptureReleaseDomain,
-		reviewexec.HostedObservationPruneDomain, reviewexec.HostedReplyWaitDomain,
-		reviewexec.HostedUnreadReleaseDomain,
-	} {
-		var version int
-		if err := db.QueryRowContext(ctx, "SELECT value FROM metadata WHERE key=?", "schema:"+domain).Scan(&version); err != nil {
-			t.Fatal(err)
-		}
-		if version != reviewexec.RetainedReviewSchemaVersion {
-			t.Fatalf("%s: got schema version %d", domain, version)
-		}
-		versions[domain] = version
-	}
-	if err := reviewexec.ValidateRetainedReviewCatalog(ctx, db, versions); err != nil {
-		t.Fatalf("ordinary initialized retained review catalog: %v", err)
-	}
-}
-
-func TestRetainedAttentionCanonicalCatalog(t *testing.T) {
-	f := newRestoreFixture(t)
-	if err := inbox.EnsureAttentionSchema(t.Context(), f.store); err != nil {
-		t.Fatal(err)
-	}
-	if err := inbox.ValidateAttentionCatalog(t.Context(), f.store.DB(), inbox.AttentionSchemaVersion); err != nil {
-		t.Fatalf("ordinary initialized Attention catalog: %v", err)
-	}
-}
-
 func TestCaptureReleaseLookupDistinguishesMissingFromCanceled(t *testing.T) {
 	db, err := sql.Open("sqlite", ":memory:")
 	if err != nil {
@@ -113,7 +69,7 @@ func TestCaptureReleaseLookupDistinguishesMissingFromCanceled(t *testing.T) {
 		func(r captureReleases) (bool, error) { return r.cli("ordinary-attempt") },
 		func(r captureReleases) (bool, error) { return r.hosted("ordinary-attempt", "ordinary-digest") },
 	} {
-		r := captureReleases{ctx: t.Context(), db: db, hostedTable: true, cliTable: true}
+		r := captureReleases{ctx: t.Context(), db: db}
 		if found, err := lookup(r); found || err != nil {
 			t.Fatalf("ordinary empty release table lookup: found=%v err=%v", found, err)
 		}

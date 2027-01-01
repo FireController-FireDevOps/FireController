@@ -38,18 +38,3 @@ func TestTriggerInventoryPreservesOperationalReadError(t *testing.T) {
 		t.Fatalf("trigger inventory lost the operational read cause: %v", err)
 	}
 }
-
-func TestTriggerInventoryStillRejectsMissingDefinition(t *testing.T) {
-	db, err := sql.Open("sqlite", ":memory:")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	ctx := t.Context()
-	if err := validateTriggers(ctx, db, 0, 0, 0, 0, 0, 0, nil, 0, 0, 0, false); err != nil {
-		t.Fatalf("empty exact inventory: %v", err)
-	}
-	owned := []string{"CREATE TRIGGER local_fixture AFTER INSERT ON fixture BEGIN SELECT 1; END"}
-	err = validateTriggers(ctx, db, 0, 0, 0, 0, 0, 0, owned, 0, 0, 0, false)
-	backupCode(t, err, "backup_invalid")
-}

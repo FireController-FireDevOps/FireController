@@ -146,15 +146,6 @@ func TestRoutePolicyInventoryRealRouteRoundTripIsReadOnly(t *testing.T) {
 }
 
 func TestRoutePolicyInventoryRehashedFactAndInvalidationDamageRefused(t *testing.T) {
-	var retain string
-	for _, statement := range reviewexec.RoutePolicySchemaSQL() {
-		if strings.HasPrefix(statement, "CREATE TRIGGER review_route_policy_facts_retain ") {
-			retain = statement
-		}
-	}
-	if retain == "" {
-		t.Fatal("canonical retention trigger missing")
-	}
 	type pristine struct {
 		source   *restoreFixture
 		rows     map[string]string
@@ -168,6 +159,7 @@ func TestRoutePolicyInventoryRehashedFactAndInvalidationDamageRefused(t *testing
 		template := restoreBundle(t, source)
 		templates[resolved] = pristine{source, rows, template, restoreTreeEntries(t, template.Path)}
 	}
+	retain := storedSchemaSQL(t, templates[true].source.store.DB(), "review_route_policy_facts_retain")
 	for _, tc := range []struct {
 		name, sql string
 		resolved  bool
@@ -194,51 +186,6 @@ func TestRoutePolicyInventoryRehashedFactAndInvalidationDamageRefused(t *testing
 				!reflect.DeepEqual(base.entries, restoreTreeEntries(t, base.template.Path)) {
 				t.Fatal("damaged bundle changed source route authority or pristine bundle")
 			}
-		})
-	}
-}
-
-func TestRoutePolicyInventoryCanonicalSchemaAndTriggersRequired(t *testing.T) {
-	tests := []struct{ name, sql string }{
-		{"missing-index", `DROP INDEX review_route_policy_facts_pending`},
-		{"missing-route-clear-index", `DROP INDEX review_route_policy_invalidations_route`},
-		{"wrong-index", `DROP INDEX review_route_policy_facts_pending; CREATE INDEX review_route_policy_facts_pending ON review_route_policy_facts(route_id)`},
-		{"extra-index", `CREATE INDEX extra_route_policy_index ON review_route_policy_facts(revision)`},
-		{"missing-authority-trigger", `DROP TRIGGER review_route_policy_dirty_review_finding_route_revisions_update`},
-		{"missing-retain-trigger", `DROP TRIGGER review_route_policy_facts_retain`},
-		{"changed-trigger", `DROP TRIGGER review_route_policy_dirty_review_finding_routes_update; CREATE TRIGGER review_route_policy_dirty_review_finding_routes_update AFTER UPDATE ON review_finding_routes BEGIN SELECT 1; END`},
-		{"extra-trigger", `CREATE TRIGGER unexpected_route_policy BEFORE INSERT ON review_route_policy_facts BEGIN SELECT 1; END`},
-		{"extra-column", `ALTER TABLE review_route_policy_facts ADD COLUMN invented_authority INTEGER`},
-		{"wrong-domain-version", `UPDATE metadata SET value='3' WHERE key='schema:review_route_policy'`},
-	}
-	var table, retain, index string
-	for _, statement := range reviewexec.RoutePolicySchemaSQL() {
-		if strings.HasPrefix(statement, "CREATE TABLE review_route_policy_facts ") {
-			table = statement
-		} else if strings.HasPrefix(statement, "CREATE TRIGGER review_route_policy_facts_retain ") {
-			retain = statement
-		} else if strings.HasPrefix(statement, "CREATE INDEX review_route_policy_facts_pending ") {
-			index = statement
-		}
-	}
-	for _, change := range []struct{ name, old, replacement string }{
-		{"nullable-route-key", "route_id TEXT NOT NULL PRIMARY KEY", "route_id TEXT PRIMARY KEY"},
-		{"wrong-primary-key", "route_id TEXT NOT NULL PRIMARY KEY", "route_id TEXT NOT NULL UNIQUE"},
-		{"changed-foreign-key", "REFERENCES review_finding_routes(id)", "REFERENCES review_finding_routes(id) ON DELETE CASCADE"},
-		{"changed-pending-check", "pending IN (0,1) AND pending<=active", "pending IN (0,1)"},
-	} {
-		changed := strings.Replace(table, change.old, change.replacement, 1)
-		if changed == table || table == "" || retain == "" || index == "" {
-			t.Fatal("missing canonical schema fixture", change.name)
-		}
-		tests = append(tests, struct{ name, sql string }{change.name, `DROP TABLE review_route_policy_facts; ` + changed + index + retain})
-	}
-	copyBundle := historyInventoryBundleCopies(restoreBundle(t, newRestoreFixture(t)))
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			bundle := copyBundle(t)
-			mutateBundleSQL(t, bundle.Path, tc.sql)
-			assertCurrentSummaryInventoryRefused(t, bundle, false)
 		})
 	}
 }

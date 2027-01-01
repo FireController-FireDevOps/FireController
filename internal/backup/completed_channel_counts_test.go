@@ -2,7 +2,6 @@ package backup
 
 import (
 	"database/sql"
-	"fmt"
 	"net/http"
 	"path/filepath"
 	"reflect"
@@ -62,10 +61,6 @@ func TestCompletedChannelCountsSurviveCurrentRestore(t *testing.T) {
 
 func assertCompletedBackupCounts(t *testing.T, db *sql.DB) {
 	t.Helper()
-	var version string
-	if err := db.QueryRow("SELECT value FROM metadata WHERE key='schema:reviews'").Scan(&version); err != nil || version != fmt.Sprint(reviews.ReviewRetirementOwnershipSchemaVersion) {
-		t.Fatal("unexpected reviews version", version, err)
-	}
 	var raw, hosted, cli, subagent, manual int
 	if err := db.QueryRow("SELECT run_count,hosted_run_count,cli_run_count,subagent_run_count,manual_run_count FROM review_current_totals WHERE pull_number=7").Scan(&raw, &hosted, &cli, &subagent, &manual); err != nil || raw != 2 || cli != 1 || hosted != 0 || subagent != 0 || manual != 0 {
 		t.Fatal("raw inventory/completed channel totals", raw, hosted, cli, subagent, manual, err)

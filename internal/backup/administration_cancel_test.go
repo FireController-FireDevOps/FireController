@@ -58,15 +58,14 @@ func TestAdministrationQueryCancellationIsUnavailableAndRetryable(t *testing.T) 
 				t.Fatal(err)
 			}
 			defer store.Close()
-			versions, err := validateSchema(t.Context(), store.DB(), false)
-			if err != nil {
+			if _, err := validateSchema(t.Context(), store.DB(), false); err != nil {
 				t.Fatal(err)
 			}
 			before := backupRows(t, store.DB())
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			reader := &administrationCancellationReader{sqlReader: store.DB(), cancel: cancel, phase: phase}
-			err = validateAdministrationContent(ctx, reader, versions)
+			err = validateAdministrationContent(ctx, reader)
 			if !reader.fired || !errors.Is(ctx.Err(), context.Canceled) {
 				t.Fatal("selected SQL query was not interrupted", err)
 			}
@@ -74,7 +73,7 @@ func TestAdministrationQueryCancellationIsUnavailableAndRetryable(t *testing.T) 
 			if !reflect.DeepEqual(before, backupRows(t, store.DB())) {
 				t.Fatal("validation changed source")
 			}
-			if err := validateAdministrationContent(t.Context(), store.DB(), versions); err != nil {
+			if err := validateAdministrationContent(t.Context(), store.DB()); err != nil {
 				t.Fatal("retry failed", err)
 			}
 		})
@@ -294,7 +293,7 @@ func TestAdministrationIndependentFailureSurvivesRacingDeploy(t *testing.T) {
 			ctx, cancel := context.WithCancelCause(t.Context())
 			defer cancel(nil)
 			reader := administrationIndependentFailureReader{sqlReader: store.DB(), cancel: cancel, err: tc.failure}
-			err := validateAdministrationContent(ctx, reader, map[string]int{tc.version: 1})
+			err := validateAdministrationContent(ctx, reader)
 			if context.Cause(ctx) != backupphase.ErrCancelledByDeploy {
 				t.Fatal("selected failure did not race a deploy", err)
 			}

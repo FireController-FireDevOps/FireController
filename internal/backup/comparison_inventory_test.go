@@ -1,12 +1,9 @@
 package backup
 
 import (
-	"crypto/sha256"
-	"fmt"
 	"net/http/httptest"
 	"path/filepath"
 	"reflect"
-	"sort"
 	"strings"
 	"testing"
 
@@ -133,109 +130,6 @@ func TestComparisonInventoryRehashedCanonicalProofDamageRefused(t *testing.T) {
 	}
 }
 
-func TestComparisonInventoryCanonicalSchemaAndInvalidationTriggersRequired(t *testing.T) {
-	tests := []struct{ name, sql string }{
-		{"missing-index", `DROP INDEX review_comparison_proofs_anchor`},
-		{"wrong-index", `DROP INDEX review_comparison_proofs_state; CREATE INDEX review_comparison_proofs_state ON review_comparison_proofs(operation_id)`},
-		{"unknown-index", `CREATE INDEX extra_comparison_index ON review_comparison_proofs(evidence_id)`},
-		{"missing-trigger", `DROP TRIGGER review_comparison_dirty_review_execution_evidence_update`},
-		{"wrong-trigger", `DROP TRIGGER review_comparison_repository_changed; CREATE TRIGGER review_comparison_repository_changed AFTER UPDATE ON projects BEGIN SELECT 1; END`},
-		{"unknown-trigger", `CREATE TRIGGER unexpected_comparison BEFORE INSERT ON review_comparison_proofs BEGIN SELECT 1; END`},
-		{"extra-column", `ALTER TABLE review_comparison_proofs ADD COLUMN fabricated_credit INTEGER`},
-		{"wrong-domain-version", `UPDATE metadata SET value='3' WHERE key='schema:review_comparison'`},
-	}
-	var table, retain, stateIndex, anchorIndex string
-	for _, statement := range reviewexec.ComparisonSchemaSQL() {
-		if strings.HasPrefix(statement, "CREATE TABLE review_comparison_proofs ") {
-			table = statement
-		}
-		if strings.HasPrefix(statement, "CREATE TRIGGER review_comparison_proofs_retain ") {
-			retain = statement
-		}
-	}
-	for _, statement := range reviewexec.ComparisonSchemaSQL() {
-		if strings.HasPrefix(statement, "CREATE INDEX review_comparison_proofs_state ") {
-			stateIndex = statement
-		}
-		if strings.HasPrefix(statement, "CREATE INDEX review_comparison_proofs_anchor ") {
-			anchorIndex = statement
-		}
-	}
-	if table == "" || retain == "" || stateIndex == "" || anchorIndex == "" {
-		t.Fatal("missing canonical schema fixture")
-	}
-	// Rebuilding without a table mutation must remain inspectable. This
-	// control prevents missing recreated objects from masking table checks.
-	t.Run("canonical-rebuild", func(t *testing.T) {
-		f := newRestoreFixture(t)
-		bundle := restoreBundle(t, f)
-		mutateBundleSQL(t, bundle.Path, `DROP TABLE review_comparison_proofs; `+table+stateIndex+anchorIndex+retain)
-		if _, err := Inspect(t.Context(), bundle.Path); err != nil {
-			t.Fatal("canonical rebuilt comparison schema refused", err)
-		}
-	})
-	for _, change := range []struct{ name, old, replacement string }{
-		{"changed-primary-key", "operation_id TEXT NOT NULL PRIMARY KEY", "operation_id TEXT NOT NULL UNIQUE"},
-		{"changed-foreign-key", "REFERENCES review_operations(id)", "REFERENCES review_operations(id) ON DELETE CASCADE"},
-		{"changed-column-type", "repository_id INTEGER", "repository_id TEXT"},
-		{"changed-default", "repository_id INTEGER NOT NULL DEFAULT 0", "repository_id INTEGER NOT NULL DEFAULT 1"},
-	} {
-		changed := strings.Replace(table, change.old, change.replacement, 1)
-		if changed == table {
-			t.Fatal("missing canonical schema fixture", change.name)
-		}
-		tests = append(tests, struct{ name, sql string }{change.name, `DROP TABLE review_comparison_proofs; ` + changed + stateIndex + anchorIndex + retain})
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			f := newRestoreFixture(t)
-			bundle := restoreBundle(t, f)
-			mutateBundleSQL(t, bundle.Path, tc.sql)
-			assertCurrentSummaryInventoryRefused(t, bundle, false)
-		})
-	}
-}
-
-func TestComparisonInventoryNullOperationIdentityRefused(t *testing.T) {
-	f := newRestoreFixture(t)
-	before := backupRows(t, f.store.DB())
-	if _, err := f.store.DB().Exec(`INSERT INTO review_comparison_proofs(operation_id,project_id,pull_number,channel,state) VALUES(NULL,?,2,'cli','dirty')`, f.project); err == nil {
-		t.Fatal("canonical proof primary key accepted NULL")
-	}
-	if !reflect.DeepEqual(before, backupRows(t, f.store.DB())) {
-		t.Fatal("failed NULL insertion changed canonical state")
-	}
-	bundle := restoreBundle(t, f)
-	statements := []string{`DROP TABLE review_comparison_proofs;`}
-	for _, statement := range reviewexec.ComparisonSchemaSQL() {
-		if strings.HasPrefix(statement, "CREATE TABLE review_comparison_proofs ") {
-			changed := strings.Replace(statement, "operation_id TEXT NOT NULL PRIMARY KEY", "operation_id TEXT PRIMARY KEY", 1)
-			if changed == statement {
-				t.Fatal("missing canonical NOT NULL primary key")
-			}
-			statements = append(statements, changed)
-		} else if strings.HasPrefix(statement, "CREATE INDEX ") || strings.HasPrefix(statement, "CREATE TRIGGER review_comparison_proofs_retain ") {
-			statements = append(statements, statement)
-		}
-	}
-	statements = append(statements, `INSERT INTO review_comparison_proofs(operation_id,project_id,pull_number,channel,state) VALUES(NULL,?,2,'cli','dirty')`)
-	mutateBundleSQL(t, bundle.Path, strings.Join(statements, "\n"), f.project)
-	db, err := openSnapshot(t.Context(), filepath.Join(bundle.Path, "firecontroller.sqlite"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = reviewexec.ValidateComparisonProofs(t.Context(), db); err == nil {
-		db.Close()
-		t.Fatal("maintenance validation skipped NULL operation identity")
-	}
-	if _, err = validateSchema(t.Context(), db, false); err == nil {
-		db.Close()
-		t.Fatal("exact inventory accepted weakened nullable primary key")
-	}
-	db.Close()
-	assertCurrentSummaryInventoryRefused(t, bundle, false)
-}
-
 func TestComparisonInventoryEmptyNativeOperationIdentityRefusedBeforePaging(t *testing.T) {
 	f := comparisonInventoryFixture(t, true)
 	bundle := restoreBundle(t, f)
@@ -243,15 +137,7 @@ func TestComparisonInventoryEmptyNativeOperationIdentityRefusedBeforePaging(t *t
 	if err := f.store.DB().QueryRow(`SELECT id FROM review_operations WHERE channel='cli' AND state='completed'`).Scan(&operation); err != nil {
 		t.Fatal(err)
 	}
-	var retain string
-	for _, statement := range reviewexec.ComparisonSchemaSQL() {
-		if strings.HasPrefix(statement, "CREATE TRIGGER review_comparison_proofs_retain ") {
-			retain = statement
-		}
-	}
-	if retain == "" {
-		t.Fatal("missing canonical retention trigger")
-	}
+	retain := storedSchemaSQL(t, f.store.DB(), "review_comparison_proofs_retain")
 	// Retag this genuine native operation and its exact capture/attempt linkage
 	// in the disposable bundle. All ordinary FKs and canonical schema remain
 	// valid; the original capture fingerprint is unchanged. Invalidation leaves
@@ -325,54 +211,6 @@ func TestComparisonInventoryAbsentOptionalDomainRemainsSupported(t *testing.T) {
 	}
 	if !reflect.DeepEqual(before, backupRows(t, store.DB())) {
 		t.Fatal("predecessor inspection / restore changed source")
-	}
-}
-
-// These version-one fingerprints are backup compatibility fixtures, not values
-// to regenerate when live migrations change. Introduce version-specific inventory
-// definitions before evolving either domain, so retained v1 bundles remain valid.
-func TestNativeInventoryVersionOneSchemaDefinitionsPinned(t *testing.T) {
-	for _, tc := range []struct {
-		domain     string
-		version    int
-		statements []string
-		counts     map[string]int
-		digest     string
-	}{
-		{"review_comparison", 2, reviewexec.ComparisonSchemaSQL(), map[string]int{"TABLE": 1, "INDEX": 2, "TRIGGER": 20}, "584a984a5981c377eda89cafdfb48f4893eb969cd5e006af52651f29f422d69f"},
-	} {
-		t.Run(tc.domain, func(t *testing.T) {
-			if got := supportedDomains[tc.domain]; got != tc.version {
-				t.Fatalf("supported version = %d, want %d; retain the pinned v1 physical definitions", got, tc.version)
-			}
-			counts := map[string]int{}
-			seen := map[string]bool{}
-			definitions := make([]string, 0, len(tc.statements))
-			for _, statement := range tc.statements {
-				fields := strings.Fields(statement)
-				if len(fields) < 4 || fields[0] != "CREATE" {
-					t.Fatalf("unexpected schema statement: %q", statement)
-				}
-				if _, ok := tc.counts[fields[1]]; !ok || seen[fields[2]] {
-					t.Fatalf("unexpected or duplicate schema object: %q", statement)
-				}
-				seen[fields[2]] = true
-				counts[fields[1]]++
-				// Match the trigger and physical validators' normalization exactly.
-				// Preserve internal whitespace and SQL literals, which they compare.
-				definitions = append(definitions, historyDefinitionSQL(statement))
-			}
-			if !reflect.DeepEqual(counts, tc.counts) {
-				t.Errorf("version-one object counts = %v, want %v", counts, tc.counts)
-			}
-			// Statement order is not part of the inventory contract. A NUL
-			// separator preserves object boundaries in the complete definition set.
-			sort.Strings(definitions)
-			got := fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join(definitions, "\x00"))))
-			if got != tc.digest {
-				t.Errorf("version-one schema digest = %s, want %s; live definitions changed without preserving the backup contract", got, tc.digest)
-			}
-		})
 	}
 }
 

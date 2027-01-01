@@ -171,15 +171,7 @@ func TestHostedSubmittedReviewCanonicalBackupInactiveRestoreAndMixedShapeRefusal
 	// the disposable bundle. Recompute canonical JSON and its fingerprint and
 	// reseal the manifest: rejection must not merely detect stale hashes. Keep
 	// the exact invalidation trigger so physical schema/FK validation still pass.
-	var trigger string
-	for _, statement := range reviewexec.ComparisonSchemaSQL() {
-		if strings.HasPrefix(statement, "CREATE TRIGGER review_comparison_dirty_review_execution_evidence_update ") {
-			trigger = statement
-		}
-	}
-	if trigger == "" {
-		t.Fatal("canonical evidence invalidation guard missing")
-	}
+	trigger := storedSchemaSQL(t, f.store.DB(), "review_comparison_dirty_review_execution_evidence_update")
 	evidence.Capture.Hosted.PublicationID = "11111111-1111-4111-8111-111111111111"
 	capture, err := json.Marshal(evidence.Capture)
 	if err != nil {

@@ -176,7 +176,7 @@ func TestManagedRetainedReviewReadStopProvenance(t *testing.T) {
 	}
 	// Actual cancelled SQL release lookup, not merely a wrapped sentinel.
 	db := newRestoreFixture(t).store.DB()
-	rc := captureReleases{ctx: ctx, db: db, cliTable: true, hostedTable: true}
+	rc := captureReleases{ctx: ctx, db: db}
 	attempt := "review_attempt_" + strings.Repeat("a", 32)
 	hash := strings.Repeat("b", 64)
 	for _, hosted := range []bool{false, true} {

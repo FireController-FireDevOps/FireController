@@ -35,9 +35,8 @@ func TestHistoryInventoryValidationDoesNotWriteWithinTransaction(t *testing.T) {
 	}
 	defer tx.Rollback()
 	before := readHistoryValidationWriteStamp(t, ctx, tx)
-	versions, err := validateSchema(ctx, tx, false)
-	if err != nil || versions["reviews"] != reviews.ReviewRetirementOwnershipSchemaVersion {
-		t.Fatal("fixture was not on the installed Reviews baseline", versions, err)
+	if _, err := validateSchema(ctx, tx, false); err != nil {
+		t.Fatal("fixture schema was refused", err)
 	}
 	var populated bool
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(

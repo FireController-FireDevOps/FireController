@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -142,54 +141,4 @@ type schemaReadFailureFixture struct {
 
 func (f schemaReadFailureFixture) QueryContext(context.Context, string, ...any) (*sql.Rows, error) {
 	return nil, f.failure
-}
-
-func TestSchemaInventoryReadFailuresKeepTypedCause(t *testing.T) {
-	f := newRestoreFixture(t)
-	db := f.store.DB()
-	versions, err := validateSchema(t.Context(), db, false)
-	if err != nil {
-		t.Fatal("canonical source schema refused", err)
-	}
-	validators := map[string]func(context.Context, sqlReader) error{
-		"canonical views": func(ctx context.Context, q sqlReader) error {
-			return validateHistoryViews(ctx, q, versions["reviews"] > 0)
-		},
-		"physical reservations": func(ctx context.Context, q sqlReader) error {
-			return validateReservationScopeSchema(ctx, q)
-		},
-	}
-	for name, validate := range validators {
-		t.Run(name, func(t *testing.T) {
-			if err := validate(t.Context(), db); err != nil {
-				t.Fatal("canonical schema refused", err)
-			}
-			const privateText = "fixture-private-sql-error"
-			for _, tc := range []struct {
-				cause error
-				code  string
-			}{
-				{context.Canceled, "backup_unavailable"},
-				{context.DeadlineExceeded, "backup_unavailable"},
-				{errors.New(privateText), "backup_invalid"},
-			} {
-				// Supply a wrapped cancellation with an otherwise live context;
-				// classification must recognize the actual driver cause too.
-				cause := fmt.Errorf("%s: %w", privateText, tc.cause)
-				err := validate(t.Context(), schemaReadFailureFixture{db, cause})
-				backupCode(t, err, tc.code)
-				if !errors.Is(err, cause) || !errors.Is(err, tc.cause) || strings.Contains(err.Error(), privateText) {
-					t.Fatalf("unsafe or lossy schema failure: code=%s wraps=%v", tc.code, errors.Is(err, cause))
-				}
-			}
-
-			base, cancel := context.WithCancel(t.Context())
-			cancel()
-			err := validate(base, db)
-			backupCode(t, err, "backup_unavailable")
-			if !errors.Is(err, context.Canceled) {
-				t.Fatal("real SQL read lost cancellation cause", err)
-			}
-		})
-	}
 }

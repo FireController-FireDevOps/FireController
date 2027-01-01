@@ -28,38 +28,18 @@ func (r schemaMismatchDeployReader) QueryContext(ctx context.Context, query stri
 }
 
 func TestSchemaKnownMismatchSurvivesRacingDeploy(t *testing.T) {
-	db, err := sql.Open("sqlite", ":memory:")
-	if err != nil {
+	f := newRestoreFixture(t)
+	if _, err := f.store.DB().Exec("DROP INDEX job_creator_event"); err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
-	// The first table is deliberately missing the required upsert key.
-	if _, err := db.Exec("CREATE TABLE credential_labels(credential_id TEXT, label TEXT)"); err != nil {
-		t.Fatal(err)
+	ctx, cancel := context.WithCancelCause(t.Context())
+	defer cancel(nil)
+	_, err := validateCatalog(ctx, schemaMismatchDeployReader{f.store.DB(), cancel})
+	if context.Cause(ctx) != backupphase.ErrCancelledByDeploy {
+		t.Fatal("the schema read did not race deploy", err)
 	}
-	for _, validate := range []struct {
-		name string
-		run  func(context.Context, sqlReader) error
-	}{
-		{"upsert key", validateProjectUpsertKeys},
-		{"physical object", func(ctx context.Context, db sqlReader) error {
-			return validatePhysicalSchemaObjects(ctx, db, map[string]physicalSchemaObject{
-				"credential_labels": {"table", historyDefinitionSQL("CREATE TABLE credential_labels(credential_id TEXT PRIMARY KEY, label TEXT)")},
-			}, []string{"credential_labels"})
-		}},
-	} {
-		t.Run(validate.name, func(t *testing.T) {
-			backupCode(t, validate.run(t.Context(), db), "backup_invalid")
-			ctx, cancel := context.WithCancelCause(t.Context())
-			defer cancel(nil)
-			err := validate.run(ctx, schemaMismatchDeployReader{db, cancel})
-			if context.Cause(ctx) != backupphase.ErrCancelledByDeploy {
-				t.Fatal("the actual schema read did not race deploy", err)
-			}
-			backupCode(t, err, "backup_invalid")
-			if managedStop(ctx, err) != backupphase.NoStop {
-				t.Fatal("confirmed schema mismatch became deploy interruption", err)
-			}
-		})
+	backupCode(t, err, "backup_invalid")
+	if managedStop(ctx, err) != backupphase.NoStop {
+		t.Fatal("confirmed schema mismatch became deploy interruption", err)
 	}
 }

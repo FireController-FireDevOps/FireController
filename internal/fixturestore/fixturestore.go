@@ -120,6 +120,9 @@ func initializeFixtureIdentity(db *sql.DB, instance, signing, credential, princi
 	if admins != 1 {
 		return fmt.Errorf("fixture template identity: expected one bootstrap administrator, found %d", admins)
 	}
+	if _, err = tx.Exec(`UPDATE credential_dates SET credential_id=? WHERE credential_id=(SELECT id FROM credentials WHERE is_admin=1)`, credential); err != nil {
+		return err
+	}
 	result, err = tx.Exec(`UPDATE credentials SET id=?,principal_id=?,token_sha256=? WHERE is_admin=1 AND revoked=0`, credential, principal, tokenHash)
 	if err = requireRows(result, err, 1); err != nil {
 		return err

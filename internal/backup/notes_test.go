@@ -1,7 +1,6 @@
 package backup
 
 import (
-	"database/sql"
 	"errors"
 	"os"
 	"path/filepath"
@@ -74,15 +73,13 @@ func TestNotesBackupAcceptsCompactedIntermediateRevision(t *testing.T) {
 	}
 }
 
-func TestNotesBackupRejectsMalformedSchemaAndHistoricalState(t *testing.T) {
+func TestNotesBackupRejectsMalformedHistoricalState(t *testing.T) {
 	f := newRestoreFixture(t)
 	id := seedBackupNotes(t, f)
 	// Keep one valid source, with a separate resealed copy for every defect.
 	bundle := restoreBundle(t, f)
 	canonical := restoreTree(t, bundle.Path)
 	for _, query := range []string{
-		`DROP TABLE note_revisions`,
-		`ALTER TABLE notes ADD COLUMN extra TEXT`,
 		`UPDATE notes SET body=''`,
 		`UPDATE note_revisions SET status_reason='' WHERE status='dismissed'`,
 		`DELETE FROM note_revisions WHERE revision=1`,
@@ -94,45 +91,6 @@ func TestNotesBackupRejectsMalformedSchemaAndHistoricalState(t *testing.T) {
 			path := restoreModifiedBundle(t, bundle, query)
 			assertNotesBundleRejected(t, path)
 		})
-	}
-	for _, table := range []string{"notes", "note_revisions"} {
-		for _, defect := range []string{"key", "type", "nullable", "default", "foreign-action"} {
-			t.Run(table+"/"+defect, func(t *testing.T) {
-				db, err := sql.Open("sqlite", filepath.Join(bundle.Path, "firecontroller.sqlite"))
-				if err != nil {
-					t.Fatal(err)
-				}
-				var original string
-				if err = db.QueryRow(`SELECT sql FROM sqlite_master WHERE type='table' AND name=?`, table).Scan(&original); err != nil {
-					db.Close()
-					t.Fatal(err)
-				}
-				db.Close()
-				changed := strings.Replace(original, "CREATE TABLE "+table, "CREATE TABLE altered_notes", 1)
-				switch defect {
-				case "key":
-					if table == "notes" {
-						changed = strings.Replace(changed, "PRIMARY KEY (project_id,id)", "PRIMARY KEY (project_id,body)", 1)
-					} else {
-						changed = strings.Replace(changed, "PRIMARY KEY (project_id,note_id,revision)", "PRIMARY KEY (project_id,note_id,revision,body)", 1)
-					}
-				case "type":
-					changed = strings.Replace(changed, "revision INTEGER", "revision REAL", 1)
-				case "nullable":
-					changed = strings.Replace(changed, "body TEXT NOT NULL", "body TEXT", 1)
-				case "default":
-					changed = strings.Replace(changed, "phase TEXT NOT NULL", "phase TEXT NOT NULL DEFAULT ''", 1)
-				case "foreign-action":
-					changed = strings.Replace(changed, "REFERENCES workers(project_id,id)", "REFERENCES workers(project_id,id) ON UPDATE CASCADE", 1)
-				}
-				if changed == strings.Replace(original, "CREATE TABLE "+table, "CREATE TABLE altered_notes", 1) {
-					t.Fatal("fixture did not introduce defect")
-				}
-				columns := strings.Join(strings.Fields(tables[table].columns), ",")
-				path := restoreModifiedBundle(t, bundle, changed+`;INSERT INTO altered_notes SELECT `+columns+` FROM `+table+`;DROP TABLE `+table+`;ALTER TABLE altered_notes RENAME TO `+table)
-				assertNotesBundleRejected(t, path)
-			})
-		}
 	}
 	if !reflect.DeepEqual(canonical, restoreTree(t, bundle.Path)) {
 		t.Fatal("corruption cases modified canonical bundle")

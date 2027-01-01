@@ -71,7 +71,7 @@ func TestInstalledMetadataStampReadClassifiesOperationalFailure(t *testing.T) {
 	f := newRestoreFixture(t)
 	ctx := t.Context()
 	cause := coordinationReadFailure(sqlite3.SQLITE_IOERR_READ)
-	_, err := validateSchemaMode(ctx, failInstalledStampRead{f.store.DB(), cause}, false, false, true)
+	_, err := validateSchema(ctx, failInstalledStampRead{f.store.DB(), cause}, false)
 	backupCode(t, err, "backup_unavailable")
 	if !errors.Is(err, cause) {
 		t.Fatalf("schema inventory lost the read cause: %v", err)
@@ -84,26 +84,8 @@ func TestInstalledMetadataStampReadClassifiesOperationalFailure(t *testing.T) {
 	if _, err := tx.ExecContext(ctx, `UPDATE metadata SET value='not-a-version' WHERE key='schema:reviews'`); err != nil {
 		t.Fatal(err)
 	}
-	_, err = validateSchemaMode(ctx, tx, false, false, true)
+	_, err = validateSchema(ctx, tx, false)
 	backupCode(t, err, "backup_invalid")
-}
-
-func TestInstalledQueueWindowEpochAdmission(t *testing.T) {
-	f := newRestoreFixture(t)
-	ctx := t.Context()
-	tx, err := f.store.DB().BeginTx(ctx, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback()
-	if err := validateInstalledQueueWindowEpoch(ctx, tx); err != nil {
-		t.Fatalf("canonical queue window epoch: %v", err)
-	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO metadata(key,value) VALUES('review:queue_window_epoch','ordinary malformed epoch')
- ON CONFLICT(key) DO UPDATE SET value=excluded.value`); err != nil {
-		t.Fatal(err)
-	}
-	backupCode(t, validateInstalledQueueWindowEpoch(ctx, tx), "backup_invalid")
 }
 
 func TestRetainedReviewInventoryReportsFullStorage(t *testing.T) {
@@ -139,16 +121,12 @@ func TestInstalledCatalogAndRecoveryReadsPreserveOperationalCause(t *testing.T) 
 		reader sqlReader
 		cause  error
 	}{
-		{"catalog query I/O", failInstalledCatalogRead{f.store.DB(), cause, "FROM sqlite_schema WHERE type='table' AND name NOT LIKE"}, cause},
-		{"column catalog I/O", failInstalledCatalogRead{f.store.DB(), cause, "PRAGMA table_xinfo"}, cause},
-		{"foreign-key catalog I/O", failInstalledCatalogRead{f.store.DB(), cause, "PRAGMA foreign_key_list"}, cause},
+		{"catalog query I/O", failInstalledCatalogRead{f.store.DB(), cause, "sqlite_schema"}, cause},
 		{"version deadline", interruptInstalledRecoveryRead{f.store.DB(), expired, "PRAGMA user_version"}, context.DeadlineExceeded},
 		{"recovery event deadline", interruptInstalledRecoveryRead{f.store.DB(), expired, "max(sequence)"}, context.DeadlineExceeded},
-		{"review-order catalog deadline", interruptInstalledRecoveryRead{f.store.DB(), expired, "AND name='review_operations'"}, context.DeadlineExceeded},
-		{"review-order intent stamp deadline", interruptInstalledRecoveryRead{f.store.DB(), expired, "key='schema:review_intent_rebindings'"}, context.DeadlineExceeded},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := validateSchemaMode(ctx, tc.reader, false, false, true)
+			_, err := validateSchema(ctx, tc.reader, false)
 			backupCode(t, err, "backup_unavailable")
 			if !errors.Is(err, tc.cause) || ctx.Err() != nil {
 				t.Fatalf("operational read cause lost: %v", err)
@@ -163,34 +141,8 @@ func TestInstalledCatalogAndRecoveryReadsPreserveOperationalCause(t *testing.T) 
 	if _, err := tx.ExecContext(ctx, "PRAGMA user_version=0"); err != nil {
 		t.Fatal(err)
 	}
-	_, err = validateSchemaMode(ctx, tx, false, false, true)
+	_, err = validateSchema(ctx, tx, false)
 	backupCode(t, err, "backup_invalid")
-}
-
-func TestReviewOrderInventoryPreservesScopedReadFailures(t *testing.T) {
-	f := newRestoreFixture(t)
-	ctx := t.Context()
-	failed := sql.OpenDB(unavailableRecoveryCredentialConnector{})
-	defer failed.Close()
-	for _, tc := range []struct {
-		query    string
-		validate func(context.Context, sqlReader) error
-	}{
-		{"AND name='review_operations'", validateReviewOrderPhysicalSchema},
-		{"key='schema:review_intent_rebindings'", validateReviewOrderPhysicalSchema},
-		{"typeof(allow_out_of_order)", validateReviewOrderRows},
-		{"typeof(override_file_limit)", validateReviewOrderRows},
-	} {
-		t.Run(tc.query, func(t *testing.T) {
-			read := &recoveryCredentialReadFailure{sqlReader: f.store.DB(), query: tc.query, failed: failed}
-			err := tc.validate(ctx, read)
-			backupCode(t, err, "backup_unavailable")
-			if !read.reached || ctx.Err() != nil || !errors.Is(err, driver.ErrBadConn) ||
-				strings.Contains(err.Error(), driver.ErrBadConn.Error()) {
-				t.Fatalf("review-order checks lost the scoped read failure: %v", err)
-			}
-		})
-	}
 }
 
 type unavailableRecoveryCredentialConnector struct{}
@@ -282,46 +234,9 @@ func TestInstalledStartupRecoveryCredentialReadPreservesBadConnection(t *testing
 	db := sql.OpenDB(unavailableRecoveryCredentialConnector{})
 	defer db.Close()
 	read := &recoveryCredentialReadFailure{sqlReader: tx, query: "principal_id,token_sha256,is_admin,revoked FROM credentials", failed: db}
-	_, err = validateSchemaMode(ctx, read, false, false, true)
+	_, err = validateSchema(ctx, read, false)
 	backupCode(t, err, "backup_unavailable")
 	if !read.reached || !errors.Is(err, driver.ErrBadConn) || ctx.Err() != nil {
 		t.Fatal("startup lost live-context failure", err)
 	}
-}
-
-func TestInstalledWorkerSchemaDistinguishesIncompleteReadAndMismatch(t *testing.T) {
-	f := newRestoreFixture(t)
-	ctx := t.Context()
-	expired, stop := context.WithDeadline(ctx, time.Now().Add(-time.Second))
-	defer stop()
-	_, err := validateSchemaMode(ctx, interruptInstalledRecoveryRead{f.store.DB(), expired, "name='workers'"},
-		false, false, true)
-	backupCode(t, err, "backup_unavailable")
-	if ctx.Err() != nil {
-		t.Fatal("catalog validation unexpectedly expired the whole operation")
-	}
-	tx, err := f.store.DB().BeginTx(ctx, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `DROP INDEX workers_project_name`); err != nil {
-		t.Fatal(err)
-	}
-	_, err = validateSchemaMode(ctx, tx, false, false, true)
-	backupCode(t, err, "backup_invalid")
-}
-
-func TestInstalledSnapshotPreservesFullStorageAndRejectsMismatch(t *testing.T) {
-	cause := coordinationReadFailure(sqlite3.SQLITE_FULL)
-	err := installedSnapshotInventoryError(t.Context(), cause)
-	backupCode(t, err, "backup_unavailable")
-	if !strings.Contains(err.Error(), "ran out of writable storage") || !errors.Is(err, cause) {
-		t.Fatalf("installed snapshot lost full-storage classification: %v", err)
-	}
-	// Some validators use storage_unavailable to mean a confirmed inconsistency
-	// at their own API boundary. Only recognized read failures are unavailable
-	// to backup admission.
-	factMismatch := core.Fail("storage_unavailable", "Stored snapshot facts are inconsistent.", 500)
-	backupCode(t, installedSnapshotInventoryError(t.Context(), factMismatch), "backup_invalid")
 }

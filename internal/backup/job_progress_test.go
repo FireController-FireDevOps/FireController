@@ -3,10 +3,11 @@ package backup
 import (
 	"time"
 
-	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"path/filepath"
 	"reflect"
 	"testing"
+
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
 func TestJobProgressBackupRoundTripPreservesIndependentHistory(t *testing.T) {

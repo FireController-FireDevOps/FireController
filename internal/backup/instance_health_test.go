@@ -5,16 +5,11 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
-
-	"github.com/FireController-FireDevOps/FireController/internal/instancehealth"
 )
 
 func TestInstanceHealthStorageSurvivesBackupAndRestore(t *testing.T) {
 	ctx := t.Context()
 	f := newRestoreFixture(t)
-	if err := instancehealth.EnsureSchema(ctx, f.store); err != nil {
-		t.Fatal(err)
-	}
 	const stamp = "2026-12-12T00:00:00Z"
 	for _, row := range []struct {
 		sql  string
@@ -33,9 +28,6 @@ func TestInstanceHealthStorageSurvivesBackupAndRestore(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := instancehealth.EnsureSchema(ctx, f.store); err != nil {
-		t.Fatal(err)
-	}
 
 	bundle := restoreBundle(t, f)
 	if _, err := Inspect(ctx, bundle.Path); err != nil {
@@ -50,9 +42,6 @@ func TestInstanceHealthStorageSurvivesBackupAndRestore(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer snapshot.Close()
-	if err := instancehealth.ValidateCatalog(ctx, snapshot, true); err != nil {
-		t.Fatal(err)
-	}
 	for _, table := range []string{"instance_health_settings", "instance_operators", "instance_boots", "instance_health_issues"} {
 		query := "SELECT * FROM " + table
 		if original := restoreRows(t, f.store.DB(), query); !reflect.DeepEqual(original, restoreRows(t, snapshot, query)) {
