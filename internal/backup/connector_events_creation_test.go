@@ -41,7 +41,12 @@ func TestConnectorEventsCreationAndRefreshBackup(t *testing.T) {
 		Name: "worker.attention", Arguments: "{}", CallbackURL: "https://fixture.invalid/events", Secret: "first fixture signing key",
 		ExpiresAt: time.Now().Add(time.Hour),
 	}
+	// A new creation cannot inherit another subscription's reminder history.
+	sub.LastReminderAt = time.Now().UTC().Add(-2 * time.Hour)
 	first, err := f.store.SaveConnectorEventSubscription(ctx, sub, target)
+	if !first.LastReminderAt.IsZero() {
+		t.Fatal("new subscription inherited the caller's reminder time")
+	}
 	var head int64
 	if queryErr := f.store.DB().QueryRowContext(ctx, "SELECT coalesce(max(sequence),0) FROM events WHERE project_id=?", f.project).Scan(&head); queryErr != nil {
 		t.Fatal(queryErr)
@@ -142,11 +147,21 @@ func TestConnectorEventsCreationAndRefreshBackup(t *testing.T) {
 	if err != nil || !ok || paused {
 		t.Fatalf("resumed creation: present=%v paused=%v err=%v", ok, paused, err)
 	}
+	// Model a previously delivered reminder on this exact creation. The
+	// renewal request predates that delivery and must not undo its progress.
+	reminder := time.Now().UTC().Add(-time.Minute)
+	if _, err := f.store.DB().ExecContext(ctx, `UPDATE connector_event_subscriptions SET last_reminder_at=? WHERE creation_id=?`,
+		reminder.Format(time.RFC3339Nano), recreated.CreationID); err != nil {
+		t.Fatal(err)
+	}
 	rotation := recreated
 	rotation.Secret = "second fixture signing key"
 	rotated, err := f.store.SaveConnectorEventSubscription(ctx, rotation, target)
 	if err != nil || rotated.Key() != recreated.Key() || !rotated.ConnectorEventPreviousSigningKeyActive(time.Now()) {
 		t.Fatalf("ordinary active signing overlap was not stored: %v", err)
+	}
+	if !rotated.LastReminderAt.Equal(reminder) {
+		t.Fatal("refresh lost the stored reminder time")
 	}
 	// Collect two ordinary events beyond the existing cursor. The frozen
 	// acknowledgment models the first visible item and a trailing suppressed
@@ -192,6 +207,9 @@ func TestConnectorEventsCreationAndRefreshBackup(t *testing.T) {
 		retainedRotation.ConnectorEventPreviousSigningKeyActive(rotated.RotatedAt.Add(24*time.Hour)) {
 		t.Fatalf("ordinary reopened signing overlap changed: found=%t err=%v", ok, err)
 	}
+	if !retainedRotation.LastReminderAt.Equal(reminder) {
+		t.Fatal("restart lost the stored reminder time")
+	}
 	resumed, ok, err := reopened.ConnectorEventPending(ctx, recreated.Key())
 	if err != nil || !ok || resumed.ID != pending.ID || resumed.Body != pending.Body || resumed.Through != through || resumed.Prior != pending.Prior || resumed.Attempts != 1 || !resumed.NextAt.Equal(now.Add(delays[0])) {
 		t.Fatalf("reopened pending did not preserve its envelope or budget: found=%v error=%v attempts=%d", ok, err, resumed.Attempts)
@@ -233,20 +251,23 @@ func TestConnectorEventsCreationAndRefreshBackup(t *testing.T) {
 	defer db.Close()
 	var key core.ConnectorEventKey
 	var restored core.ConnectorEventPending
-	var due, rotationStamp string
+	var due, rotationStamp, reminderStamp string
 	var sameCurrentSigningKey, samePreviousSigningKey bool
 	if err := db.QueryRowContext(ctx, `SELECT credential_id,id,creation_id,after_sequence,
 		pending_id,pending_body,pending_through,pending_attempts,pending_next_at,
-		rotated_at,secret=?,previous_secret=? FROM connector_event_subscriptions`, rotated.Secret, rotated.PreviousSecret).
+		rotated_at,last_reminder_at,secret=?,previous_secret=? FROM connector_event_subscriptions`, rotated.Secret, rotated.PreviousSecret).
 		Scan(&key.CredentialID, &key.ID, &key.CreationID, &restored.Prior,
 			&restored.ID, &restored.Body, &restored.Through, &restored.Attempts, &due,
-			&rotationStamp, &sameCurrentSigningKey, &samePreviousSigningKey); err != nil {
+			&rotationStamp, &reminderStamp, &sameCurrentSigningKey, &samePreviousSigningKey); err != nil {
 		t.Fatal(err)
 	}
 	if key != recreated.Key() || restored.Prior != pending.Prior || restored.ID != pending.ID ||
 		restored.Body != pending.Body || restored.Through != pending.Through ||
 		restored.Attempts != unchanged.Attempts || due != unchanged.NextAt.UTC().Format(time.RFC3339Nano) {
 		t.Fatal("inactive backup did not preserve the exact in-flight envelope and retry budget")
+	}
+	if reminderStamp != reminder.Format(time.RFC3339Nano) {
+		t.Fatal("inactive backup did not preserve the stored reminder time")
 	}
 	if !sameCurrentSigningKey || !samePreviousSigningKey || rotationStamp != rotated.RotatedAt.UTC().Format(time.RFC3339Nano) {
 		t.Fatal("inactive backup did not preserve the existing signing overlap")

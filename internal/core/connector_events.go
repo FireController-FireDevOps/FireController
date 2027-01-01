@@ -31,7 +31,7 @@ type ConnectorEventSubscription struct {
 	CreationID                                         string
 	Name, Arguments, CallbackURL                       string
 	Secret, PreviousSecret                             string
-	RotatedAt, ExpiresAt                               time.Time
+	RotatedAt, ExpiresAt, LastReminderAt               time.Time
 	After                                              int64
 	DeliveryRevision                                   int64
 }
@@ -128,19 +128,22 @@ func eventTimeText(t time.Time) string {
 	return t.UTC().Format(time.RFC3339Nano)
 }
 
-const subscriptionColumns = `s.id,s.creation_id,s.credential_id,c.principal_id,s.project_id,s.worker_id,s.event_name,s.arguments_json,s.callback_url,s.secret,s.previous_secret,s.rotated_at,s.expires_at,s.after_sequence,s.delivery_revision`
+const subscriptionColumns = `s.id,s.creation_id,s.credential_id,c.principal_id,s.project_id,s.worker_id,s.event_name,s.arguments_json,s.callback_url,s.secret,s.previous_secret,s.rotated_at,s.expires_at,s.after_sequence,s.delivery_revision,s.last_reminder_at`
 
 func scanSubscription(row interface{ Scan(...any) error }) (ConnectorEventSubscription, error) {
 	var sub ConnectorEventSubscription
-	var rotated, expires string
-	if err := row.Scan(&sub.ID, &sub.CreationID, &sub.CredentialID, &sub.PrincipalID, &sub.ProjectID, &sub.WorkerID, &sub.Name, &sub.Arguments, &sub.CallbackURL, &sub.Secret, &sub.PreviousSecret, &rotated, &expires, &sub.After, &sub.DeliveryRevision); err != nil {
+	var rotated, expires, reminded string
+	if err := row.Scan(&sub.ID, &sub.CreationID, &sub.CredentialID, &sub.PrincipalID, &sub.ProjectID, &sub.WorkerID, &sub.Name, &sub.Arguments, &sub.CallbackURL, &sub.Secret, &sub.PreviousSecret, &rotated, &expires, &sub.After, &sub.DeliveryRevision, &reminded); err != nil {
 		return sub, err
 	}
 	var err error
 	if sub.RotatedAt, err = eventTime(rotated); err != nil {
 		return sub, err
 	}
-	sub.ExpiresAt, err = eventTime(expires)
+	if sub.ExpiresAt, err = eventTime(expires); err != nil {
+		return sub, err
+	}
+	sub.LastReminderAt, err = eventTime(reminded)
 	return sub, err
 }
 
@@ -225,7 +228,7 @@ func (s *Store) InspectConnectorEventSave(ctx context.Context, target ConnectorE
 // SaveConnectorEventSubscription creates or refreshes a subscription. A new
 // subscription starts at the project's current event head, so it never
 // delivers history. An expired row is replaced as a new creation. An active
-// refresh keeps the delivery position; a changed secret
+// refresh keeps the delivery position and stored reminder time. A changed secret
 // keeps the old one for signing during rotation.
 func (s *Store) SaveConnectorEventSubscription(ctx context.Context, sub ConnectorEventSubscription, target ConnectorEventTarget) (ConnectorEventSubscription, error) {
 	witness, err := s.InspectConnectorEventSave(ctx, target, sub.ID)
@@ -289,6 +292,7 @@ func (s *Store) SaveVerifiedConnectorEventSubscription(ctx context.Context, sub 
 			}
 			sub.CreationID = NewID("evsub")
 			sub.DeliveryRevision = 1
+			sub.LastReminderAt = time.Time{}
 			sub.PreviousSecret, sub.RotatedAt = "", now
 			_, err = tx.ExecContext(ctx, `INSERT INTO connector_event_subscriptions(id,creation_id,credential_id,project_id,worker_id,event_name,arguments_json,callback_url,secret,previous_secret,rotated_at,expires_at,after_sequence,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 				sub.ID, sub.CreationID, sub.CredentialID, sub.ProjectID, sub.WorkerID, sub.Name, sub.Arguments, sub.CallbackURL, sub.Secret, "", eventTimeText(now), eventTimeText(sub.ExpiresAt), sub.After, eventTimeText(now), eventTimeText(now))
@@ -298,6 +302,7 @@ func (s *Store) SaveVerifiedConnectorEventSubscription(ctx context.Context, sub 
 		} else {
 			sub.CreationID, sub.After = current.CreationID, current.After
 			sub.DeliveryRevision = current.DeliveryRevision + 1
+			sub.LastReminderAt = current.LastReminderAt
 			if err = applyConnectorEventSigningRefresh(&sub, current, now); err != nil {
 				return err
 			}
