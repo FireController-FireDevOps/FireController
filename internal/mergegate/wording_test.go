@@ -62,8 +62,7 @@ func TestMergeGateNamesWhatCIWaitsFor(t *testing.T) {
 		"everything waits for machines": {ci: ci("pending", "ci_check_pending", "queued", queued("a"), queued("b"), queued("c")),
 			want: "waiting for GitHub to find machines for its CI checks"},
 		"no machine came": {ci: ci("failed", "ci_check_failed", "completed", done("build", "success"), noMachine(mac), after(done("validate", "failure"))),
-			// A failed job is never read as a consequence of the missing machine.
-			want: `"validate" failed`, failed: true},
+			want: `GitHub had no machine for "Native smoke (macos-latest)", so "validate" failed; rerun CI`, failed: true},
 		"no machine for the required check": {ci: ci("failed", "ci_check_failed", "completed", noMachine("validate")),
 			want: `GitHub had no machine for "validate", so it never ran; rerun CI`, failed: true},
 		"a real failure beside a missing machine": {ci: ci("failed", "ci_check_failed", "completed", done("build", "failure"), noMachine(mac), after(done("validate", "failure"))),
