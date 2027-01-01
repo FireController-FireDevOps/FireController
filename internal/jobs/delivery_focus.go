@@ -58,9 +58,9 @@ func readDeliveryWaits(ctx context.Context, tx *sql.Tx, project string, jobs []d
 		}
 		wait := deliveryWait{Kind: kind}
 		switch kind {
-		case jobblocker.Job:
+		case jobblocker.Job, jobblocker.Changed:
 			wait.Target, wait.Label = job, title
-		case jobblocker.Person:
+		case jobblocker.Person, jobblocker.Codex:
 			wait.Target, wait.Label = worker, name
 		case jobblocker.PRMerged, jobblocker.CI:
 			wait.Target = strconv.Itoa(pull)

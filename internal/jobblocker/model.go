@@ -11,6 +11,10 @@ import (
 
 const (
 	Job      = "job"
+	Changed  = "job_changed"
+	Date     = "date"
+	Codex    = "codex_usage"
+	Idea     = "idea"
 	PRMerged = "pr_merged"
 	CI       = "ci"
 	Person   = "person"
@@ -32,24 +36,27 @@ const (
 )
 
 type Input struct {
-	Kind       string `json:"kind"`
-	JobID      string `json:"job_id,omitempty"`
-	PullNumber int64  `json:"pull_number,omitempty"`
-	WorkerID   string `json:"worker_id,omitempty"`
-	Text       string `json:"text,omitempty"`
+	Kind          string `json:"kind"`
+	JobID         string `json:"job_id,omitempty"`
+	SinceRevision int64  `json:"since_revision,omitempty"`
+	PullNumber    int64  `json:"pull_number,omitempty"`
+	WorkerID      string `json:"worker_id,omitempty"`
+	Text          string `json:"text,omitempty"`
 	// CommandID is the ID the machine's own command runner gave the command.
 	CommandID   string `json:"command_id,omitempty"`
 	WaitSeconds int    `json:"wait_seconds,omitempty"`
+	Until       string `json:"until,omitempty"`
 }
 
 type Entry struct {
-	ID         string `json:"id"`
-	Kind       string `json:"kind"`
-	JobID      string `json:"job_id,omitempty"`
-	PullNumber int64  `json:"pull_number,omitempty"`
-	WorkerID   string `json:"worker_id,omitempty"`
-	Text       string `json:"text,omitempty"`
-	CommandID  string `json:"command_id,omitempty"`
+	ID            string `json:"id"`
+	Kind          string `json:"kind"`
+	JobID         string `json:"job_id,omitempty"`
+	SinceRevision int64  `json:"since_revision,omitempty"`
+	PullNumber    int64  `json:"pull_number,omitempty"`
+	WorkerID      string `json:"worker_id,omitempty"`
+	Text          string `json:"text,omitempty"`
+	CommandID     string `json:"command_id,omitempty"`
 	// Host is where the command runs and Until when the wait ends regardless.
 	Host  string `json:"host,omitempty"`
 	Until string `json:"until,omitempty"`
@@ -59,7 +66,11 @@ type Entry struct {
 }
 
 func (e Entry) Target() Input {
-	return Input{Kind: e.Kind, JobID: e.JobID, PullNumber: e.PullNumber, WorkerID: e.WorkerID, Text: e.Text, CommandID: e.CommandID}
+	in := Input{Kind: e.Kind, JobID: e.JobID, SinceRevision: e.SinceRevision, PullNumber: e.PullNumber, WorkerID: e.WorkerID, Text: e.Text, CommandID: e.CommandID}
+	if e.Kind == Date {
+		in.Until = e.Until
+	}
+	return in
 }
 
 type Clear struct {
@@ -92,7 +103,7 @@ func ValidCommandID(id string) bool {
 var commandID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 
 func (in Input) Valid() bool {
-	if !validText(in.Text) {
+	if !validText(in.Text) || in.Kind != Changed && in.SinceRevision != 0 || in.Kind != Date && in.Until != "" {
 		return false
 	}
 	if in.Kind == Command {
@@ -103,6 +114,15 @@ func (in Input) Valid() bool {
 		return false
 	}
 	switch in.Kind {
+	case Date:
+		t, err := time.Parse(time.RFC3339, in.Until)
+		return err == nil && t.Unix() > 0 && t.UTC().Format(time.RFC3339) == in.Until && in == (Input{Kind: Date, Until: in.Until})
+	case Codex:
+		return validID(in.WorkerID) && in == (Input{Kind: Codex, WorkerID: in.WorkerID})
+	case Idea:
+		return in == (Input{Kind: Idea})
+	case Changed:
+		return validID(in.JobID) && in.SinceRevision > 0 && in == (Input{Kind: Changed, JobID: in.JobID, SinceRevision: in.SinceRevision})
 	case Job:
 		return validID(in.JobID) && in.WorkerID == "" && in.PullNumber == 0 && in.Text == ""
 	case PRMerged, CI:
@@ -126,7 +146,7 @@ func (e Entry) Valid() bool {
 		if _, err := time.Parse(time.RFC3339, e.Until); err != nil || e.Host == "" {
 			return false
 		}
-	} else if e.Host != "" || e.Until != "" {
+	} else if e.Host != "" || e.Kind != Date && e.Until != "" {
 		return false
 	}
 	return validID(e.ID) && target.Valid()

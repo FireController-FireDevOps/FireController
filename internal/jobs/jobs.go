@@ -272,6 +272,11 @@ func insertJob(ctx context.Context, tx *sql.Tx, scope core.Scope, req createRequ
 		created.Brief, created.WorkerID, created.Status, now, now); err != nil {
 		return receipt{}, err
 	}
+	if created.Status == "parked" {
+		if err := parkedWaitChanged(ctx, tx, created, nil, nil, time.Now()); err != nil {
+			return receipt{}, err
+		}
+	}
 	if err := seedEmptyProgress(ctx, tx, created); err != nil {
 		return receipt{}, err
 	}
@@ -737,6 +742,9 @@ func applyJobChange(ctx context.Context, tx *sql.Tx, scope core.Scope, jobID str
 		return receipt{}, err
 	}
 	finalClear := len(before) > 0 && len(entries) == 0
+	if next.Status != "parked" && next.Status != "completed" && len(entries) > 0 && entries[0].Kind == jobblocker.Idea {
+		return receipt{}, invalidBlocker("Clear the idea when starting the job.")
+	}
 	if next.Status == "active" && len(entries) > 0 {
 		next.Status = "blocked"
 	} else if finalClear && req.Status == nil && next.Status == "blocked" {
@@ -884,6 +892,11 @@ func applyJobChange(ctx context.Context, tx *sql.Tx, scope core.Scope, jobID str
 	told := req.question != nil && req.question.assigneeTold
 	if !told {
 		if err := appendReadyEvent(ctx, tx, scope, current.WorkerID, current.Status, next); err != nil {
+			return receipt{}, err
+		}
+	}
+	if (current.Status == "parked" || next.Status == "parked") && (next.Status != current.Status || len(before) != len(entries)) {
+		if err := parkedWaitChanged(ctx, tx, next, entries, resolution, changedAt); err != nil {
 			return receipt{}, err
 		}
 	}

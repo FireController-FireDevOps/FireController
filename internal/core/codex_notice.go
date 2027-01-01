@@ -37,19 +37,26 @@ func CodexWorkers(ctx context.Context, tx *sql.Tx, project, host string) ([]stri
 // CodexHold returns the expiry of a confirmed hold and the expected
 // recovery, if known. An unavailable health reading is never a warning.
 func CodexHold(ctx context.Context, tx *sql.Tx, project, worker string) (int64, int64) {
+	record := WorkerComputer(ctx, tx, project, worker)
+	if until := record.HoldUntil(time.Now()); until != 0 {
+		return until, record.Codex.Expected
+	}
+	return 0, 0
+}
+
+// WorkerComputer returns no reading for an unavailable helper or a worker
+// without a current Codex chat.
+func WorkerComputer(ctx context.Context, tx *sql.Tx, project, worker string) computers.Record {
 	if worker == "" {
-		return 0, 0
+		return computers.Record{}
 	}
 	var raw string
 	err := tx.QueryRowContext(ctx, `SELECT (SELECT record_json FROM computers c WHERE c.project_id=l.project_id AND c.host=lower(l.host))`+codexClaims+" AND l.worker_id=?", project, worker).Scan(&raw)
 	var record computers.Record
 	if err != nil || json.Unmarshal([]byte(raw), &record) != nil {
-		return 0, 0
+		return computers.Record{}
 	}
-	if until := record.HoldUntil(time.Now()); until != 0 {
-		return until, record.Codex.Expected
-	}
-	return 0, 0
+	return record
 }
 
 // WithUsageNotice adds a live hint after a send, including a retry. Storing

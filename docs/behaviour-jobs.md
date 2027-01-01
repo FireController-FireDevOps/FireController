@@ -95,9 +95,9 @@
 
 ## B48 Typed job waits and missing work
 
-- **Rule.** Typed blockers clear by identity. The last clear makes actionable work ready and sends one durable inbox notice. Overdue launch receipts and quiet jobs use owned notices and the separate stuck-work display.
+- **Rule.** Typed blockers clear by identity. The last clear makes actionable work ready and sends one durable inbox notice. [Parked jobs](job-state.md#parked-jobs) stay parked and get a grouped reminder. Ideas stay quiet. Overdue launch receipts and quiet jobs use owned notices and the separate stuck-work display.
 - **Origin.** The user, 13 Dec 2026.
-- **Pinned by.** `TestJobBlockersBlockAndReleaseOnCompletion`, `TestPullBlockersFollowVerifiedPRFacts` and `TestJobQuietAndLaunchAttention`.
+- **Pinned by.** `TestJobBlockersBlockAndReleaseOnCompletion`, `TestPullBlockersFollowVerifiedPRFacts`, `TestWaitForJobChangeCannotMissOrStealCompletion`, `TestParkedWaitsGroupOnceAndStayParked`, `TestParkedUsageNeedsFreshRecovery` and `TestJobQuietAndLaunchAttention`.
 
 ## B49 Chat lifecycle notices go to the project coordinator
 

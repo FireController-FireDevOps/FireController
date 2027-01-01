@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -44,6 +45,11 @@ func TestJobUpdateDiscoveryKeepsRootAndProgressFieldsTyped(t *testing.T) {
 		}
 		if !reflect.DeepEqual(schema["required"], []any{"job_id", "idempotency_key", "expected_revision"}) {
 			t.Fatal("required guard fields changed")
+		}
+		wait := props["add_blocker"].(map[string]any)["properties"].(map[string]any)
+		kinds := wait["kind"].(map[string]any)["enum"].([]any)
+		if wait["since_revision"] == nil || !slices.Contains(kinds, any("job_changed")) || wait["until"] == nil || !slices.Contains(kinds, any("date")) || !slices.Contains(kinds, any("codex_usage")) || !slices.Contains(kinds, any("idea")) || !strings.Contains(props["result"].(map[string]any)["description"].(string), "switched on and working in use") {
+			t.Fatal("missing parked waits or live check guidance")
 		}
 		progress := props["progress"].(map[string]any)
 		members := progress["properties"].(map[string]any)

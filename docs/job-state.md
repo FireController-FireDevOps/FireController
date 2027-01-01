@@ -23,15 +23,27 @@ An actionable job with one or more live blockers shows as blocked. New writes ad
 | Kind | Add fields | Clear condition |
 | --- | --- | --- |
 | `job` | `job_id` | The same-project prerequisite is done or dropped; the message says when it was dropped. A completed prerequisite and dependency cycles are refused. |
+| `job_changed` | `job_id`, `since_revision` | The next revision of another job in the project, including completion. Give the last revision you saw. If it already changed, read it now. A plain `job` wait still waits for completion. |
 | `pr_merged` | `pull_number` | GitHub confirms a merge in the project's bound repository. A closed, unmerged PR leaves the wait open for an explicit decision. |
 | `ci` | `pull_number` | The PR's current comparison passes the verified required gate for the repository's final branch. A push moves the comparison. Closed and merged PRs also end this wait, with the outcome recorded when passing CI was unproven. |
 | `command` | `command_id`, `wait_seconds`, `text` | A long command on the worker's machine ends, or the time limit passes. See [Sleeping while a command runs](#sleeping-while-a-command-runs). |
+| `date` | `until` | A UTC time to the second, for example `2027-01-31T12:00:00Z`, arrives. One date per job. |
+| `codex_usage` | `worker_id` | A fresh [usage reading](computer-health.md#codex-usage) on that worker's current Codex computer permits wakes. An expected reset alone is insufficient. |
+| `idea` | none | Keep a parked idea quiet. Use this alone, and clear it when starting work. |
 | `person` | `worker_id`, `text` | A project writer records the named worker's answer in a clear request. A named worker without project write access sends their answer to a project writer. |
 | `text` | `text` | A project writer clears it by ID. |
 
 GitHub waits use the [existing observer](github-observation.md). A blocker can cause observation of an unqueued PR without enrolling it for review. Missing capability, unknown gate authority, stale comparisons and failed checks leave CI waits open.
 
 A clear creates one job revision recording the blocker, reason or source proof, and outcome. Completing job prerequisites records clears in the same transaction. Clearing the last blocker returns the blocked job to active and adds one controller inbox message for its current assignee when the clear omits `status`. An explicit `status: "blocked"` keeps the job blocked even though its last blocker is gone. An unassigned job still becomes active, but no worker receives an unblock message. Individual clears that leave other live waits keep those waits and send no unblock message. Parked and completed work stays stopped.
+
+## Parked jobs
+
+When parking a job, add the wait in the same edit. After creating a parked job, add it with the first update. Use `job` for a batch, naming the release job that closes after live checks. A merge alone cannot prove that the batch is live. For an idea the user chose to leave alone, use `{"kind":"idea"}` and clear any withdrawn approval.
+
+When the last wait ends, the job stays parked. The next deadline check groups these jobs into one inbox message per assignee, falling back to the coordinator for unassigned jobs. A dropped prerequisite is flagged. Questions have their own answer notice. After seven days a person or text wait gets one request to check it again. This leaves the wait intact. [Approved work](#approved-work) keeps its own protection.
+
+The coordinator gets one list of older parked jobs with no recorded wait, even if assigned. A newly parked job with no wait gets a day to record one. The notice and its receipt commit together. A new wait or a new period of parking starts a fresh decision. Only a list exceeding the inbox message limit continues on the next check.
 
 ## Sleeping while a command runs
 
@@ -82,7 +94,7 @@ An active job with zero live blockers becomes quiet after four hours without a r
 
 A quiet-work notice goes to the job's assigned worker at the next monitor check, or to the creator or current project coordinator when there is no active assignee. From the first reminder, one hour later, it goes to the creator or coordinator. It then repeats every four hours (the project's reminder settings) until progress resumes, the job gains a live blocker, or it stops being active. When the assigned worker is [paused](worker-pause.md), the notice skips it and goes to the project coordinator, or to the creator when the coordinator is missing or paused too. It gives the pause reason. For a job with its result recorded and only its [check](job-finish.md#the-check) missing, the notice says that. Pausing the worker later moves the next reminder there, without an extra notice. What happened to the job's agent goes into the [job's history](job-history.md) once each, until the job moves again: `quiet` when FireController asked it, `unreachable` when nothing can wake it or its last wake failed, and `no_answer` when four hours after asking the job still hasn't moved. The job then shows `unreachable` or `no_answer`.
 
-A parked job, or a blocked one without a blocker, also counts as quiet while it has [approved work](#approved-work) left. That notice goes to the project coordinator, or to the job's creator when the coordinator is missing or paused, because whoever stopped the job won't move it. It stops when the job is active again, waits for a job, PR, CI or an open question to the user, or has no approved work left. Text on a parked job doesn't stop it, because nobody is reminded of that text.
+A parked job, or a blocked one without a blocker, also counts as quiet while it has [approved work](#approved-work) left. That notice goes to the project coordinator, or to the job's creator when the coordinator is missing or paused, because whoever stopped the job won't move it. It stops when the job is active again, waits for a job, PR, CI, date, Codex usage or an open question to the user, or has no approved work left. A one-time request to review a manual wait doesn't replace this reminder.
 
 The existing [stuck work display](instance-health.md#stuck-work) shows the condition separately from fault alerts.
 

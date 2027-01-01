@@ -258,6 +258,14 @@ describe('unified default job context', () => {
 });
 
 describe('job history, read only when opened', () => {
+  it('shows the end of a parked wait and distinguishes an idea', () => {
+    const until = new Date(Date.now() + 90 * 60_000).toISOString();
+    const date = renderToStaticMarkup(<JobBlockersContent blockers={[{ id: 'date', kind: 'date', until }]} />);
+    expect(date).toContain(until);
+    expect(date.replaceAll(/<[^>]+>/gu, '')).toContain('Wait ends in 1h 30m');
+    expect(renderToStaticMarkup(<JobBlockersContent blockers={[{ id: 'idea', kind: 'idea' }]} />)).toContain('Idea');
+  });
+
   it('says a worker sleeps until a command ends, on which machine and for how long', () => {
     const until = new Date(Date.now() + 90 * 60_000).toISOString();
     const html = renderToStaticMarkup(

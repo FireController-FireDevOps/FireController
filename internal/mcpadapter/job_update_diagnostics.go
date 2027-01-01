@@ -18,18 +18,26 @@ func jobUpdateDiagnostic(field, requirement string) *Diagnostic {
 func blockerRequirement(kind string) string {
 	const elsewhere = " Put any explanation in progress."
 	switch kind {
+	case jobblocker.Changed:
+		return "Kind job_changed takes job_id and since_revision."
 	case jobblocker.Job:
 		return "Kind job takes only job_id, without text." + elsewhere
 	case jobblocker.CI, jobblocker.PRMerged:
 		return "Kind " + kind + " takes only pull_number, without text." + elsewhere
 	case jobblocker.Person:
 		return "Kind person takes worker_id and text."
+	case jobblocker.Date:
+		return "Kind date takes only until, in UTC to the second, e.g. 2027-01-31T12:00:00Z."
+	case jobblocker.Codex:
+		return "Kind codex_usage takes only worker_id."
+	case jobblocker.Idea:
+		return "Kind idea takes no other fields."
 	case jobblocker.Text:
 		return "Kind text takes only text."
 	case jobblocker.Command:
 		return "Kind command takes command_id, wait_seconds from 60 to 86400, and text."
 	}
-	return "Use kind job, pr_merged, ci, command, person or text, with only the fields that kind takes."
+	return "Use kind job, job_changed, pr_merged, ci, command, person, text, date, codex_usage or idea, with only the fields that kind takes."
 }
 
 // Diagnose a refused patch, never echoing authored text or undeclared keys.

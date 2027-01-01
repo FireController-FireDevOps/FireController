@@ -2173,6 +2173,12 @@ export function JobBlockersContent({ blockers }: { blockers: JobBlocker[] }) {
       <ul>
         {blockers.map((blocker) => (
           <li key={blocker.id}>
+            {blocker.kind === 'job_changed' && (
+              <>
+                Waiting for a change to <BlockingJob id={blocker.job_id ?? ''} /> after revision{' '}
+                {blocker.since_revision}
+              </>
+            )}
             {blocker.kind === 'job' && (
               <>
                 Job <BlockingJob id={blocker.job_id ?? ''} /> must complete
@@ -2186,6 +2192,20 @@ export function JobBlockersContent({ blockers }: { blockers: JobBlocker[] }) {
             {blocker.kind === 'ci' && (
               <>
                 Required CI for <BlockingPull number={blocker.pull_number} />
+              </>
+            )}
+            {blocker.kind === 'idea' && 'Idea'}
+            {blocker.kind === 'date' && (
+              <>
+                Wait ends{' '}
+                <time dateTime={blocker.until} title={exactTime(Date.parse(blocker.until ?? ''))}>
+                  {relativeWhen(blocker.until ?? '')}
+                </time>
+              </>
+            )}
+            {blocker.kind === 'codex_usage' && (
+              <>
+                Waiting for Codex usage for <BlockingWorker id={blocker.worker_id ?? ''} />
               </>
             )}
             {blocker.kind === 'command' && (
