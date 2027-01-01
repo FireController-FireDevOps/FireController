@@ -650,3 +650,51 @@ func TestRemotePOSTMediaAcceptsOrdinaryMCPNegotiation(t *testing.T) {
 		}
 	}
 }
+
+func TestConnectorWorkerChoiceListsOnlyCompleteShortRosters(t *testing.T) {
+	for _, tc := range []struct {
+		count     int
+		truncated bool
+		list      bool
+	}{{2, false, true}, {20, false, true}, {21, false, false}, {2, true, false}} {
+		request := &connectorRequest{}
+		for i := 0; i < tc.count; i++ {
+			request.binding.Workers = append(request.binding.Workers, fmt.Sprintf("worker-%02d", i))
+		}
+		request.binding.WorkersTruncated = tc.truncated
+		call, err := selectConnectorWorker(request, "")
+		var diag *Diagnostic
+		if call != nil || !errors.As(err, &diag) || diag.Code != "invalid_arguments" || !strings.Contains(diag.Action, "as_worker") {
+			t.Fatalf("selection did not require an explicit worker: %v", err)
+		}
+		if tc.list {
+			if !strings.Contains(diag.Action, strings.Join(request.binding.Workers, ", ")) {
+				t.Fatal(diag.Action)
+			}
+		} else if strings.Contains(diag.Action, "worker-00") || !strings.Contains(diag.Action, "connector_projects") {
+			t.Fatal(diag.Action)
+		}
+	}
+}
+
+func TestConnectorWorkerChoiceChecksTheRosterBeforeListingIDs(t *testing.T) {
+	request, store := multiProjectUnitAccess()
+	store.extra = map[string][]string{"project-one": {"worker-peer"}}
+	access, err := store.CurrentConnectorAccess(t.Context(), request.token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.access = access
+	for _, changed := range []bool{false, true} {
+		if changed {
+			delete(store.extra, "project-one")
+		}
+		call, err := selectConnectorProject(t.Context(), store, request, "project-one", "")
+		if call != nil || err == nil {
+			t.Fatalf("missing worker should be refused, got %v", err)
+		}
+		if listed := bytes.Contains(multiProjectUnitJSON(t, err), []byte("worker-peer")); listed == changed {
+			t.Fatalf("worker list after roster change=%v: %v", changed, err)
+		}
+	}
+}

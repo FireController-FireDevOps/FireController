@@ -28,8 +28,7 @@ import (
 )
 
 const (
-	remotePayloadBytes = 2 << 20
-	remoteBodyBytes    = remotePayloadBytes + 16<<10
+	remoteBodyBytes    = client.ReviewBatchMaxBytes + 16<<10
 	remoteRequests     = 32
 	remoteWaits        = 8
 	remotePagePictures = 8
@@ -362,9 +361,14 @@ func readRemoteEnvelope(w http.ResponseWriter, r *http.Request, version string) 
 	limited := http.MaxBytesReader(w, r.Body, remoteBodyBytes)
 	body, err := io.ReadAll(limited)
 	_ = limited.Close()
+	var timeout net.Error
+	if errors.As(err, &timeout) && timeout.Timeout() {
+		core.WriteError(w, core.Fail("request_timeout", "The MCP request took too long to arrive. No tool ran.", http.StatusRequestTimeout))
+		return "", nil, false
+	}
 	var sizeError *http.MaxBytesError
 	if r.ContentLength > remoteBodyBytes || errors.As(err, &sizeError) {
-		core.WriteError(w, core.Fail("request_too_large", "The MCP request body exceeds its limit.", http.StatusRequestEntityTooLarge))
+		core.WriteError(w, core.Fail("request_too_large", "The MCP request exceeds 2064 KiB including JSON. No tool ran.", http.StatusRequestEntityTooLarge))
 		return "", nil, false
 	}
 	trimmed := bytes.TrimSpace(body)

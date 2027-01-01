@@ -151,7 +151,7 @@ func TestEventAttentionCountsAllDistinctJobsBeforeIDLimit(t *testing.T) {
 		id := fmt.Sprint(i)
 		items = append(items, core.ConnectorAttention{Kind: "job", ID: id}, core.ConnectorAttention{Kind: "job", ID: id})
 	}
-	payload := d.attentionPayload(t.Context(), core.ConnectorEventSubscription{ProjectID: "ordinary-project"}, items)
+	payload := d.attentionPayload(t.Context(), core.ConnectorEventSubscription{ProjectID: "ordinary-project"}, items, false)
 	if payload["jobs_ready"] != eventIDsInPayload+2 || len(payload["job_ids"].([]string)) != eventIDsInPayload {
 		t.Fatal("expected complete distinct count and bounded ID list")
 	}

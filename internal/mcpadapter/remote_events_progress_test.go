@@ -328,7 +328,7 @@ func TestEventDispatcherDeliversAfterStoredSuppressedPageWithoutHint(t *testing.
 	if got := burst.due(20*time.Second, 60*time.Second); !got.Equal(dispatchTime.Add(39 * time.Second)) {
 		t.Fatal("late eligible attention did not extend quiet time", got)
 	}
-	pending := d.buildPendingEvent(ctx, current, items, head)
+	pending := d.buildPendingEvent(ctx, current, items, head, true)
 	if ok, err := store.StageConnectorEventPending(ctx, current.Key(), pending); err != nil || !ok {
 		t.Fatal("could not stage ordinary retained page", err)
 	}
@@ -368,11 +368,11 @@ func TestEventDispatcherDeliversAfterStoredSuppressedPageWithoutHint(t *testing.
 	}
 
 	items, head, _, paused, err = store.ConnectorWorkerAttentionWithLatest(ctx, current, eventPageLimit)
-	items, _ = pendingEventPage(items, current.WorkerID)
+	items, full := pendingEventPage(items, current.WorkerID)
 	if err != nil || paused || len(items) != 1 || items[0].Sequence != later {
 		t.Fatal("renewed subscription did not retain later work", err)
 	}
-	pending = delivery.buildPendingEvent(ctx, current, items, head)
+	pending = delivery.buildPendingEvent(ctx, current, items, head, full)
 	if ok, err := store.StageConnectorEventPending(ctx, current.Key(), pending); err != nil || !ok {
 		t.Fatal("could not stage later attention on renewal", err)
 	}

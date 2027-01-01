@@ -60,6 +60,17 @@ func actingWorkerDefinition(tool definition, required bool) definition {
 	return tool
 }
 
+const workerChoiceLimit = 20
+
+// Only suggest IDs from a complete, short list. For a partial list the
+// connector must be able to discover workers on later pages as well.
+func workerChoice(binding core.ConnectorBinding) string {
+	if binding.WorkersTruncated || len(binding.Workers) > workerChoiceLimit {
+		return "Pass as_worker with the worker ID this chat acts as (see connector_projects). No request was sent."
+	}
+	return "Pass as_worker with one of these worker IDs: " + strings.Join(binding.Workers, ", ") + ". No request was sent."
+}
+
 // selectConnectorWorker fixes the acting worker of one call. A binding with
 // several workers requires an explicit choice; nothing is defaulted.
 func selectConnectorWorker(request *connectorRequest, worker string) (*connectorRequest, error) {
@@ -69,7 +80,7 @@ func selectConnectorWorker(request *connectorRequest, worker string) (*connector
 	}
 	if worker == "" {
 		if len(workers) > 1 {
-			return nil, diagnostic("invalid_arguments", "This connection may act as several workers in this project; say which one this chat is.", "Pass as_worker with the worker ID this chat acts as (see connector_projects). No request was sent.")
+			return nil, diagnostic("invalid_arguments", "This connection may act as several workers in this project; say which one this chat is.", workerChoice(request.binding))
 		}
 		call := *request
 		call.binding = call.binding.RequireSoleWorker()
@@ -276,6 +287,16 @@ func selectConnectorProject(ctx context.Context, store connectorProjectStore, re
 }
 
 func selectCurrentConnectorWorker(ctx context.Context, store connectorProjectStore, request *connectorRequest, worker string) (*connectorRequest, error) {
+	// An error that lists eligible workers is a roster read too.
+	if n := len(request.binding.Workers); worker == "" && n > 1 && n <= workerChoiceLimit && !request.binding.WorkersTruncated {
+		current, err := store.CurrentConnectorAccess(ctx, request.token)
+		if err != nil {
+			return nil, connectorRecheckFailure(err, false)
+		}
+		if !request.access.SameRoster(current) {
+			return nil, connectorAccessChanged(false)
+		}
+	}
 	call, err := selectConnectorWorker(request, worker)
 	if err != nil {
 		return nil, err

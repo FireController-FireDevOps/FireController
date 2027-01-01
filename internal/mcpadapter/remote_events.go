@@ -620,7 +620,7 @@ func (d *eventDispatcher) run(ctx context.Context, key core.ConnectorEventKey) {
 			}
 			continue
 		}
-		pending, _ := pendingEventPage(items, sub.WorkerID)
+		pending, full := pendingEventPage(items, sub.WorkerID)
 		if len(pending) == 0 {
 			burst = eventBurstClock{}
 			if head > sub.After {
@@ -666,7 +666,7 @@ func (d *eventDispatcher) run(ctx context.Context, key core.ConnectorEventKey) {
 		}
 		// Commit the whole examined head, including trailing suppressed items,
 		// separately from the last externally visible sequence in eventID.
-		delivery := d.buildPendingEvent(ctx, sub, pending, head)
+		delivery := d.buildPendingEvent(ctx, sub, pending, head, full)
 		if !commitEventPosition(ctx, eventStorageRetry, key, head, func(ctx context.Context, key core.ConnectorEventKey, _ int64) (bool, error) {
 			return d.store.StageConnectorEventPending(ctx, key, delivery)
 		}) {
@@ -677,7 +677,7 @@ func (d *eventDispatcher) run(ctx context.Context, key core.ConnectorEventKey) {
 	}
 }
 
-func (d *eventDispatcher) attentionPayload(ctx context.Context, sub core.ConnectorEventSubscription, items []core.ConnectorAttention) map[string]any {
+func (d *eventDispatcher) attentionPayload(ctx context.Context, sub core.ConnectorEventSubscription, items []core.ConnectorAttention, full bool) map[string]any {
 	project, err := d.store.ProjectHandle(ctx, sub.ProjectID)
 	if err != nil || project == "" {
 		project = sub.ProjectID
@@ -702,11 +702,18 @@ func (d *eventDispatcher) attentionPayload(ctx context.Context, sub core.Connect
 		}
 	}
 	jobs := len(seenJobs)
-	more := ""
-	if len(items) == eventPageLimit {
-		more = " or more"
+	messageLabel, jobLabel := "messages", "jobs"
+	if messages == 1 {
+		messageLabel = "message"
 	}
-	summary := fmt.Sprintf("FireController: %d new message(s)%s and %d job(s) ready for worker %s in project %s. %s", messages, more, jobs, sub.WorkerID, project, attentionReadGuidance(project, sub.WorkerID))
+	if jobs == 1 {
+		jobLabel = "job"
+	}
+	summary := fmt.Sprintf("FireController: %d new %s and %d %s ready for worker %s in project %s.", messages, messageLabel, jobs, jobLabel, sub.WorkerID, project)
+	if full {
+		summary += " More activity may be pending."
+	}
+	summary += " " + attentionReadGuidance(project, sub.WorkerID)
 	return map[string]any{"project": project, "project_id": sub.ProjectID, "worker_id": sub.WorkerID, "messages": messages, "jobs_ready": jobs,
 		"message_ids": messageIDs, "job_ids": jobIDs, "summary": summary}
 }
@@ -717,7 +724,7 @@ func attentionReadGuidance(project, worker string) string {
 	return fmt.Sprintf("Read ordinary messages with inbox_list and jobs with jobs_assigned. Use inbox_list with attention=true for Controller subjects when recorded. For a Controller notice body, pass the conversation ID returned by inbox_list with attention=true to inbox_thread, including for notices without a subject. Remote MCP snapshot and replay do not include the unabridged native notice view. If the tool requires project, use %s. If it accepts as_worker, use %s.", project, worker)
 }
 
-func (d *eventDispatcher) buildPendingEvent(ctx context.Context, sub core.ConnectorEventSubscription, items []core.ConnectorAttention, head int64) core.ConnectorEventPending {
+func (d *eventDispatcher) buildPendingEvent(ctx context.Context, sub core.ConnectorEventSubscription, items []core.ConnectorAttention, head int64, full bool) core.ConnectorEventPending {
 	last := items[len(items)-1]
 	eventID := "evt_" + strings.TrimPrefix(sub.ID, "sub_") + "_" + strconv.FormatInt(last.Sequence, 10)
 	occurred, err := time.Parse(time.RFC3339Nano, last.CreatedAt)
@@ -726,7 +733,7 @@ func (d *eventDispatcher) buildPendingEvent(ctx context.Context, sub core.Connec
 		occurred = d.now()
 	}
 	body, _ := json.Marshal(map[string]any{"eventId": eventID, "name": attentionEvent, "timestamp": occurred.UTC().Format(time.RFC3339Nano),
-		"data": d.attentionPayload(ctx, sub, items), "cursor": nil})
+		"data": d.attentionPayload(ctx, sub, items, full), "cursor": nil})
 	return core.ConnectorEventPending{ID: eventID, Body: string(body), Prior: sub.After, Through: head}
 }
 
