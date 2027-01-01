@@ -48,6 +48,7 @@ type Error struct {
 	FailureStage   FailureStage
 	Code           string
 	OutcomeUnknown bool
+	billingActive  bool
 }
 
 func (e *Error) Error() string {
@@ -83,6 +84,9 @@ type Capture struct {
 	Started  bool
 	// Exited proves Wait returned and cleanup of the owned process group succeeded.
 	Exited bool
+	// Interrupted records that a started review did not end cleanly, even if
+	// its process later exited. It is kept with the capture across a restart.
+	Interrupted bool
 }
 
 type Runner struct {
@@ -237,6 +241,11 @@ func (r *Runner) Usage(ctx context.Context, workspace reviewworkspace.Workspace,
 		if ctx.Err() != nil {
 			return Usage{}, processError("usage_unavailable", false)
 		}
+		if errors.As(err, &failure) && failure.billingActive {
+			r.mu.Lock()
+			r.dropOlderPermits(key, generation)
+			r.mu.Unlock()
+		}
 		return Usage{}, err
 	}
 	if err := r.manager.Verify(ctx, workspace); err != nil {
@@ -253,10 +262,23 @@ func (r *Runner) Usage(ctx context.Context, workspace reviewworkspace.Workspace,
 	// Negative allowance is retained by callers too, so it must share the
 	// same latest-query fence as a positive one-use permit.
 	if usage.Remaining == 0 {
+		r.dropOlderPermits(key, generation)
 		return usage, processError("rate_limited", false)
 	}
 	r.permits[key] = &usagePermit{workspace: key, issued: r.now()}
 	return usage, nil
+}
+
+// dropOlderPermits is called under r.mu. Included reviews and billing belong to
+// the repository, so a check that refuses them also withdraws the unused permits
+// that other workspaces of that repository got from earlier checks.
+func (r *Runner) dropOlderPermits(key workspaceKey, generation uint64) {
+	for other := range r.permits {
+		if other.repositoryCanonical == key.repositoryCanonical && r.usageGeneration[other] < generation {
+			delete(r.permits, other)
+			delete(r.usageGeneration, other)
+		}
+	}
 }
 
 func (r *Runner) readUsage(ctx context.Context, workspace reviewworkspace.Workspace, repository, organization string) (Usage, error) {
@@ -268,7 +290,8 @@ func (r *Runner) readUsage(ctx context.Context, workspace reviewworkspace.Worksp
 		}
 		if result.capture.ExitCode == 0 {
 			if err != nil {
-				return Usage{}, &Error{Code: "usage_unavailable", FailureStage: FailureStageResponseUnproven}
+				var refusal *Error
+				return Usage{}, &Error{Code: "usage_unavailable", FailureStage: FailureStageResponseUnproven, billingActive: errors.As(err, &refusal) && refusal.billingActive}
 			}
 			return usage, nil
 		}
@@ -543,7 +566,13 @@ func parseUsage(data []byte, expectedRepository, expectedOrganization string) (U
 		return zero, processError("usage_unavailable", false)
 	}
 	var billingState, billingStatus string
-	if decodeExact(billing, "state", &billingState) != nil || decodeExact(billing, "usageBillingStatus", &billingStatus) != nil || billingState != "available" || billingStatus != "inactive" {
+	if decodeExact(billing, "state", &billingState) != nil || decodeExact(billing, "usageBillingStatus", &billingStatus) != nil || billingState != "available" {
+		return zero, processError("usage_unavailable", false)
+	}
+	if billingStatus == "active" {
+		return zero, &Error{Code: "usage_unavailable", billingActive: true}
+	}
+	if billingStatus != "inactive" {
 		return zero, processError("usage_unavailable", false)
 	}
 	var raw json.RawMessage
