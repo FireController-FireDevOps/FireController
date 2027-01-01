@@ -2019,11 +2019,150 @@ describe('HTML finding structure', () => {
   });
 });
 
+describe('HTML finding literal punctuation and empty list layout', () => {
+  it.each(['!', '\\!'])('keeps literal punctuation before a generated link (%j)', (prefix) => {
+    const detail = '<li><div>' + prefix + '<a href="guide.md">Guide</a></div></li>';
+    const output = reviewProviderText(detail, '');
+    const expected = [
+      {
+        type: 'paragraph',
+        children: [
+          { type: 'text', value: '!' },
+          { type: 'link', url: 'guide.md', children: [{ type: 'text', value: 'Guide' }] },
+        ],
+      },
+    ];
+    for (const value of [output.full, output.rationale]) expect(fromMarkdown(value).children).toMatchObject(expected);
+  });
+
+  it('does not let an empty child list move its parent text outside the item', () => {
+    const detail = '<li><div>Steps:</div><ul><li><ul></ul>After</li><li>Next</li></ul></li>';
+    const output = reviewProviderText(detail, '');
+    const expected = [
+      { type: 'paragraph', children: [{ value: 'Steps:' }] },
+      {
+        type: 'list',
+        ordered: false,
+        children: [
+          { type: 'listItem', children: [{ type: 'paragraph', children: [{ value: 'After' }] }] },
+          { type: 'listItem', children: [{ type: 'paragraph', children: [{ value: 'Next' }] }] },
+        ],
+      },
+    ];
+    for (const value of [output.full, output.rationale]) expect(fromMarkdown(value).children).toMatchObject(expected);
+  });
+});
+
 describe('HTML finding thematic breaks and ordinary adjacent list boundaries', () => {
   const prose = (value: string) => ({ type: 'paragraph', children: [{ value }] });
   const item = (...children: unknown[]) => ({ type: 'listItem', children });
   const list = (ordered: boolean, ...children: unknown[]) => ({ type: 'list', ordered, children });
   const steps = prose('Steps:');
+
+  it.each([
+    ['<ul class="steps"><li>One</li><li>Two</li></ul>', false],
+    ["<ol class='steps'><li class='first'>One</li><li>Two</li></ol>", true],
+    ['<ul><li class="first">One</li><li class="second">Two</li></ul>', false],
+  ] as const)('keeps both items of an attributed list (%j)', (body, ordered) => {
+    const output = reviewProviderText('<li><div>Steps:</div>' + body + '</li>', '');
+    const expected = [steps, list(ordered, item(prose('One')), item(prose('Two')))];
+    for (const value of [output.full, output.rationale]) expect(fromMarkdown(value).children).toMatchObject(expected);
+  });
+
+  it.each([
+    '<ul class="steps"><li>One</li><li>Two</li></ul><!-- marker -->',
+    '<!-- note --><ul class="steps"><li>O<!-- note -->ne</li><li>Two</li></ul>',
+  ])('uses the list positions after comment removal (%j)', (body) => {
+    const output = reviewProviderText('<li><div>Steps:</div>' + body + '</li>', '');
+    const expected = [steps, list(false, item(prose('One')), item(prose('Two')))];
+    for (const value of [output.full, output.rationale]) expect(fromMarkdown(value).children).toMatchObject(expected);
+  });
+
+  const tools = '<details><summary>Tools</summary>hidden</details>';
+  it.each(['ul', 'ol'])('keeps the item after omitting its leading disclosure (%s)', (tag) => {
+    const detail = `<li><div>Steps:</div><${tag}><li>${tools}Tail</li><li>Next</li></${tag}></li>`;
+    const output = reviewProviderText(detail, '');
+    const expected = [steps, list(tag === 'ol', item(prose('Tail')), item(prose('Next')))];
+    expect(fromMarkdown(output.rationale).children).toMatchObject(expected);
+    expect(output.full).toContain('hidden');
+    expect(output.full).toContain('Tail');
+  });
+
+  it('restores each surviving marker at its new position after earlier edits', () => {
+    const detail = `<li><div><strong>Steps</strong></div><ul><li>${tools}One</li><li>${tools}Two</li></ul></li>`;
+    const expected = list(false, item(prose('One')), item(prose('Two')));
+    expect(fromMarkdown(reviewProviderText(detail, '').rationale).children.at(-1)).toMatchObject(expected);
+  });
+
+  it('keeps the old technical section boundary after an omitted disclosure', () => {
+    const detail = `<li><div>Steps:</div><ul><li>${tools}Tools</li><li>Next</li></ul></li>`;
+    expect(reviewProviderText(detail, '').rationale).toBe('Steps:');
+  });
+
+  it('leaves an omitted title out when it follows the disclosure', () => {
+    const output = reviewProviderText(`- ${tools}Tail\n- Next`, 'Tail');
+    expect(output.rationale).toBe('- Next');
+  });
+
+  it('keeps an inline code item and its sibling inside an attributed list', () => {
+    const detail = '<li><div>Steps:</div><ul class="steps"><li><code>a</code></li><li>b</li></ul></li>';
+    const output = reviewProviderText(detail, '');
+    const code = { type: 'paragraph', children: [{ type: 'inlineCode', value: 'a' }] };
+    const expected = [steps, list(false, item(code), item(prose('b')))];
+    for (const value of [output.full, output.rationale]) expect(fromMarkdown(value).children).toMatchObject(expected);
+  });
+
+  it.each([
+    '<ol start="7"><li>One</li><li>Two</li></ol>',
+    '<ol reversed><li>One</li><li>Two</li></ol>',
+    '<ol><li value="7">One</li><li>Two</li></ol>',
+  ])('keeps explicit numbering with the entire list (%j)', (body) => {
+    const output = reviewProviderText('<li><div>Steps:</div>' + body + '</li>', '');
+    for (const value of [output.full, output.rationale]) expect(value).toBe('Steps:\n\n' + body);
+  });
+
+  it('keeps custom numbering local to its own list', () => {
+    const numbered = '<ol reversed><li>Three</li><li>Two</li></ol>';
+    const ordinary = '<ul class="steps"><li>One</li><li>Two</li></ul>';
+    const output = reviewProviderText(`<li><div>Steps:</div>${ordinary}${numbered}${ordinary}</li>`, '');
+    const expected = `Steps:\n\n- One\n- Two\n\n${numbered}\n\n- One\n- Two`;
+    expect(output).toEqual({ full: expected, rationale: expected });
+  });
+
+  it('uses the parsed opener through a quoted greater-than sign and omits the repeated title', () => {
+    const detail = '<li><div>Steps:</div><ul title="Two > one"><li>One</li><li>Two</li></ul></li>';
+    const expected = '- One\n- Two';
+    expect(reviewProviderText(detail, 'Steps:')).toEqual({ full: expected, rationale: expected });
+  });
+
+  it.each(['`<ul class="steps">`', '\\<ul class="steps">'])('leaves the example %j intact', (example) => {
+    const output = reviewProviderText('<li><div>Use ' + example + ' here.</div></li>', '');
+    for (const value of [output.full, output.rationale]) expect(value).toBe('Use ' + example + ' here.');
+  });
+
+  it('keeps technical section boundaries in an attributed list', () => {
+    const detail = '<li><div>Steps:</div><ul class="steps"><li>One</li><li>Tools</li><li>Two</li></ul></li>';
+    const output = reviewProviderText(detail, '');
+    expect(output.rationale).toContain('One');
+    expect(output.rationale).not.toContain('Tools');
+    expect(output.rationale).not.toContain('Two');
+    expect(output.full).toContain('Tools');
+    expect(output.full).toContain('Two');
+  });
+
+  it('still omits a technical disclosure in the rationale and keeps the surrounding prose', () => {
+    const detail =
+      '<li><div>Steps:</div><ul class="steps"><li>One</li><li><details><summary>Tools</summary>Notes</details></li><li>Two</li></ul></li>';
+    const output = reviewProviderText(detail, '');
+    expect(output.rationale).not.toContain('Tools');
+    expect(output.rationale).not.toContain('Notes');
+    expect(output.full).toContain('Tools');
+    expect(output.full).toContain('Notes');
+    for (const value of [output.full, output.rationale]) {
+      expect(value).toContain('One');
+      expect(value).toContain('Two');
+    }
+  });
 
   it.each(['---', '***', '___'])('keeps a leading thematic break inside its HTML item (%j)', (mark) => {
     const detail = '<li><div>Steps:</div><ul><li>' + mark + '\n\nTail</li><li>Next</li></ul></li>';
