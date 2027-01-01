@@ -58,6 +58,7 @@ Don't build or suggest these again unless the user raises them or important new 
 - [B109 A place in the queue counts as the next review](behaviour-reviews.md#b109-a-place-in-the-queue-counts-as-the-next-review)
 - [B113 Open subagent findings hold the merge](behaviour-reviews.md#b113-open-subagent-findings-hold-the-merge)
 - [B114 Correct finding severity during adjudication](behaviour-reviews.md#b114-correct-finding-severity-during-adjudication)
+- [B120 Agents change everyday review settings themselves](behaviour-reviews.md#b120-agents-change-everyday-review-settings-themselves)
 
 ## Jobs and messages
 

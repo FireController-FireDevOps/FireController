@@ -71,7 +71,7 @@ Checked against `origin/develop` at `13ce2f56d` (18 Dec 2026) and the live insta
 | R45 | `settings.inbox.project_review_days` **NEW** | 14 | Not live yet | How long the handwritten [top of the Project page](../../project-map.md#top-of-the-project-page) can go untouched before its coordinator is asked to look. 0 turns the reminder off. |
 | R44 | `settings.workers.computer_steps` **NEW** | `report` | Live 24 Dec | The steps for a computer short of memory start as report only; the user turns them on per project. |
 
-Rows R28 to R41 keep their value in the feature's own revisioned record, named by the store. All keys of one store share its revision, which running review operations pin (`configuration_revision`, `policy_revision`, `scheduling_revision`), so a write is never half seen. They have project scope only (R40 and R41 instance only), and their history is the feature's own events rather than `setting_history`. R28 to R39 need project write; other project settings need a project manager.
+Rows R28 to R41 keep their value in the feature's own revisioned record, named by the store. All keys of one store share its revision, which running review operations pin (`configuration_revision`, `policy_revision`, `scheduling_revision`), so a write is never half seen. They have project scope only (R40 and R41 instance only), and their history is the feature's own events rather than `setting_history`. R28 to R39 and R42 need project write, and so do R10, R11, R13 to R16 and `settings.review.full_ci_stack_depth`; other project settings need a project manager.
 
 ## Per-PR, worker and role records
 
