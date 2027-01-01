@@ -467,6 +467,27 @@ class BundleTargetTests(unittest.TestCase):
 
 
 class ServerBundleTests(unittest.TestCase):
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux wake installer")
+    def test_install_relative_wake_binary_and_report_status_failure(self):
+        installer = Path(__file__).resolve().parents[1] / "wake" / "install.sh"
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            home = root / "Test User %h"
+            manager = root / "systemctl"
+            manager.write_text('#!/bin/sh\ncase "$*" in *status*) exit 3;; esac\nexit 0\n')
+            manager.chmod(0o755)
+            binary = root / "test helper"
+            binary.write_text("#!/bin/sh\nexit 0\n")
+            result = subprocess.run(["sh", str(installer), "./test helper"], cwd=root, capture_output=True,
+                                    env={"PATH": str(root) + os.pathsep + os.defpath, "HOME": str(home)})
+            self.assertEqual(result.returncode, 3, result.stderr)
+            self.assertEqual((home / ".local/lib/firecontroller/wake/fc-wake").read_bytes(), binary.read_bytes())
+            unit = (home / ".config/systemd/user/fc-wake.service").read_text()
+            quoted = str(home).replace("%", "%%")
+            self.assertIn('Environment="PATH=', unit)
+            self.assertIn(f'{quoted}/.local/bin:', unit)
+            self.assertIn(f'ExecStart=:"{quoted}/.local/lib/firecontroller/wake/fc-wake" -config "{quoted}/', unit)
+
     def test_manifest_describes_every_archive_and_leaves_nothing_else(self):
         revision = "a" * 40
         built = []
@@ -480,7 +501,13 @@ class ServerBundleTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp, patch.object(clients, "package", side_effect=package), \
                 patch.object(clients.subprocess, "run") as build:
             output = Path(temp) / "out"
-            clients.build_server_bundles(revision, output, ["linux-arm64", "darwin-arm64"])
+            def compile_client(command, **kwargs):
+                self.assertEqual(command[0], "/sdk/bin/go1.27.5")
+                self.assertFalse(output.exists(), "published before all platforms were built")
+
+            build.side_effect = compile_client
+            with patch.dict(os.environ, FC_BUNDLE_GO="/sdk/bin/go1.27.5"):
+                clients.build_server_bundles(revision, output, ["linux-arm64", "darwin-arm64"])
             manifest = json.loads((output / "manifest.json").read_text())
             self.assertEqual({path.name for path in output.iterdir()}, {
                 "manifest.json", "firecontroller-linux-arm64.tar.gz", "firecontroller-darwin-arm64.tar.gz"})

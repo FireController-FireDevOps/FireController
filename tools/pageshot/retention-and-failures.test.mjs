@@ -6,6 +6,51 @@ import path from 'node:path';
 import test from 'node:test';
 import { observeFailures } from './capture.mjs';
 import { prune } from './retention.mjs';
+import { signIn } from './pageshot.mjs';
+import { openStream } from './traffic-events.mjs';
+
+test('the stream sampler uses the project and session issued at sign-in', async (t) => {
+  const origin = 'https://controller.example';
+  let seen = 0, session;
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    seen++;
+    if (seen === 1) {
+      session = JSON.parse(options.body).session_id;
+      return Response.json({ project_id: 'project_1', instance_id: 'test', session_id: session,
+        allow_writes: false, can_edit_presentation: false }, {
+        headers: { 'Set-Cookie': '__Host-fc-browser-' + session + '=sample; Path=/; Secure' },
+      });
+    }
+    assert.equal(options.headers.Cookie, '__Host-fc-browser-' + session + '=sample');
+    assert.equal(options.headers['X-FC-Browser-Session'], session);
+    const base = origin + '/api/v1/projects/project_1';
+    if (url === base + '/presentation') return Response.json({ event_cursor: 'start' });
+    assert.equal(url, base + '/project-events/stream?cursor=start&limit=25');
+    return new Response('', { headers: { 'Content-Type': 'text/event-stream' } });
+  });
+  const profile = { origin, project: 'handle', token: 'test', instance: 'test' };
+  const cookie = await signIn(profile);
+  assert.deepEqual(cookie, { name: '__Host-fc-browser-' + session, value: 'sample' });
+  seen = 0;
+  await openStream(profile);
+  assert.equal(seen, 3);
+});
+
+test('the sampler refuses mismatched sign-in details before making a read', async (t) => {
+  const profile = { origin: 'https://controller.example', project: 'handle', token: 'test', instance: 'test' };
+  let override;
+  t.mock.method(globalThis, 'fetch', async (_url, options) => {
+    const session = JSON.parse(options.body).session_id;
+    return Response.json({
+      project_id: 'project_1', instance_id: 'test', session_id: session,
+      allow_writes: false, can_edit_presentation: false, ...override,
+    }, { headers: { 'Set-Cookie': '__Host-fc-browser-' + session + '=sample; Path=/; Secure' } });
+  });
+  for (override of [{ session_id: 'different' }, { instance_id: 'different' }, { project_id: '' }])
+    await assert.rejects(openStream(profile), /unexpected sign-in session/);
+  override = { allow_writes: true };
+  await assert.rejects(openStream(profile), /key can make changes/);
+});
 
 const old = new Date(Date.now() - 3600e3);
 const writeOld = async (file) => {

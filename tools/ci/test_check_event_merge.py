@@ -4,15 +4,20 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 SCRIPT = Path(__file__).resolve().parent / "check-event-merge.sh"
 REFUSED = "use a fresh PR event"
 
 
+def fixture_env():
+    return {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+
+
 def git(root, *args, env=None):
     return subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, text=True,
-                          env=env).stdout.strip()
+                          env=fixture_env() if env is None else env).stdout.strip()
 
 
 @unittest.skipUnless(shutil.which("git"), "git is required")
@@ -25,7 +30,7 @@ class TestCheckEventMerge(unittest.TestCase):
         self.root = Path(self.directory.name)
         self.repo = self.root / "repo"
         self.repo.mkdir()
-        self.env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.invalid",
+        self.env = dict(fixture_env(), GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.invalid",
                         GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.invalid",
                         GIT_AUTHOR_DATE="2026-12-23T00:00:00Z", GIT_COMMITTER_DATE="2026-12-23T00:00:00Z")
         git(self.repo, "init", "-q", env=self.env)
@@ -69,6 +74,11 @@ class TestCheckEventMerge(unittest.TestCase):
     def assert_refused(self, result):
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertIn(REFUSED, result.stderr)
+
+    def test_inherited_repository_settings_do_not_redirect_reads(self):
+        with patch.dict(os.environ, GIT_DIR=str(self.root / "absent"), GIT_WORK_TREE="/elsewhere"):
+            self.assertEqual(git(self.repo, "rev-parse", "--show-toplevel"), str(self.repo.resolve()))
+            self.assertFalse(any(key.startswith("GIT_") for key in fixture_env()))
 
     def test_current_merge_passes_without_a_fetch(self):
         result = self.check(self.fresh, self.live, origin="/nonexistent")

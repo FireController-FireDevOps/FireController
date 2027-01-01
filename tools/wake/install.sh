@@ -2,6 +2,9 @@
 # Build fc-wake and run it as a systemd user service that starts with the
 # machine (WSL needs user lingering on). Rerun after pulling changes.
 set -eu
+if [ "$#" -gt 0 ]; then
+  case "$1" in /*) ;; *) set -- "$PWD/$1" ;; esac
+fi
 cd "$(dirname "$0")/../.."
 lib="$HOME/.local/lib/firecontroller/wake"
 config="$HOME/.config/firecontroller/wake/config.json"
@@ -22,14 +25,18 @@ path="$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin"
 if node_bin=$(command -v node); then path="$(dirname "$node_bin"):$path"; fi
 
 unit="$HOME/.config/systemd/user/fc-wake.service"
+# Escape quoted unit values. The colon prefix disables command variable expansion.
+unit_value() {
+  printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g; s/%/%%/g'
+}
 cat >"$unit.new" <<EOF
 [Unit]
 Description=FireController worker wake-ups
 After=network-online.target
 
 [Service]
-Environment=PATH=$path
-ExecStart=$lib/fc-wake -config $config
+Environment="PATH=$(unit_value "$path")"
+ExecStart=:"$(unit_value "$lib/fc-wake")" -config "$(unit_value "$config")"
 Restart=always
 RestartSec=30
 
@@ -44,7 +51,7 @@ if systemctl --user show-environment >/dev/null 2>&1; then
   systemctl --user daemon-reload
   systemctl --user enable fc-wake.service
   systemctl --user restart fc-wake.service
-  systemctl --user --no-pager status fc-wake.service | head -5
+  systemctl --user --no-pager status fc-wake.service
   exit 0
 fi
 

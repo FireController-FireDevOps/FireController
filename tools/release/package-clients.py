@@ -203,7 +203,7 @@ def qualified_native_binaries(binary_dir, suffix, revision, expected_target, nam
             body = (Path(binary_dir) / filename).read_bytes()
             snapshot = Path(temporary) / filename
             snapshot.write_bytes(body)
-            metadata = subprocess.check_output(["go", "version", "-m", str(snapshot)], text=True)
+            metadata = subprocess.check_output([os.environ.get("FC_BUNDLE_GO", "go"), "version", "-m", str(snapshot)], text=True)
             vcs_error = "binary does not identify a clean build of the selected revision: " + name
             vcs = build_settings(metadata, ("vcs.revision", "vcs.modified"), vcs_error)
             if vcs.get("vcs.revision") != revision or vcs.get("vcs.modified") != "false":
@@ -276,23 +276,31 @@ def build_server_bundles(revision, output, platforms):
     """Build what the service image carries: one bundle for each platform and a manifest."""
     root = Path(__file__).resolve().parents[2]
     output = Path(output)
-    output.mkdir(parents=True)
-    bundles = []
-    for platform in platforms:
-        system, _, machine = platform.partition("-")
-        if system not in ("linux", "darwin"):
-            raise ValueError("the clients on this platform cannot update themselves: " + platform)
-        with tempfile.TemporaryDirectory(prefix=".fc-server-bundle-") as binaries:
-            env = {**git_repository_env(), "CGO_ENABLED": "0", "GOOS": system, "GOARCH": machine}
-            for name, source in SERVER_BUNDLE_BINARIES.items():
-                subprocess.run(["go", "build", "-trimpath", "-ldflags", "-s -w", "-o", str(Path(binaries) / name), source],
-                               cwd=root, env=env, check=True)
-            checksum = package(binaries, platform, output, revision, tuple(SERVER_BUNDLE_BINARIES), SERVER_BUNDLE_FILES)
-        archive = output / f"firecontroller-{platform}.tar.gz"
-        archive.with_name(archive.name + ".sha256").unlink()  # the manifest has it
-        bundles.append({"platform": platform, "sha256": checksum, "bytes": archive.stat().st_size})
-    # Last: a folder without it offers nothing.
-    (output / "manifest.json").write_text(json.dumps({"source_revision": revision, "bundles": bundles}, indent=2) + "\n")
+    if output.exists():
+        raise FileExistsError(output)
+    with tempfile.TemporaryDirectory(prefix=".fc-server-archives-") as staging:
+        stage = Path(staging)
+        bundles = []
+        for platform in platforms:
+            system, _, machine = platform.partition("-")
+            if system not in ("linux", "darwin"):
+                raise ValueError("the clients on this platform cannot update themselves: " + platform)
+            with tempfile.TemporaryDirectory(prefix=".fc-server-bundle-") as binaries:
+                env = {**git_repository_env(), "CGO_ENABLED": "0", "GOOS": system, "GOARCH": machine}
+                for name, source in SERVER_BUNDLE_BINARIES.items():
+                    subprocess.run([os.environ.get("FC_BUNDLE_GO", "go"), "build", "-trimpath", "-ldflags", "-s -w", "-o", str(Path(binaries) / name), source],
+                                   cwd=root, env=env, check=True)
+                checksum = package(binaries, platform, stage, revision, tuple(SERVER_BUNDLE_BINARIES), SERVER_BUNDLE_FILES)
+            archive = stage / f"firecontroller-{platform}.tar.gz"
+            archive.with_name(archive.name + ".sha256").unlink()  # the manifest has it
+            bundles.append({"platform": platform, "sha256": checksum, "bytes": archive.stat().st_size})
+        # Last: a folder without it offers nothing.
+        (stage / "manifest.json").write_text(json.dumps({"source_revision": revision, "bundles": bundles}, indent=2) + "\n")
+        output.mkdir(parents=True)
+        for bundle in bundles:
+            archive = stage / ("firecontroller-" + bundle["platform"] + ".tar.gz")
+            shutil.copyfile(archive, output / archive.name)
+        shutil.copyfile(stage / "manifest.json", output / "manifest.json")
 
 
 def _fsync_staged_file(path):

@@ -15,7 +15,7 @@ const browser = await launch(["--disable-dev-shm-usage"]);
 const broken = [];
 const slow = [];
 let opened = 0;
-for (const { path, cookie } of pages) {
+for (const { path, cookie, binding } of pages) {
   if (Date.now() > deadline) break;
   const faults = new Set();
   const watched = {
@@ -42,6 +42,7 @@ for (const { path, cookie } of pages) {
       size: "desktop",
       scale: 1,
       cookie,
+      binding,
       settleBudget: 20000,
     });
     if (state !== "ready") slow.push(path);

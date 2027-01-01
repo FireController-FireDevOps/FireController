@@ -379,7 +379,7 @@ async function measure(browser, { origin, project, cookie, observe }, afterDeplo
   const visits = Object.keys(paths);
   // Resume after completed visits without repeating live reads.
   const from = visits.indexOf(process.env.FC_TRAFFIC_FROM ?? 'start');
-  need(from >= 0);
+  need(from >= 0 && paths[visits[from]] !== null);
   for (const name of visits.slice(from)) {
     phase = name + ' first';
     if (paths[name] === null) continue;

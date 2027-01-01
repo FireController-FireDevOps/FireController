@@ -95,7 +95,7 @@ names. These overlap the totals. Check the errors array before using a row.
 First visits use fresh contexts with a session cookie, return visits reload
 in place and navigation uses one running tab. To resume cold and return reads
 from a particular page, set `FC_TRAFFIC_FROM=queue` or another page name.
-Detail pages need their corresponding list visit to discover a link. For a real-time dwell on a
+Resume at `pull` or `jobs` to discover a detail link. Starting at `review` or `job` is refused. For a real-time dwell on a
 particular page, set `FC_TRAFFIC_SECONDS=600` and `FC_TRAFFIC_PAGE=queue`
 (or another page name), without replay. Keep raw results outside Git.
 

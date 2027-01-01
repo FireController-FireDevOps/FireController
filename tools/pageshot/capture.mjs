@@ -296,7 +296,7 @@ export async function capture(browser, { origin, target, size, full = false, coo
         state = remaining > 0 ? await settle(page, deadline, observationCutoff, settleBudget, failures.refused, full, viewport.width, Boolean(cookie)) : 'still-loading';
         if (state === 'signed-out') stop('The page asked for a sign-in. The view-only key may not cover this project.');
         requireOrigin();
-        await scrollPage(page, scrollTo, Math.min(captureDeadline, Date.now() + settleBudget));
+        sectionFound = await scrollPage(page, scrollTo, Math.min(captureDeadline, Date.now() + settleBudget));
       }
     }
     const readFrame = async () => {

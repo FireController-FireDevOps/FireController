@@ -329,7 +329,7 @@ test('slow navigation and a continually loading page preserve the final capture 
   assert.equal(closed, true);
 });
 
-function changingFrame({ persistent = false, loseAuth = false, scrollDrift = false, loading = '', navigate = '', scrollOffset, horizontalDrift = false, heightOverride, textChange = '' } = {}) {
+function changingFrame({ loseSection = false, persistent = false, loseAuth = false, scrollDrift = false, loading = '', navigate = '', scrollOffset, horizontalDrift = false, heightOverride, textChange = '' } = {}) {
   const page = fakePage();
   let visibleText = 'Queued';
   const calls = { screenshots: [], closed: false, scrolls: [] };
@@ -338,7 +338,7 @@ function changingFrame({ persistent = false, loseAuth = false, scrollDrift = fal
   page.evaluate = async (fn, arg) => {
     if (fn === captureLoadingState && !arg?.frame) return { waiting: false, signedIn: true, signInForm: false, shape: '900:12' };
     const source = String(fn);
-    if (source.includes('window.scrollTo')) { calls.scrolls.push(arg); calls.scrollPage = fn; return true; }
+    if (source.includes('window.scrollTo')) { calls.scrolls.push(arg); calls.scrollPage = fn; return !loseSection || calls.scrolls.length === 1; }
     if (source.includes('document.fonts.ready')) return;
     if (source.includes('scrollHeight')) {
       const height = heightOverride ?? (scrollOffset !== undefined || horizontalDrift || scrollDrift ? 1800 : loading || navigate ? 7900 : 7900 + 200 * (persistent ? calls.screenshots.length : Math.min(1,calls.screenshots.length)));
@@ -412,6 +412,13 @@ test('repeated capture drift or lost authentication refuses without another retr
     assert.equal(f.calls.screenshots.length, count);
     assert.equal(f.calls.closed, true);
   }
+});
+
+test('a section removed by loading is missing from the final picture', async () => {
+  const f = changingFrame({heightOverride:1800, loseSection:true});
+  const result = await capture(f.browser, { origin, target: '/projects/p', size: 'desktop', scrollTo: 'Jobs' });
+  assert.equal(f.calls.scrolls.length, 2);
+  assert.equal(result.section_found, false);
 });
 
 test('picture text targets clear the desktop tabs or phone mast, pixel targets stay exact', async t => {

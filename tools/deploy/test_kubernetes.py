@@ -16,6 +16,25 @@ deployment = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(deployment)
 
 
+class CatalogProbeTests(unittest.TestCase):
+    def test_staged_file_uses_original_mount_and_effective_identity(self):
+        catalog = Path("/operator/catalog.json")
+        pod = {"volumes": [{"name": "exact", "hostPath": {"path": "/host"}}],
+               "securityContext": {"runAsUser": 1000, "runAsGroup": 1001,
+                                   "fsGroup": 1002, "supplementalGroups": [1003]}}
+        controller = {"securityContext": {"runAsGroup": 1004}, "volumeMounts": [
+            {"mountPath": "/operator", "name": "other"},
+            {"mountPath": str(catalog), "subPath": "files/current", "name": "exact"}]}
+        probe = {"containers": [{"securityContext": {}}]}
+        original = copy.deepcopy(controller)
+        self.assertEqual(deployment.catalog_probe(pod, controller, probe, catalog, True), catalog)
+        self.assertEqual(probe["containers"][0]["volumeMounts"], [
+            {"name": "exact", "mountPath": str(catalog), "readOnly": True, "subPath": "files/current.next"}])
+        self.assertEqual(probe["containers"][0]["securityContext"], {"runAsUser": 1000, "runAsGroup": 1004})
+        self.assertEqual(probe["securityContext"]["supplementalGroups"], [1002, 1003])
+        self.assertEqual(controller, original)
+
+
 class ProjectEnumerationTests(unittest.TestCase):
     def test_checks_every_page_with_opaque_cursor(self):
         first, second = "project_" + "a" * 32, "project_" + "b" * 32

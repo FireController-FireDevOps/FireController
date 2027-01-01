@@ -1,14 +1,12 @@
 // A single passive sample shared by all page models. Record only elapsed
 // times, byte counts and event types. Never write cookies, cursors or IDs.
-import { loadProfile, signIn } from './pageshot.mjs';
-async function sample() {
-  if (process.argv[2] !== '--live') throw new Error();
-  const profile = await loadProfile();
-  const cookie = await signIn(profile);
-  const prefix = profile.origin + '/api/v1/projects/' + encodeURIComponent(profile.project);
+import { isEntryPoint, loadProfile, signInWithSession } from './pageshot.mjs';
+export async function openStream(profile) {
+  const { cookie, binding } = await signInWithSession(profile);
+  const prefix = profile.origin + '/api/v1/projects/' + encodeURIComponent(binding.projectID);
   const headers = {
     Cookie: cookie.name + '=' + cookie.value,
-    'X-FC-Browser-Session': cookie.name.slice(-32),
+    'X-FC-Browser-Session': binding.sessionID,
     'X-FC-Instance': profile.instance,
     Origin: profile.origin,
   };
@@ -23,6 +21,12 @@ async function sample() {
   const signal = AbortSignal.timeout(620000);
   const response = await fetch(url, { headers, redirect: 'error', signal });
   if (!response.ok || !response.headers.get('content-type')?.startsWith('text/event-stream')) throw new Error();
+  return response;
+}
+
+async function sample() {
+  if (process.argv[2] !== '--live') throw new Error();
+  const response = await openStream(await loadProfile());
   const start = performance.now();
   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
   let finished = false;
@@ -60,7 +64,7 @@ async function sample() {
   if (!finished) throw new Error();
   console.log(JSON.stringify({ duration: 600000, total }));
 }
-sample().catch(() => {
+if (await isEntryPoint(import.meta, process.argv[1], process.execArgv)) await sample().catch(() => {
   console.error('Live stream sample incomplete.');
   process.exitCode = 1;
 });

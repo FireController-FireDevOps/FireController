@@ -398,6 +398,37 @@ def running_image_digests(pods, container):
     return digests
 
 
+def catalog_probe(pod, controller, check_pod, catalog, staged):
+    """Project the effective identity and visible catalog mount into the probe."""
+    check = check_pod["containers"][0]
+    pod_identity = pod.get("securityContext") or {}
+    identity = {**pod_identity, **(controller.get("securityContext") or {})}
+    for key in ("runAsUser", "runAsGroup"):
+        if key in identity:
+            check["securityContext"][key] = identity[key]
+    groups = list(pod_identity.get("supplementalGroups") or [])
+    if pod_identity.get("fsGroup") is not None:
+        groups.append(pod_identity["fsGroup"])
+    if groups:
+        # Grant the same group membership without changing volume ownership.
+        check_pod["securityContext"] = {"supplementalGroups": sorted(set(groups))}
+    mounts = [m for m in controller.get("volumeMounts", []) if catalog.is_relative_to(m["mountPath"])]
+    if not mounts:
+        raise RuntimeError("the review catalog is not on a controller mount; live admission is unchanged")
+    mount = dict(max(mounts, key=lambda m: len(PurePosixPath(m["mountPath"]).parts)), readOnly=True)
+    volume, = (dict(v) for v in pod["volumes"] if v["name"] == mount["name"])
+    if staged:
+        if catalog != PurePosixPath(mount["mountPath"]):
+            catalog = catalog.with_name(catalog.name + ".next")
+        elif mount.get("subPath"):
+            mount["subPath"] += ".next"
+        else:
+            volume["hostPath"] = dict(volume["hostPath"], path=volume["hostPath"]["path"] + ".next")
+    check["volumeMounts"] = [mount]
+    check_pod["volumes"] = [volume]
+    return catalog
+
+
 def switch_staged_catalog(catalog):
     """Rename the prepared `<catalog>.next` over the live review catalog. The
     old daemon keeps the catalog it loaded at startup."""
@@ -570,14 +601,8 @@ def main():
             # host can read a file that the controller cannot, and the catalog
             # names credential files beside it.
             check = spec["spec"]["containers"][0]
-            check["securityContext"].update({key: value for key, value in (selected.get("securityContext") or {}).items()
-                                             if key in ("runAsUser", "runAsGroup")})
-            mounts = [m for m in selected.get("volumeMounts", []) if catalog.is_relative_to(m["mountPath"])]
-            if not mounts:
-                raise RuntimeError("the review catalog is not on a controller mount; live admission is unchanged")
-            mount = max(mounts, key=lambda m: len(PurePosixPath(m["mountPath"]).parts))
-            check["volumeMounts"] = [{**mount, "readOnly": True}]
-            spec["spec"]["volumes"] = [v for v in deployment["spec"]["template"]["spec"]["volumes"] if v["name"] == mount["name"]]
+            catalog = catalog_probe(deployment["spec"]["template"]["spec"], selected, spec["spec"],
+                                    catalog, args.switch_review_catalog is not None)
             check["command"][-1] += ("; if /fcd catalog-check --review-catalog " + shlex.quote(str(catalog)) + " >/dev/null; then echo "
                                      + CATALOG_MARK + "1; else echo " + CATALOG_MARK + "0; fi")
         try:
@@ -603,10 +628,7 @@ def main():
     if replacements is not None:
         preflight += "; /coderabbit --version >/dev/null 2>&1"
     started = time.monotonic()
-    checked_catalog = args.review_catalog
-    if args.switch_review_catalog is not None:
-        checked_catalog = args.review_catalog.with_name(args.review_catalog.name + ".next")
-    target_locks = check_image(args.image, preflight, checked_catalog, desired_args)
+    target_locks = check_image(args.image, preflight, args.review_catalog, desired_args)
     # A successor may start beside the old pod only if both daemons take the
     # lock. Check what actually runs, not the template: a manual rollback
     # (kubectl rollout undo) can leave an older image under the rolling strategy.
@@ -659,7 +681,7 @@ def main():
         annotations = deployment["spec"]["template"].setdefault("metadata", {}).setdefault("annotations", {})
         annotations["firecontroller.dev/source-commit"] = args.source_revision
         annotations["firecontroller.dev/image-reference"] = args.image
-        annotations["firecontroller.dev/rollout-id"] = uuid.uuid4().hex
+        annotations["firecontroller.dev/rollout-id"] = os.environ.get("FC_ROLLOUT_ID") or uuid.uuid4().hex
         annotations.pop("firecontroller.dev/binary-sha256", None)  # Old locally built binary provenance cannot describe this image.
         # The old daemon's stop is inside the handover pause; keep its timing
         # line, which leaves with the old pod's logs.

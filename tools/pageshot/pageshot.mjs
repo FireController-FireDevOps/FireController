@@ -140,7 +140,11 @@ async function outputDirectory(selected) {
   return actual;
 }
 
-export async function signIn({ origin, instance, project, token }) {
+export async function signIn(profile) {
+  return (await signInWithSession(profile)).cookie;
+}
+
+export async function signInWithSession({ origin, instance, project, token }) {
   const sessionID = randomBytes(16).toString('hex');
   let response, view;
   try {
@@ -170,6 +174,8 @@ export async function signIn({ origin, instance, project, token }) {
   // command at a login that could change something.
   if (view.allow_writes !== false || view.can_edit_presentation !== false)
     stop('This key can make changes. Page pictures only work with a key that has read permission alone.');
+  if (view.session_id !== sessionID || view.instance_id !== instance || typeof view.project_id !== 'string' || !view.project_id)
+    stop('The server returned an unexpected sign-in session.');
   const suffix = `fc-browser-${sessionID}=`;
   const localSuffix = `fc-local-browser-${sessionID}=`;
   const line = response.headers
@@ -178,7 +184,11 @@ export async function signIn({ origin, instance, project, token }) {
   if (!line) stop('The server returned no sign-in cookie.');
   const pair = line.split(';', 1)[0];
   const at = pair.indexOf('=');
-  return { name: pair.slice(0, at), value: pair.slice(at + 1) };
+  if (at === pair.length - 1) stop('The server returned an empty sign-in cookie.');
+  return {
+    cookie: { name: pair.slice(0, at), value: pair.slice(at + 1) },
+    binding: { projectID: view.project_id, sessionID },
+  };
 }
 
 async function main() {
