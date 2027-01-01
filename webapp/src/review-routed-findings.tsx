@@ -1,6 +1,6 @@
 import { TryAgain } from './recovery-notice';
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router';
 import { ApiError } from './api';
 import { terminalBrowserSession } from './browser-session';
@@ -8,7 +8,8 @@ import { EditorialMarkdown } from './editorial-markdown';
 import { CompactReviewFinding } from './review-finding-display';
 import { CarriedObligationContent } from './review-obligations';
 import { ReviewDeferredFindings, useDeferredTotal } from './review-deferred-findings';
-import { errorText, Pager, signalFor, usePaging, useWorkspace } from './workspace';
+import { LoadMore, usePages } from './paged-read';
+import { errorText, signalFor, useWorkspace } from './workspace';
 import type { ReviewFinding } from './types';
 import { notifyReadingNavigation } from './reading-position';
 import { retryOverloaded } from './read-retry';
@@ -432,27 +433,17 @@ function RoutedFindingRow({ item, number }: { item: ReviewRoutedFindingItem; num
 
 function RoutedFindingsList({ number, ready }: { number?: number; ready: boolean }) {
   const { session, key, fail } = useWorkspace();
-  const paging = usePaging(JSON.stringify([key, number ?? 'attention']));
-  const [hasNavigated, setHasNavigated] = useState(false);
+  const [refreshed, setRefreshed] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
   const refreshRef = useReplacementFocus(() => heading.current);
-  const movePage = (move: () => void) => {
-    // The pager can disappear on an uncached read. Focus the persistent
-    // section heading before changing the cursor, not after the async read.
-    heading.current?.focus();
-    setHasNavigated(true);
-    move();
-  };
-  const queryClient = useQueryClient();
-  const viewKey = [...key, 'reviews', 'current', 'routed-findings', number ?? 'attention'];
-  const query = useQuery({
-    queryKey: [...viewKey, paging.cursor],
-    queryFn: ({ signal }) =>
+  const query = usePages({
+    queryKey: [...key, 'reviews', 'current', 'routed-findings', number ?? 'attention'],
+    read: (cursor, signal) =>
       session.api.reviewRoutedFindings(
         {
           ...(number === undefined ? {} : { pullNumber: number }),
           limit: 20,
-          ...(paging.cursor ? { cursor: paging.cursor } : {}),
+          ...(cursor ? { cursor } : {}),
         },
         signalFor(session, signal),
       ),
@@ -463,11 +454,6 @@ function RoutedFindingsList({ number, ready }: { number?: number; ready: boolean
   useEffect(() => {
     if (query.error) fail(query.error);
   }, [query.error, fail]);
-  const pagerPaging = {
-    ...paging,
-    previous: () => movePage(paging.previous),
-    next: (cursor: string) => movePage(() => paging.next(cursor)),
-  };
   const page = query.data;
   const deferredTotal = useDeferredTotal(number, ready && !query.isPending);
   const [showDeferred, setShowDeferred] = useState(false);
@@ -489,27 +475,20 @@ function RoutedFindingsList({ number, ready }: { number?: number; ready: boolean
     toggled.current = false;
     (unfolded ? heading : unfold).current?.focus({ preventScroll: true });
   }, [unfolded]);
-  // Refresh drops every other cached page of this view, so Previous loads a
-  // fresh page instead of showing the old snapshot; the current cursor
-  // reloads in place and keeps its rows until the new read arrives.
+  // The list reloads in place and keeps its rows until the new read arrives.
   const refresh = () => {
     if (query.isFetching) return;
-    setHasNavigated(true);
-    queryClient.removeQueries({
-      queryKey: viewKey,
-      predicate: (cached) => cached.queryKey[viewKey.length] !== paging.cursor,
-    });
+    setRefreshed(true);
     void query.refetch();
   };
-  // A checked-empty list is hidden, until the reader pages within it or
-  // refreshes it. After an error the retry focus target must also stay
+  // A checked-empty list is hidden, until the reader refreshes it. After an error the retry focus target must also stay
   // mounted while fetching and after settlement.
   if (
     !query.error &&
-    !hasNavigated &&
+    !refreshed &&
     query.errorUpdateCount === 0 &&
     (!page ||
-      (paging.number === 1 &&
+      (query.depth === 1 &&
         !page.items.length &&
         !page.has_more &&
         Object.values(page.counts).every((count) => count === 0) &&
@@ -604,9 +583,6 @@ function RoutedFindingsList({ number, ready }: { number?: number; ready: boolean
             busy={query.isFetching}
             controlRef={refreshRef}
           />
-          {paging.number > 1 && !isTerminalReadFailure(query.error) && (
-            <Pager paging={pagerPaging} label="routed findings" busy={query.isFetching} />
-          )}
         </>
       ) : !page ? (
         <p className="empty-line" role="status">
@@ -621,11 +597,9 @@ function RoutedFindingsList({ number, ready }: { number?: number; ready: boolean
               ))}
             </ul>
           ) : (
-            <p className="empty-line">{paging.number > 1 ? 'No more routes on this page.' : 'No routes recorded.'}</p>
+            <p className="empty-line">No routes recorded.</p>
           )}
-          {(paging.number > 1 || page.has_more) && (
-            <Pager paging={pagerPaging} page={page} label="routed findings" busy={query.isFetching} />
-          )}
+          <LoadMore read={query} label="routed findings" />
         </>
       )}
     </section>

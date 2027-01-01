@@ -7,7 +7,8 @@ import { terminalBrowserSession } from './browser-session';
 import { EditorialMarkdown } from './editorial-markdown';
 import { PageSkeleton } from './loading';
 import { reviewMarkdownNeedsLiteral } from './review-provider-text';
-import { errorText, Pager, signalFor, usePaging, useWorkspace } from './workspace';
+import { LoadMore, pagesUnsafe, usePages } from './paged-read';
+import { errorText, signalFor, useWorkspace } from './workspace';
 import { retryOverloaded } from './read-retry';
 
 export type AdoptionObligationKind = 'finding' | 'route' | 'result';
@@ -279,8 +280,6 @@ function CarriedObligationRow({
 
 function ReviewObligationList({ number, excludeRoutes }: { number: number; excludeRoutes: boolean }) {
   const { session, key, fail } = useWorkspace();
-  const paging = usePaging();
-  const [hasNavigated, setHasNavigated] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
   const [keepVisible, setKeepVisible] = useState(false);
   const focusRetirement = () => {
@@ -288,22 +287,16 @@ function ReviewObligationList({ number, excludeRoutes }: { number: number; exclu
     // The heading remains a valid destination even when its last row retires.
     setKeepVisible(true);
   };
-  const movePage = (move: () => void) => {
-    // The pager can disappear on an uncached read. Focus the persistent
-    // section heading before changing the cursor, not after the async read.
-    heading.current?.focus();
-    setHasNavigated(true);
-    move();
-  };
-  const pageKey = [...key, 'reviews', 'current', 'adoption-obligations', number, paging.cursor];
-  const query = useQuery({
-    queryKey: pageKey,
-    queryFn: ({ signal }) =>
-      session.api.reviewObligations(
+  const query = usePages({
+    queryKey: [...key, 'reviews', 'current', 'adoption-obligations', number],
+    read: async (cursor, signal) => {
+      const { items, next_cursor } = await session.api.reviewObligations(
         number,
-        { status: 'open', limit: 20, ...(paging.cursor ? { cursor: paging.cursor } : {}) },
+        { status: 'open', limit: 20, ...(cursor ? { cursor } : {}) },
         signalFor(session, signal),
-      ),
+      );
+      return { items, has_more: Boolean(next_cursor), cursor: next_cursor };
+    },
     staleTime: Infinity,
     retry: retryOverloaded,
   });
@@ -314,21 +307,12 @@ function ReviewObligationList({ number, excludeRoutes }: { number: number; exclu
     query.data &&
     (excludeRoutes ? { ...query.data, items: query.data.items.filter((item) => item.kind !== 'route') } : query.data);
   const terminal = query.error instanceof ApiError && terminalBrowserSession(query.error);
-  if (
-    page &&
-    !page.items.length &&
-    paging.number === 1 &&
-    !page.next_cursor &&
-    !query.error &&
-    !hasNavigated &&
-    !keepVisible
-  )
-    return null;
+  if (page && !page.items.length && !page.has_more && !query.error && !pagesUnsafe(query) && !keepVisible) return null;
   return (
     <section
       className="panel review-history"
       aria-label={`PR #${number} carried review work`}
-      data-browser-window-unsafe={paging.number > 1 && !paging.reloadRetained}
+      data-browser-window-unsafe={pagesUnsafe(query)}
     >
       <h3 ref={heading} tabIndex={-1}>
         Carried review work
@@ -346,13 +330,6 @@ function ReviewObligationList({ number, excludeRoutes }: { number: number; exclu
               />
             )}
           </div>
-          {paging.number > 1 && !terminal && (
-            <Pager
-              paging={{ ...paging, previous: () => movePage(paging.previous) }}
-              label="carried obligations"
-              busy={query.isFetching}
-            />
-          )}
         </>
       ) : !page ? (
         <PageSkeleton rows={2} label="Loading carried review work" />
@@ -363,7 +340,7 @@ function ReviewObligationList({ number, excludeRoutes }: { number: number; exclu
               <p>
                 <strong>
                   {page.items.length} open {page.items.length === 1 ? 'item' : 'items'}
-                  {paging.number > 1 || page.next_cursor ? ' shown' : ''}
+                  {page.has_more ? ' shown' : ''}
                 </strong>{' '}
                 carried over at cutover. These hold new reviews until resolved. Check the original evidence against
                 current code.
@@ -376,25 +353,12 @@ function ReviewObligationList({ number, excludeRoutes }: { number: number; exclu
             </>
           ) : (
             <p className="empty-line">
-              {page.next_cursor
-                ? 'No open carried items on this page. Use Next to continue.'
-                : paging.number === 1
-                  ? 'No open carried review work for this PR.'
-                  : 'No more open carried review work on this page.'}
+              {page.has_more
+                ? 'No open carried items so far. Load more to continue.'
+                : 'No open carried review work for this PR.'}
             </p>
           )}
-          {(paging.number > 1 || page.next_cursor) && (
-            <Pager
-              paging={{
-                ...paging,
-                previous: () => movePage(paging.previous),
-                next: (cursor) => movePage(() => paging.next(cursor)),
-              }}
-              page={{ items: page.items, has_more: !!page.next_cursor, cursor: page.next_cursor ?? '' }}
-              label="carried obligations"
-              busy={query.isFetching}
-            />
-          )}
+          <LoadMore read={query} label="carried obligations" />
         </>
       )}
     </section>

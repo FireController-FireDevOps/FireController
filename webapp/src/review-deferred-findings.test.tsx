@@ -1,46 +1,62 @@
 import { renderToStaticMarkup } from 'react-dom/server';
+import { MemoryRouter } from 'react-router';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from './api';
 import { ReviewDeferredFindings } from './review-deferred-findings';
 
 const fixture = vi.hoisted(() => ({
-  query: { error: null as ApiError | null, isFetching: false, refetch: vi.fn() },
-  paging: { cursor: 'continuation-token', number: 2, previous: vi.fn(), next: vi.fn() },
+  query: {
+    data: undefined as unknown,
+    depth: 1,
+    retained: false,
+    isFetching: false,
+    loadingMore: false,
+    error: null as ApiError | null,
+    moreError: null as ApiError | null,
+    more: vi.fn(),
+    refetch: vi.fn(),
+  },
   fail: vi.fn(),
 }));
 
-vi.mock('@tanstack/react-query', () => ({ useQuery: () => fixture.query }));
+vi.mock('./paged-read', async (load) => ({
+  ...(await load<typeof import('./paged-read')>()),
+  usePages: () => fixture.query,
+}));
 vi.mock('react', async (load) => ({
   ...(await load<typeof import('react')>()),
-  useState: () => [true, vi.fn()],
   useEffect: (effect: () => void) => effect(),
 }));
 vi.mock('./workspace', async (load) => ({
   ...(await load<typeof import('./workspace')>()),
-  usePaging: () => fixture.paging,
   useWorkspace: () => ({ session: {}, key: [], fail: fixture.fail }),
 }));
 
 describe('Deferred findings continuation error', () => {
   beforeEach(() => {
-    fixture.query.error = null;
-    fixture.query.isFetching = false;
-    fixture.paging.number = 2;
+    Object.assign(fixture.query, { data: undefined, depth: 1, isFetching: false, error: null, moreError: null });
     fixture.fail.mockClear();
   });
 
-  it('keeps Previous and offers retry after a nonterminal continuation failure', () => {
-    fixture.query.error = new ApiError('store_unavailable', 'later', 503);
-    const html = renderToStaticMarkup(<ReviewDeferredFindings />);
-    expect(html).toContain('Deferred findings could not be loaded');
-    expect(html).toContain('Page 2');
-    expect(html).toContain('aria-label="Previous deferred findings">Previous');
-    expect(html).toContain('aria-label="Next deferred findings" disabled=""');
-    expect(html).toContain('aria-label="Try again to load deferred findings">Try again');
+  it('keeps the loaded findings and offers retry after a nonterminal continuation failure', () => {
+    const loaded = { run_id: 'run', finding: 1, pull_number: 7, title: 'Loaded finding', decided_at: '' };
+    Object.assign(fixture.query, {
+      depth: 2,
+      data: { items: [loaded], has_more: true, cursor: 'next' },
+      moreError: new ApiError('store_unavailable', 'later', 503),
+    });
+    const html = renderToStaticMarkup(
+      <MemoryRouter>
+        <ReviewDeferredFindings />
+      </MemoryRouter>,
+    );
+    expect(html).toContain('Loaded finding');
+    expect(html).toContain('Couldn’t load more deferred findings.');
+    expect(html).toContain('>Try again</button>');
+    expect(html).toContain('data-browser-window-unsafe="true"');
   });
 
-  it.each([false, true])('offers initial-page retry without a pager (fetching: %s)', (fetching) => {
-    fixture.paging.number = 1;
+  it.each([false, true])('offers initial-page retry without Load more (fetching: %s)', (fetching) => {
     fixture.query.error = new ApiError('store_unavailable', 'later', 503);
     fixture.query.isFetching = fetching;
     const html = renderToStaticMarkup(<ReviewDeferredFindings />);
@@ -48,15 +64,7 @@ describe('Deferred findings continuation error', () => {
     expect(html).toContain(
       `aria-label="Try again to load deferred findings"${fetching ? ' disabled=""' : ''}>Try again`,
     );
-    expect(html).not.toContain('Previous deferred findings');
-  });
-
-  it('disables pager and retry during a continuation refetch', () => {
-    fixture.query.error = new ApiError('store_unavailable', 'later', 503);
-    fixture.query.isFetching = true;
-    const html = renderToStaticMarkup(<ReviewDeferredFindings />);
-    expect(html).toContain('aria-label="Previous deferred findings" disabled=""');
-    expect(html).toContain('aria-label="Try again to load deferred findings" disabled=""');
+    expect(html).not.toContain('Load more deferred findings');
   });
 
   it.each([
@@ -68,7 +76,7 @@ describe('Deferred findings continuation error', () => {
     const html = renderToStaticMarkup(<ReviewDeferredFindings />);
     expect(fixture.fail).toHaveBeenCalledExactlyOnceWith(error);
     expect(html).toContain('Connect again');
-    expect(html).not.toContain('Previous deferred findings');
+    expect(html).not.toContain('Load more deferred findings');
     expect(html).not.toContain('Try again to load deferred findings');
   });
 });

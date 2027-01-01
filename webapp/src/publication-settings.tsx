@@ -1,3 +1,4 @@
+import { ConfirmButton, FormButtons } from './form-actions';
 import { ApiError } from './api';
 import { publicationQuery } from './publication-notices';
 export { JobVisitors, PublicTextNotice } from './publication-notices';
@@ -42,11 +43,8 @@ function PublicationEditor({ current }: { current: Publication }) {
   const preview = checked?.expected_revision === current.revision ? checked : undefined;
   const [checking, setChecking] = useState(false);
   const [refused, setRefused] = useState<unknown>();
-  const [confirmRevision, setConfirmRevision] = useState<number>();
-  const confirming = confirmRevision === current.revision;
   const refresh = async () => {
     setPreview(undefined);
-    setConfirmRevision(undefined);
     await cache.invalidateQueries({ queryKey: [...key, 'publication'] });
   };
   const publish = useBrowserAction<Publish, unknown>(
@@ -129,9 +127,11 @@ function PublicationEditor({ current }: { current: Publication }) {
         {publicTextDue(current) && (
           <div className="notice public-text-due" role="status">
             <p>Nobody has checked this text for over a month.</p>
-            <button type="button" disabled={locked || dirty} onClick={() => void stillRight()}>
-              It’s still right
-            </button>
+            <FormButtons reason={!locked && dirty && 'Publish your changes below instead.'}>
+              <button type="button" disabled={locked || dirty} onClick={() => void stillRight()}>
+                It’s still right
+              </button>
+            </FormButtons>
           </div>
         )}
         <form
@@ -230,6 +230,7 @@ function PublicationEditor({ current }: { current: Publication }) {
                   <span>
                     {visitorSwitches[name][0]}
                     <small>{visitorSwitches[name][1]}</small>
+                    {waits && <small>Turn on {visitorSwitches.reviews[0]} first.</small>}
                   </span>
                 </label>
               );
@@ -240,49 +241,37 @@ function PublicationEditor({ current }: { current: Publication }) {
               Publishing from here also removes the old review list, progress and worker lanes from the public page.
             </p>
           )}
-          <div className="action-buttons">
+          <FormButtons
+            notice={
+              <ActionNotice
+                action={publish.error ? publish : remove}
+                error={publish.error ?? remove.error}
+                done={publish.done || remove.done}
+              >
+                {remove.done ? 'The public page is down.' : 'Published.'}
+              </ActionNotice>
+            }
+          >
             <button type="submit" className={preview ? undefined : 'primary'} disabled={locked}>
               {checking ? 'Loading…' : 'Preview'}
             </button>
-            {(current.enabled || remove.locked) &&
-              (confirming || remove.locked ? (
-                <>
-                  <button
-                    type="button"
-                    disabled={remove.locked || publish.locked || checking}
-                    onClick={() => void remove.run(remove.retained?.input ?? { worker, revision: current.revision })}
-                  >
-                    {remove.busy ? 'Taking it down…' : 'Confirm take down'}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={locked}
-                    onClick={() => {
-                      remove.clearNotice();
-                      setConfirmRevision(undefined);
-                    }}
-                  >
-                    Cancel
-                  </button>
-                </>
-              ) : (
-                <button type="button" disabled={locked} onClick={() => setConfirmRevision(current.revision)}>
-                  Take down
-                </button>
-              ))}
-          </div>
+            {(current.enabled || remove.locked) && (
+              <ConfirmButton
+                key={current.revision}
+                label="Take down"
+                confirm="Confirm take down"
+                busyLabel="Taking it down…"
+                action={remove}
+                disabled={locked}
+                run={() => void remove.run({ worker, revision: current.revision })}
+              />
+            )}
+          </FormButtons>
           {refused !== undefined && (
             <p className="notice" role="alert">
               {actionErrorText(refused)}
             </p>
           )}
-          <ActionNotice
-            action={publish.error ? publish : remove}
-            error={publish.error ?? remove.error}
-            done={publish.done || remove.done}
-          >
-            {remove.done ? 'The public page is down.' : 'Published.'}
-          </ActionNotice>
         </form>
       </section>
       {preview && (

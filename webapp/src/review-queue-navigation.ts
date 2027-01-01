@@ -1,12 +1,7 @@
 import { readingEdge, scrollPaddingTop } from './header-edge';
 import { createContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigationType, type Location, type NavigationType } from 'react-router';
-import {
-  notifyReadingNavigation,
-  retainReadingTarget,
-  scrollBelowHeader,
-  scrollToReadingTarget,
-} from './reading-position';
+import { notifyReadingNavigation, retainReadingTarget, scrollToReadingTarget } from './reading-position';
 import type { ReviewPullSummary, ReviewQueue } from './types';
 
 export function firstReviewProgressByPull<T extends { pull_number: number }>(
@@ -124,7 +119,7 @@ export function reviewQueueHeadTarget(queue: ReviewQueue | undefined): string | 
   const head = selectMergeHead(queue);
   if (head.state === 'head') return `review-pr-${head.pull.number}`;
   // A busy repository can fill whole pages with recent merges; the head jump
-  // pages forward (reviewQueueHeadCursor) instead of stopping at the list.
+  // loads more (reviewQueueHeadCursor) instead of stopping at the list.
   return reviewQueueHeadCursor(queue) ? undefined : 'review-queue';
 }
 
@@ -175,39 +170,4 @@ export function useReviewQueueJump(
     });
     return () => cancelAnimationFrame(frame);
   }, [queue, hash, entryKey, restoringPosition, jumpToHeading, jumpToHead, unavailable, canFollow]);
-}
-
-// Pagination is deliberate navigation, unlike background queue observations.
-// Wait for the replacement page instead of anchoring its temporary loading shell.
-export function useReviewQueuePaginationScroll(
-  pageKey: string,
-  ready: boolean,
-  failed: boolean,
-  headTarget?: string,
-): () => void {
-  const requested = useRef(false);
-  useEffect(() => {
-    if (failed) {
-      requested.current = false;
-      return;
-    }
-    if (!requested.current || !ready) return;
-    const frame = requestAnimationFrame(() => {
-      const head = headTarget && document.getElementById(headTarget);
-      if (head) {
-        requested.current = false;
-        scrollToReviewQueueTarget(head);
-        return;
-      }
-      const list = document.getElementById('review-queue-list');
-      if (!list) return;
-      requested.current = false;
-      scrollBelowHeader(list, 'review-queue-list');
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [pageKey, ready, failed, headTarget]);
-  return () => {
-    requested.current = true;
-    notifyReadingNavigation();
-  };
 }

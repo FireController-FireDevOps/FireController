@@ -1,3 +1,4 @@
+import { FormButtons } from './form-actions';
 import { records } from './project-reads';
 import { useRef, useState } from 'react';
 import type { FormEvent } from 'react';
@@ -96,18 +97,33 @@ export function WorkerNameEditor({ worker, editable = true }: { worker: Worker; 
     );
   }
 
+  const notice = (
+    <ActionNotice
+      action={action}
+      error={
+        !action.locked && (stale || refusal === 'worker_name_changed' || refusal === 'worker_already_configured')
+          ? undefined
+          : action.error
+      }
+      done={action.done}
+    />
+  );
+  const same = input?.name.trim() === input?.expectedName;
   return (
     <>
+      {!input && !allowed && notice}
       {!input && allowed && (
-        <button
-          type="button"
-          onClick={() => {
-            action.clearNotice();
-            setDraft({ expectedName: worker.name, name: worker.name });
-          }}
-        >
-          Rename
-        </button>
+        <FormButtons notice={notice}>
+          <button
+            type="button"
+            onClick={() => {
+              action.clearNotice();
+              setDraft({ expectedName: worker.name, name: worker.name });
+            }}
+          >
+            Rename
+          </button>
+        </FormButtons>
       )}
       {input && (
         <form
@@ -157,16 +173,16 @@ export function WorkerNameEditor({ worker, editable = true }: { worker: Worker; 
               <code>{action.retained.key}</code>
             </details>
           )}
-          <div className="action-buttons">
+          <FormButtons
+            reason={
+              !action.locked && !stale && (!input.name.trim() ? 'Enter a name first.' : same && 'No changes yet.')
+            }
+            notice={notice}
+          >
             <button
               className="primary"
               type="submit"
-              disabled={
-                stale ||
-                !allowed ||
-                action.locked ||
-                (!action.locked && (!input.name.trim() || input.name.trim() === input.expectedName))
-              }
+              disabled={stale || !allowed || action.locked || !input.name.trim() || same}
             >
               {action.busy ? 'Saving…' : 'Save name'}
             </button>
@@ -181,20 +197,9 @@ export function WorkerNameEditor({ worker, editable = true }: { worker: Worker; 
                 Cancel
               </button>
             )}
-          </div>
+          </FormButtons>
         </form>
       )}
-      <ActionNotice
-        action={action}
-        error={
-          !action.locked && (stale || refusal === 'worker_name_changed' || refusal === 'worker_already_configured')
-            ? undefined
-            : action.error
-        }
-        done={action.done}
-      >
-        Worker renamed.
-      </ActionNotice>
     </>
   );
 }

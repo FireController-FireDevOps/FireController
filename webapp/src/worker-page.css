@@ -216,42 +216,14 @@
 .worker-chooser-side > .worker-chooser-rows {
   overflow-y: auto;
 }
-.worker-picker {
-  box-sizing: border-box;
-  width: 100vw;
-  max-width: none;
-  height: 100dvh;
-  max-height: none;
-  margin: 0;
-  padding: max(10px, env(safe-area-inset-top)) 16px 0;
-  border: 0;
-  background: var(--fc-canvas_background, #e8e7e4);
-  color: var(--fc-canvas_text, #252833);
-}
-.worker-picker[open] {
-  display: grid;
-  grid-template-rows: auto minmax(0, 1fr);
-  gap: 10px;
-}
-.worker-picker-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-.worker-picker-top h2 {
-  margin: 0;
-  font-size: 1.3rem;
-}
-.worker-picker-top button {
-  min-height: 44px;
-}
+/* The search stays put while the list scrolls inside the popup. */
 .worker-picker .worker-chooser {
   grid-template-rows: auto minmax(0, 1fr);
+  max-height: calc(100dvh - 130px);
 }
 .worker-picker .worker-chooser-rows {
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding-bottom: max(20px, env(safe-area-inset-bottom));
 }
 @media (max-width: 900px) {
   /* The name stays on screen below the sticky header, so the next worker is always one tap away. */

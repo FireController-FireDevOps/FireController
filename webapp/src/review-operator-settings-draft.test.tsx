@@ -60,12 +60,14 @@ it.each(['text', 'integer', 'enum'] as const)(
       };
       reload.mockResolvedValue(detail);
       const controls = SettingControls({ detail, title: 'Example', open: true, reload });
-      const actions = controls.props.children[1].props.children[2].props.children;
-      const input = type === 'integer' ? actions[0] : actions[0].props.children[1];
+      const body = controls.props.children[1].props.children;
+      const field = body[2].props.children[0];
+      const buttons = body[3].props.children;
+      const input = type === 'integer' ? field : field.props.children[1];
       return {
         change: (next: string) => input.props.onChange(type === 'integer' ? next : { target: { value: next } }),
-        save: actions[2].props.onClick,
-        reset: actions[3].props.onClick,
+        save: buttons[0].props.onClick,
+        reset: buttons[1].props.onClick,
         value: input.props.value,
       };
     };

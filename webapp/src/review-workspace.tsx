@@ -11,7 +11,8 @@ import { SelectedHostedAttempt } from './review-hosted-attempt';
 import { HostedUnreadReview } from './review-hosted-unread';
 import { ReviewAttemptBadge, ReviewLaneDetailsBadge } from './review-attempt-badge';
 import { useReviewPillCapacity } from './review-pill-capacity';
-import { useReloadWindow, validQueueWindow, type QueueWindow } from './reload-window';
+import { useReloadWindow, validWindowDepth } from './reload-window';
+import { LoadMore, pagesUnsafe, usePages } from './paged-read';
 import { AskAboutThis } from './page-questions';
 import {
   githubMergeableNow,
@@ -61,10 +62,8 @@ import { ApiError, validPullNumber } from './api';
 import { terminalBrowserSession } from './browser-session';
 import {
   errorText,
-  Pager,
   ReadState,
   signalFor,
-  usePaging,
   useVisitor,
   useWorkspace,
   type Session,
@@ -84,7 +83,6 @@ import {
   reviewQueueHeadCursor,
   reviewQueueHeadTarget,
   useReviewQueueJump,
-  useReviewQueuePaginationScroll,
 } from './review-queue-navigation';
 export { reviewQueueHashTarget } from './review-queue-navigation';
 import { RelativeTime, UpcomingTime, formatDurationMinutes, relativeAge, useMinuteRefresh } from './relative-time';
@@ -1098,11 +1096,7 @@ export function ReviewPullFacts({
   );
 }
 // Global stored positions preserve gaps in filtered pages; legacy pages require known predecessors.
-export function reviewQueueDistances(
-  items: ReviewPullSummary[],
-  firstPage: boolean,
-  headPosition?: number,
-): (number | undefined)[] {
+export function reviewQueueDistances(items: ReviewPullSummary[], headPosition?: number): (number | undefined)[] {
   if (headPosition !== undefined || items.some((item) => item.queue_position !== undefined)) {
     return items.map((item) =>
       headPosition === undefined || item.queue_position === undefined
@@ -1113,14 +1107,13 @@ export function reviewQueueDistances(
     );
   }
   let head: number | undefined;
-  if (firstPage)
-    for (let index = 0; index < items.length; index++) {
-      if (items[index].state === 'open') {
-        head = index;
-        break;
-      }
-      if (items[index].state !== 'merged' && items[index].state !== 'closed') break;
+  for (let index = 0; index < items.length; index++) {
+    if (items[index].state === 'open') {
+      head = index;
+      break;
     }
+    if (items[index].state !== 'merged' && items[index].state !== 'closed') break;
+  }
   return items.map((_, index) => (head === undefined ? undefined : index < head ? index - head : index - head + 1));
 }
 export function formatQueueDistance(value: number): string {
@@ -1327,23 +1320,30 @@ export function ReviewQueueRow({
     </>
   );
 }
-export function reviewQueueQuery(
-  session: Session,
-  key: readonly string[],
-  view: 'recent' | 'merged' | 'active' | 'finished',
-  cursor = '',
-  snapshot = 'current',
-  fresh = false,
-) {
+type ReviewQueueListView = 'recent' | 'merged' | 'active' | 'finished';
+/** The queue as far as the reader opened it. Later pages are bigger, so a refresh needs few reads. */
+export function reviewQueuePages(session: Session, key: readonly string[], view: ReviewQueueListView, fresh = false) {
   return {
-    queryKey: [...key, 'reviews', snapshot, 'queue', view, cursor],
-    queryFn: ({ signal }: { signal: AbortSignal }) =>
-      session.api.reviewQueue({ limit: pageSize, view, ...(cursor ? { cursor } : {}) }, signalFor(session, signal)),
+    queryKey: [...key, 'reviews', 'current', 'queue', view],
+    read: (cursor: string, signal: AbortSignal) =>
+      session.api.reviewQueue(
+        { limit: cursor ? 50 : pageSize, view, ...(cursor ? { cursor } : {}) },
+        signalFor(session, signal),
+      ),
     staleTime: Infinity,
     // Live events refresh the queue and restart this timer, and it pauses in
     // background tabs. It only keeps time-based observation health current.
     refetchInterval: refreshEvery(300_000),
     ...(fresh ? { refetchOnMount: 'always' as const } : {}),
+  };
+}
+/** Its first page alone, which other pages share with the queue. */
+export function reviewQueueQuery(session: Session, key: readonly string[], view: ReviewQueueListView, fresh = false) {
+  const { read, queryKey, ...options } = reviewQueuePages(session, key, view, fresh);
+  return {
+    ...options,
+    queryKey: [...queryKey, ''],
+    queryFn: ({ signal }: { signal: AbortSignal }) => read('', signal),
   };
 }
 function ReviewProgressReadback({ progress }: { progress: ReturnType<typeof useReviewProgress> }) {
@@ -1418,45 +1418,25 @@ function ReviewQueueWindow({
     session.worker?.id ?? '',
     view,
   ]);
-  const [window, setWindow, windowSaved] = useReloadWindow<QueueWindow>(
+  const [depth, setDepth, depthSaved] = useReloadWindow(
     scope,
-    { trail: [''], index: 0, snapshot: 'current' },
-    validQueueWindow,
+    1,
+    validWindowDepth,
     location.key,
     useNavigationType() === 'POP',
     !jumpToHead,
   );
-  const paging = {
-    cursor: window.trail[window.index],
-    number: window.index + 1,
-    previous: () => setWindow((value) => ({ ...value, index: Math.max(0, value.index - 1) })),
-    next: (cursor: string) =>
-      setWindow((value) => ({
-        trail: [...value.trail.slice(0, value.index + 1), cursor],
-        index: value.index + 1,
-        snapshot: page?.snapshot_id ?? value.snapshot,
-      })),
-  };
-  const continuationSnapshot = window.snapshot;
-  const [windowNotice, setWindowNotice] = useState('');
-  const query = useQuery(
-    reviewQueueQuery(
-      session,
-      key,
-      view,
-      paging.cursor,
-      paging.number === 1 ? 'current' : continuationSnapshot,
-      jumpToHead && paging.number === 1,
-    ),
-  );
+  const query = usePages(reviewQueuePages(session, key, view, jumpToHead), {
+    depth: Math.max(1, depth),
+    setDepth,
+    retained: depthSaved && validWindowDepth(depth),
+  });
   const nextReviews = useNextReviews(!history && !visitor && !!query.data?.configured);
-  // A pinned cursor cannot converge to current nextReviews. Render its latest health
-  // overlays without retaining a coherent frame or scheduling futile repairs.
   const frame = useReviewQueueFrame(
-    JSON.stringify([...key, 'review-queue', view, paging.cursor]),
+    JSON.stringify([...key, 'review-queue', view, query.depth]),
     query,
     nextReviews,
-    !history && !paging.cursor,
+    !history,
     !visitor,
   );
   const page = history ? query.data : frame?.queue;
@@ -1469,7 +1449,7 @@ function ReviewQueueWindow({
       ? frame.nextReviews.channels.map((channel) => channel.channel)
       : undefined;
   const storedItems = page ? (history ? page.items : recentMergedDisplayOrder(page.items)) : [];
-  const storedDistances = page ? reviewQueueDistances(storedItems, paging.number === 1, page.head_position) : [];
+  const storedDistances = page ? reviewQueueDistances(storedItems, page.head_position) : [];
   const distances = history ? storedDistances : recentMergedDisplayDistances(storedItems, storedDistances);
   const breaks = useMemo(() => stackBreaks(history ? [] : (page?.items ?? [])), [history, page?.items]);
   const sections = page ? groupReviewQueue(storedItems, groups) : [];
@@ -1483,8 +1463,7 @@ function ReviewQueueWindow({
       query.error || (!nextReviews.isFetching && nextReviews.error && page?.snapshot_id !== query.data?.snapshot_id),
     );
   useReviewQueueJump(jumpPage, hash, location.key, restoringPosition, !history, jumpUnavailable, canFollow);
-  // A head jump follows continuations until the page holding the head loads.
-  // Any manual page change ends the search, so Previous never bounces back.
+  // A head jump opens more of the queue until the head is loaded.
   const seekingHead = useRef(jumpToHead && !history);
   const followedCursor = useRef('');
   const headCursor =
@@ -1498,46 +1477,15 @@ function ReviewQueueWindow({
       return;
     }
     followedCursor.current = headCursor;
-    paging.next(headCursor);
-    // paging.next is recreated each render; the cursor identifies the step.
+    query.more();
+    // query.more is recreated each render; the cursor identifies the step.
   }, [canFollow, headCursor, jumpPage, restoringPosition]);
-  useEffect(() => {
-    if (
-      paging.number > 1 &&
-      query.error instanceof ApiError &&
-      (query.error.code === 'invalid_cursor' || query.error.status === 404)
-    ) {
-      setWindow({ trail: [''], index: 0, snapshot: 'current' });
-      setWindowNotice('The saved queue page is unavailable. Showing the first page.');
-    }
-  }, [query.error, paging.number]);
-  const paginationHead = !history && paging.number === 1 ? reviewQueueHeadTarget(page) : undefined;
-  const requestPageScroll = useReviewQueuePaginationScroll(
-    paging.cursor,
-    !query.isFetching && !!page && page.snapshot_id === query.data?.snapshot_id,
-    !!query.error,
-    paginationHead,
-  );
-  const navigation = {
-    ...paging,
-    reloadRetained: windowSaved && validQueueWindow(window),
-    previous: () => {
-      seekingHead.current = false;
-      requestPageScroll();
-      paging.previous();
-    },
-    next: (cursor: string) => {
-      seekingHead.current = false;
-      requestPageScroll();
-      paging.next(cursor);
-    },
-  };
   return (
     <section
       id="review-queue"
       data-reading-region="reviews"
       data-reading-ready={!query.isPending}
-      data-browser-window-unsafe={paging.number > 1 && !navigation.reloadRetained}
+      data-browser-window-unsafe={pagesUnsafe(query)}
       aria-labelledby="review-queue-title"
     >
       <div className="delivery-section-heading tab-heading">
@@ -1581,11 +1529,6 @@ function ReviewQueueWindow({
       </div>
       <div className="panel review-page-body">
         <>
-          {windowNotice && (
-            <p className="notice" role="status">
-              {windowNotice}
-            </p>
-          )}
           {!history && !visitor && (
             <>
               <ProjectRecordNotice />
@@ -1646,14 +1589,7 @@ function ReviewQueueWindow({
                           : 'No pull requests in the review queue.'}
                       </p>
                     )}
-                    {(page.has_more || paging.number > 1) && (
-                      <Pager
-                        paging={navigation}
-                        page={page}
-                        label={history ? 'queue history' : 'review queue'}
-                        busy={query.isFetching}
-                      />
-                    )}
+                    <LoadMore read={query} label={history ? 'queue history' : 'PRs'} />
                   </section>
                 </>
               ) : (

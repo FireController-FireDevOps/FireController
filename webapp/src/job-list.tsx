@@ -7,24 +7,32 @@ import { useProjectQuestions } from './job-questions';
 import { ApprovedWork, JobWorkLine, workRefresh } from './job-work';
 import { JobLink, WorkerLink } from './record-names';
 import type { JobSummary } from './types';
-import { Pager, ReadState, signalFor, usePaging, useWorkspace } from './workspace';
+import { useWorkerInboxes } from './worker-inboxes';
+import { LoadMore, usePages } from './paged-read';
+import { ReadState, signalFor, useWorkspace } from './workspace';
 import './job-list.css';
 
 const pageSize = 20;
 
+const emptyStatus: Record<string, string> = {
+  open: 'open ',
+  active: 'active ',
+  blocked: 'blocked ',
+  parked: 'parked ',
+  completed: 'closed ',
+};
 /** Jobs grouped by status, on the Jobs tab and on a worker's page. */
 export function JobList({ filters }: { filters: JobFilters }) {
   const { session, key } = useWorkspace();
   const { status, workerID } = filters;
   const search = jobFilterSearch(filters);
-  const paging = usePaging();
-  const query = useQuery({
-    queryKey: [...key, 'jobs', status, workerID, paging.cursor],
-    queryFn: ({ signal }) =>
+  const query = usePages({
+    queryKey: [...key, 'jobs', status, workerID],
+    read: (cursor, signal) =>
       session.api.jobs(
         {
           limit: pageSize,
-          ...(paging.cursor ? { cursor: paging.cursor } : {}),
+          ...(cursor ? { cursor } : {}),
           ...(status ? { status } : {}),
           ...(workerID ? { worker_id: workerID } : {}),
         },
@@ -44,15 +52,17 @@ export function JobList({ filters }: { filters: JobFilters }) {
     if (status === 'open' && !workerID && !question.held_step) waiting.add(question.job_id);
   }
   const jobs = query.data?.items.filter((job) => !waiting.has(job.id)) ?? [];
+  const worker = useWorkerInboxes().data?.items.find((item) => item.worker_id === workerID);
+  const noJobs = `No ${emptyStatus[status] ?? ''}jobs${workerID ? ` for ${worker?.name ?? 'this worker'}` : ''}.`;
   return (
     <>
       <ReadState
         read={query}
         error={query.error}
         loading={query.isPending}
-        empty={!jobs.length && !(waiting.size && !paging.cursor)}
+        empty={!jobs.length && !waiting.size && noJobs}
       >
-        {waiting.size > 0 && !paging.cursor && (
+        {waiting.size > 0 && (
           <JobGroup title="Needs you" hot>
             {Array.from(waiting, (jobID) => {
               const group = grouped.get(jobID)!;
@@ -84,7 +94,7 @@ export function JobList({ filters }: { filters: JobFilters }) {
           </JobGroup>
         ))}
       </ReadState>
-      <Pager paging={paging} page={query.data} label="jobs" busy={query.isFetching} />
+      <LoadMore read={query} label="jobs" />
     </>
   );
 }

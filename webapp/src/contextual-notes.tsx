@@ -1,8 +1,8 @@
 import { Link } from 'react-router';
-import { useQuery } from '@tanstack/react-query';
 import { sessionIdentity } from './browser-session';
 import { PageSkeleton } from './loading';
-import { Pager, ReadState, signalFor, usePaging, useWorkspace, type Session } from './workspace';
+import { LoadMore, usePages } from './paged-read';
+import { ReadState, signalFor, useWorkspace, type Session } from './workspace';
 import type { NoteOptions, NoteSummary, Page } from './types';
 import './coordination.css';
 
@@ -15,11 +15,11 @@ export function contextualNoteScope(target: NoteTarget): NoteScope | undefined {
     return { job_id: target.jobId };
   return undefined;
 }
-export function contextualNotesQuery(session: Session, key: readonly string[], scope: NoteScope, cursor = '') {
+export function contextualNotesQuery(session: Session, key: readonly string[], scope: NoteScope) {
   const options: NoteOptions = { ...scope, status: 'pending', limit: 5 };
   return {
-    queryKey: [...key, 'notes', options, cursor],
-    queryFn: ({ signal }: { signal: AbortSignal }) =>
+    queryKey: [...key, 'notes', options],
+    read: (cursor: string, signal: AbortSignal) =>
       session.api.notes({ ...options, ...(cursor ? { cursor } : {}) }, signalFor(session, signal)),
     staleTime: Infinity,
   };
@@ -57,15 +57,11 @@ export function ContextualNotes(target: NoteTarget & { initialPage?: Page<NoteSu
 }
 function PendingNotes({ scope, initialPage }: { scope: NoteScope; initialPage?: Page<NoteSummary> }) {
   const { session, key, home } = useWorkspace();
-  const paging = usePaging();
-  const query = useQuery({
-    ...contextualNotesQuery(session, key, scope, paging.cursor),
-    enabled: !initialPage || paging.cursor !== '',
-  });
-  const page = paging.cursor === '' && initialPage ? initialPage : query.data;
+  const query = usePages({ ...contextualNotesQuery(session, key, scope), first: initialPage });
+  const page = query.data;
   const pending = !page && query.isPending;
-  const error = paging.cursor === '' && initialPage ? null : query.error;
-  if (!pending && !error && page && page.items.length === 0 && !page.has_more && paging.number === 1)
+  const error = query.error;
+  if (!pending && !error && page && page.items.length === 0 && !page.has_more)
     // A worker's page links to its notes under History.
     return 'worker_id' in scope ? null : (
       <p className="contextual-notes-history">
@@ -87,9 +83,7 @@ function PendingNotes({ scope, initialPage }: { scope: NoteScope; initialPage?: 
           <p className="empty-line">No pending notes on this page.</p>
         )}
       </ReadState>
-      {(paging.number > 1 || page?.has_more) && (
-        <Pager paging={paging} page={page} label="pending notes" busy={query.isFetching} />
-      )}
+      <LoadMore read={query} label="pending notes" />
     </section>
   );
 }

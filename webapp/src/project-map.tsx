@@ -4,7 +4,8 @@ import { historyPages, useHistoryPage, records, useRecord } from './project-read
 import { Link, useParams } from 'react-router';
 import { replaceEqualDeep, useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { InfiniteData } from '@tanstack/react-query';
-import { Pager, ReadState, signalFor, usePaging, useWorkspace } from './workspace';
+import { LoadMore, usePages } from './paged-read';
+import { ReadState, signalFor, useWorkspace } from './workspace';
 import { useProjectHeading } from './presentation-context';
 import { ProjectLanding } from './project-landing';
 import { ProjectNow } from './project-now';
@@ -382,22 +383,29 @@ export function MapSummaryRows({ rows, home }: { rows: ProjectMapSummary[]; home
 
 function MapList({ kind, archived }: { kind: ProjectMapKind | ''; archived: boolean }) {
   const { session, key, home } = useWorkspace();
-  const paging = usePaging();
-  const query = useQuery({
-    queryKey: [...key, 'map', kind, archived, paging.cursor],
-    queryFn: ({ signal }) =>
+  const query = usePages({
+    queryKey: [...key, 'map', kind, archived],
+    read: (cursor, signal) =>
       session.api.projectMapEntries(
-        { limit: pageSize, archived, ...(kind ? { kind } : {}), ...(paging.cursor ? { cursor: paging.cursor } : {}) },
+        { limit: pageSize, archived, ...(kind ? { kind } : {}), ...(cursor ? { cursor } : {}) },
         signalFor(session, signal),
       ),
     staleTime: Infinity,
   });
   return (
     <section className="panel">
-      <ReadState read={query} error={query.error} loading={query.isPending} empty={!query.data?.items.length}>
+      <ReadState
+        read={query}
+        error={query.error}
+        loading={query.isPending}
+        empty={
+          !query.data?.items.length &&
+          `No ${archived ? 'archived ' : ''}${kind ? `${kindLabel(kind).toLowerCase()} ` : ''}entries.`
+        }
+      >
         <MapSummaryRows rows={query.data?.items ?? []} home={home} />
       </ReadState>
-      <Pager paging={paging} page={query.data} label="map entries" busy={query.isFetching} />
+      <LoadMore read={query} label="map entries" />
     </section>
   );
 }
@@ -524,14 +532,19 @@ export function ProjectMapEntryView() {
 }
 
 function MapHistory({ entryId }: { entryId: string }) {
-  const { query, paging, home } = useHistoryPage(historyPages.map, entryId);
+  const { query, home } = useHistoryPage(historyPages.map, entryId);
   return (
     <div className="brief">
       <h3>Map revision history</h3>
-      <ReadState read={query} error={query.error} loading={query.isPending} empty={!query.data?.items.length}>
+      <ReadState
+        read={query}
+        error={query.error}
+        loading={query.isPending}
+        empty={!query.data?.items.length && 'This entry has no earlier versions.'}
+      >
         <MapHistoryRows rows={query.data?.items ?? []} home={home} entryId={entryId} />
       </ReadState>
-      <Pager paging={paging} page={query.data} label="map history" busy={query.isFetching} />
+      <LoadMore read={query} label="map history" />
     </div>
   );
 }

@@ -5,7 +5,8 @@ import { retainedJobID, retainedPrimaryID } from './api';
 import type { FormEvent, ReactNode } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router';
 import { useQuery } from '@tanstack/react-query';
-import { Pager, ReadState, signalFor, usePaging, useWorkspace } from './workspace';
+import { LoadMore, usePages } from './paged-read';
+import { ReadState, signalFor, useWorkspace } from './workspace';
 import { WorkerRoleBriefPanel } from './worker-role-brief';
 import { ProjectRolesPanel } from './project-roles';
 import type {
@@ -219,12 +220,12 @@ function RecordedBy({ row }: { row: { actor_id: string; actor_worker_id: string;
   );
 }
 function PauseHistory({ workerId }: { workerId: string }) {
-  const { query, paging } = useHistoryPage(historyPages.pause, workerId);
+  const { query } = useHistoryPage(historyPages.pause, workerId);
   return (
     <div className="coordination-history">
       <h4>Pause history</h4>
       <ReadState read={query} error={query.error} loading={query.isPending} empty={false}>
-        {!query.data?.items.length && <p className="empty-line">None</p>}
+        {!query.data?.items.length && <p className="empty-line">Never paused.</p>}
         <ol>
           {query.data?.items.map((row) => (
             <li key={row.revision}>
@@ -235,19 +236,17 @@ function PauseHistory({ workerId }: { workerId: string }) {
           ))}
         </ol>
       </ReadState>
-      {(paging.number > 1 || query.data?.has_more) && (
-        <Pager paging={paging} page={query.data} label="pause history" busy={query.isFetching} />
-      )}
+      <LoadMore read={query} label="pause history" />
     </div>
   );
 }
 function PrimaryHistory({ workerId }: { workerId: string }) {
-  const { query, paging, home } = useHistoryPage(historyPages.primary, workerId);
+  const { query, home } = useHistoryPage(historyPages.primary, workerId);
   return (
     <div className="coordination-history">
       <h4>Primary job history</h4>
       <ReadState read={query} error={query.error} loading={query.isPending} empty={false}>
-        {!query.data?.items.length && <p className="empty-line">None</p>}
+        {!query.data?.items.length && <p className="empty-line">Never had a primary job.</p>}
         <ol>
           {query.data?.items.map((row) => (
             <li key={row.revision}>
@@ -257,9 +256,7 @@ function PrimaryHistory({ workerId }: { workerId: string }) {
           ))}
         </ol>
       </ReadState>
-      {(paging.number > 1 || query.data?.has_more) && (
-        <Pager paging={paging} page={query.data} label="primary job history" busy={query.isFetching} />
-      )}
+      <LoadMore read={query} label="primary job history" />
     </div>
   );
 }
@@ -405,7 +402,9 @@ function NotesBrowser({ params, change }: { params: URLSearchParams; change: (va
           />
           Include this worker’s assigned jobs
         </label>
-        <button type="submit">Apply note filters</button>
+        <button className="primary" type="submit">
+          Apply note filters
+        </button>
         {formError && (
           <p className="notice" role="alert">
             {formError}
@@ -422,24 +421,30 @@ function NotesBrowser({ params, change }: { params: URLSearchParams; change: (va
     </div>
   );
 }
+/** Names what is missing, and that filters are hiding the rest. */
+function noNotes({ status = 'pending', worker_id, job_id, phase, kind }: NoteOptions): string {
+  const which = status === 'all' ? '' : `${status} `;
+  return `No ${which}notes${worker_id || job_id || phase || kind ? ' match these filters' : ''}.`;
+}
 function NotesList({ options }: { options: NoteOptions }) {
   const { session, key, home } = useWorkspace();
-  const paging = usePaging();
-  const query = useQuery({
-    queryKey: [...key, 'notes', options, paging.cursor],
-    queryFn: ({ signal }) =>
-      session.api.notes(
-        { ...options, limit: pageSize, ...(paging.cursor ? { cursor: paging.cursor } : {}) },
-        signalFor(session, signal),
-      ),
+  const query = usePages({
+    queryKey: [...key, 'notes', options],
+    read: (cursor, signal) =>
+      session.api.notes({ ...options, limit: pageSize, ...(cursor ? { cursor } : {}) }, signalFor(session, signal)),
     staleTime: Infinity,
   });
   return (
     <section className="panel">
-      <ReadState read={query} error={query.error} loading={query.isPending} empty={!query.data?.items.length}>
+      <ReadState
+        read={query}
+        error={query.error}
+        loading={query.isPending}
+        empty={!query.data?.items.length && noNotes(options)}
+      >
         <NoteSummaryRows rows={query.data?.items ?? []} home={home} />
       </ReadState>
-      <Pager paging={paging} page={query.data} label="notes" busy={query.isFetching} />
+      <LoadMore read={query} label="notes" />
     </section>
   );
 }
@@ -596,14 +601,19 @@ export function NoteHistoryRows({ rows, home, noteId }: { rows: NoteHistorySumma
   );
 }
 function NoteHistory({ noteId }: { noteId: string }) {
-  const { query, paging, home } = useHistoryPage(historyPages.note, noteId);
+  const { query, home } = useHistoryPage(historyPages.note, noteId);
   return (
     <div className="coordination-history">
       <h3>Note history</h3>
-      <ReadState read={query} error={query.error} loading={query.isPending} empty={!query.data?.items.length}>
+      <ReadState
+        read={query}
+        error={query.error}
+        loading={query.isPending}
+        empty={!query.data?.items.length && 'This note has no earlier versions.'}
+      >
         <NoteHistoryRows rows={query.data?.items ?? []} home={home} noteId={noteId} />
       </ReadState>
-      <Pager paging={paging} page={query.data} label="note history" busy={query.isFetching} />
+      <LoadMore read={query} label="note history" />
     </div>
   );
 }

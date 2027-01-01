@@ -1,7 +1,8 @@
 import { useQuery, type UseQueryOptions } from '@tanstack/react-query';
 import type { Api } from './api';
 import type { Page, PageOptions } from './types';
-import { signalFor, usePaging, useWorkspace } from './workspace';
+import { usePages } from './paged-read';
+import { signalFor, useWorkspace } from './workspace';
 
 type ProjectRecord<T> = {
   key: string;
@@ -39,7 +40,7 @@ type History<T> = {
   read: (api: Api, id: string, page: PageOptions, signal: AbortSignal) => Promise<Page<T>>;
 };
 
-// Metadata refresh uses the same prefix as the read, across every cursor for the record.
+// Metadata refresh uses the same prefix as the read, however much of the record is open.
 export const historyPages = {
   pause: { key: 'worker-pause-history', read: (api, ...args) => api.workerPauseHistory(...args) },
   primary: { key: 'worker-primary-history', read: (api, ...args) => api.workerPrimaryHistory(...args) },
@@ -51,14 +52,13 @@ export const historyPages = {
 
 export function useHistoryPage<T>(history: History<T>, id: string) {
   const { session, key, home } = useWorkspace();
-  const paging = usePaging();
-  const page = { limit: 20, ...(paging.cursor ? { cursor: paging.cursor } : {}) };
-  const query = useQuery({
-    queryKey: [...key, history.key, id, paging.cursor],
-    queryFn: ({ signal }) => history.read(session.api, id, page, signalFor(session, signal)),
+  const query = usePages({
+    queryKey: [...key, history.key, id],
+    read: (cursor, signal) =>
+      history.read(session.api, id, { limit: 20, ...(cursor ? { cursor } : {}) }, signalFor(session, signal)),
     staleTime: Infinity,
     gcTime: 0,
     refetchOnMount: 'always',
   });
-  return { query, paging, home };
+  return { query, home };
 }

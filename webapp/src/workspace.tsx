@@ -1,6 +1,6 @@
 import { isRecoverableRead } from './read-retry';
 import { TryAgain } from './recovery-notice';
-import { createContext, useContext, useEffect, useState } from 'react';
+import { createContext, useContext, useEffect } from 'react';
 import type { ReactNode } from 'react';
 import { ApiError } from './api';
 import { PageSkeleton } from './loading';
@@ -9,7 +9,7 @@ import type { VisitorParts } from './visitor-api';
 import type { BrowserSessionBinding } from './browser-session';
 import { terminalBrowserSession } from './browser-session';
 import type { BrowserActionMemory } from './browser-actions';
-import type { Page, PresentationSnapshot, Project, Worker } from './types';
+import type { PresentationSnapshot, Project, Worker } from './types';
 
 export type Session = {
   api: Api;
@@ -68,77 +68,18 @@ export function errorText(error: unknown): string {
   return 'Couldn’t load this information.';
 }
 
-export function usePaging(scope = '') {
-  const [stored, setState] = useState({ scope, trail: [''], index: 0 });
-  const state = stored.scope === scope ? stored : { scope, trail: [''], index: 0 };
-  if (stored.scope !== scope) setState(state);
-  return {
-    cursor: state.trail[state.index],
-    number: state.index + 1,
-    reloadRetained: false,
-    previous: () => setState((value) => ({ ...value, index: Math.max(0, value.index - 1) })),
-    next: (cursor: string) =>
-      setState((value) => ({
-        scope,
-        trail: [...value.trail.slice(0, value.index + 1), cursor],
-        index: value.index + 1,
-      })),
-  };
-}
-export function Pager({
-  paging,
-  page,
-  label,
-  busy,
-}: {
-  paging: ReturnType<typeof usePaging>;
-  page?: Page<unknown>;
-  label: string;
-  busy: boolean;
-}) {
-  return (
-    <div className="pager" data-browser-window-unsafe={paging.number > 1 && !paging.reloadRetained}>
-      <span>
-        Page {paging.number}
-        {page && !page.has_more ? ` of ${paging.number}` : ''}
-        {page ? ` (${page.items.length} ${page.items.length === 1 ? 'item' : 'items'})` : ''}
-      </span>
-      <div>
-        <button
-          type="button"
-          aria-label={`Previous ${label}`}
-          disabled={paging.number === 1 || busy}
-          onClick={paging.previous}
-        >
-          Previous
-        </button>
-        <button
-          type="button"
-          aria-label={`Next ${label}`}
-          disabled={!page?.has_more || !page.cursor || busy}
-          onClick={() => {
-            if (page?.cursor) paging.next(page.cursor);
-          }}
-        >
-          Next
-        </button>
-      </div>
-    </div>
-  );
-}
 export function ReadState({
   error,
   loading,
   empty,
-  emptyText = 'Nothing here yet.',
   children,
   read,
   retained = read?.data !== undefined,
 }: {
   error: unknown;
   loading: boolean;
-  empty: boolean;
-  emptyText?: string;
+  /** What to say when there is nothing to show, naming what is missing. */
+  empty: string | false | undefined;
   children: ReactNode;
   read?: { data?: unknown; isFetching?: boolean; refetch?: () => unknown };
   retained?: boolean;
@@ -161,6 +102,6 @@ export function ReadState({
       </div>
     );
   if (loading) return <PageSkeleton />;
-  if (empty) return <p className="empty">{emptyText}</p>;
+  if (empty) return <p className="empty">{empty}</p>;
   return <>{children}</>;
 }

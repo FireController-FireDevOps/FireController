@@ -35,8 +35,7 @@
 .browser-action-form > button {
   justify-self: start;
 }
-.recipient-actions,
-.action-buttons {
+.recipient-actions {
   display: flex;
   gap: 8px;
   flex-wrap: wrap;
@@ -49,11 +48,6 @@
   flex-basis: 100%;
   margin: 4px 0;
 }
-.action-success {
-  color: var(--fc-surface_text, #252833);
-  font-size: var(--text-l);
-  margin: 8px 0;
-}
 .appearance-editor {
   max-width: 760px;
 }
@@ -63,15 +57,6 @@
 @media (max-width: 600px) {
   .browser-action-form {
     gap: 10px;
-  }
-  .action-buttons {
-    align-items: stretch;
-  }
-  .action-buttons button {
-    flex: 1 1 150px;
-  }
-  .recipient-actions button {
-    flex: 1 1 auto;
   }
 }
 
@@ -358,6 +343,9 @@ h3 + .operator-setting {
   align-items: center;
   gap: 6px;
 }
+.credential-actions .inline-form > .action-buttons {
+  flex-basis: 100%;
+}
 .credential-actions {
   justify-content: flex-end;
 }
@@ -369,12 +357,12 @@ h3 + .operator-setting {
 }
 .credential-add {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   align-items: end;
   gap: 10px 14px;
   padding-bottom: 14px;
 }
-.credential-add > :not(label, button) {
+.credential-add > :not(label) {
   grid-column: 1 / -1;
   margin: 0;
 }
@@ -393,13 +381,10 @@ h3 + .operator-setting {
   display: flex;
   order: 1;
   align-items: center;
-  grid-column: 1 / 3;
+  grid-column: 1 / -1;
   white-space: nowrap;
 }
-.credential-add > button {
-  order: 1;
-}
-.credential-add > :is(.action-success, .notice) {
+.credential-add > .action-buttons {
   order: 2;
 }
 .settings-section
@@ -409,14 +394,12 @@ h3 + .operator-setting {
   min-height: 40px;
 }
 .worker-create {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: end;
+  display: grid;
   gap: 12px;
 }
 .worker-create label {
   display: grid;
-  flex: 0 1 320px;
+  max-width: 320px;
   gap: 5px;
   font-weight: 650;
 }
@@ -483,9 +466,6 @@ h3 + .operator-setting {
   .credential-add > .checkbox-label {
     order: 0;
     grid-column: auto;
-  }
-  .credential-add > button {
-    justify-self: start;
   }
 }
 

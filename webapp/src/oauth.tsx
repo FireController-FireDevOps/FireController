@@ -1,3 +1,4 @@
+import { ConfirmButton, FormButtons } from './form-actions';
 import { TryAgain } from './recovery-notice';
 import { useCallback, useEffect, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
@@ -305,6 +306,9 @@ function OAuthConsent() {
               <button type="button" disabled={busy} onClick={() => void decide('deny')}>
                 Deny
               </button>
+              {!busy && !ready && (view.projects ?? []).length > 0 && (
+                <span className="button-reason">Choose a project and who it acts as first.</span>
+              )}
             </p>
             <p className="field-note">
               You can disconnect this app later from <a href="/oauth/apps">Connected apps</a>.
@@ -386,6 +390,8 @@ function AppProjectWorkers({
   const [all, setAll] = useState(project.all_workers);
   const [chosen, setChosen] = useState(project.worker_ids);
   const [busy, setBusy] = useState(false);
+  const [saved, setSaved] = useState(false);
+  const none = !all && chosen.length === 0;
   const names = project.all_workers ? 'All workers, including new ones' : [...project.worker_names].sort().join(', ');
   async function save() {
     setBusy(true);
@@ -395,6 +401,7 @@ function AppProjectWorkers({
         { method: 'PUT', body: JSON.stringify({ all, worker_ids: all ? [] : chosen }) },
       );
       setEditing(false);
+      setSaved(true);
       onChanged();
     } catch (error) {
       onFailure(error as PageError);
@@ -418,11 +425,17 @@ function AppProjectWorkers({
               onClick={() => {
                 setAll(project.all_workers);
                 setChosen(project.worker_ids);
+                setSaved(false);
                 setEditing(true);
               }}
             >
               Change workers
             </button>
+          )}
+          {saved && !editing && (
+            <p className="action-success tone-good" role="status">
+              Saved
+            </p>
           )}
         </td>
       </tr>
@@ -440,20 +453,22 @@ function AppProjectWorkers({
                   setChosen(nextWorkers);
                 }}
               />
-              <button type="button" disabled={busy || (!all && chosen.length === 0)} onClick={() => void save()}>
-                {busy ? 'Saving…' : 'Save'}
-              </button>{' '}
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => {
-                  setEditing(false);
-                  setAll(project.all_workers);
-                  setChosen(project.worker_ids);
-                }}
-              >
-                Cancel
-              </button>
+              <FormButtons reason={!busy && none && 'Choose a worker first.'}>
+                <button type="button" className="primary" disabled={busy || none} onClick={() => void save()}>
+                  {busy ? 'Saving…' : 'Save'}
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => {
+                    setEditing(false);
+                    setAll(project.all_workers);
+                    setChosen(project.worker_ids);
+                  }}
+                >
+                  Cancel
+                </button>
+              </FormButtons>
             </div>
           </td>
         </tr>
@@ -475,7 +490,6 @@ function ConnectedApps() {
   useEffect(load, [load]);
 
   async function disconnect(app: ConnectedApp) {
-    if (!window.confirm(`Disconnect ${app.client_name}? It loses access immediately.`)) return;
     setBusy(app.id);
     try {
       await call(`/api/v1/oauth/apps/${encodeURIComponent(app.id)}`, { method: 'DELETE' });
@@ -518,9 +532,16 @@ function ConnectedApps() {
                     )}
                   </span>
                   {app.can_disconnect ? (
-                    <button type="button" disabled={busy !== ''} onClick={() => void disconnect(app)}>
-                      {busy === app.id ? 'Disconnecting…' : 'Disconnect'}
-                    </button>
+                    <FormButtons>
+                      <ConfirmButton
+                        label="Disconnect"
+                        confirm="Confirm disconnect"
+                        busyLabel="Disconnecting…"
+                        action={{ busy: busy === app.id, locked: busy === app.id }}
+                        disabled={busy !== ''}
+                        run={() => void disconnect(app)}
+                      />
+                    </FormButtons>
                   ) : (
                     <small className="muted">Covers a project you do not manage</small>
                   )}

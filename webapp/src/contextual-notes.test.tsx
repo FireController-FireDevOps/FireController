@@ -34,18 +34,22 @@ function environment(project = 'project_one', read = vi.fn()) {
   const session = { controller: new AbortController(), api: { notes: read } } as unknown as Session;
   return { key, session, read };
 }
+const firstPage = ({ queryKey, read }: ReturnType<typeof contextualNotesQuery>) => ({
+  queryKey: [...queryKey, ''],
+  queryFn: ({ signal }: { signal: AbortSignal }) => read('', signal),
+  staleTime: Infinity,
+});
 function renderPanel(
   value?: Page<NoteSummary>,
   error?: Error,
   target: { workerId: string } | { jobId: string } = { workerId: 'worker_one' },
   project = 'project_one',
   read = vi.fn(),
-  cursor = '',
 ) {
   const env = environment(project, read);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, retryOnMount: false } } });
   const scope = contextualNoteScope(target)!;
-  const options = contextualNotesQuery(env.session, env.key, scope, cursor);
+  const options = firstPage(contextualNotesQuery(env.session, env.key, scope));
   if (value) client.setQueryData(options.queryKey, value);
   if (error) client.getQueryCache().build(client, options).setState({ status: 'error', error });
   try {
@@ -87,33 +91,12 @@ describe('contextual pending notes', () => {
     expect(failed).not.toContain('PRIVATE_RAW_ERROR');
     expect(failed).toContain('View all notes and history');
   });
-  it('keeps Previous available when a continuation read fails before caching data', () => {
-    const paging = vi.spyOn(workspace, 'usePaging').mockReturnValue({
-      cursor: 'cursor_next',
-      number: 2,
-      reloadRetained: false,
-      previous: vi.fn(),
-      next: vi.fn(),
-    });
-    try {
-      const failed = renderPanel(
-        undefined,
-        new Error('PRIVATE_RAW_ERROR'),
-        { workerId: 'worker_one' },
-        'project_one',
-        vi.fn(),
-        'cursor_next',
-      );
-      expect(failed).toContain('role="alert"');
-      expect(failed).not.toContain('PRIVATE_RAW_ERROR');
-      expect(failed).toContain('Page 2');
-      expect(failed).toContain('aria-label="Previous pending notes"');
-      expect(failed).not.toContain('aria-label="Previous pending notes" disabled');
-      expect(failed).toContain('aria-label="Next pending notes" disabled');
-    } finally {
-      paging.mockRestore();
-    }
-    expect(renderPanel(undefined, new Error('PRIVATE_RAW_ERROR'))).not.toContain('Previous pending notes');
+  it('offers Load more only when more notes are waiting', () => {
+    expect(renderPanel({ items: [note], has_more: true, cursor: 'cursor_next' })).toContain(
+      '>Load more pending notes</button>',
+    );
+    expect(renderPanel({ items: [note], has_more: false })).not.toContain('Load more');
+    expect(renderPanel(undefined, new Error('PRIVATE_RAW_ERROR'))).not.toContain('Load more');
   });
   it('keeps empty job history explicitly linked to its project and target without an archive read', () => {
     for (const project of ['project_one', 'project_two']) {
@@ -133,7 +116,7 @@ describe('contextual pending notes', () => {
     expect(html).toContain('href="/projects/project_one/notes/note_one"');
     expect(html).toContain('Read note');
     expect(html).toContain('status=all&amp;worker_id=worker_one');
-    expect(html).toContain('Next pending notes');
+    expect(html).toContain('>Load more pending notes</button>');
     expect(html).not.toMatch(/Worker selector|Job selector|Revision|include_assigned_jobs|<script/u);
     expect(html.replace(/<[^>]*>/gu, '')).not.toContain('worker_one');
     const job = renderPanel({ items: [{ ...note, worker_id: '', job_id: 'job_one' }], has_more: false }, undefined, {
@@ -155,14 +138,9 @@ describe('contextual pending notes', () => {
   it('sends one finite pending read with an explicit direct target and cancellation', async () => {
     const env = environment();
     env.read.mockResolvedValue(empty);
-    const query = contextualNotesQuery(
-      env.session,
-      env.key,
-      contextualNoteScope({ workerId: 'worker_one' })!,
-      'cursor_one',
-    );
+    const query = contextualNotesQuery(env.session, env.key, contextualNoteScope({ workerId: 'worker_one' })!);
     const request = new AbortController();
-    await query.queryFn({ signal: request.signal });
+    await query.read('cursor_one', request.signal);
     expect(env.read).toHaveBeenCalledTimes(1);
     const [options, signal] = env.read.mock.calls[0];
     expect(options).toEqual({
@@ -203,15 +181,11 @@ describe('contextual pending notes', () => {
           })
           .mockImplementation(() => newRead.promise);
       const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-      const oldOptions = contextualNotesQuery(
-        oldEnv.session,
-        oldEnv.key,
-        contextualNoteScope({ workerId: 'worker_one' })!,
+      const oldOptions = firstPage(
+        contextualNotesQuery(oldEnv.session, oldEnv.key, contextualNoteScope({ workerId: 'worker_one' })!),
       );
-      const nextOptions = contextualNotesQuery(
-        nextEnv.session,
-        nextEnv.key,
-        contextualNoteScope({ workerId: 'worker_two' })!,
+      const nextOptions = firstPage(
+        contextualNotesQuery(nextEnv.session, nextEnv.key, contextualNoteScope({ workerId: 'worker_two' })!),
       );
       const observer = new QueryObserver(client, oldOptions);
       const stop = observer.subscribe(() => {});

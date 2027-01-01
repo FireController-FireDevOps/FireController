@@ -6,7 +6,8 @@ import { ApiError } from './api';
 import { terminalBrowserSession } from './browser-session';
 import { EditorialMarkdown } from './editorial-markdown';
 import { RelativeTime } from './relative-time';
-import { errorText, Pager, signalFor, usePaging, useWorkspace } from './workspace';
+import { LoadMore, pagesUnsafe, usePages } from './paged-read';
+import { errorText, signalFor, useWorkspace } from './workspace';
 import { retryOverloaded } from './read-retry';
 import { Chip } from './chip';
 import './review-deferred-findings.css';
@@ -107,15 +108,14 @@ export function useDeferredTotal(number?: number, enabled = true) {
 // list: real findings left for later. They never block a PR.
 function DeferredList({ number }: { number?: number }) {
   const { session, key, fail } = useWorkspace();
-  const paging = usePaging(JSON.stringify([key, 'deferred', number ?? 'all']));
-  const query = useQuery({
-    queryKey: [...deferredQueryKey(key, number), paging.cursor],
-    queryFn: ({ signal }) =>
+  const query = usePages({
+    queryKey: deferredQueryKey(key, number),
+    read: (cursor, signal) =>
       session.api.reviewDeferredFindings(
         {
           ...(number === undefined ? {} : { pullNumber: number }),
           limit: 20,
-          ...(paging.cursor ? { cursor: paging.cursor } : {}),
+          ...(cursor ? { cursor } : {}),
         },
         signalFor(session, signal),
       ),
@@ -128,11 +128,7 @@ function DeferredList({ number }: { number?: number }) {
   const page = query.data;
   const terminal = query.error instanceof ApiError && terminalBrowserSession(query.error);
   const notice = query.error && (
-    <p
-      className="notice"
-      role="status"
-      data-browser-window-unsafe={terminal ? paging.number > 1 && !paging.reloadRetained : undefined}
-    >
+    <p className="notice" role="status" data-browser-window-unsafe={terminal ? pagesUnsafe(query) : undefined}>
       Deferred findings could not be loaded: {errorText(query.error)}
     </p>
   );
@@ -170,14 +166,7 @@ function DeferredList({ number }: { number?: number }) {
           Loading deferred findings…
         </p>
       )}
-      {(paging.number > 1 || page?.has_more) && (
-        <Pager
-          paging={paging}
-          page={query.error ? undefined : page}
-          label="deferred findings"
-          busy={query.isFetching}
-        />
-      )}
+      <LoadMore read={query} label="deferred findings" />
     </>
   );
 }

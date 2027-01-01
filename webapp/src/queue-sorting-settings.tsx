@@ -1,3 +1,4 @@
+import { FormButtons } from './form-actions';
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { QueueSorting, QueueSortingReceipt } from './api';
@@ -69,6 +70,7 @@ function QueueSortingEditor({
       })
       .finally(() => setRefreshing(false));
   });
+  const notice = <ActionNotice action={action} error={action.error} done={action.done} />;
   return (
     <form
       className="browser-action-form"
@@ -107,15 +109,17 @@ function QueueSortingEditor({
         dependency checks.
       </p>
       {writer ? (
-        <button type="submit" disabled={refreshing || action.locked || !initial.writable}>
-          {action.busy ? 'Saving…' : 'Save queue sorting'}
-        </button>
+        <FormButtons notice={notice}>
+          <button className="primary" type="submit" disabled={refreshing || action.locked || !initial.writable}>
+            {action.busy ? 'Saving…' : 'Save queue sorting'}
+          </button>
+        </FormButtons>
       ) : (
-        <p className="field-note">{readOnlyRefusal}</p>
+        <>
+          <p className="field-note">{readOnlyRefusal}</p>
+          {notice}
+        </>
       )}
-      <ActionNotice action={action} error={action.error} done={action.done}>
-        Queue sorting saved.
-      </ActionNotice>
     </form>
   );
 }

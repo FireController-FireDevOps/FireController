@@ -1,6 +1,6 @@
 import { TryAgain } from './recovery-notice';
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
-import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
+import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { Link, useSearchParams } from 'react-router';
 import { ApiError } from './api';
 import { terminalBrowserSession } from './browser-session';
@@ -9,7 +9,8 @@ import { RelativeTime } from './relative-time';
 import { findingSourceAnchor, severityLabels } from './review-finding-display';
 import { highlightParts, searchTerms } from './search-words';
 import type { SearchItem, SearchResults } from './types';
-import { errorText, Pager, ReadState, signalFor, usePaging, useWorkspace } from './workspace';
+import { LoadMore, usePages } from './paged-read';
+import { errorText, ReadState, signalFor, useWorkspace } from './workspace';
 import { isRecoverableRead, retryOverloaded } from './read-retry';
 import './search-page.css';
 
@@ -49,7 +50,7 @@ export function refreshSameSearch(
 }
 
 // Invalidate the cached first page without retrying the expired cursor,
-// then reset the paging trail so the next read starts a fresh ranking.
+// then fold the list back to it so the next read starts a fresh ranking.
 export function restartSearch(
   client: QueryClient,
   key: readonly string[],
@@ -150,13 +151,11 @@ function SearchGroup({ kind, label, results }: { kind: SearchKind; label: string
 function SearchResultsView({ query, kind }: { query: string; kind?: SearchKind }) {
   const { session, key } = useWorkspace();
   const client = useQueryClient();
-  const [restart, setRestart] = useState(0);
-  const paging = usePaging(JSON.stringify([key, kind, query, restart]));
-  const read = useQuery({
-    queryKey: [...searchQueryScope(key, query, kind), paging.cursor],
-    queryFn: ({ signal }) =>
+  const read = usePages({
+    queryKey: searchQueryScope(key, query, kind),
+    read: (cursor, signal) =>
       session.api.search(
-        { query, ...(kind ? { kind } : {}), ...(paging.cursor ? { cursor: paging.cursor } : {}) },
+        { query, ...(kind ? { kind } : {}), ...(cursor ? { cursor } : {}) },
         AbortSignal.any([signalFor(session, signal), session.projectController.signal]),
       ),
     staleTime: 30_000,
@@ -166,14 +165,15 @@ function SearchResultsView({ query, kind }: { query: string; kind?: SearchKind }
     read.data?.project_id === session.project.id && read.data.query === query && read.data.kind === kind
       ? read.data
       : undefined;
-  if (read.error instanceof ApiError && read.error.code === 'search_cursor_changed')
+  const failed = read.error ?? read.moreError;
+  if (failed instanceof ApiError && failed.code === 'search_cursor_changed')
     return (
       <div className="notice" role="alert">
         <p>Search results changed. Restart the search from the first page.</p>
         <button
           type="button"
           disabled={read.isFetching}
-          onClick={() => restartSearch(client, key, query, kind, () => setRestart((value) => value + 1))}
+          onClick={() => restartSearch(client, key, query, kind, read.reset)}
         >
           Restart search
         </button>
@@ -198,7 +198,6 @@ function SearchResultsView({ query, kind }: { query: string; kind?: SearchKind }
             <TryAgain disabled={read.isFetching} onClick={() => void read.refetch({ cancelRefetch: false })} />
           )}
         </div>
-        {kind && paging.number > 1 && <Pager paging={paging} label="matches" busy={read.isFetching} />}
       </>
     );
   const found = results ? results.counts.job + results.counts.note + results.counts.finding : 0;
@@ -240,14 +239,10 @@ function SearchResultsView({ query, kind }: { query: string; kind?: SearchKind }
           )}
           {!results.has_more && (kind ? results.counts[kind] : found) > 0 && results.items.length === 0 && (
             <section className="panel">
-              <p className="empty">
-                No current matches on this page. The indexed count may include records that have changed.
-              </p>
+              <p className="empty">No current matches. The indexed count may include records that have changed.</p>
             </section>
           )}
-          {kind && (paging.number > 1 || results.has_more) && (
-            <Pager paging={paging} page={results} label="matches" busy={read.isFetching} />
-          )}
+          {kind && <LoadMore read={read} label="matches" />}
         </>
       )}
     </ReadState>

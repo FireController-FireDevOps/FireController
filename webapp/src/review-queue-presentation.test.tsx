@@ -21,6 +21,7 @@ import {
   reviewQueueDistances,
   stackBreaks,
   reviewQueueHashTarget,
+  reviewQueuePages,
   reviewQueueQuery,
 } from './review-workspace';
 import type { VisitorParts } from './visitor-api';
@@ -151,20 +152,18 @@ const stackedReviews = (): NextReviews => {
 it('guards a cold queue continuation only when its window could not be retained', () => {
   const window = vi.spyOn(reloadWindow, 'useReloadWindow');
   const setWindow = vi.fn();
-  const initial = { trail: [''], index: 0, snapshot: 'current' };
-  const continued = { trail: ['', 'cursor-two'], index: 1, snapshot: 'snapshot-two' };
   const marker = 'data-browser-window-unsafe="true"';
   try {
-    window.mockReturnValue([initial, setWindow, false]);
+    window.mockReturnValue([1, setWindow, false]);
     expect(markup(<ReviewQueueView history />)).not.toContain(marker);
 
-    window.mockReturnValue([continued, setWindow, false]);
+    window.mockReturnValue([2, setWindow, false]);
     const pending = markup(<ReviewQueueView history />);
     expect(pending).toContain('data-reading-ready="false"');
     expect(pending).toContain(marker);
-    expect(pending).not.toContain('Previous queue history');
+    expect(pending).not.toContain('Load more queue history');
 
-    window.mockReturnValue([continued, setWindow, true]);
+    window.mockReturnValue([2, setWindow, true]);
     expect(markup(<ReviewQueueView history />)).not.toContain(marker);
   } finally {
     window.mockRestore();
@@ -1325,24 +1324,24 @@ describe('truthful stored review presentation', () => {
     expect(html).toContain('Queue distance −01');
     expect(html).toContain('Queue distance −08');
     expect(html).toContain('Merged and closed PRs are shown newest first.');
-    expect(html).toContain('Next queue history');
+    expect(html).toContain('>Load more queue history</button>');
     expect(html).not.toContain(
       'Attempt states describe retained history. Limits show current settings; neither grants permission to request another review.',
     );
     expect(html).not.toContain('last 48 hours');
   });
-  it('isolates bounded recent and merged cursor reads by view and source snapshot', async () => {
+  it('isolates bounded recent and merged reads by view', async () => {
     const read = vi.fn().mockResolvedValue(queue([]));
     const session = { controller: new AbortController(), api: { reviewQueue: read } } as unknown as Session;
     const recent = reviewQueueQuery(session, key, 'recent');
-    const history = reviewQueueQuery(session, key, 'merged', 'older', 'snapshot');
+    const history = reviewQueuePages(session, key, 'merged');
     expect(recent.queryKey).toEqual([...key, 'reviews', 'current', 'queue', 'recent', '']);
-    expect(history.queryKey).toEqual([...key, 'reviews', 'snapshot', 'queue', 'merged', 'older']);
+    expect(history.queryKey).toEqual([...key, 'reviews', 'current', 'queue', 'merged']);
     await recent.queryFn({ signal: new AbortController().signal });
-    await history.queryFn({ signal: new AbortController().signal });
+    await history.read('older', new AbortController().signal);
     expect(read.mock.calls.map((call) => call[0])).toEqual([
       { limit: 20, view: 'recent' },
-      { limit: 20, view: 'merged', cursor: 'older' },
+      { limit: 50, view: 'merged', cursor: 'older' },
     ]);
     session.controller.abort();
     expect(read.mock.calls.every((call) => call[1].aborted)).toBe(true);

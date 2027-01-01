@@ -425,8 +425,8 @@ export function ActionNotice({
       </p>
     );
   return done ? (
-    <p className="action-success" role="status">
-      {children ?? 'Action recorded.'}
+    <p className="action-success tone-good" role="status">
+      {children ?? 'Saved'}
     </p>
   ) : null;
 }

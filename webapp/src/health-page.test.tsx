@@ -6,7 +6,7 @@ import { ApiError, type HealthIssue, type HealthIssueDetail, type HealthIssueLis
 import type { BackupHealth } from './backup-health-model';
 import { BrowserActionMemory } from './browser-actions';
 import { healthQueryKey } from './health-banner';
-import { applyConfirmedHealthResolution, HealthBrowsePanel, HealthPage } from './health-page';
+import { applyConfirmedHealthResolution, healthBrowsePage, HealthBrowsePanel, HealthPage } from './health-page';
 import type { Computer } from './generated/api-types';
 import { WorkspaceContext, type Session } from './workspace';
 
@@ -134,7 +134,7 @@ function renderBrowse(list: HealthIssueList, related = new Set<string>()) {
   } as unknown as Session;
   const key = healthQueryKey(session);
   const home = '/projects/project_home';
-  client.setQueryData([...key, 'browse', false, ''], list);
+  client.setQueryData([...key, 'browse', false, ''], healthBrowsePage(list));
   try {
     return renderToStaticMarkup(
       <QueryClientProvider client={client}>
@@ -168,7 +168,7 @@ describe('Opt-in health issue browser', () => {
     });
     expect(html).toContain(`/health/${open.id}?status=resolved`);
     expect(html).not.toContain('Resolve issue');
-    expect(html).not.toMatch(/aria-label="Next health issues"[^>]*disabled/u);
+    expect(html).toMatch(/aria-disabled="false"[^>]*>Load more health issues</u);
   });
 
   it('preserves next on a filtered-empty page without surfacing the associated issue', () => {
@@ -182,10 +182,10 @@ describe('Opt-in health issue browser', () => {
       },
       new Set([open.id]),
     );
-    expect(html).toContain('No issues to display on this page.');
+    expect(html).toContain('No open issues.');
     expect(html).not.toContain(open.id);
-    expect(html).toContain('aria-label="Next health issues"');
-    expect(html).not.toMatch(/aria-label="Next health issues"[^>]*disabled/u);
+    expect(html).toContain('>Load more health issues</button>');
+    expect(html).toMatch(/aria-disabled="false"[^>]*>Load more health issues</u);
   });
 
   it('pages platform faults from any project, and nothing without access', () => {
@@ -202,7 +202,7 @@ describe('Opt-in health issue browser', () => {
     const hidden = renderBrowse({ visible: false, operators_configured: false, issues: [open], page });
     expect(hidden).toContain('Paged browsing is unavailable');
     expect(hidden).not.toContain(open.id);
-    expect(hidden).toMatch(/aria-label="Next health issues"[^>]*disabled/u);
+    expect(hidden).not.toContain('Load more health issues');
   });
 });
 

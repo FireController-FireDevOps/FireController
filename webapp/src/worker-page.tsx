@@ -3,6 +3,7 @@ import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } fro
 import { Link, Navigate, useParams, useSearchParams } from 'react-router';
 import { lazyPage } from './lazy-page';
 import { JobList } from './job-list';
+import { Popup } from './popup';
 import { workerPath } from './record-names';
 import { scrollPaddingTop } from './header-edge';
 import { scrollToReadingTarget } from './reading-position';
@@ -12,7 +13,7 @@ import { conversationQuery, WorkerConversation, WorkerMessages, useInboxFeed } f
 import { rolesLine, useWorkerInboxes } from './worker-inboxes';
 import { WorkerChooser } from './worker-list';
 import { ReadState, useWorkspace } from './workspace';
-import { useQuery } from '@tanstack/react-query';
+import { usePages } from './paged-read';
 import './worker-page.css';
 
 const WorkerDetails = lazyPage(() => import('./coordination').then((page) => page.WorkerDetails));
@@ -41,13 +42,9 @@ function useWide(): boolean {
   );
 }
 
-/** On a phone, the worker's name opens the list of workers over the whole screen. */
+/** On a phone, the worker's name opens the list of workers. */
 export function WorkerSwitch({ worker, search }: { worker: WorkerInbox; search: string }) {
-  const dialog = useRef<HTMLDialogElement>(null);
   const [open, setOpen] = useState(false);
-  useEffect(() => {
-    if (open) dialog.current?.showModal();
-  }, [open]);
   return (
     <>
       <h2>
@@ -60,16 +57,9 @@ export function WorkerSwitch({ worker, search }: { worker: WorkerInbox; search: 
         </button>
       </h2>
       {open && (
-        <dialog ref={dialog} className="worker-picker" aria-label="Switch worker" onClose={() => setOpen(false)}>
-          <div className="worker-picker-top">
-            <h2>Switch worker</h2>
-            {/* First, so the keyboard doesn't open by itself. */}
-            <button type="button" autoFocus onClick={() => setOpen(false)}>
-              Close
-            </button>
-          </div>
+        <Popup heading="Switch worker" className="worker-picker" onClose={() => setOpen(false)}>
           <WorkerChooser search={search} selected={worker.worker_id} onPick={() => setOpen(false)} />
-        </dialog>
+        </Popup>
       )}
     </>
   );
@@ -195,12 +185,16 @@ export function ConversationLink() {
   const { conversationId = '' } = useParams();
   const workspace = useWorkspace();
   const workers = useWorkerInboxes();
-  const query = useQuery(conversationQuery(workspace, conversationId));
+  const query = usePages(conversationQuery(workspace, conversationId));
   const first = query.data?.items[0];
   const people = workers.data?.people_id;
   const worker = first && (first.recipient_worker_id === people ? first.sender_worker_id : first.recipient_worker_id);
   return (
-    <ReadState error={query.error ?? workers.error} loading={query.isPending || workers.isPending} empty={!worker}>
+    <ReadState
+      error={query.error ?? workers.error}
+      loading={query.isPending || workers.isPending}
+      empty={!worker && 'This conversation has no messages.'}
+    >
       {worker && (
         <Navigate
           replace

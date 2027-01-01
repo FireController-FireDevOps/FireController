@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router';
-import { queryOptions, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQueryClient } from '@tanstack/react-query';
 import { MessageComposer } from './browser-actions';
 import { EditorialMarkdown } from './editorial-markdown';
 import { CoalescedRefresh } from './live-refresh';
@@ -10,7 +10,8 @@ import { WorkerLink, workerPath } from './record-names';
 import { RelativeTime } from './relative-time';
 import type { InboxItem, InboxOptions, Message, WorkerInbox } from './types';
 import { useWorkerInboxes, workerInboxesQuery } from './worker-inboxes';
-import { Pager, ReadState, signalFor, usePaging, useWorkspace, type WorkspaceValue } from './workspace';
+import { LoadMore, usePages } from './paged-read';
+import { ReadState, signalFor, useWorkspace, type WorkspaceValue } from './workspace';
 import './job-questions.css';
 
 const pageSize = 20;
@@ -57,19 +58,17 @@ export function useInboxFeed(workerId: string): void {
 type Selection = Pick<InboxOptions, 'from' | 'kind' | 'handled' | 'unacknowledged'>;
 function useMessages(workerId: string, selection: Selection, enabled = true) {
   const { session, key } = useWorkspace();
-  const paging = usePaging();
-  const query = useQuery({
-    queryKey: [...key, 'inbox', workerId, selection, paging.cursor],
-    queryFn: ({ signal }) =>
+  return usePages({
+    queryKey: [...key, 'inbox', workerId, selection],
+    read: (cursor, signal) =>
       session.api.inbox(
         workerId,
-        { ...selection, limit: pageSize, newest: true, ...(paging.cursor ? { cursor: paging.cursor } : {}) },
+        { ...selection, limit: pageSize, newest: true, ...(cursor ? { cursor } : {}) },
         signalFor(session, signal),
       ),
     enabled,
     staleTime: Infinity,
   });
-  return { query, paging };
 }
 
 /** Who wrote a message: FireController, a person on the website or a worker. */
@@ -147,7 +146,7 @@ function MessageCard({ item, worker, waiting }: { item: InboxItem; worker: Worke
 }
 
 function MessageList({
-  read: { query, paging },
+  read: query,
   worker,
   waiting = false,
   label,
@@ -160,21 +159,13 @@ function MessageList({
   empty: string;
 }) {
   return (
-    <ReadState
-      read={query}
-      error={query.error}
-      loading={query.isPending}
-      empty={!query.data?.items.length}
-      emptyText={empty}
-    >
+    <ReadState read={query} error={query.error} loading={query.isPending} empty={!query.data?.items.length && empty}>
       <ul className="worker-messages">
         {query.data?.items.map((item) => (
           <MessageCard key={item.id} item={item} worker={worker} waiting={waiting} />
         ))}
       </ul>
-      {(paging.number > 1 || query.data?.has_more) && (
-        <Pager paging={paging} page={query.data} label={label} busy={query.isFetching} />
-      )}
+      <LoadMore read={query} label={label} />
     </ReadState>
   );
 }
@@ -200,22 +191,34 @@ export function WorkerMessages({ worker }: { worker: WorkerInbox }) {
   const questions = useMessages(id, { from: 'workers', kind: 'question', unacknowledged: true });
   const messages = useMessages(id, { from: 'workers', kind: 'report', unacknowledged: true });
   const handled = useMessages(id, { from: 'workers', handled: true });
-  const nothing = questions.query.data?.items.length === 0 && messages.query.data?.items.length === 0;
-  const some = (read: ReturnType<typeof useMessages>) => !read.query.data || read.query.data.items.length > 0;
+  const nothing = questions.data?.items.length === 0 && messages.data?.items.length === 0;
+  const some = (read: ReturnType<typeof useMessages>) => !read.data || read.data.items.length > 0;
   return (
     <div className="worker-inbox">
       {!worker.retired && <AskAboutThis page="worker" pageId={id} name={worker.name} />}
       <section className="question-section" aria-label="Waiting">
         <h3>Waiting</h3>
-        {nothing && questions.paging.number + messages.paging.number === 2 ? (
+        {nothing ? (
           <p className="empty">Nothing is waiting</p>
         ) : (
           <>
             {some(questions) && (
-              <MessageList read={questions} worker={worker} waiting label="questions" empty="No more questions" />
+              <MessageList
+                read={questions}
+                worker={worker}
+                waiting
+                label="questions"
+                empty="No questions are waiting"
+              />
             )}
-            {some(messages) && questions.query.data && (
-              <MessageList read={messages} worker={worker} waiting label="waiting messages" empty="No more messages" />
+            {some(messages) && questions.data && (
+              <MessageList
+                read={messages}
+                worker={worker}
+                waiting
+                label="waiting messages"
+                empty="No messages are waiting"
+              />
             )}
           </>
         )}
@@ -223,19 +226,24 @@ export function WorkerMessages({ worker }: { worker: WorkerInbox }) {
       </section>
       <section className="question-section" aria-label="Handled">
         <h3>Handled, newest first</h3>
-        <MessageList read={handled} worker={worker} label="handled messages" empty="Nothing yet" />
+        <MessageList
+          read={handled}
+          worker={worker}
+          label="handled messages"
+          empty="No messages have been handled yet"
+        />
       </section>
     </div>
   );
 }
 
-export function conversationQuery({ session, key }: Pick<WorkspaceValue, 'session' | 'key'>, id: string, cursor = '') {
-  return queryOptions({
-    queryKey: [...key, 'thread', id, cursor],
-    queryFn: ({ signal }) =>
+export function conversationQuery({ session, key }: Pick<WorkspaceValue, 'session' | 'key'>, id: string) {
+  return {
+    queryKey: [...key, 'thread', id],
+    read: (cursor: string, signal: AbortSignal) =>
       session.api.thread(id, { limit: pageSize, ...(cursor ? { cursor } : {}) }, signalFor(session, signal)),
     staleTime: Infinity,
-  });
+  };
 }
 
 /** One conversation, opened from a worker's inbox. */
@@ -248,13 +256,17 @@ export function WorkerConversation({
 }) {
   const workspace = useWorkspace();
   const people = useWorkerInboxes().data?.people_id;
-  const paging = usePaging();
-  const query = useQuery(conversationQuery(workspace, id, paging.cursor));
+  const query = usePages(conversationQuery(workspace, id));
   const to = (message: Message) =>
     message.recipient_worker_id === people ? 'Someone on the website' : <WorkerLink id={message.recipient_worker_id} />;
   return (
     <section aria-label="Conversation">
-      <ReadState read={query} error={query.error} loading={query.isPending} empty={!query.data?.items.length}>
+      <ReadState
+        read={query}
+        error={query.error}
+        loading={query.isPending}
+        empty={!query.data?.items.length && 'This conversation has no messages.'}
+      >
         <ol className="worker-messages">
           {query.data?.items.map((message) => (
             <li key={message.id} className="question-card">
@@ -281,9 +293,7 @@ export function WorkerConversation({
           ))}
         </ol>
       </ReadState>
-      {(paging.number > 1 || query.data?.has_more) && (
-        <Pager paging={paging} page={query.data} label="messages" busy={query.isFetching} />
-      )}
+      <LoadMore read={query} label="messages" />
     </section>
   );
 }

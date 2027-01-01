@@ -1,3 +1,4 @@
+import { FormButtons } from './form-actions';
 import { useBrowserDraft } from './browser-drafts';
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -134,7 +135,13 @@ function FixForm({ hold }: { hold: ReviewRecordHold }) {
           }}
         />
       </label>
-      <div className="action-buttons">
+      <FormButtons
+        notice={
+          <ActionNotice action={action} error={action.error} done={action.done}>
+            {check.length ? check.join(' ') : 'Saved'}
+          </ActionNotice>
+        }
+      >
         <button className="primary" type="submit" disabled={action.locked || (!action.locked && !valid)}>
           {action.busy ? 'Saving…' : option.label}
         </button>
@@ -151,10 +158,7 @@ function FixForm({ hold }: { hold: ReviewRecordHold }) {
         >
           Cancel
         </button>
-      </div>
-      <ActionNotice action={action} error={action.error} done={action.done}>
-        {check.length ? check.join(' ') : 'Saved.'}
-      </ActionNotice>
+      </FormButtons>
     </form>
   );
 }
