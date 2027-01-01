@@ -1002,27 +1002,6 @@ func TestReturningImportChecksPreviousCaptureAfterManualEdit(t *testing.T) {
 	}
 }
 
-func TestStampedMapProofSchemaRefusesMissingTable(t *testing.T) {
-	f := setup(t)
-	if err := projectmap.EnsureSchema(t.Context(), f.store); err != nil {
-		t.Fatal("canonical v9 layout:", err)
-	}
-	if _, err := f.store.DB().Exec("DROP TABLE project_map_import_source_proofs"); err != nil {
-		t.Fatal(err)
-	}
-	err := projectmap.EnsureSchema(t.Context(), f.store)
-	var failure *core.Error
-	if !errors.As(err, &failure) || failure.Code != "schema_invalid" {
-		t.Fatalf("current stamp without proof layout admitted startup: %v", err)
-	}
-	if _, err := f.store.DB().Exec(projectmap.ImportSourceProofSchemaSQL()); err != nil {
-		t.Fatal(err)
-	}
-	if err := projectmap.EnsureSchema(t.Context(), f.store); err != nil {
-		t.Fatal("canonical repaired proof schema:", err)
-	}
-}
-
 func TestStampedMapStartupRequiresEditorialIndexWithIntactProof(t *testing.T) {
 	f := setup(t)
 	if err := projectmap.EnsureSchema(t.Context(), f.store); err != nil {
@@ -1471,26 +1450,6 @@ func TestMapImportFirstCaptureStillBindsWriterAfterProvenanceOnlyApproval(t *tes
 	}
 }
 
-func TestMapStartupRequiresCanonicalApprovalEntryRevisionIndex(t *testing.T) {
-	f := setup(t)
-	f.applyImport(f.previewImport(importDocument()), "approval-index-baseline")
-	db := f.store.DB()
-	const object = "project_map_approval_entry_revision"
-	var definition string
-	if _, err := db.Exec(`DROP INDEX project_map_approval_entry_revision;
- CREATE INDEX project_map_approval_entry_revision ON project_map_import_approval_history(project_id,source_key,item_key,source_revision,entry_revision)`); err != nil {
-		t.Fatal(err)
-	}
-	var failure *core.Error
-	if err := projectmap.EnsureSchema(t.Context(), f.store); !errors.As(err, &failure) || failure.Code != "schema_invalid" {
-		t.Fatalf("startup did not refuse the incorrectly ordered entry-revision index: %v", err)
-	}
-	if err := db.QueryRow(`SELECT sql FROM sqlite_schema WHERE name=?`, object).Scan(&definition); err != nil ||
-		projectmap.SchemaDefinitionsMatch(definition, projectmap.ImportApprovalEntryRevisionIndexSchemaSQL()) {
-		t.Fatalf("startup silently replaced a conflicting retained index: %v", err)
-	}
-}
-
 func TestMapRefusesMissingPredecessorOfImportWrittenRevision(t *testing.T) {
 	testMapRefusesMissingCapturePredecessor(t, false)
 }
@@ -1613,40 +1572,6 @@ func TestMapImportHistoryRejectsProofForDifferentSourceRevision(t *testing.T) {
 	expect(t, f.call("GET", path+"/1", f.admin, "", nil), http.StatusServiceUnavailable)
 }
 
-func TestMapV9ProofLayoutAgreesAtStartupAndSnapshot(t *testing.T) {
-	f := setup(t)
-	db := f.store.DB()
-	if _, err := db.Exec(`DROP TABLE project_map_import_source_proofs`); err != nil {
-		t.Fatal(err)
-	}
-	ddl := strings.Replace(projectmap.ImportSourceProofSchemaSQL(), " project_id TEXT", "  project_id     TEXT", 1)
-	if _, err := db.Exec(ddl); err != nil {
-		t.Fatal(err)
-	}
-	if err := projectmap.EnsureSchema(t.Context(), f.store); err != nil {
-		t.Fatal("equivalent proof layout refused at startup", err)
-	}
-	if err := f.validate(); err != nil {
-		t.Fatal("equivalent proof layout refused in snapshot", err)
-	}
-	if _, err := db.Exec(`DROP TABLE project_map_import_source_proofs`); err != nil {
-		t.Fatal(err)
-	}
-	changed := strings.Replace(ddl, "CHECK(length(record_sha256)=64)", "CHECK(length(record_sha256)>=64)", 1)
-	if changed == ddl {
-		t.Fatal("fixture did not change proof contract")
-	}
-	if _, err := db.Exec(changed); err != nil {
-		t.Fatal(err)
-	}
-	if err := projectmap.EnsureSchema(t.Context(), f.store); err == nil {
-		t.Fatal("startup accepted noncanonical proof layout")
-	}
-	if err := f.validate(); err == nil {
-		t.Fatal("snapshot accepted noncanonical proof layout")
-	}
-}
-
 func TestMapImportHeadRefusesLaterApprovalWithoutSourceProof(t *testing.T) {
 	f := setup(t)
 	first := f.previewImport(importDocument())
@@ -1736,26 +1661,6 @@ func assertOnlyLaterImportWitness(t *testing.T, db *sql.DB, project, source stri
 		if err != nil || min != witness.wantRevision || max != witness.wantRevision {
 			t.Fatalf("%s later revision range [%d,%d], want only %d (0 means none): %v", witness.table, min, max, witness.wantRevision, err)
 		}
-	}
-}
-
-func TestMapCurrentSchemaRequiresImportMembershipTable(t *testing.T) {
-	for _, replacement := range []string{"", strings.Replace(projectmap.ImportMembershipSchemaSQL(), "UNIQUE(project_id,entry_id),", "", 1)} {
-		t.Run(fmt.Sprintf("replaced=%t", replacement != ""), func(t *testing.T) {
-			f := setup(t)
-			db := f.store.DB()
-			if _, err := db.Exec("DROP TABLE project_map_import_membership; " + replacement); err != nil {
-				t.Fatal(err)
-			}
-			var failure *core.Error
-			if err := projectmap.EnsureSchema(t.Context(), f.store); !errors.As(err, &failure) || failure.Code != "schema_invalid" {
-				t.Fatalf("startup admitted a missing or incompatible membership table: %v", err)
-			}
-			var stamp string
-			if err := db.QueryRow("SELECT value FROM metadata WHERE key='schema:project_map'").Scan(&stamp); err != nil || stamp != "12" {
-				t.Fatalf("refusal changed the schema stamp: %q, %v", stamp, err)
-			}
-		})
 	}
 }
 

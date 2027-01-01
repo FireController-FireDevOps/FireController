@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/fixturestore"
 	"github.com/FireController-FireDevOps/FireController/internal/inbox"
 	"github.com/FireController-FireDevOps/FireController/internal/jobs"
 	_ "modernc.org/sqlite"
@@ -132,10 +133,8 @@ func TestJobHistoryEligibility(t *testing.T) {
 // batch boundary; live schema and restore compatibility are tested separately.
 func installProgressRetentionTestIndexes(t *testing.T, db *sql.DB) {
 	t.Helper()
-	for _, ddl := range []string{jobs.ProgressSchemaSQL()[2], jobs.ProgressRetentionIndexSQL} {
-		if _, err := db.Exec(ddl); err != nil {
-			t.Fatal(err)
-		}
+	if _, err := db.Exec(fixturestore.SchemaSQL(t, "job_progress_history_project_job_sequence", "job_progress_history_retention")); err != nil {
+		t.Fatal(err)
 	}
 }
 

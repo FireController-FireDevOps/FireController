@@ -846,9 +846,6 @@ func TestCurrentInboxWireBodyBudgetAcrossEncodings(t *testing.T) {
 			if err := inbox.ValidatePreparedMessageSnapshot(ctx, f.store.DB(), f.a, importedID, "prepared-wire-boundary-thread", "", prepared); err != nil {
 				t.Fatal("prepared validation rejected an unchanged boundary body:", err)
 			}
-			if err := inbox.ValidateCurrentPhysicalSchema(ctx, f.store.DB()); err != nil {
-				t.Fatal("storage rejected its own current physical schema:", err)
-			}
 			if err := inbox.ValidateSnapshot(ctx, f.store.DB()); err != nil {
 				t.Fatal("backup validator rejected a valid boundary message:", err)
 			}

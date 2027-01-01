@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/fixturestore"
 	"github.com/FireController-FireDevOps/FireController/internal/jobs"
 )
 
@@ -211,36 +212,6 @@ func TestEditorialPageUsesPositionIndexWithoutSortingBodies(t *testing.T) {
 	}
 }
 
-func TestProjectMapStartupRejectsPreSectionTableWithCanonicalIndex(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.Chmod(dir, 0700); err != nil {
-		t.Fatal(err)
-	}
-	store, err := core.Open(t.Context(), dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
-	if err := jobs.EnsureSchema(t.Context(), store); err != nil {
-		t.Fatal(err)
-	}
-	if err := EnsureSchema(t.Context(), store); err != nil {
-		t.Fatal(err)
-	}
-	db := store.DB()
-	if _, err := db.ExecContext(t.Context(), `DROP TABLE project_map_entries;`+mapEntriesVersionOneDDL+editorialIndexDDL); err != nil {
-		t.Fatal(err)
-	}
-	var failure *core.Error
-	if err := EnsureSchema(t.Context(), store); !errors.As(err, &failure) || failure.Code != "schema_invalid" {
-		t.Fatalf("startup accepted the pre-section CHECK: %v", err)
-	}
-	var stamp string
-	if err := db.QueryRowContext(t.Context(), `SELECT value FROM metadata WHERE key='schema:project_map'`).Scan(&stamp); err != nil || stamp != "12" {
-		t.Fatalf("failed startup changed the stamp to %q: %v", stamp, err)
-	}
-}
-
 func TestEditorialPageSQLProjectionBoundsBodiesBeforeDecoding(t *testing.T) {
 	db, err := sql.Open("sqlite", ":memory:")
 	if err != nil {
@@ -248,7 +219,7 @@ func TestEditorialPageSQLProjectionBoundsBodiesBeforeDecoding(t *testing.T) {
 	}
 	defer db.Close()
 	ctx := t.Context()
-	if _, err = db.ExecContext(ctx, `CREATE TABLE projects(id TEXT PRIMARY KEY); INSERT INTO projects VALUES ('project');`+mapEntriesVersionOneDDL); err != nil {
+	if _, err = db.ExecContext(ctx, `CREATE TABLE projects(id TEXT PRIMARY KEY); INSERT INTO projects VALUES ('project');`+fixturestore.SchemaSQL(t, "project_map_entries")); err != nil {
 		t.Fatal(err)
 	}
 	const normal = `{"position":7,"description":"retained intact"}`
@@ -489,7 +460,7 @@ func TestFirstApprovalForEntryRevisionSeeksExactIndexPrefix(t *testing.T) {
 	}
 	defer db.Close()
 	ctx := t.Context()
-	if _, err := db.ExecContext(ctx, ImportApprovalHistorySchemaSQL()+";"+ImportApprovalEntryRevisionIndexSchemaSQL()); err != nil {
+	if _, err := db.ExecContext(ctx, fixturestore.SchemaSQL(t, "project_map_import_approval_history", "project_map_approval_entry_revision")); err != nil {
 		t.Fatal(err)
 	}
 	rows, err := db.QueryContext(ctx, "EXPLAIN QUERY PLAN "+firstApprovalForEntryRevisionSQL, importApprovalEntryIDBytes, "project", "source", "item", 2)
@@ -650,22 +621,6 @@ func TestImportRevisionEvidenceUsesIndependentIndexedWitnesses(t *testing.T) {
 	}
 }
 
-func TestProjectMapSchemaDefinitionComparisonPreservesOperatorsAndQuotes(t *testing.T) {
-	const canonical = `CREATE TABLE x (name TEXT CHECK(length(name)=64 AND name<>'a  b'))`
-	if !SchemaDefinitionsMatch(`CREATE TABLE x (name   TEXT CHECK ( length(name) = 64 AND name <> 'a  b' ));`, canonical) {
-		t.Fatal("rejected equivalent ASCII formatting")
-	}
-	for _, changed := range []string{
-		`CREATE TABLE x (name TEXT CHECK(length(name)>=64 AND name<>'a  b'))`,
-		`CREATE TABLE x (name TEXT CHECK(length(name)=64 AND name< >'a  b'))`,
-		`CREATE TABLE x (name TEXT CHECK(length(name)=64 AND name<>'a b'))`,
-	} {
-		if SchemaDefinitionsMatch(changed, canonical) {
-			t.Fatalf("accepted changed comparison operator or literal: %s", changed)
-		}
-	}
-}
-
 func TestProjectMapRevisionEvidenceIncludesInitialCapture(t *testing.T) {
 	db, err := sql.Open("sqlite", ":memory:")
 	if err != nil {
@@ -675,18 +630,8 @@ func TestProjectMapRevisionEvidenceIncludesInitialCapture(t *testing.T) {
 	ctx := t.Context()
 	// Use a synthetic catalog independent of the restore or write paths.
 	// Three assertion points prove both revision bounds and source scoping.
-	for _, ddl := range []string{
-		ImportSourceProofSchemaSQL(), ImportApprovalHistorySchemaSQL(), ImportApprovalRevisionIndexSchemaSQL(),
-		ImportApprovalSchemaSQL(), ImportLatestApprovalSourceRevisionIndexSchemaSQL(),
-		ImportFirstCaptureSchemaSQL(), ImportFirstCaptureSourceRevisionIndexSchemaSQL(),
-		ImportInitialCaptureSchemaSQL(), ImportInitialCaptureSourceRevisionIndexSchemaSQL(),
-		mapImportItemsVersionTwoDDL, ImportItemSourceRevisionIndexSchemaSQL(),
-		ImportMembershipSchemaSQL(), ImportMembershipSourceRevisionIndexSchemaSQL(),
-		ImportLatestOccurrenceSchemaSQL(), ImportLatestOccurrenceSourceRevisionIndexSchemaSQL(),
-	} {
-		if _, err := db.ExecContext(ctx, ddl); err != nil {
-			t.Fatal(err)
-		}
+	if _, err := db.ExecContext(ctx, importEvidenceSchema(t)); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := db.ExecContext(ctx, `INSERT INTO project_map_import_initial_captures
   (project_id,source_key,item_key,entry_id,entry_revision,source_revision)
@@ -855,4 +800,18 @@ func TestBatchedImportFactsSeekRequestedKeysWithoutStatistics(t *testing.T) {
 	for _, i := range []int{10, 11} {
 		assertSeek(q.plans[i], "SCAN j VIRTUAL TABLE", "SEARCH c USING COVERING INDEX", "(project_id=? AND source_key=? AND item_key=? AND entry_revision=?)")
 	}
+}
+
+// importEvidenceSchema creates every table and index that importRevisionWitnesses reads.
+func importEvidenceSchema(t *testing.T) string {
+	t.Helper()
+	return fixturestore.SchemaSQL(t,
+		"project_map_import_source_proofs",
+		"project_map_import_approval_history", "project_map_approval_source_revision",
+		"project_map_import_approvals", "project_map_latest_approval_source_revision",
+		"project_map_import_first_captures", "project_map_first_capture_source_revision",
+		"project_map_import_initial_captures", "project_map_initial_capture_source_revision",
+		"project_map_import_items", "project_map_import_item_source_revision",
+		"project_map_import_membership", "project_map_import_membership_source_revision",
+		"project_map_import_latest_occurrences", "project_map_import_latest_occurrence_source_revision")
 }

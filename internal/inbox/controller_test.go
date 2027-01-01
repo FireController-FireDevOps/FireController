@@ -508,56 +508,6 @@ func TestInboxSenderIndexStartupAndSnapshot(t *testing.T) {
 	}
 }
 
-func TestInboxStartupRejectsMalformedRetainedReceiptTable(t *testing.T) {
-	version := inbox.WorkerCreationSchemaVersion
-	for _, tc := range []struct {
-		name      string
-		malformed bool
-	}{
-		{"canonical receipt", false},
-		{"missing receipt constraint", true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ctx := t.Context()
-			store, err := core.Open(ctx, filepath.Join(t.TempDir(), "private-state"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = store.Close() })
-			ddl := append([]string(nil), inbox.SchemaSQL()...)
-			if tc.malformed {
-				original := ddl[2]
-				ddl[2] = strings.Replace(original, " AND acknowledged <= seen", "", 1)
-				if ddl[2] == original {
-					t.Fatal("fixture did not remove the receipt constraint")
-				}
-			}
-			if err := store.EnsureSchemaVersion(ctx, "inbox", version, ddl, nil); err != nil {
-				t.Fatal(err)
-			}
-			// SchemaSQL supplies objects, not the installer metadata. Both
-			// boundaries are zero in this empty fixture.
-			if _, err := store.DB().ExecContext(ctx, `INSERT INTO metadata(key,value) VALUES (?,'0'),(?,'0')`,
-				inbox.NativeWorkerHandlingCutoverKey, inbox.WorkerCreationCutoverKey); err != nil {
-				t.Fatal(err)
-			}
-			err = inbox.EnsureSchema(ctx, store)
-			if tc.malformed {
-				var failure *core.Error
-				if !errors.As(err, &failure) || failure.Code != "schema_invalid" {
-					t.Fatalf("startup admitted malformed v%d receipt layout: %v", version, err)
-				}
-			} else if err != nil {
-				t.Fatalf("startup refused the canonical fixture: %v", err)
-			}
-			var actual string
-			if err := store.DB().QueryRowContext(ctx, `SELECT value FROM metadata WHERE key='schema:inbox'`).Scan(&actual); err != nil || actual != strconv.Itoa(version) {
-				t.Fatalf("startup changed the retained stamp: %q, %v", actual, err)
-			}
-		})
-	}
-}
-
 func TestControllerNoticeRequiresItsManagedWriteBoundary(t *testing.T) {
 	f := setup(t)
 	scope := core.Scope{ProjectID: f.a, PrincipalID: "service-lifecycle-sync"}

@@ -180,3 +180,19 @@ func Open(t testing.TB, dir, key string, ensures ...Ensure) *core.Store {
 	}
 	return store
 }
+
+// SchemaSQL returns the statements that create the named tables and indexes in
+// a new database, for tests that need a few of them outside a store.
+func SchemaSQL(t testing.TB, names ...string) string {
+	t.Helper()
+	db := Open(t, filepath.Join(t.TempDir(), "schema"), "schema").DB()
+	var statements strings.Builder
+	for _, name := range names {
+		var statement string
+		if err := db.QueryRowContext(t.Context(), "SELECT sql FROM sqlite_schema WHERE name=?", name).Scan(&statement); err != nil {
+			t.Fatalf("read the definition of %s: %v", name, err)
+		}
+		statements.WriteString(statement + ";\n")
+	}
+	return statements.String()
+}

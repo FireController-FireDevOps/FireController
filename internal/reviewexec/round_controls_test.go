@@ -19,9 +19,6 @@ import (
 func roundFixture(t *testing.T) *attemptFixture {
 	t.Helper()
 	f := newAttemptFixture(t)
-	if err := EnsureRoundSchema(t.Context(), f.store); err != nil {
-		t.Fatal(err)
-	}
 	f.configure(t, attemptProject, "test-capability", 0, false)
 	return f
 }

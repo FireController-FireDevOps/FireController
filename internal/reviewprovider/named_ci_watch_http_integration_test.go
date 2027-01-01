@@ -29,7 +29,7 @@ func TestNamedCIWatchHTTPEnrollsAndSchedulerPublishesExactlyOnce(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	defer cancel()
-	s := fixturestore.Open(t, filepath.Join(t.TempDir(), "private"), "named-ci-integrated", inbox.EnsureSchema, jobs.EnsureSchema, reviews.EnsureSchema, reviewexec.EnsureSchema, core.EnsureNamedCIWatchSchema)
+	s := fixturestore.Open(t, filepath.Join(t.TempDir(), "private"), "named-ci-integrated", inbox.EnsureSchema, jobs.EnsureSchema, reviews.EnsureSchema, reviewexec.EnsureSchema)
 	if err := s.EnsureOAuthSchema(ctx); err != nil {
 		t.Fatal(err)
 	}

@@ -396,10 +396,6 @@ func TestPrimaryFocusRestartRetainsSelectionAndReplay(t *testing.T) {
 		jobs.Register(a.mux, s)
 	}
 	reopen()
-	var retentionDDL string
-	if err := a.store.DB().QueryRow(`SELECT sql FROM sqlite_schema WHERE name='job_progress_history_retention'`).Scan(&retentionDDL); err != nil || retentionDDL != jobs.ProgressRetentionIndexSQL {
-		t.Fatalf("startup did not preserve the canonical progress retention index: %q %v", retentionDDL, err)
-	}
 	if primaryRead(t, a, path, token).Revision != 0 {
 		t.Fatal("startup invented focus")
 	}

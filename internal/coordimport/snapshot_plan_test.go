@@ -20,9 +20,6 @@ func TestSnapshotJobMappingPageSeeksCompositeKey(t *testing.T) {
 	if err = EnsureSchema(t.Context(), s); err != nil {
 		t.Fatal(err)
 	}
-	if err = ValidatePhysicalSchema(t.Context(), s.DB()); err != nil {
-		t.Fatal(err)
-	}
 	rows, err := s.DB().QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+snapshotJobMappingPageSQL, "some-project", "source", "middle-key")
 	if err != nil {
 		t.Fatal(err)

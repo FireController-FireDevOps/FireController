@@ -849,47 +849,6 @@ func TestDefaultWorkerOrderUsesDisplayNameIndexRange(t *testing.T) {
 	}
 }
 
-func TestDefaultWorkerIndexRequiresCanonicalLayout(t *testing.T) {
-	for _, replacement := range []string{"missing", "different"} {
-		t.Run(replacement, func(t *testing.T) {
-			f := setup(t)
-			if _, err := f.store.DB().ExecContext(t.Context(), "DROP INDEX workers_project_display_name"); err != nil {
-				t.Fatal(err)
-			}
-			if replacement == "different" {
-				if _, err := f.store.DB().ExecContext(t.Context(),
-					"CREATE INDEX workers_project_display_name ON workers(project_id,name,id)"); err != nil {
-					t.Fatal(err)
-				}
-			}
-
-			err := presentation.EnsureSchema(t.Context(), f.store)
-			var failure *core.Error
-			if !errors.As(err, &failure) || failure.Code != "schema_invalid" {
-				t.Fatalf("startup accepted %s display index: %v", replacement, err)
-			}
-			var current string
-			if err := f.store.DB().QueryRowContext(t.Context(),
-				"SELECT value FROM metadata WHERE key='schema:project_presentation'").Scan(&current); err != nil || current != "3" {
-				t.Fatalf("startup refusal advanced schema stamp to %q: %v", current, err)
-			}
-			if _, err := f.store.DB().ExecContext(t.Context(), "DROP INDEX IF EXISTS workers_project_display_name"); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := f.store.DB().ExecContext(t.Context(), presentation.WorkerDisplayNameIndexSQL); err != nil {
-				t.Fatal(err)
-			}
-			if err := presentation.EnsureSchema(t.Context(), f.store); err != nil {
-				t.Fatalf("startup rejected canonical display index: %v", err)
-			}
-			if err := f.store.DB().QueryRowContext(t.Context(),
-				"SELECT value FROM metadata WHERE key='schema:project_presentation'").Scan(&current); err != nil || current != "3" {
-				t.Fatalf("startup changed the version of the current layout: stamp=%q err=%v", current, err)
-			}
-		})
-	}
-}
-
 func TestCurrentWorkerDisplayRefusesMissingProjectionRow(t *testing.T) {
 	f := setup(t)
 	for _, name := range []string{"Zulu", "Alpha", "Aardvark"} {

@@ -6,6 +6,8 @@ import (
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/FireController-FireDevOps/FireController/internal/fixturestore"
 )
 
 func TestChangeHeapRetainsOnlyNewestWithExactStableOrder(t *testing.T) {
@@ -51,7 +53,7 @@ func TestBoundedChangesReadMatchesLegacyPrefixAndValidatesDiscardedRows(t *testi
 		}
 	}
 	exec("CREATE TABLE job_summaries(project_id TEXT,job_id TEXT,PRIMARY KEY(project_id,job_id))")
-	exec(jobChangeEntriesTableSQL)
+	exec(fixturestore.SchemaSQL(t, "job_change_entries"))
 	exec("INSERT INTO job_summaries VALUES('project_one','job_one')")
 	since := time.Date(2026, 12, 8, 12, 0, 0, 500, time.UTC)
 	for i := 0; i < 450; i++ {

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/fixturestore"
 )
 
 func TestImportMembershipReaderDistinguishesMalformedAndMissing(t *testing.T) {
@@ -16,7 +17,7 @@ func TestImportMembershipReaderDistinguishesMalformedAndMissing(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if _, err := db.ExecContext(ctx, ImportMembershipSchemaSQL()); err != nil {
+	if _, err := db.ExecContext(ctx, fixturestore.SchemaSQL(t, "project_map_import_membership")); err != nil {
 		t.Fatal(err)
 	}
 	validID := "map_entry_" + strings.Repeat("a", 32)
@@ -57,7 +58,7 @@ func TestImportIdentityReaderDistinguishesMalformedAndMissing(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if _, err := db.ExecContext(ctx, ImportIdentitySchemaSQL()); err != nil {
+	if _, err := db.ExecContext(ctx, fixturestore.SchemaSQL(t, "project_map_import_identities")); err != nil {
 		t.Fatal(err)
 	}
 	validID := "map_entry_" + strings.Repeat("a", 32)

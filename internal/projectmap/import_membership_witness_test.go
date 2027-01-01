@@ -18,18 +18,8 @@ func TestImportMembershipAloneWitnessesExactRevisionBoundaries(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	for _, ddl := range []string{
-		ImportSourceProofSchemaSQL(), ImportApprovalHistorySchemaSQL(), ImportApprovalRevisionIndexSchemaSQL(),
-		ImportApprovalSchemaSQL(), ImportLatestApprovalSourceRevisionIndexSchemaSQL(),
-		ImportFirstCaptureSchemaSQL(), ImportFirstCaptureSourceRevisionIndexSchemaSQL(),
-		ImportInitialCaptureSchemaSQL(), ImportInitialCaptureSourceRevisionIndexSchemaSQL(),
-		mapImportItemsVersionTwoDDL, ImportItemSourceRevisionIndexSchemaSQL(),
-		ImportMembershipSchemaSQL(), ImportMembershipSourceRevisionIndexSchemaSQL(),
-		ImportLatestOccurrenceSchemaSQL(), ImportLatestOccurrenceSourceRevisionIndexSchemaSQL(),
-	} {
-		if _, err := db.ExecContext(ctx, ddl); err != nil {
-			t.Fatal(err)
-		}
+	if _, err := db.ExecContext(ctx, importEvidenceSchema(t)); err != nil {
+		t.Fatal(err)
 	}
 	// This deliberately incomplete stored state is not reachable through a
 	// successful import: only the immutable first membership survived.

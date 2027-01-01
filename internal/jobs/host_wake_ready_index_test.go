@@ -36,7 +36,7 @@ func TestHostWakeLatestReadyUsesResourceSequenceIndex(t *testing.T) {
 	}
 	found := false
 	for _, detail := range plan {
-		if strings.Contains(detail, "SEARCH newer USING") && strings.Contains(detail, core.EventJobReadyIndexName) && strings.Contains(detail, "project_id=? AND resource_id=? AND sequence>?") {
+		if strings.Contains(detail, "SEARCH newer USING") && strings.Contains(detail, "events_job_ready_resource_sequence") && strings.Contains(detail, "project_id=? AND resource_id=? AND sequence>?") {
 			found = true
 		}
 	}

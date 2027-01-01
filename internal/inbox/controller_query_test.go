@@ -60,7 +60,7 @@ func TestControllerSendRetrySeeksCurrentEventIndex(t *testing.T) {
 			t.Fatal(err)
 		}
 		seek = seek || strings.Contains(summary,
-			"SEARCH events USING INDEX "+core.EventMessageSendIndexName+" (project_id=? AND resource_id=?)")
+			"SEARCH events USING INDEX events_message_sent_resource (project_id=? AND resource_id=?)")
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)

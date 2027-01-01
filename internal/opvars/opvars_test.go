@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/fixturestore"
 	"github.com/FireController-FireDevOps/FireController/internal/jobs"
 	"github.com/FireController-FireDevOps/FireController/internal/opvars"
 	"github.com/FireController-FireDevOps/FireController/internal/server"
@@ -366,10 +367,8 @@ func TestOperatorVariableReadsAndSnapshotAllowUTF16(t *testing.T) {
 	if _, err = db.ExecContext(ctx, "PRAGMA encoding='UTF-16le'; CREATE TABLE projects(id TEXT PRIMARY KEY)"); err != nil {
 		t.Fatal(err)
 	}
-	for _, ddl := range opvars.SchemaSQL() {
-		if _, err = db.ExecContext(ctx, ddl); err != nil {
-			t.Fatal(err)
-		}
+	if _, err = db.ExecContext(ctx, fixturestore.SchemaSQL(t, "operator_variable_history")); err != nil {
+		t.Fatal(err)
 	}
 	var encoding string
 	if err = db.QueryRowContext(ctx, "PRAGMA encoding").Scan(&encoding); err != nil || encoding != "UTF-16le" {
