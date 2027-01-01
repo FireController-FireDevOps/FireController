@@ -133,7 +133,8 @@
   vertical-align: top;
   border-top: 1px solid var(--fc-surface_border, #cfccc7);
 }
-.oauth-grant-table thead th {
+.oauth-grant-table thead th,
+.oauth-grant-table td[data-label]::before {
   border-top: 0;
   font-size: var(--text-xs);
   font-weight: 700;
@@ -180,8 +181,39 @@
   .oauth-project-options {
     margin-left: 0;
   }
-  .oauth-grant-table {
-    min-width: 28rem;
+  .oauth-app-head {
+    flex-wrap: wrap;
+  }
+  /* Keep the column headings for screen readers. Show each project's
+     labels next to its values when the four columns no longer fit. */
+  .oauth-grant-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .oauth-grant-table tbody tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    column-gap: 12px;
+  }
+  .oauth-grant-table tbody th,
+  .oauth-grant-table td:last-child {
+    grid-column: 1 / -1;
+    padding-right: 0;
+    text-align: left;
+  }
+  .oauth-grant-table tbody td {
+    border-top: 0;
+    padding: 2px 0;
+  }
+  .oauth-grant-table td:empty {
+    display: none;
+  }
+  .oauth-grant-table td[data-label]::before {
+    content: attr(data-label);
+    display: block;
   }
 }
 .oauth-page .oauth-workers {
