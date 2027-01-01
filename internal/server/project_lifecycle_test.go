@@ -3,14 +3,14 @@ package server_test
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"github.com/FireController-FireDevOps/FireController/internal/inbox"
-	"github.com/FireController-FireDevOps/FireController/internal/jobs"
 	"net/http"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/inbox"
+	"github.com/FireController-FireDevOps/FireController/internal/jobs"
 )
 
 func (f *fixture) grantWith(t *testing.T, project, token, body string) string {

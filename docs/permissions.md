@@ -22,6 +22,7 @@ These rows cover classified Client, Private and Public registrations, including 
 | `/oauth/revoke` | private | public | OAuth client proof and revocable token as applicable. |
 | `/oauth/token` | private | public | OAuth client, grant and PKCE or refresh proof as applicable. |
 | `DELETE /api/v1/oauth/apps/{grant_id}` | private | read | Requires a current browser sign-in and management of every project granted to the app. |
+| `DELETE /api/v1/projects/{project_id}` | private | manager | May act on an archived project. An exact receipt replay uses the credential and deleted project ID without a current project grant. |
 | `DELETE /api/v1/projects/{project_id}/browser-session` | private | public | Expires cookies using session selection and origin rules. A current grant is not required. |
 | `DELETE /api/v1/projects/{project_id}/credentials/{credential_id}` | private | manager | |
 | `DELETE /api/v1/projects/{project_id}/workers/{worker_id}/wake-location` | client | write | |
@@ -310,6 +311,7 @@ Tools that call the service inherit native authorization. The MCP read-only anno
 | `project_credential_revoke` | manager | |
 | `project_credential_update` | manager | |
 | `project_credentials_list` | manager | Also reads an archived project. |
+| `project_delete` | manager | May act on an archived project. An exact receipt replay uses the credential and deleted project ID without a current project grant. |
 | `project_list` | read | A native bearer lists its granted projects. Instance administrators can list all projects. |
 | `project_repository_set` | manager | |
 | `project_restore` | manager | May act on an archived project. |

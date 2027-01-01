@@ -2,7 +2,6 @@ package core
 
 import (
 	"net/http/httptest"
-
 	"path/filepath"
 	"testing"
 	"time"
