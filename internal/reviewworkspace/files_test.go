@@ -453,6 +453,45 @@ func TestQualifyChangedFileCoverageIgnoresUnclaimedBinaryPaths(t *testing.T) {
 	}
 }
 
+func TestBinaryFileTurnedIntoALinkMustBeClaimed(t *testing.T) {
+	for _, kind := range []string{"symlink", "gitlink"} {
+		t.Run(kind, func(t *testing.T) {
+			if kind == "symlink" && runtime.GOOS == "windows" {
+				t.Skip("creating a symlink may require additional privileges on Windows")
+			}
+			f := newFixture(t)
+			image := filepath.Join(f.source, "image.png")
+			git(t, f.git, f.source, "switch", "candidate")
+			write(t, image, "\x89PNG\x00binary", 0o600)
+			commitChangedFiles(t, &f)
+			f.base = f.candidate
+			if err := os.Remove(image); err != nil {
+				t.Fatal(err)
+			}
+			write(t, filepath.Join(f.source, "source.txt"), "another text change\n", 0o600)
+			if kind == "symlink" {
+				if err := os.Symlink("source.txt", image); err != nil {
+					t.Fatal(err)
+				}
+				commitChangedFiles(t, &f)
+			} else {
+				git(t, f.git, f.source, "add", "source.txt")
+				git(t, f.git, f.source, "update-index", "--cacheinfo", "160000,"+f.base+",image.png")
+				git(t, f.git, f.source, "-c", "user.name=Synthetic", "-c", "user.email=synthetic@example.test", "commit", "--quiet", "-m", "gitlink")
+				f.candidate = git(t, f.git, f.source, "rev-parse", "HEAD")
+				git(t, f.git, f.source, "--git-dir="+f.cache, "fetch", "--quiet", f.source, f.candidate)
+			}
+			w := prepare(t, f, "binary_to_"+kind)
+			if got, err := f.manager.QualifyChangedFileCoverage(t.Context(), w, []string{"source.txt"}); err != nil || got != reviewworkspace.ChangedFileCoveragePartial {
+				t.Fatalf("an unclaimed new link counted as reviewed: %d %v", got, err)
+			}
+			if got, err := f.manager.QualifyChangedFileCoverage(t.Context(), w, []string{"image.png", "source.txt"}); err != nil || got != reviewworkspace.ChangedFileCoverageComplete {
+				t.Fatalf("full claims: %d %v", got, err)
+			}
+		})
+	}
+}
+
 func TestReviewFileCountAndCoverageIncludeTypeChanges(t *testing.T) {
 	for _, kind := range []string{"symlink", "gitlink"} {
 		t.Run(kind, func(t *testing.T) {

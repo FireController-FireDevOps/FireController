@@ -108,11 +108,15 @@ func (m *Manager) Fetch(ctx context.Context, repositoryID int64, canonicalReposi
 		remote := "https://github.com/" + canonicalRepository + ".git"
 		fetch := []string{gitDir, "fetch", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", "--", remote, candidateSHA, baseSHA}
 		if _, err = m.fetchOutput(operationCtx, cache, token, fetch...); err != nil {
-			return errMaterialize
+			// A download built on a missing file fails outright. An intact cache
+			// means the failure was GitHub's or the network's: do not repeat it.
+			if _, damaged := m.fetchOutput(operationCtx, cache, "", gitDir, "rev-list", "--objects", "--missing=error", "--quiet", "--all"); damaged == nil || operationCtx.Err() != nil {
+				return errMaterialize
+			}
 		}
-		if !m.completeFetchObjects(operationCtx, cache, gitDir, candidateSHA, baseSHA) {
+		if err != nil || !m.completeFetchObjects(operationCtx, cache, gitDir, candidateSHA, baseSHA) {
 			// Git told GitHub it already has history whose files are damaged or
-			// gone, so nothing missing was sent. Download it all once instead.
+			// gone, so they were not sent. Download it all once instead.
 			fetch = slices.Insert(fetch, 2, "--refetch")
 			if _, err = m.fetchOutput(operationCtx, cache, token, fetch...); err != nil || !m.completeFetchObjects(operationCtx, cache, gitDir, candidateSHA, baseSHA) {
 				return errMaterialize

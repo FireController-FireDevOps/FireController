@@ -331,3 +331,21 @@ func TestIntegrationRecordsAMarkedHeadWithoutChangingFiles(t *testing.T) {
 		t.Fatal("develop was not pushed")
 	}
 }
+
+func TestRestackFollowsGitOnBranchNames(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git unavailable")
+	}
+	m, err := New(filepath.Join(t.TempDir(), "workspaces"), "git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for branch, want := range map[string]bool{
+		"child": true, "feature/c++": true, "feature/caf\u00e9": true,
+		"": false, "-force": false, "a..b": false, "a b": false, "a:b": false, "a\nb": false, "a/": false, "x.lock": false, strings.Repeat("a", 1001): false,
+	} {
+		if got := m.validBranch(t.Context(), branch); got != want {
+			t.Errorf("%q: got %v, want %v", branch, got, want)
+		}
+	}
+}

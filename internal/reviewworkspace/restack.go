@@ -48,10 +48,9 @@ type RestackResult struct {
 }
 
 var (
-	restackBranch = regexp.MustCompile(`^[A-Za-z0-9._/-]{1,200}$`)
-	restackSHA    = regexp.MustCompile(`^[0-9a-f]{40}$`)
-	restackRepo   = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$`)
-	errRestack    = errors.New("restack failed")
+	restackSHA  = regexp.MustCompile(`^[0-9a-f]{40}$`)
+	restackRepo = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$`)
+	errRestack  = errors.New("restack failed")
 )
 
 const restackCommitter = "FireController"
@@ -61,8 +60,11 @@ const restackCommitter = "FireController"
 // on that head: no commit already on the branch is ever dropped or rewritten.
 // It never merges the PR and never touches any other branch.
 func (m *Manager) Restack(ctx context.Context, token string, r RestackRequest) (RestackResult, error) {
-	if m == nil || token == "" || !restackRepo.MatchString(r.Repository) || !restackBranch.MatchString(r.Branch) || strings.Contains(r.Branch, "..") || strings.HasPrefix(r.Branch, "-") ||
+	if m == nil || token == "" || !restackRepo.MatchString(r.Repository) ||
 		!restackSHA.MatchString(r.Head) || !restackSHA.MatchString(r.NewBase) {
+		return RestackResult{}, errConfiguration
+	}
+	if !m.validBranch(ctx, r.Branch) {
 		return RestackResult{}, errConfiguration
 	}
 	// The private bare cache holds the objects; the scratch clone borrows
@@ -75,6 +77,15 @@ func (m *Manager) Restack(ctx context.Context, token string, r RestackRequest) (
 		return RestackResult{}, errRestack
 	}
 	return m.restackFrom(ctx, token, cache, "https://github.com/"+r.Repository+".git", r)
+}
+
+// validBranch leaves the spelling rules to Git, which allow more than ASCII.
+func (m *Manager) validBranch(ctx context.Context, branch string) bool {
+	if branch == "" || len(branch) > 1000 || strings.HasPrefix(branch, "-") {
+		return false
+	}
+	_, err := m.output(ctx, m.root, "check-ref-format", "refs/heads/"+branch)
+	return err == nil
 }
 
 func (m *Manager) restackFrom(ctx context.Context, token, cache, remote string, r RestackRequest) (RestackResult, error) {

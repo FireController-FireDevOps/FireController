@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -30,6 +31,11 @@ const maxHomeFile = 1 << 20
 func WithIsolatedHomes(root string) Option {
 	return func(r *Runner) error {
 		if !filepath.IsAbs(root) || r.home == "" {
+			return processError("configuration_invalid", false)
+		}
+		// Joining a run's name onto the root drops ".." by spelling alone, which
+		// behind a symlink names another directory than the one created here.
+		if slices.Contains(strings.Split(filepath.ToSlash(root), "/"), "..") {
 			return processError("configuration_invalid", false)
 		}
 		if err := os.MkdirAll(root, 0o700); err != nil {
