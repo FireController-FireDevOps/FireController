@@ -95,9 +95,9 @@
 
 ## B48 Typed job waits and missing work
 
-- **Rule.** Typed blockers clear by identity. The last clear makes actionable work ready and sends one durable inbox notice. Overdue launch receipts and quiet jobs use owned notices and the separate stuck-work display.
+- **Rule.** Typed blockers clear by identity. The last clear makes actionable work ready and sends one durable inbox notice. [Parked jobs](job-state.md#parked-jobs) stay parked and get a grouped reminder. Ideas stay quiet. Overdue launch receipts and quiet jobs use owned notices and the separate stuck-work display. A [confirmed usage hold](job-state.md#when-usage-runs-out) pauses quiet and blocker notices for the affected job.
 - **Origin.** The user, 13 Dec 2026.
-- **Pinned by.** `TestJobBlockersBlockAndReleaseOnCompletion`, `TestPullBlockersFollowVerifiedPRFacts` and `TestJobQuietAndLaunchAttention`.
+- **Pinned by.** `TestJobBlockersBlockAndReleaseOnCompletion`, `TestPullBlockersFollowVerifiedPRFacts`, `TestWaitForJobChangeCannotMissOrStealCompletion`, `TestParkedWaitsGroupOnceAndStayParked`, `TestParkedUsageNeedsFreshRecovery`, `TestJobUsageDefersOpeningUntilRecovery` and `TestJobQuietAndLaunchAttention`.
 
 ## B49 Chat lifecycle notices go to the project coordinator
 
@@ -191,15 +191,15 @@
 
 ## B98 Approved work can't be parked and forgotten
 
-- **Rule.** Every unfinished job shows [whether anyone is working on it](job-state.md#who-is-working-on-it) and when it last moved, from FireController's own records. When the user has approved work on a job and nobody is doing it, the project coordinator is told and reminded, also when an agent parked or paused the job. A job can't finish with approved work left. When the user says "not now", the approval is taken back, so work they parked on purpose raises no alert.
+- **Rule.** Every unfinished job shows [whether anyone is working on it](job-state.md#who-is-working-on-it) and when it last moved, from FireController's own records. When the user has approved work on a job and nobody is doing it, the project coordinator is told and reminded, also when an agent parked or paused the job. The reminder clock resumes when the worker’s usage hold ends. A job can't finish with approved work left. When the user says "not now", the approval is taken back, so work they parked on purpose raises no alert.
 - **Origin.** The user, 23 Dec 2026 (asked why approved work was not being done). Telling the coordinator and the separate `approved_work` line were our choices.
 - **Pinned by.** `internal/jobs/finish_test.go`: `TestJobSaysWhetherAnyoneIsWorkingOnIt`; `internal/instancehealth/job_attention_test.go`: `TestApprovedWorkNobodyIsDoingReachesCoordinator`; `webapp/src/job-work.test.tsx`.
 
 ## B99 A job is quiet after four hours
 
-- **Rule.** An active job without a wait counts as [quiet](job-state.md#quiet-work) after four hours without progress, unless the project or the job sets another time. Reminders continue until it moves.
+- **Rule.** An active job without a wait counts as [quiet](job-state.md#quiet-work) after four hours without progress, unless the project or the job sets another time. Reminders continue until it moves. Time on a confirmed usage hold for the assignee or a worker named by a blocker counts toward neither the quiet threshold nor reminder or answer intervals.
 - **Origin.** The agreed jobs page, 23 Dec 2026. It was two hours before.
-- **Pinned by.** `internal/instancehealth/job_attention_test.go`: `TestQuietAgentIsRecordedInTheJobHistory`.
+- **Pinned by.** `internal/instancehealth/job_attention_test.go`: `TestQuietAgentIsRecordedInTheJobHistory`. `internal/instancehealth/job_usage_test.go` covers `TestJobUsagePausesClocksAndKeepsExistingNotices`.
 
 ## B100 Everything that happens on a job is in one history
 

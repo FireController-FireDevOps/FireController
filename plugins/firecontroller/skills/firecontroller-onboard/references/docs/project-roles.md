@@ -26,7 +26,7 @@ Any other lowercase slug (a letter, then letters, digits or hyphens, at most 63)
 `POST /messages` accepts these `recipient_worker_id` values besides a worker ID:
 
 - `role:NAME` delivers to the role's holder.
-- `coordinator` is short for `role:coordinator`.
+- `coordinator` is short for `role:coordinator`. The old address `project` has no special meaning. A project can assign `contact` like any other custom role.
 - `job:JOB_ID` delivers to the job's current assignee.
 
 The message is stored to the resolved worker, so wakes and receipts work as usual, and the send receipt names it in `recipient_worker_id`. Nothing is sent when the role is vacant or its holder retired (`409 no_role_holder`), the job is unassigned (`409 job_unassigned`) or missing (`404`). A paused holder still receives, and the receipt [tells the sender](worker-pause.md#what-senders-are-told). A reply keeps its conversation, not its recipient: `role:NAME` or `job:JOB_ID` goes to whoever holds it now, so use the worker's own ID to answer the same worker. Messaging a job is the way to hand off or ask about it. A job note wakes nobody.
