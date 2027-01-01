@@ -605,7 +605,7 @@ func holdSharedCommits(inv inventory, decisions []pullDecision) {
 			}
 			for _, other := range inv.pulls {
 				if other.Number == d.number || other.BaseRef != inv.repo.DefaultBranch || passing[other.Number] ||
-					merges[other.Number] == d.check.SHA || !usesCommit(other, d.head) && !usesCommit(other, d.check.SHA) {
+					merges[other.Number] == d.check.SHA || merges[other.Number] != d.head && !usesCommit(other, d.head) && !usesCommit(other, d.check.SHA) {
 					continue
 				}
 				_, queued := inv.bases[other.Number]
