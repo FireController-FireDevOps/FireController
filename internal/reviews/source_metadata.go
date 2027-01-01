@@ -560,7 +560,7 @@ func NotificationSchemaSQL() []string {
 }
 
 func EnsureNotificationSchema(ctx context.Context, store *core.Store) error {
-	return store.EnsureSchema(ctx, "review_notifications", NotificationSchemaSQL())
+	return store.EnsureSchema(ctx, "review_notifications")
 }
 
 type Following struct {

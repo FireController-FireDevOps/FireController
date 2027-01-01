@@ -29,7 +29,7 @@ const Domain = "operator_variables"
 // value of a variable is its highest retained revision; a NULL value records
 // an unset. Instance-wide rows use the empty project identity.
 func EnsureSchema(ctx context.Context, store *core.Store) error {
-	return store.EnsureCurrentSchema(ctx, Domain, 1, currentSchema, matchSchemaDDL, nil)
+	return store.EnsureSchema(ctx, Domain)
 }
 
 var currentSchema = []core.SchemaObject{

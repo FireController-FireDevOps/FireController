@@ -25,17 +25,6 @@ type IntentLineage struct {
 	Source          SourceObservation `json:"source"`
 }
 
-func IntentRebindingSchemaStatements() []string {
-	return []string{
-		`CREATE TABLE review_intent_rebindings(successor_operation_id TEXT PRIMARY KEY REFERENCES review_operations(id),predecessor_operation_id TEXT NOT NULL UNIQUE REFERENCES review_operations(id),root_operation_id TEXT NOT NULL REFERENCES review_operations(id),project_id TEXT NOT NULL REFERENCES projects(id),intent_created_at TEXT NOT NULL,not_before TEXT NOT NULL,cli_exhaustions INTEGER NOT NULL CHECK(cli_exhaustions BETWEEN 0 AND 3),source_retries INTEGER NOT NULL CHECK(source_retries BETWEEN 0 AND 3),depth INTEGER NOT NULL CHECK(depth BETWEEN 1 AND 1000),rebound_at TEXT NOT NULL,source_json TEXT NOT NULL CHECK(length(CAST(source_json AS BLOB))<=4096),CHECK(successor_operation_id<>predecessor_operation_id))`,
-		`CREATE INDEX review_intent_root ON review_intent_rebindings(root_operation_id,depth)`,
-	}
-}
-
-func ensureIntentRebindingSchema(ctx context.Context, s *core.Store) error {
-	return s.EnsureSchema(ctx, "review_intent_rebindings", IntentRebindingSchemaStatements())
-}
-
 func readIntentLineage(ctx context.Context, q EvidenceQuery, project, successor string) (*IntentLineage, error) {
 	var domain string
 	err := q.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key='schema:review_intent_rebindings'`).Scan(&domain)
@@ -685,7 +674,4 @@ func automaticOperationSelection(ctx context.Context, tx *sql.Tx, o Operation) (
 		return "", nil
 	}
 	return selection, err
-}
-func ensureDecisionHistorySchema(ctx context.Context, s *core.Store) error {
-	return s.EnsureSchema(ctx, "review_selection_decision_history", DecisionHistorySchemaStatements())
 }

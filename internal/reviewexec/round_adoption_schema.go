@@ -14,6 +14,3 @@ func RoundAdoptionSchemaSQL() []string {
  PRIMARY KEY(project_id,pull_number,channel),UNIQUE(project_id,source,source_key),
  FOREIGN KEY(project_id,pull_number,channel,grant_revision,epoch) REFERENCES review_round_changes(project_id,pull_number,channel,revision,epoch));`}
 }
-func ensureRoundAdoptionSchema(ctx context.Context, store *core.Store) error {
-	return store.EnsureSchema(ctx, "review_round_adoption", RoundAdoptionSchemaSQL())
-}

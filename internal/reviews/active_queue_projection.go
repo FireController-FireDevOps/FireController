@@ -41,27 +41,7 @@ func activeQueueProjectionCanonical(ctx context.Context, q HistoryQuery) (bool, 
 // EnsureActiveQueueProjectionSchema installs the current projection and seeds it
 // from retained facts inside the catalog transaction.
 func EnsureActiveQueueProjectionSchema(ctx context.Context, store *core.Store) error {
-	validate := func(ctx context.Context, conn *sql.Conn) error {
-		return validateActiveQueueProjectionObjects(ctx, conn)
-	}
-	seed := func(ctx context.Context, conn *sql.Conn) error {
-		canonical, err := activeQueueProjectionCanonical(ctx, conn)
-		if err != nil {
-			return err
-		}
-		eligible := activeQueueProjectionHistoricalPairs
-		if canonical {
-			eligible = activeQueueProjectionCanonicalPairs
-		}
-		return walkReadableProjectionSnapshots(ctx, conn, func(project, snapshot string) error {
-			pairs, version, err := readActiveQueueProjectionVersion(ctx, conn, project, snapshot, eligible)
-			if err != nil {
-				return err
-			}
-			return stageActiveQueueTree(ctx, conn, project, snapshot, version, pairs)
-		})
-	}
-	return store.EnsureCurrentSchemaWithInstall(ctx, ActiveQueueProjectionDomain, 3, activeQueueCurrentSchema(), sameDDL, seed, validate)
+	return store.EnsureSchema(ctx, ActiveQueueProjectionDomain)
 }
 
 // ValidateInstalledActiveQueueProjectionSchema checks the optional current

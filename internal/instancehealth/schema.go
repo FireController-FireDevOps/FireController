@@ -49,9 +49,7 @@ type catalogReader interface {
 }
 
 func EnsureSchema(ctx context.Context, store *core.Store) error {
-	return store.EnsureCurrentSchema(ctx, Domain, SchemaVersion, schema, exactDefinition, func(ctx context.Context, conn *sql.Conn) error {
-		return validateOwnedObjects(ctx, conn, len(schema)-1)
-	})
+	return store.EnsureSchema(ctx, Domain)
 }
 
 func ValidateCatalog(ctx context.Context, q catalogReader, installed bool) error {

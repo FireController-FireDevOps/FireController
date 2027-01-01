@@ -515,32 +515,10 @@ var currentInboxSchema = []core.SchemaObject{
 }
 
 func EnsureSchema(ctx context.Context, store *core.Store) error {
-	var asciiBytes int
-	if err := store.DB().QueryRowContext(ctx, "SELECT octet_length('a')").Scan(&asciiBytes); err != nil {
-		return core.NormalizeStorageError(err)
-	}
-	objects := append([]core.SchemaObject(nil), currentInboxSchema...)
-	for i := range objects {
-		if asciiBytes == 2 && objects[i].Name == "inbox_messages" {
-			objects[i].SQL = utf16MessageTableSQL(objects[i].SQL)
-		}
-	}
-	if err := store.EnsureCurrentSchemaWithInstall(ctx, "inbox", WorkerCreationSchemaVersion, objects, matchInboxDDL, initializeInboxBoundaries,
-		func(ctx context.Context, conn *sql.Conn) error {
-			if err := ValidateCurrentPhysicalSchema(ctx, conn); err != nil {
-				return err
-			}
-			if _, err := readNativeWorkerHandlingCutover(ctx, conn); err != nil {
-				return err
-			}
-			if _, err := readWorkerCreationCutover(ctx, conn); err != nil {
-				return err
-			}
-			return validateOutboxProjection(ctx, conn)
-		}); err != nil {
+	if err := store.EnsureSchema(ctx, "inbox"); err != nil {
 		return err
 	}
-	return EnsureAttentionSchema(ctx, store)
+	return store.EnsureSchema(ctx, AttentionDomain)
 }
 
 func matchInboxDDL(actual, expected string) bool {

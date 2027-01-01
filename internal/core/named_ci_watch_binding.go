@@ -72,15 +72,7 @@ func staticNamedCIConsent(ctx context.Context, tx *sql.Tx, credential bearerCred
 	if err := checkProjectNotArchived(ctx, tx, project); err != nil {
 		return 0, err
 	}
-	// A revoked prior delegation must not become static consent. The OAuth
-	// catalog is required here; unknown/invalid never means no prior grant.
-	installed, err := OAuthSchemaInstalled(ctx, tx)
-	if err != nil {
-		return 0, err
-	}
-	if !installed {
-		return 0, forbidden()
-	}
+	// A revoked prior delegation must not become static consent.
 	var delegated bool
 	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM oauth_grants WHERE credential_id=?)", credential.id).Scan(&delegated); err != nil {
 		return 0, storageError(err)

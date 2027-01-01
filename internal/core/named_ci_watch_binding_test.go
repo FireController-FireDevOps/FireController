@@ -31,14 +31,9 @@ func TestNamedCIWatchBindingV8PreservesExplicitProjectAndWorker(t *testing.T) {
 	if err := s.EnsureOAuthSchema(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := EnsureNamedCIWatchSchema(ctx, s); err != nil {
-		t.Fatal(err)
-	}
 
 	// The test exercises real Store/HTTP authorization. The two other
 	// domains' read-only fixture projections are seeded without starting services.
-	multiConnectorExec(t, s, `CREATE TABLE worker_pause_state(project_id TEXT,worker_id TEXT,revision INTEGER,paused INTEGER,PRIMARY KEY(project_id,worker_id))`)
-	multiConnectorExec(t, s, `CREATE TABLE review_execution_config(project_id TEXT PRIMARY KEY,revision INTEGER,body_json TEXT)`)
 	for n := range 2 {
 		multiConnectorExec(t, s, `INSERT INTO review_execution_config VALUES(?,1,'{"capability_id":"reader"}')`, multiConnectorProject(n))
 	}

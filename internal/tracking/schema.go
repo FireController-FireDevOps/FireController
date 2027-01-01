@@ -40,7 +40,7 @@ func TableNames() []string {
 
 // EnsureSchema runs during exclusive startup, after the core project schema.
 func EnsureSchema(ctx context.Context, store *core.Store) error {
-	return store.EnsureCurrentSchema(ctx, Domain, 1, currentSchema, matchSchemaDDL, nil)
+	return store.EnsureSchema(ctx, Domain)
 }
 
 func matchSchemaDDL(actual, expected string) bool {

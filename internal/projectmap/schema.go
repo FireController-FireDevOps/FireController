@@ -170,16 +170,7 @@ const mapEntryHistoryDDL = `CREATE TABLE project_map_entry_history (
 
 // EnsureSchema runs during exclusive startup, after jobs.EnsureSchema.
 func EnsureSchema(ctx context.Context, store *core.Store) error {
-	return store.EnsureCurrentSchema(ctx, "project_map", CurrentSchemaVersion, projectmapCurrentSchema, SchemaDefinitionsMatch,
-		func(ctx context.Context, conn *sql.Conn) error {
-			if err := ValidateCurrentImportWriteIndexes(ctx, conn); err != nil {
-				return err
-			}
-			if err := requireSectionTable(ctx, conn); err != nil {
-				return err
-			}
-			return ValidateImportLatestOccurrenceCatalog(ctx, conn, CurrentSchemaVersion)
-		})
+	return store.EnsureSchema(ctx, "project_map")
 }
 
 type mapSchemaReader interface {

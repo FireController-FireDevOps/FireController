@@ -525,7 +525,7 @@ func (s *Store) IssueOAuthGrant(ctx context.Context, approver OAuthApprover, cli
 		if err := checkOAuthAccessDigestForIssue(ctx, tx, accessDigest); err != nil {
 			return err
 		}
-		used, err := retainedOAuthAccessDigestExists(ctx, tx, hiddenDigest)
+		used, err := RetainedOAuthAccessDigestExists(ctx, tx, hiddenDigest)
 		if err != nil {
 			return err
 		}
@@ -1139,6 +1139,10 @@ type OAuthAppsPage struct {
 	Cursor string     `json:"cursor,omitempty"`
 }
 
+func (s *Store) EnsureOAuthSchema(ctx context.Context) error {
+	return s.EnsureSchema(ctx, "oauth")
+}
+
 // A grant remains connected while either token family can authorize work.
 func oauthAppLiveSQL(param string) string {
 	return `(g.refresh_expires_at>` + param + ` OR EXISTS(
@@ -1149,24 +1153,16 @@ func oauthAppLiveSQL(param string) string {
 // work binding. The caller must also check the bound worker in this transaction.
 // OAuth token rotation preserves the credential while either family stays live.
 func RetainedProjectWriterCredential(ctx context.Context, tx *sql.Tx, scope Scope) (bool, error) {
-	installed, err := OAuthSchemaInstalled(ctx, tx)
-	if err != nil {
-		return false, err
-	}
 	const query = `SELECT EXISTS(SELECT 1 FROM credentials c
 		LEFT JOIN connector_credentials b ON b.credential_id=c.id
 		WHERE c.principal_id=?1 AND c.revoked=0
 		AND (b.credential_id IS NULL OR (c.is_admin=0 AND b.project_id=?2 AND b.worker_id IN (?3,'*')))
 		AND (c.is_admin=1 OR EXISTS(SELECT 1 FROM grants g WHERE g.credential_id=c.id AND g.project_id=?2 AND g.can_read=1 AND g.can_write=1))
-		AND NOT EXISTS(SELECT 1 FROM project_archives WHERE project_id=?2)`
-	args := []any{scope.PrincipalID, scope.ProjectID, scope.WorkerID}
-	oauth := ""
-	if installed {
-		oauth = ` AND NOT EXISTS(SELECT 1 FROM oauth_grants g WHERE g.credential_id=c.id AND (g.revoked<>0 OR NOT ` + oauthAppLiveSQL("?4") + `))`
-		args = append(args, ReceiptTimestamp(time.Now()))
-	}
+		AND NOT EXISTS(SELECT 1 FROM project_archives WHERE project_id=?2)
+		AND NOT EXISTS(SELECT 1 FROM oauth_grants g WHERE g.credential_id=c.id AND (g.revoked<>0 OR NOT `
 	var allowed bool
-	err = tx.QueryRowContext(ctx, query+oauth+`)`, args...).Scan(&allowed)
+	err := tx.QueryRowContext(ctx, query+oauthAppLiveSQL("?4")+`)))`,
+		scope.PrincipalID, scope.ProjectID, scope.WorkerID, ReceiptTimestamp(time.Now())).Scan(&allowed)
 	return allowed, err
 }
 

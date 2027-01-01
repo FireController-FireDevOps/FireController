@@ -17,6 +17,11 @@ import (
 // worker. See docs/remote-mcp.md#events.
 
 const ConnectorEventsDomain = "connector_events"
+
+func (s *Store) EnsureConnectorEventsSchema(ctx context.Context) error {
+	return s.EnsureSchema(ctx, ConnectorEventsDomain)
+}
+
 const maxEventSubscriptionsPerCredential = 8
 
 // ConnectorEventSubscription is one stored subscription. ExpiresAt zero means

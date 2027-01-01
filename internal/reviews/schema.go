@@ -15,32 +15,10 @@ func EnsureSchema(ctx context.Context, store *core.Store) error {
 	if err := EnsureQueueMembershipSchema(ctx, store); err != nil {
 		return err
 	}
-	if err := store.EnsureCurrentSchema(ctx, "reviews", ReviewRetirementOwnershipSchemaVersion, reviewsCurrentSchema,
-		sameDDL, validateCurrentReviews); err != nil {
-		return err
-	}
-	if err := store.EnsureCurrentSchema(ctx, ActivityIndexDomain, 1, activityCurrentSchema(), sameDDL,
-		func(ctx context.Context, conn *sql.Conn) error { return ValidateActivityIndex(ctx, conn) }); err != nil {
-		return err
-	}
-	if err := store.EnsureCurrentSchema(ctx, RunOrderBasisDomain, 1, runOrderCurrentSchema(), sameDDL,
-		func(ctx context.Context, conn *sql.Conn) error { return ValidateRunOrderBasis(ctx, conn) }); err != nil {
-		return err
-	}
-	if err := store.EnsureSchemaVersion(ctx, CurrentNonworkerFrontDomain, 1, CurrentNonworkerFrontSchemaSQL(), checkCurrentNonworkerFront); err != nil {
-		return err
-	}
-	if err := store.EnsureSchema(ctx, "review_retention_indexes", SnapshotReferenceIndexSchemaSQL()); err != nil {
-		return err
-	}
-	if err := store.EnsureSchema(ctx, "review_hosted_request_times", HostedRequestTimeSchemaSQL()); err != nil {
-		return err
-	}
-	if err := ensureQueueWindowCacheSchema(ctx, store); err != nil {
-		return err
-	}
-	if err := ensureExternalHostedIdentitySchema(ctx, store); err != nil {
-		return err
+	for _, domain := range []string{"reviews", ActivityIndexDomain, RunOrderBasisDomain, CurrentNonworkerFrontDomain, "review_retention_indexes", "review_hosted_request_times", QueueWindowCacheDomain, ExternalHostedIdentityDomain} {
+		if err := store.EnsureSchema(ctx, domain); err != nil {
+			return err
+		}
 	}
 	return EnsureNotificationSchema(ctx, store)
 }

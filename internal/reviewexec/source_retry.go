@@ -67,19 +67,6 @@ func WithSourceReadGroups(groups map[string]string) EngineOption {
 
 const sourceRetryTimingColumn = "timing_state TEXT NOT NULL DEFAULT 'proven' CHECK(timing_state IN ('proven','conservative'))"
 
-// SourceRetrySchemaStatements declares the current retry table and indexes.
-func SourceRetrySchemaStatements() []string {
-	return []string{
-		`CREATE TABLE review_source_retries(attempt_id TEXT PRIMARY KEY REFERENCES review_execution_attempts(id),operation_id TEXT NOT NULL REFERENCES review_operations(id),source_group TEXT NOT NULL,observed_at TEXT NOT NULL,retry_not_before TEXT NOT NULL,sequence INTEGER NOT NULL CHECK(sequence BETWEEN 1 AND 3), ` + sourceRetryTimingColumn + `,UNIQUE(operation_id,sequence))`,
-		`CREATE INDEX review_source_retries_group ON review_source_retries(source_group,` + sourceRetryOrder + `)`,
-		`CREATE INDEX review_source_retries_due ON review_source_retries(julianday(retry_not_before))`,
-	}
-}
-
-func sourceRetrySchema(ctx context.Context, store *core.Store) error {
-	return store.EnsureSchemaVersion(ctx, "review_source_retries", 2, SourceRetrySchemaStatements(), nil)
-}
-
 func sourceRetriesPresent(ctx context.Context, q EvidenceQuery) (bool, error) {
 	var version string
 	err := q.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key='schema:review_source_retries'`).Scan(&version)

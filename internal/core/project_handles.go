@@ -21,44 +21,6 @@ func ValidRetainedProjectID(value string) bool {
 	return value != "" && len(value) <= 128 && utf8.ValidString(value) && value != "." && value != ".." && !strings.ContainsAny(value, "/\\%?#") && strings.IndexFunc(value, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) < 0
 }
 
-const projectHandleTableDDL = `CREATE TABLE project_handles(project_id TEXT PRIMARY KEY REFERENCES projects(id),handle TEXT NOT NULL UNIQUE CHECK(length(handle) BETWEEN 1 AND 63 AND handle=lower(handle) AND handle NOT GLOB '*[^a-z0-9-]*' AND substr(handle,1,1)<>'-' AND substr(handle,-1,1)<>'-'))`
-
-func validateProjectHandleLayout(ctx context.Context, conn *sql.Conn) error {
-	version, err := readDomainSchemaVersion(ctx, conn, "schema:project_handles", 1)
-	if err != nil {
-		return err
-	}
-	if version != 1 {
-		return Fail("schema_invalid", "The installed project handle schema version is missing.", 500)
-	}
-	valid, err := ProjectHandleTableValid(ctx, conn)
-	if err != nil {
-		return storageError(err)
-	}
-	if !valid {
-		return Fail("schema_invalid", "The installed project handle schema is missing or incompatible.", 500)
-	}
-	valid, err = ProjectHandleBindingsValid(ctx, conn)
-	if err != nil {
-		return storageError(err)
-	}
-	if !valid {
-		return Fail("schema_invalid", "The installed project handle bindings are incomplete or incompatible.", 500)
-	}
-	publications, err := retainedProjectPublicationTableInstalled(ctx, conn)
-	if err != nil {
-		return err
-	}
-	valid, err = ProjectHandleAddressesValid(ctx, conn, publications)
-	if err != nil {
-		return storageError(err)
-	}
-	if !valid {
-		return Fail("schema_invalid", "The installed project handle addresses are invalid or conflict with another project identity.", 500)
-	}
-	return nil
-}
-
 const invalidStoredProjectID = `typeof(id)<>'text' OR length(CAST(id AS BLOB))=0`
 
 // StoredProjectIDsValid checks the storage class and encoding of retained identities.
@@ -108,11 +70,6 @@ func validateUTF16ProjectIDChunk(id []byte, order binary.ByteOrder, pendingLow b
 		pendingLow = 0xd800 <= unit && unit <= 0xdbff
 	}
 	return pendingLow, true
-}
-
-// ProjectHandleTableValid is the shared startup and backup physical layout test.
-func ProjectHandleTableValid(ctx context.Context, q projectHandleReader) (bool, error) {
-	return exactTableWithoutSideEffects(ctx, q, "project_handles", projectHandleTableDDL)
 }
 
 // ProjectHandleBindingsValid checks the one-to-one bindings of the canonical
@@ -193,25 +150,6 @@ func projectPublicationTableInstalled(ctx context.Context, q projectHandleReader
 	var installed bool
 	err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='project_publications' COLLATE NOCASE)`).Scan(&installed)
 	return installed, err
-}
-
-// Startup must also refuse a stamped domain that has lost its physical table.
-func retainedProjectPublicationTableInstalled(ctx context.Context, q projectHandleReader) (bool, error) {
-	installed, err := projectPublicationTableInstalled(ctx, q)
-	if err != nil {
-		return false, storageError(err)
-	}
-	if installed {
-		return true, nil
-	}
-	var stamped bool
-	if err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM metadata WHERE key='schema:public_site')`).Scan(&stamped); err != nil {
-		return false, storageError(err)
-	}
-	if stamped {
-		return false, Fail("schema_invalid", "The stamped publication table is missing.", 500)
-	}
-	return false, nil
 }
 
 const (

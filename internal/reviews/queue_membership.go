@@ -71,8 +71,7 @@ func ValidateAbsentQueueMembershipSchema(ctx context.Context, q HistoryQuery) er
 }
 
 func EnsureQueueMembershipSchema(ctx context.Context, store *core.Store) error {
-	return store.EnsureCurrentSchema(ctx, QueueMembershipDomain, 2, queueMembershipSchema, sameDDL,
-		func(ctx context.Context, conn *sql.Conn) error { return validateQueueMembershipIndexes(ctx, conn) })
+	return store.EnsureSchema(ctx, QueueMembershipDomain)
 }
 
 // RetainQueueMembership deduplicates immutable orders within a project.

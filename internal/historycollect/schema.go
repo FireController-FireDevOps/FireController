@@ -22,7 +22,7 @@ func schemaMatches(stored, authored string) bool { return stored == authored }
 
 // EnsureSchema creates the current catalog on a fresh store or validates it on restart.
 func EnsureSchema(ctx context.Context, store *core.Store) error {
-	return store.EnsureCurrentSchema(ctx, Domain, SchemaVersion, currentSchema, schemaMatches, nil)
+	return store.EnsureSchema(ctx, Domain)
 }
 
 func ValidateCatalog(ctx context.Context, q interface {

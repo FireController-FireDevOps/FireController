@@ -33,34 +33,12 @@ const workerStatusIndexName = "jobs_project_worker_status_order"
 // EnsureSchema installs the jobs tables during exclusive startup, before the
 // API begins serving requests. Runtime handlers never perform schema changes.
 func EnsureSchema(ctx context.Context, store *core.Store) error {
-	if err := store.EnsureCurrentSchema(ctx, "jobs", SchemaVersion, currentJobsSchema, matchJobsDDL,
-		func(ctx context.Context, conn *sql.Conn) error { return validateJobsAuxiliaryObjects(ctx, conn) }); err != nil {
-		return err
-	}
-	if err := store.EnsureCurrentSchema(ctx, ProgressRetentionDomain, 1, progressRetentionSchema, matchJobsDDL, nil); err != nil {
-		return err
-	}
-	if err := store.EnsureCurrentSchema(ctx, WakeApprovalDomain, WakeApprovalSchemaVersion, wakeApprovalObjects, matchJobsDDL,
-		func(ctx context.Context, conn *sql.Conn) error {
-			return validateWakeApprovalAuxiliaryObjects(ctx, conn)
-		}); err != nil {
-		return err
-	}
-	if err := store.EnsureCurrentSchemaWithInstall(ctx, AssignmentProvenanceDomain, 1, assignmentProvenanceSchema, matchJobsDDL,
-		func(ctx context.Context, conn *sql.Conn) error {
-			sequence, err := assignmentEventHighWater(ctx, conn)
-			if err != nil {
-				return err
-			}
-			_, err = conn.ExecContext(ctx, `INSERT INTO job_assignment_cutover(singleton,legacy_through_sequence) VALUES(1,?)`, sequence)
+	for _, domain := range []string{"jobs", ProgressRetentionDomain, WakeApprovalDomain, AssignmentProvenanceDomain, JobChangesDomain, TypedWaitAuditDomain} {
+		if err := store.EnsureSchema(ctx, domain); err != nil {
 			return err
-		}, func(ctx context.Context, conn *sql.Conn) error { return validateAssignmentProvenanceLayout(ctx, conn) }); err != nil {
-		return err
+		}
 	}
-	if err := ensureJobChangesSchema(ctx, store); err != nil {
-		return err
-	}
-	return EnsureTypedWaitAuditSchema(ctx, store)
+	return nil
 }
 
 const SchemaVersion = 14

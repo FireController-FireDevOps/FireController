@@ -13,11 +13,8 @@ const reviewPullTextsTableSQL = `CREATE TABLE review_pull_texts (
  UNIQUE (project_id,digest)
 )`
 
-// ADD COLUMN cannot declare a composite key. With foreign key enforcement
-// enabled, these references require each non-NULL text ID to exist, but do not
-// require the text to belong to the version's project. These declarations are
-// not installed here; activation must bring in the reviews domain's
-// ValidatePullTexts implementation to check that project ownership.
+// ADD COLUMN cannot declare a composite key, so ValidatePullTexts, not the
+// foreign key, checks that a version and its texts share a project.
 const (
 	reviewPullRunsTextColumnSQL     = `recent_runs_text INTEGER REFERENCES review_pull_texts(id)`
 	reviewPullAttemptsTextColumnSQL = `latest_attempts_text INTEGER REFERENCES review_pull_texts(id)`

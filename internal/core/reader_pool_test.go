@@ -337,7 +337,7 @@ func TestReadForWriteSuccessfulResetReusesPhysicalConnection(t *testing.T) {
 	}
 	dsn := databaseURL(path)
 	var physicalConnections atomic.Int32
-	store.db = sql.OpenDB(previewResetConnector{schemaCommitReturnConnector: schemaCommitReturnConnector{
+	store.db = sql.OpenDB(previewResetConnector{execHookConnector: execHookConnector{
 		driver: original.Driver(), dsn: dsn.String(),
 	}, physicalConnections: &physicalConnections})
 	store.db.SetMaxOpenConns(1)
@@ -372,7 +372,7 @@ func TestReadForWriteDiscardsConnectionWhenPreviewResetFails(t *testing.T) {
 	resets := 0
 	var physicalConnections atomic.Int32
 	u := databaseURL(path)
-	store.db = sql.OpenDB(previewResetConnector{schemaCommitReturnConnector: schemaCommitReturnConnector{
+	store.db = sql.OpenDB(previewResetConnector{execHookConnector: execHookConnector{
 		driver: original.Driver(), dsn: u.String(),
 		beforeExec: func(_ context.Context, statement string) error {
 			if statement == "PRAGMA query_only=OFF" {
@@ -406,21 +406,21 @@ func TestReadForWriteDiscardsConnectionWhenPreviewResetFails(t *testing.T) {
 
 // Preserve modernc's read-only transaction option while intercepting the reset.
 type previewResetConnector struct {
-	schemaCommitReturnConnector
+	execHookConnector
 	physicalConnections *atomic.Int32
 }
 
 func (c previewResetConnector) Connect(ctx context.Context) (driver.Conn, error) {
-	raw, err := c.schemaCommitReturnConnector.Connect(ctx)
+	raw, err := c.execHookConnector.Connect(ctx)
 	if err != nil {
 		return nil, err
 	}
 	c.physicalConnections.Add(1)
-	wrapped := raw.(schemaCommitReturnConn)
+	wrapped := raw.(execHookConn)
 	return previewResetConn{wrapped, wrapped.Conn.(driver.ConnBeginTx)}, nil
 }
 
 type previewResetConn struct {
-	schemaCommitReturnConn
+	execHookConn
 	driver.ConnBeginTx
 }
