@@ -358,6 +358,39 @@ function renderBlocks(blocks: ItemBlock[], depth = 0): string {
   return out;
 }
 
+// Only strip list attributes in an ordinary, flat prose wrapper. Creating a
+// Markdown item also creates a new scope for headings and disclosures. Leave
+// mixed content to the existing cleanup, including its exact omission bounds.
+// Use the parser's complete tag spans, never a search for the next ">".
+function plainListLayout({ text, inline }: FindingSource): string {
+  if (!htmlItem.test(text) || !/<(?:ul|ol|li)\s/u.test(text) || inline.code.length) return text;
+  const edits = new Edits();
+  let offset = 0;
+  let list = '';
+  const plain = /^[\p{L}\p{N}][\p{L}\p{M}\p{N} ,.:;!?'-]*$/u;
+  for (const { start, end, root } of inline.html) {
+    const prose = text.slice(offset, start).trim();
+    if (!root || (prose && (!plain.test(prose) || technicalHeading(prose)))) return text;
+    const tag = text.slice(start, end);
+    const name = /^<(ol|ul|li)(?=[ \t>])/u.exec(tag)?.[1];
+    if (name) {
+      if (name !== 'li') {
+        if (list) return text;
+        list = name;
+      }
+      if (tag !== `<${name}>`) {
+        // The existing renderer numbers items from one in source order.
+        if (!list || tag.endsWith('/>') || tag.includes('\n') || /\s(?:start|value|reversed)\b/iu.test(tag))
+          return text;
+        edits.add(start, end, `<${name}>`);
+      }
+    } else if (list && tag === `</${list}>`) list = '';
+    else if (!/^<(?:\/?div|\/li)>$/u.test(tag)) return text;
+    offset = end;
+  }
+  return list || text.slice(offset).trim() ? text : edits.apply(text);
+}
+
 function unwrapHTMLItem(text: string): string {
   if (!htmlItem.test(text)) return text;
   // An indented code block can have exactly the provider wrapper's spelling.
@@ -424,8 +457,7 @@ function unwrapHTMLItem(text: string): string {
     for (; nextCode < code.length && code[nextCode].start < from; nextCode++)
       misread = Math.max(misread, code[nextCode].end);
     if (href !== undefined) {
-      if (pending.endsWith('!') && !escapedMarker(pending, pending.length - 1))
-        pending = pending.slice(0, -1) + '\\!';
+      if (pending.endsWith('!') && !escapedMarker(pending, pending.length - 1)) pending = pending.slice(0, -1) + '\\!';
       pending += `[${label.replace(/[\\\x60*_[\]]/gu, (character) => '\\' + character)}](<${href}>)`;
       continue;
     }
@@ -1218,7 +1250,7 @@ export function reviewProviderText(detail: string, title: string): ReviewProvide
   try {
     const original = findingSource(plain.replace(/\r\n?/gu, '\n'));
     const { text: uncommented, restore } = removeComments(original);
-    const text = unwrapHTMLItem(uncommented);
+    const text = unwrapHTMLItem(uncommented === original.text ? plainListLayout(original) : uncommented);
     const source = text === original.text ? original : findingSource(text);
     const boundedTitle = title.slice(0, providerDisplayLimit);
     const full = restore(cleanedLines(source, boundedTitle, false));

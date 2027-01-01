@@ -2059,6 +2059,51 @@ describe('HTML finding thematic breaks and ordinary adjacent list boundaries', (
   const list = (ordered: boolean, ...children: unknown[]) => ({ type: 'list', ordered, children });
   const steps = prose('Steps:');
 
+  it.each([
+    ['<ul class="steps"><li>One</li><li>Two</li></ul>', false],
+    ["<ol class='steps'><li class='first'>One</li><li>Two</li></ol>", true],
+    ['<ul><li class="first">One</li><li class="second">Two</li></ul>', false],
+  ] as const)('keeps both items of an attributed list (%j)', (body, ordered) => {
+    const output = reviewProviderText('<li><div>Steps:</div>' + body + '</li>', '');
+    const expected = [steps, list(ordered, item(prose('One')), item(prose('Two')))];
+    for (const value of [output.full, output.rationale]) expect(fromMarkdown(value).children).toMatchObject(expected);
+  });
+
+  it('uses the parsed opener through a quoted greater-than sign and omits the repeated title', () => {
+    const detail = '<li><div>Steps:</div><ul title="Two > one"><li>One</li><li>Two</li></ul></li>';
+    const expected = '- One\n- Two';
+    expect(reviewProviderText(detail, 'Steps:')).toEqual({ full: expected, rationale: expected });
+  });
+
+  it.each(['`<ul class="steps">`', '\\<ul class="steps">'])('leaves the example %j intact', (example) => {
+    const output = reviewProviderText('<li><div>Use ' + example + ' here.</div></li>', '');
+    for (const value of [output.full, output.rationale]) expect(value).toBe('Use ' + example + ' here.');
+  });
+
+  it('keeps technical section boundaries in an attributed list', () => {
+    const detail = '<li><div>Steps:</div><ul class="steps"><li>One</li><li>Tools</li><li>Two</li></ul></li>';
+    const output = reviewProviderText(detail, '');
+    expect(output.rationale).toContain('One');
+    expect(output.rationale).not.toContain('Tools');
+    expect(output.rationale).not.toContain('Two');
+    expect(output.full).toContain('Tools');
+    expect(output.full).toContain('Two');
+  });
+
+  it('still omits a technical disclosure in the rationale and keeps the surrounding prose', () => {
+    const detail =
+      '<li><div>Steps:</div><ul class="steps"><li>One</li><li><details><summary>Tools</summary>Notes</details></li><li>Two</li></ul></li>';
+    const output = reviewProviderText(detail, '');
+    expect(output.rationale).not.toContain('Tools');
+    expect(output.rationale).not.toContain('Notes');
+    expect(output.full).toContain('Tools');
+    expect(output.full).toContain('Notes');
+    for (const value of [output.full, output.rationale]) {
+      expect(value).toContain('One');
+      expect(value).toContain('Two');
+    }
+  });
+
   it.each(['---', '***', '___'])('keeps a leading thematic break inside its HTML item (%j)', (mark) => {
     const detail = '<li><div>Steps:</div><ul><li>' + mark + '\n\nTail</li><li>Next</li></ul></li>';
     const expected = [steps, list(false, item({ type: 'thematicBreak' }, prose('Tail')), item(prose('Next')))];
