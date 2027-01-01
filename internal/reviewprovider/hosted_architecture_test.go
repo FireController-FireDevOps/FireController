@@ -546,3 +546,27 @@ func TestLongTitlesFitTheEvidenceLimit(t *testing.T) {
 		}
 	}
 }
+
+func TestLegacyArchitectureRowsIgnoreHTMLExamples(t *testing.T) {
+	const row = "### Architecture review (1)\n" + architectureRowStart + "\n<sub><picture>alt=\"Minor\"</picture></sub> Title\n" + architectureRowEnd
+	for _, tag := range []string{"pre", "blockquote", "code"} {
+		example := "<" + tag + ">\n" + row + "\n</" + tag + ">"
+		if rows, ok := legacyArchitectureRows(example); !ok || len(rows) != 0 {
+			t.Errorf("%s counted a sample", tag)
+		}
+		real := strings.Replace(row, architectureRowEnd, example+"\n"+architectureRowEnd, 1)
+		if rows, ok := legacyArchitectureRows(real); !ok || len(rows) != 1 || !strings.Contains(rows[0].Text, example) {
+			t.Errorf("%s lost example in finding", tag)
+		}
+	}
+}
+
+func TestSummarySizeLimitOutranksEarlierBadInline(t *testing.T) {
+	f := hfNew(t, nil, hfOutsideCategory(1, hfOutside(2, "a/source.go", "4", strings.Repeat("界", 200))))
+	result := HostedFindingInventory{Reason: "finding_format_unsupported"}
+	d := findingDecoder{inventory: &result, seen: map[string]bool{}}
+	d.summary(f.snapshot.Reviews[0], true)
+	if result.Complete || result.Reason != "finding_title_limit" {
+		t.Fatal(result.Reason)
+	}
+}

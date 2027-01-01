@@ -41,6 +41,14 @@ func parseSubmittedReviewLoose(body, head string) (run string, count int, select
 		return
 	}
 	headSeen, counts, ignored := false, 0, map[string]bool{}
+	// A paragraph can contain a soft-wrapped declaration. Only a supported
+	// single-line heading may supply the count. Check the remaining visible
+	// text with the same declaration grammar as additional-only reviews.
+	var paragraph strings.Builder
+	invalidCount := func() bool {
+		defer paragraph.Reset()
+		return paragraph.Len() > 0 && hasSubmittedActionableClaim(strings.ReplaceAll(paragraph.String(), "&amp;nbsp;", "&nbsp;"))
+	}
 	for i := 0; i < len(lines); i++ {
 		line := lines[i]
 		if line.hidden && !line.code && strings.Contains(line.text, "cr-comment") {
@@ -82,19 +90,22 @@ func parseSubmittedReviewLoose(body, head string) (run string, count int, select
 			}
 			headSeen = true
 		}
-		if looseSplitActionable(line, lines[i+1:]) {
-			return "", -1, nil, false
-		}
-		if strings.Contains(line.text, "Actionable comments posted") {
-			read, ok := publicationActionableCount(line.text)
-			if !ok {
+		if read, valid := publicationActionableCount(line.text); valid && strings.Contains(line.text, "Actionable comments posted") {
+			if invalidCount() {
 				return "", -1, nil, false
 			}
 			count = read
 			counts++
-		} else if looseActionable.MatchString(looseRendered(line.text)) {
-			// A count stated in new words must not read as no count at all.
-			return "", -1, nil, false
+		} else if line.text == "" {
+			if invalidCount() {
+				return "", -1, nil, false
+			}
+		} else {
+			if hasBareSubmittedActionableLabel(line.text) || looseActionable.MatchString(looseRendered(line.text)) {
+				return "", -1, nil, false
+			}
+			paragraph.WriteString(line.text)
+			paragraph.WriteByte('\n')
 		}
 		if match := looseSelectedHeader.FindStringSubmatch(strings.TrimSpace(looseTag.ReplaceAllString(line.text, ""))); match != nil && strings.HasPrefix(line.text, "<summary>") {
 			if selected != nil {
@@ -119,7 +130,7 @@ func parseSubmittedReviewLoose(body, head string) (run string, count int, select
 			footer = false
 		}
 	}
-	if !footer || run == "" || !headSeen || selected == nil || counts > 1 || count > 200 {
+	if invalidCount() || !footer || run == "" || !headSeen || selected == nil || counts > 1 || count > 200 {
 		return "", -1, nil, false
 	}
 	for path := range ignored {
@@ -166,16 +177,6 @@ func looseSelectedFiles(lines []findingLine, i int) map[string]bool {
 func looseExample(lines []findingLine, start, end int) bool {
 	label := hostedComparisonLabel(nextFindingText(lines, start+1, end))
 	return strings.HasPrefix(label, "prompt") || label == "example"
-}
-
-// looseSplitActionable reports an actionable count whose words run over to the
-// next line.
-func looseSplitActionable(line findingLine, rest []findingLine) bool {
-	const words = "Actionable comments posted"
-	if len(rest) == 0 || rest[0].hidden || rest[0].quote != 0 || strings.Contains(line.text, words) || strings.Contains(rest[0].text, words) {
-		return false
-	}
-	return strings.Contains(looseRendered(line.text)+" "+looseRendered(rest[0].text), words)
 }
 
 // looseRendered is a line's text without heading marks, emphasis and tags.

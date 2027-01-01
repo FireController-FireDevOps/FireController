@@ -35,11 +35,15 @@ var savedReplyPath = regexp.MustCompile(`^/repos/([^/]+/[^/]+)/(?:actions/(runs)
 var errReplyNotSaved = errors.New("reply not saved")
 
 type savedReplyTransport struct {
-	replies map[string]conditionalEntry
-	missing bool
+	replies       map[string]conditionalEntry
+	missing       bool
+	multiplePages bool
 }
 
 func (t *savedReplyTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if page := r.URL.Query().Get("page"); page != "" && page != "1" {
+		t.multiplePages = true
+	}
 	entry, ok := t.replies[r.URL.String()]
 	if !ok {
 		// An App lookup is optional: the status rows are read without it.
@@ -93,7 +97,7 @@ func ReadSavedReplies(ctx context.Context, path string) ([]SavedReplies, error) 
 		if err != nil {
 			continue
 		}
-		transport.missing = false
+		transport.missing, transport.multiplePages = false, false
 		kind, err := g.readSavedReply(ctx, target.Path, query, match, body)
 		if kind == "" || transport.missing {
 			continue
@@ -110,7 +114,8 @@ func ReadSavedReplies(ctx context.Context, path string) ([]SavedReplies, error) 
 		case !errors.As(err, &failure) || failure.Code != "provider_invalid_response":
 			// A list that moved between pages or is too long to prove is an answer.
 			result.Read++
-		case paginationContinues(entry.headers.Values("Link")) && kind != "check_suites":
+		// A next link alone does not explain a failure on page one.
+		case transport.multiplePages:
 			result.Unsettled++
 		default:
 			if result.Refused++; result.First == "" || target.RequestURI() < result.First {

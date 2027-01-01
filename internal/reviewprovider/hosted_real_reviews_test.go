@@ -263,12 +263,20 @@ func TestLooseReviewRefusesContradictingFacts(t *testing.T) {
 	}
 	insert := func(text string) string { return body[:at[1]] + text + body[at[1]:] }
 	file := standingFileLine(t, body[at[1]:])
+	for _, prose := range []string{"Preserve the Actionable comments posted label.", "Preserve the Actionable comments\nposted label."} {
+		if _, _, _, ok := parseSubmittedReviewLoose(insert(prose+"\n"), head); !ok {
+			t.Errorf("ordinary prose blocked review: %q", prose)
+		}
+	}
 	if _, _, _, ok := parseSubmittedReviewLoose(insert("\n\n"), head); !ok {
 		t.Fatal("the captured review no longer reads")
 	}
 	for name, changed := range map[string]string{
 		"another commit among the files": insert("- **Commit**: https://github.com/o/r/commit/" + strings.Repeat("0", 40) + "\n"),
 		"a count in other words":         strings.Replace(body, "\n", "\n**Actionable comments: 3**\n", 1),
+		"a count over three lines":       insert("**Actionable\ncomments\nposted: 3**\n"),
+		"count with HTML space":          insert("**Actionable&nbsp;comments posted: 3**\n"),
+		"quoted HTML space":              insert("**Actionable&amp;nbsp;comments posted: 3**\n"),
 		"a count over two lines":         strings.Replace(body, "\n", "\n**Actionable comments\nposted: 3**\n", 1),
 		"a count in formatted words":     strings.Replace(body, "\n", "\nActionable **comments** posted: 3\n", 1),
 		"a formatted count over lines":   strings.Replace(body, "\n", "\nActionable **comments**\nposted: 3\n", 1),

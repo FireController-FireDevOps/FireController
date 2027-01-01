@@ -973,7 +973,11 @@ func (d *findingDecoder) summary(review HostedReview, selected bool) {
 	// second reading.
 	if complete, reason := d.inventory.Complete, d.inventory.Reason; !complete {
 		d.inventory.Complete, d.inventory.Reason = true, ""
-		defer func() { d.inventory.Complete, d.inventory.Reason = false, reason }()
+		defer func() {
+			if !findingSizeLimitReason[d.inventory.Reason] {
+				d.inventory.Complete, d.inventory.Reason = false, reason
+			}
+		}()
 	}
 	found := len(d.inventory.Findings)
 	seen := make(map[string]bool, len(d.seen))
@@ -991,7 +995,7 @@ func (d *findingDecoder) summary(review HostedReview, selected bool) {
 	d.inventory.Findings = append([]HostedFinding(nil), strict.Findings[:found]...)
 	d.seen = seen
 	d.markedSummary(review)
-	if !d.inventory.Complete {
+	if !d.inventory.Complete && !findingSizeLimitReason[d.inventory.Reason] {
 		*d.inventory, d.seen = strict, strictSeen
 	}
 }

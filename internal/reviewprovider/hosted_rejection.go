@@ -1,6 +1,7 @@
 package reviewprovider
 
 import (
+	"slices"
 	"strings"
 	"time"
 )
@@ -64,30 +65,34 @@ func publicationChatLimited(snapshot HostedPublicationSnapshot, result HostedPub
 	inside := func(at time.Time) bool {
 		return at.After(result.Trigger.CreatedAt) && (closing.IsZero() || at.Before(closing))
 	}
-	var refusedAt time.Time
-	refusals := 0
+	// Match questions to refusals in time order. A later question cannot
+	// explain an earlier refusal. The first unmatched reply is the first
+	// point at which we can attribute a refusal to the review command.
+	var refusals, questions []time.Time
 	for _, comment := range snapshot.IssueComments {
-		if !publicationActor(comment.Author, provider) || !inside(comment.CreatedAt) {
+		if !inside(comment.CreatedAt) {
+			continue
+		}
+		if !publicationActor(comment.Author, provider) {
+			if publicationChatRequest(comment.Body) {
+				questions = append(questions, comment.CreatedAt)
+			}
 			continue
 		}
 		if chat, login, _ := hostedChatLimit(comment.Body, comment.CreatedAt); chat && (login == "" || login == posting.Login) {
-			refusals++
-			if refusedAt.IsZero() || comment.CreatedAt.Before(refusedAt) {
-				refusedAt = comment.CreatedAt
-			}
+			refusals = append(refusals, comment.CreatedAt)
+		}
+	}
+	slices.SortFunc(refusals, time.Time.Compare)
+	slices.SortFunc(questions, time.Time.Compare)
+	var refusedAt time.Time
+	for i, reply := range refusals {
+		if i >= len(questions) || questions[i].After(reply) {
+			refusedAt = reply
+			break
 		}
 	}
 	if refusedAt.IsZero() {
-		return false
-	}
-	// Other chat messages before the first refusal are refused the same way, so
-	// the trigger was refused only if there are more refusals than those.
-	for _, comment := range snapshot.IssueComments {
-		if !publicationActor(comment.Author, provider) && inside(comment.CreatedAt) && comment.CreatedAt.Before(refusedAt) && publicationChatRequest(comment.Body) {
-			refusals--
-		}
-	}
-	if refusals <= 0 {
 		return false
 	}
 	before := func(at time.Time) bool { return at.After(result.Trigger.CreatedAt) && !at.After(refusedAt) }
