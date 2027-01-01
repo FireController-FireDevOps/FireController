@@ -59,6 +59,8 @@ type captureWire struct {
 	ExitCode int    `json:"exit_code"`
 	Started  bool   `json:"started"`
 	Exited   bool   `json:"exited,omitempty"`
+	// Present and true only in version four.
+	Interrupted bool `json:"interrupted,omitempty"`
 }
 
 // NewCaptureStore pins existing ancestor aliases to one canonical private root.
@@ -139,10 +141,13 @@ func (s *CaptureStore) Save(ctx context.Context, attemptID string, record Captur
 		return empty, captureStorageFailure(err)
 	}
 	capture := record.Capture
-	wire := captureWire{base64.StdEncoding.EncodeToString(capture.Stdout), base64.StdEncoding.EncodeToString(capture.Stderr), capture.ExitCode, capture.Started, capture.Exited}
+	wire := captureWire{base64.StdEncoding.EncodeToString(capture.Stdout), base64.StdEncoding.EncodeToString(capture.Stderr), capture.ExitCode, capture.Started, capture.Exited, capture.Interrupted}
 	version := 2
 	if capture.Exited {
 		version = 3
+	}
+	if capture.Interrupted {
+		version = 4
 	}
 	data, err := json.Marshal(captureEnvelope{Version: version, AttemptID: attemptID, StartedAt: record.StartedAt.UTC().Format(time.RFC3339Nano), FinishedAt: record.FinishedAt.UTC().Format(time.RFC3339Nano), Capture: wire})
 	if err != nil || len(data) > maxCaptureFile {
@@ -300,7 +305,7 @@ func (s *CaptureStore) readCaptureBytes(ctx context.Context, attemptID string) (
 	return data, nil
 }
 
-// DecodeCaptureArtifact validates the ordinary bounded v2/v3 wire envelope
+// DecodeCaptureArtifact validates the ordinary bounded v2–v4 wire envelope
 // without opening or modifying a capture store. Callers own file custody and
 // independent reference/digest checks.
 func DecodeCaptureArtifact(attemptID string, data []byte) (CaptureRecord, error) {
@@ -313,7 +318,7 @@ func decodeCaptureArtifact(attemptID string, data []byte, strictV2 bool) (Captur
 		return empty, captureError("capture_unavailable")
 	}
 	var envelope captureEnvelope
-	if strictjson.Decode(data, &envelope) != nil || (envelope.Version != 2 && envelope.Version != 3) || envelope.AttemptID != attemptID || !requiredNonNullObject(data, "version", "attempt_id", "started_at", "finished_at", "capture") {
+	if strictjson.Decode(data, &envelope) != nil || envelope.Version < 2 || envelope.Version > 4 || envelope.AttemptID != attemptID || !requiredNonNullObject(data, "version", "attempt_id", "started_at", "finished_at", "capture") {
 		return empty, captureError("capture_unavailable")
 	}
 	var root map[string]json.RawMessage
@@ -329,9 +334,13 @@ func decodeCaptureArtifact(attemptID string, data []byte, strictV2 bool) (Captur
 	if envelope.Version == 2 && (envelope.Capture.Exited || strictV2 && mentionsExit) || envelope.Version == 3 && (!requiredNonNullObject(root["capture"], "exited") || !envelope.Capture.Exited) {
 		return empty, captureError("capture_unavailable")
 	}
+	_, mentionsInterrupted := captureFields["interrupted"]
+	if envelope.Version < 4 && mentionsInterrupted || envelope.Version == 4 && !envelope.Capture.Interrupted {
+		return empty, captureError("capture_unavailable")
+	}
 	stdout, outErr := base64.StdEncoding.Strict().DecodeString(envelope.Capture.Stdout)
 	stderr, errErr := base64.StdEncoding.Strict().DecodeString(envelope.Capture.Stderr)
-	capture := reviewprocess.Capture{Stdout: stdout, Stderr: stderr, ExitCode: envelope.Capture.ExitCode, Started: envelope.Capture.Started, Exited: envelope.Capture.Exited}
+	capture := reviewprocess.Capture{Stdout: stdout, Stderr: stderr, ExitCode: envelope.Capture.ExitCode, Started: envelope.Capture.Started, Exited: envelope.Capture.Exited, Interrupted: envelope.Capture.Interrupted}
 	start, startErr := time.Parse(time.RFC3339Nano, envelope.StartedAt)
 	finish, finishErr := time.Parse(time.RFC3339Nano, envelope.FinishedAt)
 	if outErr != nil || errErr != nil || !validCapture(capture) || startErr != nil || finishErr != nil || !validCaptureTiming(start, finish) || envelope.StartedAt != start.UTC().Format(time.RFC3339Nano) || envelope.FinishedAt != finish.UTC().Format(time.RFC3339Nano) {
@@ -346,7 +355,7 @@ func validCaptureTiming(start, finish time.Time) bool {
 }
 
 func validCapture(c reviewprocess.Capture) bool {
-	return (!c.Exited || c.Started) && len(c.Stdout) <= maxCaptureStdout && len(c.Stderr) <= maxCaptureStderr && c.ExitCode >= -1 && int64(c.ExitCode) <= 0xffffffff
+	return (!(c.Exited || c.Interrupted) || c.Started) && len(c.Stdout) <= maxCaptureStdout && len(c.Stderr) <= maxCaptureStderr && c.ExitCode >= -1 && int64(c.ExitCode) <= 0xffffffff
 }
 
 func captureReference(data []byte) CaptureReference {

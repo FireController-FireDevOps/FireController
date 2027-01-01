@@ -78,6 +78,7 @@ with open(%q,'a') as out:out.write(json.dumps(record)+'\n')
 if 'fetch' in a:
  if %s:sys.exit(93)
  i=a.index('fetch')
+ if a[i+1]=='--refetch':i+=1
  if a[i+1:i+6]!=['--no-tags','--no-recurse-submodules','--no-write-fetch-head','--','https://github.com/owner/repo.git']:sys.exit(94)
  a[i+5]=%q
  a=['-c','protocol.file.allow=always']+a
@@ -177,6 +178,28 @@ func TestQuietClosureDetectsMissingReachableBlobAndFetchFailsClosed(t *testing.T
 	}
 	if got := fetchFixtureGit(t, f.source, "--git-dir="+f.cache, "for-each-ref", "--format=%(refname)"); got != "" {
 		t.Fatal("unverified objects gained cache pins")
+	}
+}
+
+// Git tells the remote it has every pinned commit, so an ordinary fetch never
+// brings back a file that a damaged cache lost from one.
+func TestFetchRepairsAPinnedCacheThatLostAFile(t *testing.T) {
+	f := realFetch(t, false, true)
+	fetch := func() error {
+		return f.manager.Fetch(t.Context(), 77, "owner/repo", f.candidate, f.base, "")
+	}
+	if err := fetch(); err != nil {
+		t.Fatal(err)
+	}
+	blob := fetchFixtureGit(t, f.source, "rev-parse", "HEAD:source.txt")
+	if err := os.Remove(filepath.Join(f.cache, "objects", blob[:2], blob[2:])); err != nil {
+		t.Fatal(err)
+	}
+	if err := fetch(); err != nil {
+		t.Fatal("a cache missing one file was not repaired", err)
+	}
+	if calls := f.fetchCalls(t); len(calls) != 2 || suffixAfter(calls[0].Args, "fetch")[1] == "--refetch" || suffixAfter(calls[1].Args, "fetch")[1] != "--refetch" {
+		t.Fatalf("want one ordinary fetch, then one full download: %v", calls)
 	}
 }
 
