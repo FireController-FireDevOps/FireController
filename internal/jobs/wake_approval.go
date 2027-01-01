@@ -11,76 +11,12 @@ import (
 )
 
 const WakeApprovalDomain = "worker_host_wake_approval"
-const WakeApprovalSchemaVersion = 1
-const wakeApprovalTable = "worker_host_wake_approvals"
-const wakeApprovalDDL = `CREATE TABLE worker_host_wake_approvals (
- project_id TEXT NOT NULL,
- worker_id TEXT NOT NULL,
- host TEXT NOT NULL CHECK(host=lower(host)),
- target TEXT NOT NULL,
- generation INTEGER NOT NULL CHECK(generation>=1),
- PRIMARY KEY(project_id,worker_id),
- UNIQUE(host,target),
- FOREIGN KEY(project_id,worker_id) REFERENCES worker_host_wake_claims(project_id,worker_id) ON DELETE CASCADE
-)`
-
-var wakeApprovalObjects = []core.SchemaObject{{Type: "table", Name: wakeApprovalTable, Table: wakeApprovalTable, SQL: wakeApprovalDDL}}
 
 type wakeApprovalRequest struct {
 	ExpectedClaimGeneration int64  `json:"expected_claim_generation"`
 	ExpectedRevision        int64  `json:"expected_revision"`
 	Host                    string `json:"host"`
 	Target                  string `json:"target"`
-}
-
-// validateWakeApprovalAuxiliaryObjects permits the constraints in the exact
-// table DDL and ordinary non-unique lookup indexes on its columns, but no
-// undeclared triggers or indexes that add requirements to writes.
-func validateWakeApprovalAuxiliaryObjects(ctx context.Context, q interface {
-	QueryRowContext(context.Context, string, ...any) *sql.Row
-}) error {
-	var incompatible, trigger bool
-	if err := q.QueryRowContext(ctx, `SELECT EXISTS(
- SELECT 1 FROM pragma_index_list(?, 'main') AS idx
- WHERE idx.origin NOT IN ('pk', 'u') AND (
-  idx.origin <> 'c' OR idx."unique" <> 0 OR idx.partial <> 0 OR EXISTS(
-   SELECT 1 FROM pragma_index_xinfo(idx.name, 'main') AS cols
-   WHERE cols.key = 1 AND (cols.cid < 0 OR COALESCE(cols.coll, '') COLLATE NOCASE NOT IN ('BINARY', 'NOCASE', 'RTRIM'))
-  )
- )), EXISTS(
- SELECT 1 FROM main.sqlite_schema
- WHERE type='trigger' AND tbl_name=? COLLATE NOCASE
- )`, wakeApprovalTable, wakeApprovalTable).Scan(&incompatible, &trigger); err != nil {
-		return err
-	}
-	if trigger {
-		return core.Fail("schema_invalid", "The wake approval table has an undeclared trigger.", 500)
-	}
-	if incompatible {
-		return core.Fail("schema_invalid", "The wake approval table has an incompatible index.", 500)
-	}
-	return nil
-}
-
-// ValidateWakeApprovalLayout checks the stamped table and its write constraints
-// for inactive backup inspection. No predecessor claims are implicitly approved.
-func ValidateWakeApprovalLayout(ctx context.Context, q interface {
-	QueryRowContext(context.Context, string, ...any) *sql.Row
-}, required bool) error {
-	if required {
-		if err := core.ValidateSchemaObjects(ctx, q, WakeApprovalDomain, wakeApprovalObjects, matchJobsDDL); err != nil {
-			return err
-		}
-		return validateWakeApprovalAuxiliaryObjects(ctx, q)
-	}
-	var count int
-	if err := q.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_schema WHERE name=? COLLATE NOCASE`, wakeApprovalTable).Scan(&count); err != nil {
-		return err
-	}
-	if count != 0 {
-		return core.Fail("schema_invalid", "An unstamped wake approval table is not supported.", 500)
-	}
-	return nil
 }
 
 func requireWakeApprovalOperator(ctx context.Context, tx *sql.Tx, scope core.Scope) error {

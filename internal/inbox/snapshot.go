@@ -108,9 +108,6 @@ func ValidateSnapshot(ctx context.Context, q queryer) error {
 		}
 		return core.Fail("storage_unavailable", "Stored inbox origins or conversation references are unavailable.", 500)
 	}
-	if err := ValidateCurrentPhysicalSchema(ctx, q); err != nil {
-		return invalid(err)
-	}
 	if err := validateOutboxProjection(ctx, q); err != nil {
 		return invalid(err)
 	}
