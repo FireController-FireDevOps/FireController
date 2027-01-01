@@ -50,8 +50,10 @@ const MaxFindingTitleBytes = 4 << 10
 const MaxFindingDetailBytes = 1 << 20
 
 const (
-	cliCaptureMax       = 16 << 20
-	cliLineMax          = 256 << 10
+	cliCaptureMax = 16 << 20
+	// One line holds a whole finding, whose newlines and quotes JSON escapes
+	// with a second byte.
+	cliLineMax          = 2*MaxFindingDetailBytes + 256<<10
 	cliEventsMax        = 4096
 	cliFindingMax       = 100
 	cliReviewedFilesMax = 10000
