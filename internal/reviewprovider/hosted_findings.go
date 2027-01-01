@@ -183,7 +183,8 @@ type findingDecoder struct {
 
 func (d *findingDecoder) fail(reason string) {
 	d.inventory.Complete = false
-	if d.inventory.Reason == "" {
+	// A size limit outranks other reasons: it never allows a partial import.
+	if d.inventory.Reason == "" || findingSizeLimitReason[reason] && !findingSizeLimitReason[d.inventory.Reason] {
 		d.inventory.Reason = reason
 	}
 }

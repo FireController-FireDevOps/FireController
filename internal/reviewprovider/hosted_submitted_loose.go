@@ -55,7 +55,7 @@ func parseSubmittedReviewLoose(body, head string) (run string, count int, select
 			if !valid {
 				return
 			}
-			if label := hostedComparisonLabel(nextFindingText(lines, i+1, end)); strings.HasPrefix(label, "prompt") || label == "example" {
+			if looseExample(lines, i, end) {
 				i = end
 				continue
 			}
@@ -82,6 +82,9 @@ func parseSubmittedReviewLoose(body, head string) (run string, count int, select
 			}
 			headSeen = true
 		}
+		if looseSplitActionable(line, lines[i+1:]) {
+			return "", -1, nil, false
+		}
 		if strings.Contains(line.text, "Actionable comments posted") {
 			read, ok := publicationActionableCount(line.text)
 			if !ok {
@@ -106,6 +109,12 @@ func parseSubmittedReviewLoose(body, head string) (run string, count int, select
 			for j := i + 1; j < end; j++ {
 				if lines[j].hidden || lines[j].quote != 0 {
 					continue
+				}
+				if lines[j].text == "<details>" {
+					if nested, valid := findingBlock(lines, j, 0); valid && looseExample(lines, j, nested) {
+						j = nested
+						continue
+					}
 				}
 				if path := standingFile.FindStringSubmatch(lines[j].text); path != nil {
 					if !validRepoPath(path[1]) || selected[path[1]] {
@@ -141,4 +150,21 @@ func parseSubmittedReviewLoose(body, head string) (run string, count int, select
 		}
 	}
 	return run, count, selected, true
+}
+
+// looseExample reports a collapsed prompt or example, whose text states nothing
+// about the review.
+func looseExample(lines []findingLine, start, end int) bool {
+	label := hostedComparisonLabel(nextFindingText(lines, start+1, end))
+	return strings.HasPrefix(label, "prompt") || label == "example"
+}
+
+// looseSplitActionable reports an actionable count whose words run over to the
+// next line.
+func looseSplitActionable(line findingLine, rest []findingLine) bool {
+	const words = "Actionable comments posted"
+	if len(rest) == 0 || rest[0].hidden || rest[0].quote != 0 || strings.Contains(line.text, words) || strings.Contains(rest[0].text, words) {
+		return false
+	}
+	return strings.Contains(line.text+" "+rest[0].text, words)
 }

@@ -295,17 +295,19 @@ func (f *summaryFallback) emit(first, last, rangeLine int, fingerprint string) {
 			finding.Severity = findingSeverity(m[1])
 		}
 	}
-	stated := findingProse(f.lines[first : last+1])
-	loc := fallbackHTMLLocation.FindStringSubmatch(stated)
-	if loc == nil {
-		loc = fallbackTickLocation.FindStringSubmatch(stated)
-	}
-	if loc == nil && f.path != "" && rangeLine >= 0 {
+	var loc []string
+	if f.path != "" && rangeLine >= 0 {
 		// Grouped items carry only "`first-last`: ..." under a file heading.
+		// Their text may name other places.
 		r := findingRange.FindStringSubmatch(f.lines[rangeLine].text)
 		loc = []string{"", f.path, r[1], r[2]}
 		if severity := findingSeverity(strings.Trim(strings.SplitN(r[3], " · ", 2)[0], "*")); severity != "" {
 			finding.Severity = severity
+		}
+	} else {
+		stated := findingProse(f.lines[first : last+1])
+		if loc = fallbackHTMLLocation.FindStringSubmatch(stated); loc == nil {
+			loc = fallbackTickLocation.FindStringSubmatch(stated)
 		}
 	}
 	if loc != nil {

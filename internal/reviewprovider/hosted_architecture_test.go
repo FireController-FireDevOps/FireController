@@ -510,3 +510,24 @@ func TestStandingArchitectureRefusesAFindingAfterTheList(t *testing.T) {
 		t.Fatal("a later finding disappeared")
 	}
 }
+
+func TestArchitectureContextOutsideInlineCommentsIsRefused(t *testing.T) {
+	const block = "<details>\n<summary>&nbsp;&nbsp;Architecture context</summary>\n" + architectureRowStart + "\nx\n" + architectureRowEnd + "\n</details>\n"
+	if _, sound := withoutInlineArchitectureContext("#### Inline Comments\n" + block + block); !sound {
+		t.Fatal("context of inline items refused")
+	}
+	if _, sound := withoutInlineArchitectureContext("#### Inline Comments\n" + block + "\n#### Other\n" + block); sound {
+		t.Fatal("a later section's row disappeared")
+	}
+}
+
+func TestSizeLimitOutranksAnEarlierReason(t *testing.T) {
+	result := HostedFindingInventory{Complete: true}
+	d := findingDecoder{inventory: &result}
+	d.fail("finding_format_unsupported")
+	d.fail("finding_title_limit")
+	d.fail("finding_count_mismatch")
+	if result.Reason != "finding_title_limit" {
+		t.Fatal(result.Reason)
+	}
+}

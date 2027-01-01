@@ -328,8 +328,8 @@ func listedArchitectureRows(body string) ([]ArchitectureFinding, bool) {
 }
 
 // withoutInlineArchitectureContext removes each inline item's Architecture
-// context block. sound is false unless every block sits under the Inline
-// Comments heading and holds exactly one complete row.
+// context block. sound is false unless every block sits in the Inline Comments
+// section and holds exactly one complete row.
 func withoutInlineArchitectureContext(body string) (string, bool) {
 	inline := strings.Index(body, "#### Inline Comments")
 	var out strings.Builder
@@ -341,7 +341,7 @@ func withoutInlineArchitectureContext(body string) (string, bool) {
 		}
 		at := found[0]
 		end := strings.Index(body[at:], "</details>")
-		if inline < 0 || at < inline || end < 0 {
+		if inline < 0 || at < inline || end < 0 || strings.Contains(body[inline+1:max(at, inline+1)], "\n#### ") {
 			return "", false
 		}
 		block := body[at : at+end]

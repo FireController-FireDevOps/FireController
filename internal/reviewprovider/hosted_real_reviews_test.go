@@ -269,6 +269,8 @@ func TestLooseReviewRefusesContradictingFacts(t *testing.T) {
 	for name, changed := range map[string]string{
 		"another commit among the files": insert("- **Commit**: https://github.com/o/r/commit/" + strings.Repeat("0", 40) + "\n"),
 		"a count in other words":         strings.Replace(body, "\n", "\n**Actionable comments: 3**\n", 1),
+		"a count over two lines":         strings.Replace(body, "\n", "\n**Actionable comments\nposted: 3**\n", 1),
+		"one file only in an example":    body[:at[1]] + strings.Replace(body[at[1]:], file, "<details>\n<summary>Example</summary>\n\n"+file+"\n\n</details>", 1),
 		"one file only quoted":           body[:at[1]] + strings.Replace(body[at[1]:], file, "> "+file, 1),
 	} {
 		if _, _, _, ok := parseSubmittedReviewLoose(changed, head); ok {
@@ -300,10 +302,10 @@ func TestFindingProseLeavesOutCodeExamples(t *testing.T) {
 func TestGroupedItemKeepsItsOwnSeverity(t *testing.T) {
 	result := HostedFindingInventory{Complete: true}
 	d := findingDecoder{inventory: &result, seen: map[string]bool{}}
-	f := summaryFallback{d: &d, review: HostedReview{ID: 1, Body: "`3-4`: **Broken.**\n"}, kind: "additional", path: "a.go", declared: map[string]int{}, decoded: map[string]int{}, pendingSeverity: "high", severity: "low"}
+	f := summaryFallback{d: &d, review: HostedReview{ID: 1, Body: "`3-4`: **Broken.** See `other.go:18`.\n"}, kind: "additional", path: "a.go", declared: map[string]int{}, decoded: map[string]int{}, pendingSeverity: "high", severity: "low"}
 	f.lines, _ = findingLines(f.review.Body)
 	f.flush(0)
-	if len(result.Findings) != 1 || result.Findings[0].Severity != "high" || f.severity != "low" {
+	if len(result.Findings) != 1 || result.Findings[0].Severity != "high" || result.Findings[0].Path != "a.go" || f.severity != "low" {
 		t.Fatalf("%+v, next %s", result, f.severity)
 	}
 }

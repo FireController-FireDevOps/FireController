@@ -641,6 +641,8 @@ func publicationClosingTime(snapshot HostedPublicationSnapshot, trigger HostedTr
 // actionable-inline annotation. Never follow the link or use it as scope proof.
 var publicationInlineLink = regexp.MustCompile(`^<li><a href="https://app\.coderabbit\.ai/change-stack/[^"#<>]+/commits/([a-f0-9]{40})/runs/[^"#<>]+#finding-([a-f0-9]{24})">.+</a><!-- actionable-inline:[a-f0-9]{64} --></li>$`)
 
+var publicationFindingLink = regexp.MustCompile(`href="[^"<>]*#finding-`)
+
 // publicationSplitActionableCount proves the root count of a publication in
 // CodeRabbit's actionable-findings layout, which has no count heading, also
 // when it is split over several batches. The first batch lists every
@@ -665,7 +667,7 @@ func publicationSplitActionableCount(snapshot HostedPublicationSnapshot, result 
 			layout = true
 		}
 		// An extra malformed or joined row must not disappear from the list.
-		linkCount += strings.Count(line.text, "#finding-")
+		linkCount += len(publicationFindingLink.FindAllString(line.text, -1))
 		if fallbackActionableInline.MatchString(line.text) {
 			listed++
 		} else if link := publicationInlineLink.FindStringSubmatch(line.text); link != nil {
