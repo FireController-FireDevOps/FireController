@@ -473,7 +473,7 @@ func Refresh(ctx context.Context, tx *sql.Tx, project string, reader SourceReade
 		// A malformed optional projection has made no writes yet. Contain that
 		// failure just like a later builder failure, retaining authoritative work.
 		if _, e := tx.ExecContext(ctx, `UPDATE project_publications SET refresh_error='projection_unavailable' WHERE project_id=?`, project); e != nil {
-			return unavailable()
+			return refreshWriteError(ctx, e)
 		}
 		return nil
 	}
@@ -485,7 +485,7 @@ func Refresh(ctx context.Context, tx *sql.Tx, project string, reader SourceReade
 
 func refreshReadRecord(ctx context.Context, tx *sql.Tx, project string, r record, selected *Manifest, reader SourceReader) error {
 	if _, err := tx.ExecContext(ctx, `SAVEPOINT public_projection_refresh`); err != nil {
-		return unavailable()
+		return refreshWriteError(ctx, err)
 	}
 	var err error
 	if selected != nil {
@@ -507,21 +507,30 @@ func refreshReadRecord(ctx context.Context, tx *sql.Tx, project string, r record
 	}
 	if err != nil {
 		if _, e := tx.ExecContext(ctx, `ROLLBACK TO public_projection_refresh`); e != nil {
-			return unavailable()
+			return refreshWriteError(ctx, e)
 		}
 		if _, e := tx.ExecContext(ctx, `RELEASE public_projection_refresh`); e != nil {
-			return unavailable()
+			return refreshWriteError(ctx, e)
 		}
 		_, e := tx.ExecContext(ctx, `UPDATE project_publications SET refresh_error='projection_unavailable' WHERE project_id=?`, project)
 		if e != nil {
-			return unavailable()
+			return refreshWriteError(ctx, e)
 		}
 		return nil
 	}
 	if _, err = tx.ExecContext(ctx, `RELEASE public_projection_refresh`); err != nil {
-		return unavailable()
+		return refreshWriteError(ctx, err)
 	}
 	return nil
+}
+
+// Keep an expired writer distinguishable from an unavailable publication.
+// The observer retries a timed-out transaction with fewer Hosted results.
+func refreshWriteError(ctx context.Context, err error) error {
+	if cause := ctx.Err(); cause != nil && (err == cause || err == sql.ErrTxDone) {
+		return cause
+	}
+	return unavailable()
 }
 
 func serving(ctx context.Context, tx *sql.Tx) error {

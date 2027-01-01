@@ -111,12 +111,21 @@ func (e *Engine) externalHostedInputs(ctx context.Context, tx *sql.Tx, target li
 			// Complete retired identities cannot require repair. An incomplete
 			// inventory still needs exact native capture proof before it can skip.
 			var currentObserver bool
-			if err := tx.QueryRowContext(ctx, `SELECT count(*)>0, count(*) FILTER(WHERE v.finalized=0 AND credit.run_id IS NULL)>0
+			// Most replays have no request to recover. Only an explicit
+			// comparison and attempt need the current version and its credit.
+			if run.ReviewedBaseSHA == "" || run.NativeAttemptID == "" {
+				err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_run_versions v INDEXED BY review_run_versions_external_source
+ JOIN review_current_runs c ON c.project_id=v.project_id AND c.id=v.id
+ WHERE v.project_id=? AND v.source_run_id=? AND v.source='github-hosted-observer')`, target.project, run.SourceID).Scan(&currentObserver)
+			} else {
+				err = tx.QueryRowContext(ctx, `SELECT count(*)>0, count(*) FILTER(WHERE v.finalized=0 AND credit.run_id IS NULL)>0
  FROM review_run_versions v INDEXED BY review_run_versions_external_source
  JOIN review_current_runs c ON c.project_id=v.project_id AND c.id=v.id
  JOIN review_run_memberships m ON m.project_id=c.project_id AND m.id=c.id AND m.start_revision=c.start_revision AND m.version_revision=v.version_revision
  LEFT JOIN review_round_external_members credit ON credit.project_id=v.project_id AND credit.run_id=v.id
- WHERE v.project_id=? AND v.source_run_id=? AND v.source='github-hosted-observer'`, target.project, run.SourceID).Scan(&currentObserver, &pendingObserver); err != nil {
+ WHERE v.project_id=? AND v.source_run_id=? AND v.source='github-hosted-observer'`, target.project, run.SourceID).Scan(&currentObserver, &pendingObserver)
+			}
+			if err != nil {
 				return nil, nil, false, err
 			}
 			if !currentObserver && run.Inventory.Complete {
@@ -157,7 +166,7 @@ func (e *Engine) externalHostedInputs(ctx context.Context, tx *sql.Tx, target li
 		}
 		// A first read can precede proof of the original request. Only a
 		// still-pending capture with an explicit comparison can be linked later.
-		if known && (!pendingObserver || run.ReviewedBaseSHA == "" || run.NativeAttemptID == "") {
+		if known && !pendingObserver {
 			continue
 		}
 		owned, ambiguous, abandoned, err := externalHostedNativeBinding(ctx, tx, target, run)
