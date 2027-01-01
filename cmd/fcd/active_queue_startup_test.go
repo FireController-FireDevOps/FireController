@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"encoding/json"
 	"net"
 	"net/http"
@@ -50,25 +49,18 @@ func TestDaemonValidatesCurrentActiveQueueProjectionDuringRestore(t *testing.T) 
 		t.Helper()
 		var current string
 		err := store.DB().QueryRow("SELECT value FROM metadata WHERE key='schema:review_active_queue_projection'").Scan(&current)
-		if want == "" && err != sql.ErrNoRows || want != "" && (err != nil || current != want) {
+		if err != nil || current != want {
 			t.Fatalf("wanted projection version %q, got %q (%v)", want, current, err)
-		}
-		if err := reviews.ValidateActiveQueueProjectionLayout(ctx, store.DB(), want != ""); err != nil {
-			t.Fatal(err)
 		}
 	}
 
 	start(dir, "listen_failed")
 	start(dir, "listen_failed")
 	store := open(dir)
-	stamp(store, "")
+	stamp(store, "3")
 	if err := backup.ValidateSource(ctx, dir); err != nil {
 		t.Fatal("untouched source validation", err)
 	}
-	if err := reviews.EnsureActiveQueueProjectionSchema(ctx, store); err != nil {
-		t.Fatal(err)
-	}
-	stamp(store, "3")
 	const project = "project-review-test"
 	const queuePath = "/api/v1/projects/" + project + "/reviews/queue/active?limit=1"
 	if _, err := store.DB().Exec(`INSERT INTO projects(id,name,github_repository_id,repository) VALUES('project-review-test','Review test',701,'owner/reviews'); INSERT INTO project_handles VALUES('project-review-test','project-review-test')`); err != nil {

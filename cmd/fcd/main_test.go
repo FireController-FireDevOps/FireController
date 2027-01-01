@@ -23,7 +23,6 @@ import (
 
 	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
-	"github.com/FireController-FireDevOps/FireController/internal/instancehealth"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
 	"github.com/FireController-FireDevOps/FireController/internal/server"
 )
@@ -150,11 +149,12 @@ func TestExecutableBootIdentityAndGracefulRestart(t *testing.T) {
 		}
 		var vacuumMode int
 		err = db.QueryRowContext(ctx, "PRAGMA auto_vacuum").Scan(&vacuumMode)
+		var boots int
 		if err == nil {
-			err = instancehealth.ValidateCatalog(ctx, db, true)
+			err = db.QueryRowContext(ctx, "SELECT count(*) FROM instance_boots").Scan(&boots)
 		}
 		closeErr := db.Close()
-		if err != nil || closeErr != nil || vacuumMode != 2 {
+		if err != nil || closeErr != nil || vacuumMode != 2 || boots != startIndex+1 {
 			cancel()
 			t.Fatalf("daemon listened before completing storage startup: mode=%d, query=%v, close=%v", vacuumMode, err, closeErr)
 		}

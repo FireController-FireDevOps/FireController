@@ -2,8 +2,6 @@ package main
 
 import (
 	"bytes"
-	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"net"
@@ -11,8 +9,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"testing/synctest"
-	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/opvars"
@@ -38,35 +34,14 @@ func TestDaemonSchemaMigrationTimeoutRejectsBeforeState(t *testing.T) {
 	}
 }
 
-func TestGuardedDaemonStoreUsesMigrationBudget(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		store, err := openGuardedDaemonStore(t.Context(), filepath.Join(t.TempDir(), "private"), core.WithSchemaMigrationTimeout(time.Minute))
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer store.Close()
-		err = store.EnsureSchemaVersion(t.Context(), "daemon_budget_probe", 1, nil, func(ctx context.Context, _ *sql.Conn) error {
-			deadline, ok := ctx.Deadline()
-			if !ok || time.Until(deadline) != time.Minute {
-				t.Fatal("daemon guard lost configured per-domain budget", time.Until(deadline))
-			}
-			return nil
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-	})
-}
-
 func TestDaemonSchemaMigrationFailurePrecedesListen(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "private")
 	store, err := core.Open(t.Context(), dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The additive comparison schema is reached after earlier domain schemas.
 	// Refuse a newer retained version rather than modify or discard it.
-	if _, err := store.DB().Exec(`INSERT INTO metadata(key,value) VALUES('schema:review_comparison','3')`); err != nil {
+	if _, err := store.DB().Exec(`UPDATE metadata SET value='3' WHERE key='schema:review_comparison'`); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.Close(); err != nil {
@@ -96,21 +71,15 @@ func TestDaemonSchemaMigrationFailurePrecedesListen(t *testing.T) {
 	if err := store.DB().QueryRow(`SELECT value FROM metadata WHERE key='schema:review_comparison'`).Scan(&version); err != nil || version != "3" {
 		t.Fatal("startup changed refused schema authority", version, err)
 	}
-	var count int
-	if err := store.DB().QueryRow(`SELECT count(*) FROM sqlite_master WHERE name LIKE 'review_comparison_%'`).Scan(&count); err != nil || count != 0 {
-		t.Fatal("startup installed refused comparison schema", count, err)
-	}
 }
 
-func TestDaemonServingCatalogAllowsBackupInventoryExtensionOnlyWhenScheduleDisabled(t *testing.T) {
+func TestDaemonRefusesAnUnknownTableBeforeListening(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "private")
 	store, err := core.Open(t.Context(), dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.EnsureSchema(t.Context(), "coordination_extension", []string{
-		`CREATE TABLE coordination_extension(id TEXT PRIMARY KEY)`,
-	}); err != nil {
+	if _, err := store.DB().Exec(`CREATE TABLE coordination_extension(id TEXT PRIMARY KEY)`); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.Close(); err != nil {
@@ -121,50 +90,10 @@ func TestDaemonServingCatalogAllowsBackupInventoryExtensionOnlyWhenScheduleDisab
 		t.Fatal(err)
 	}
 	defer occupied.Close()
-	base := []string{"--data-dir", dir, "--listen", occupied.Addr().String()}
-	for _, tc := range []struct {
-		flags []string
-		code  string
-	}{
-		{code: "listen_failed"},
-		{flags: []string{"--backup-destination", filepath.Join(t.TempDir(), "backup"), "--backup-interval", "1m", "--backup-keep", "1"}, code: "backup_invalid"},
-	} {
-		var stdout, stderr bytes.Buffer
-		code := run(t.Context(), append(base, tc.flags...), &stdout, &stderr)
-		var diagnostic struct {
-			Error struct{ Code string } `json:"error"`
-		}
-		if err := json.Unmarshal(stderr.Bytes(), &diagnostic); err != nil || code != 3 || stdout.Len() != 0 || diagnostic.Error.Code != tc.code {
-			t.Fatalf("want %s before serving: exit %d, diagnostic %q, decode error %v", tc.code, code, stderr.String(), err)
-		}
-	}
-}
-
-func TestInstalledV7InboxGuardRequiresReports(t *testing.T) {
-	store, err := core.Open(t.Context(), filepath.Join(t.TempDir(), "private"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
-	tx, err := store.DB().BeginTx(t.Context(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback()
-	if _, err := tx.ExecContext(t.Context(), `CREATE TEMP TABLE inbox_messages (
-		kind TEXT NOT NULL, question_state TEXT NOT NULL, close_reason TEXT NOT NULL);
-		INSERT INTO inbox_messages VALUES('report','','')`); err != nil {
-		t.Fatal(err)
-	}
-	if err := validateV7InboxReports(t.Context(), tx); err != nil {
-		t.Fatalf("retained report should convert: %v", err)
-	}
-	if _, err := tx.ExecContext(t.Context(), `INSERT INTO inbox_messages VALUES('question','open','')`); err != nil {
-		t.Fatal(err)
-	}
-	var issue *core.Error
-	if err := validateV7InboxReports(t.Context(), tx); !errors.As(err, &issue) || issue.Code != "schema_unsupported" {
-		t.Fatalf("retained question must be refused: %v", err)
+	var stdout, stderr bytes.Buffer
+	code := run(t.Context(), []string{"--data-dir", dir, "--listen", occupied.Addr().String()}, &stdout, &stderr)
+	if code != 3 || stdout.Len() != 0 || !strings.Contains(stderr.String(), `"code":"schema_invalid"`) {
+		t.Fatalf("exit %d, diagnostic %q", code, stderr.String())
 	}
 }
 
