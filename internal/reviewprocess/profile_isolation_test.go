@@ -20,12 +20,12 @@ func TestSeparateCLIAuthenticationHomesKeepAllowanceAndExecutionIsolated(t *test
 	t.Setenv("CODERABBIT_API_KEY", "synthetic-ambient-key")
 	t.Setenv("HOME", firstHome)
 	log := filepath.Join(f.dir, "selected-context.log")
-	script := fmt.Sprintf(`printf '%%s|%%s|%%s\n' "$HOME" "$1" "${CODERABBIT_API_KEY-unset}" >> %q
+	script := fmt.Sprintf(`printf '%%s|%%s|%%s\n' "$HOME" "$1" "${CODERABBIT_API_KEY-unset}" >> %s
 if [ "$1" = usage ]; then
-  if [ "$HOME" = %q ]; then printf '%%s' %q; else printf '%%s' %q; fi
+  if [ "$HOME" = %s ]; then printf '%%s' %s; else printf '%%s' %s; fi
 else
   printf 'review-from:%%s' "$HOME"
-fi`, log, firstHome, usageJSON("owner/repo", "owner", 0, 5, 12000, 3600000), usageJSON("owner/repo", "owner", 2, 5, 12000, 3600000))
+fi`, fixtureShellQuote(log), fixtureShellQuote(firstHome), fixtureShellQuote(usageJSON("owner/repo", "owner", 0, 5, 12000, 3600000)), fixtureShellQuote(usageJSON("owner/repo", "owner", 2, 5, 12000, 3600000)))
 	executable := f.executable(t, script)
 	first, err := New(f.manager, executable, map[string]string{"HOME": firstHome})
 	if err != nil {
