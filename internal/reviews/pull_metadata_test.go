@@ -177,7 +177,7 @@ func TestPullMetadataNativePublicationPreservesOptionalFactsAndClearsOnHeadChang
 	}
 }
 
-func TestPullMetadataDropsLongBranchNamesToStoreTheDiff(t *testing.T) {
+func TestPullMetadataNativeDiffPreservesLongBranchIdentity(t *testing.T) {
 	f := newAPIFixture(t)
 	pull := nativePull(1)
 	historyObservationPost(t, f, reviewRequest(0, []PullInput{pull}), "long-branch-initial")
@@ -193,8 +193,8 @@ func TestPullMetadataDropsLongBranchNamesToStoreTheDiff(t *testing.T) {
 		t.Fatal(err)
 	}
 	meta, err := ReadPullMetadata(raw, state)
-	if err != nil || len(raw) > 512 || meta.Branches != nil || !reflect.DeepEqual(meta.Diff, pull.Diff) {
-		t.Fatalf("the update did not keep the diff within its size limit (%d bytes): %#v, %v", len(raw), meta, err)
+	if err != nil || len(raw) <= 512 || !reflect.DeepEqual(meta.Branches, &branches) || !reflect.DeepEqual(meta.Diff, pull.Diff) {
+		t.Fatalf("same-comparison update did not retain exact diff and identity (%d bytes): %#v, %v", len(raw), meta, err)
 	}
 	if got := metadataRead(t, f, 1, pinned.ID); got.Pull.Diff != nil {
 		t.Fatal("pinned branch-bearing snapshot gained the later diff")
@@ -214,5 +214,26 @@ func TestPullMetadataDropsLongBranchNamesToStoreTheDiff(t *testing.T) {
 	}
 	if err := ValidatePullMetadataHistory(t.Context(), f.store.DB()); err != nil {
 		t.Fatal(err)
+	}
+	if err := ValidateLegacyPullMetadataHistory(t.Context(), f.store.DB()); err == nil {
+		t.Fatal("wide row was accepted by the predecessor backup validator")
+	}
+}
+
+func TestPullMetadataPublishesLongBranchesAndDiffTogether(t *testing.T) {
+	f := newAPIFixture(t)
+	pull := nativePull(1)
+	historyObservationPost(t, f, reviewRequest(0, []PullInput{pull}), "combined-initial")
+	pull.Branches = &PullBranches{HeadRepositoryID: 701, HeadRef: strings.Repeat("h", 218), DeliveryRef: strings.Repeat("d", 218)}
+	pull.Diff = &PullDiff{Files: 2147483647, Additions: 2147483647, Deletions: 2147483647}
+	attempt := nativeAttempt("combined-long-branch", "prepared")
+	mustNativePublish(t, f, NativePublication{Pull: pull, Attempt: &attempt})
+	var state, raw string
+	if err := f.store.DB().QueryRow(`SELECT state,metadata_json FROM review_pull_versions WHERE project_id=? AND number=1 ORDER BY version_revision DESC LIMIT 1`, f.project).Scan(&state, &raw); err != nil {
+		t.Fatal(err)
+	}
+	meta, err := ReadPullMetadata(raw, state)
+	if err != nil || len(raw) <= 512 || !reflect.DeepEqual(meta.Branches, pull.Branches) || !reflect.DeepEqual(meta.Diff, pull.Diff) {
+		t.Fatalf("combined facts lost: %#v, %v", meta, err)
 	}
 }

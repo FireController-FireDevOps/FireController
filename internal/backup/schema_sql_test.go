@@ -115,7 +115,8 @@ func TestBackupRefusesEveryMissingOrChangedObject(t *testing.T) {
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1)
-	check := func(change string) error {
+	check := func(t *testing.T, change string) error {
+		t.Helper()
 		tx, err := db.Begin()
 		if err != nil {
 			t.Fatal(err)
@@ -127,7 +128,7 @@ func TestBackupRefusesEveryMissingOrChangedObject(t *testing.T) {
 		_, err = validateSchema(t.Context(), tx, false)
 		return err
 	}
-	if err := check("SELECT 1"); err != nil {
+	if err := check(t, "SELECT 1"); err != nil {
 		t.Fatal("the unchanged schema was refused", err)
 	}
 	// Nothing checks these yet; one comparison of the whole layout will.
@@ -168,8 +169,8 @@ func TestBackupRefusesEveryMissingOrChangedObject(t *testing.T) {
 		delete(changes, "without the value checks in "+name)
 	}
 	for name, change := range changes {
-		if check(change) == nil {
-			t.Error("accepted", name)
-		}
+		t.Run(name, func(t *testing.T) {
+			backupCode(t, check(t, change), "backup_invalid")
+		})
 	}
 }

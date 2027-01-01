@@ -8,6 +8,8 @@ Immutable typed bodies hold PR, run, finding, attempt and retirement versions. S
 
 Current references, aggregate counters, attempt ordering and run ordering advance in the same transaction as the workspace pointer, receipt and event. Native writes stage only touched records and derive compact summaries from indexed candidates. Their previous compact summaries are checked against the indexed winners before replacement. Full startup and backup validation check the complete reference/cache graph; ordinary writes do not claim to detect damage confined to a nonwinning cache row. Derived caches never replace authoritative source evidence.
 
+Current pull versions store up to 4096 bytes of canonical display metadata. A diff update on the same comparison preserves the branch identity used by queue topology. Readers and [backup checks](backups.md#storage-schema) apply the same bound as the table, including to historical versions.
+
 ## Bounded additive writes
 
 [Prepared additive transfer](review-import.md#additive-mixed-producer-transfer) retains omitted history and preserves each original producer separately from transfer provenance. Exact replay, immutable identity and native-journal/capture authority remain protected. [Selected queue edits](review-workspace.md#selected-queue-edits) maintain metadata, relative ordering, explicit retirement and reactivation after a complete-observation document no longer fits. Both paths advance the existing immutable history/current references atomically; they add no schema or provider execution.
