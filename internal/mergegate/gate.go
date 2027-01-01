@@ -586,7 +586,8 @@ func approvedHeads(decisions []pullDecision, statuses map[string]comparisonStatu
 
 // holdSharedCommits holds a passing PR while another open PR into the default
 // branch could use its success without qualifying itself. GitHub keeps one
-// status per commit, and checks a PR's head when its test merge has none.
+// status per commit, and checks a PR's head when its test merge has none, so
+// every PR whose head or test merge is a commit must pass before it does.
 // Queued PRs on one test merge share that merge's combined result instead.
 func holdSharedCommits(inv inventory, decisions []pullDecision) {
 	passing := make(map[int64]bool, len(decisions))
@@ -594,30 +595,33 @@ func holdSharedCommits(inv inventory, decisions []pullDecision) {
 	for _, d := range decisions {
 		passing[d.number], merges[d.number] = d.hold.message == "" && d.check.SHA != "", d.check.SHA
 	}
-	for i := range decisions {
-		d := &decisions[i]
-		if !passing[d.number] {
-			continue
-		}
-		for _, other := range inv.pulls {
-			if other.Number == d.number || other.BaseRef != inv.repo.DefaultBranch || passing[other.Number] {
+	// A PR held here can itself share a commit with another one.
+	for changed := true; changed; {
+		changed = false
+		for i := range decisions {
+			d := &decisions[i]
+			if !passing[d.number] {
 				continue
 			}
-			_, queued := inv.bases[other.Number]
-			if queued && (other.HeadSHA != d.head || merges[other.Number] == d.check.SHA) ||
-				!queued && other.HeadSHA != d.head && !usesCommit(other, d.check.SHA) {
-				continue
+			for _, other := range inv.pulls {
+				if other.Number == d.number || other.BaseRef != inv.repo.DefaultBranch || passing[other.Number] ||
+					merges[other.Number] == d.check.SHA || !usesCommit(other, d.head) && !usesCommit(other, d.check.SHA) {
+					continue
+				}
+				_, queued := inv.bases[other.Number]
+				text := fmt.Sprintf("#%d has the same commit and hasn't passed yet", other.Number)
+				if !queued {
+					text = fmt.Sprintf("#%d has the same commit but isn't queued for review; close it or add it to the queue", other.Number)
+				}
+				d.hold = gateHold{message: holdText(d.number, text), settled: true, final: !queued}
+				passing[d.number], changed = false, true
+				break
 			}
-			text := fmt.Sprintf("#%d has the same commit and hasn't passed yet", other.Number)
-			if !queued {
-				text = fmt.Sprintf("#%d has the same commit but isn't queued for review; close it or add it to the queue", other.Number)
-			}
-			d.hold = gateHold{message: holdText(d.number, text), settled: true, final: !queued}
-			break
 		}
 	}
 }
 
+// usesCommit reports whether GitHub can read the status on sha for this PR.
 func usesCommit(pull reviewprovider.MergeGatePull, sha string) bool {
 	return sha != "" && (pull.HeadSHA == sha || pull.MergeHint == sha)
 }
@@ -654,6 +658,13 @@ func comparisonStatuses(decisions []pullDecision) map[string]comparisonStatus {
 			status.hold = d.hold
 		}
 		statuses[sha] = status
+	}
+	// A passing PR whose head is a judged test merge uses that merge's status.
+	for _, d := range decisions {
+		if status, ok := statuses[d.head]; ok && d.hold.message == "" && !slices.Contains(status.bases, d.basis) {
+			status.bases = append(status.bases, d.basis)
+			statuses[d.head] = status
+		}
 	}
 	return statuses
 }
@@ -742,24 +753,15 @@ func readInventory(ctx context.Context, store ReviewStore, sources func(string) 
 // commit's success requires a fresh pass.
 func (r *Reconciler) current(inv inventory) map[string]bool {
 	current := make(map[string]bool, len(inv.bases))
-	hints := make(map[string][]string)
-	for _, pull := range inv.fronts {
-		basis := inv.bases[pull.Number]
+	for _, basis := range inv.bases {
 		current[basis] = true
-		hints[pull.MergeHint] = append(hints[pull.MergeHint], basis)
 	}
 	keep := make(map[string]bool, len(r.ledger))
 	for sha := range r.ledger {
 		bases := strings.Split(r.bases[sha], ",")
-		head := r.ledger[sha].ExternalID == headCheck(inv.repo.ID, sha).ExternalID
 		keep[sha] = !slices.ContainsFunc(bases, func(basis string) bool { return !current[basis] }) &&
-			!slices.ContainsFunc(hints[sha], func(basis string) bool { return !slices.Contains(bases, basis) }) &&
 			!slices.ContainsFunc(inv.pulls, func(pull reviewprovider.MergeGatePull) bool {
-				basis, queued := inv.bases[pull.Number]
-				if queued {
-					return head && pull.HeadSHA == sha && !slices.Contains(bases, basis)
-				}
-				return pull.BaseRef == inv.repo.DefaultBranch && usesCommit(pull, sha)
+				return pull.BaseRef == inv.repo.DefaultBranch && usesCommit(pull, sha) && !slices.Contains(bases, inv.bases[pull.Number])
 			})
 	}
 	return keep
