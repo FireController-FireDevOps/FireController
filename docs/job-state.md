@@ -68,7 +68,7 @@ Every unfinished job says whether anyone is working on it and when it last moved
 
 | `state` | When |
 | --- | --- |
-| `waiting` | The job has a live blocker. On a parked job only another job, a PR, CI or an open question to the user counts. |
+| `waiting` | The job has a live blocker. An active job also waits during a confirmed Codex usage hold. On a parked job only another job, a PR, CI, a command, a date, Codex usage or an open question to the user counts. |
 | `working` | It is active, its assignee is neither paused nor retired, and it moved within its quiet threshold. |
 | `nobody` | Anything else. `reason` is `parked`, `stopped` (blocked without a blocker), `unassigned`, `worker_paused`, `worker_retired`, `quiet`, `unreachable` or `no_answer` (see [quiet work](#quiet-work)). |
 
@@ -95,6 +95,12 @@ An active job with zero live blockers becomes quiet after four hours without a r
 A quiet-work notice goes to the job's assigned worker at the next monitor check, or to the creator or current project coordinator when there is no active assignee. From the first reminder, one hour later, it goes to the creator or coordinator. It then repeats every four hours (the project's reminder settings) until progress resumes, the job gains a live blocker, or it stops being active. When the assigned worker is [paused](worker-pause.md), the notice skips it and goes to the project coordinator, or to the creator when the coordinator is missing or paused too. It gives the pause reason. For a job with its result recorded and only its [check](job-finish.md#the-check) missing, the notice says that. Pausing the worker later moves the next reminder there, without an extra notice. What happened to the job's agent goes into the [job's history](job-history.md) once each, until the job moves again: `quiet` when FireController asked it, `unreachable` when nothing can wake it or its last wake failed, and `no_answer` when four hours after asking the job still hasn't moved. The job then shows `unreachable` or `no_answer`.
 
 A parked job, or a blocked one without a blocker, also counts as quiet while it has [approved work](#approved-work) left. That notice goes to the project coordinator, or to the job's creator when the coordinator is missing or paused, because whoever stopped the job won't move it. It stops when the job is active again, waits for a job, PR, CI, date, Codex usage or an open question to the user, or has no approved work left. A one-time request to review a manual wait doesn't replace this reminder.
+
+### When usage runs out
+
+While a [fresh reading](computer-health.md#codex-usage) holds the assignee or a worker named by a live blocker, the job's quiet clock, blocker notices, reminders, escalation to the coordinator and time to answer pause together. They resume with the time they had left. A new blocker during a hold gets its first notice on recovery if still open. This also protects approved work on a parked job. An unassigned job with no named worker has no such hold.
+
+Overlapping holds count once. A restart keeps elapsed time. Expired readings cannot keep the clock stopped. A hold changes neither the time of real progress nor the history of prior messages. Startup deadlines and service faults keep their own schedules.
 
 The existing [stuck work display](instance-health.md#stuck-work) shows the condition separately from fault alerts.
 

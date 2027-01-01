@@ -30,14 +30,15 @@ type jobAttention struct {
 // wait, or one that stands still although the user approved work left on it.
 const quietJobQuery = ` FROM jobs j LEFT JOIN job_wait_clocks c ON c.project_id=j.project_id AND c.job_id=j.id
 	LEFT JOIN job_finish f ON f.project_id=j.project_id AND f.job_id=j.id
-	WHERE j.project_id=? AND j.status IN ('active','blocked','parked')
+	WHERE j.project_id=?1 AND j.status IN ('active','blocked','parked')
 	AND CASE WHEN j.status='active' THEN NOT ` + jobblocker.LiveWaitSQL + `
 	 WHEN coalesce(f.approved_work,'')='' THEN 0
 	 WHEN j.status='blocked' THEN NOT ` + jobblocker.LiveWaitSQL + `
 	 ELSE NOT ` + jobblocker.StandingWaitSQL + ` END
 	AND NOT EXISTS(SELECT 1 FROM project_archives a WHERE a.project_id=j.project_id)
 	AND ` + jobblocker.QuietSinceSQL + `
-	    +coalesce(nullif(c.quiet_timeout_seconds,0),?)<=?`
+	    +coalesce(nullif(c.quiet_timeout_seconds,0),?2)
+        +` + jobblocker.QuietDelaySQL + `-max(0,` + jobblocker.HoldUntilSQL + `-?3)<=?3`
 
 const missingStartupQuery = ` FROM worker_startup_receipts s
 	JOIN worker_launches l ON l.project_id=s.project_id AND l.id=s.launch_id
@@ -48,7 +49,7 @@ const missingStartupQuery = ` FROM worker_startup_receipts s
 	AND NOT EXISTS(SELECT 1 FROM worker_retirements r WHERE r.project_id=l.project_id AND r.worker_id=l.worker_id)`
 
 func (m *Monitor) findJobAttention(ctx context.Context, tx *sql.Tx, now time.Time, scan issueScan) ([]finding, error) {
-	quiet := finding{kind: jobQuietKind, ok: true}
+	quiet := finding{kind: jobQuietKind, ok: true, keep: map[string]bool{}}
 	startup := finding{kind: workerStartupKind, ok: true}
 	var startupTargets []jobAttention
 	readTargets := func(rows *sql.Rows, targets *[]jobAttention) error {
@@ -96,11 +97,16 @@ func (m *Monitor) findJobAttention(ctx context.Context, tx *sql.Tx, now time.Tim
 		if err != nil {
 			return nil, err
 		}
-		var stillQuiet bool
-		if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1`+quietJobQuery+` AND j.id=?)`, project, seconds, now.Unix(), job).Scan(&stillQuiet); err != nil {
-			return nil, err
-		}
-		if stillQuiet {
+		var held bool
+		err = tx.QueryRowContext(ctx, `SELECT `+jobblocker.HoldUntilSQL+`>?3`+quietJobQuery+` AND j.id=?4`, project, seconds, now.Unix(), job).Scan(&held)
+		if !errors.Is(err, sql.ErrNoRows) {
+			if err != nil {
+				return nil, err
+			}
+			if held {
+				quiet.keep[issue.Subject] = true
+				continue
+			}
 			if err = addJobAttention(ctx, tx, now, &quiet, jobAttention{project: project, id: job, job: job}); err != nil {
 				return nil, err
 			}
@@ -168,6 +174,7 @@ func (m *Monitor) findJobAttention(ctx context.Context, tx *sql.Tx, now time.Tim
 			return nil, err
 		}
 		rows, err := tx.QueryContext(ctx, `SELECT j.project_id,j.id,j.id,''`+quietJobQuery+`
+        AND `+jobblocker.HoldUntilSQL+`<=?3
 		AND NOT EXISTS(SELECT 1 FROM instance_health_issues i WHERE i.state='open' AND i.kind=? AND i.subject=j.project_id||'/'||j.id)
 		ORDER BY j.id LIMIT ?`, project, seconds, now.Unix(), jobQuietKind, budget)
 		if err != nil {
@@ -251,6 +258,13 @@ func addJobAttention(ctx context.Context, tx *sql.Tx, now time.Time, f *finding,
 			// The assigned agent hears first. Its creator takes over from the
 			// first reminder, while the agent's own notice stays pending.
 			first, _ := inbox.ReminderCadence(ctx, tx, target.project)
+			if old.NotifiedAt != "" && old.Recipient == assignee {
+				delay, err := jobUsageDelay(ctx, tx, target.project, target.job, parse(old.NotifiedAt).Unix())
+				if err != nil {
+					return err
+				}
+				first += delay
+			}
 			if owner == "" || old.Recipient == "" || old.Recipient == assignee && (old.NotifiedAt == "" || now.Before(parse(old.NotifiedAt).Add(first))) {
 				owner = assignee
 			} else {
@@ -361,10 +375,15 @@ func recordQuiet(ctx context.Context, tx *sql.Tx, now time.Time, target jobAtten
 		kind = joblog.Unreachable
 	case asked == 0:
 		kind = joblog.Quiet
-	case !now.Before(time.Unix(asked, 0).Add(noAnswerAfter)):
-		kind = joblog.NoAnswer
 	default:
-		return nil
+		delay, err := jobUsageDelay(ctx, tx, target.project, target.job, asked)
+		if err != nil {
+			return err
+		}
+		if now.Before(time.Unix(asked, 0).Add(noAnswerAfter + delay)) {
+			return nil
+		}
+		kind = joblog.NoAnswer
 	}
 	return joblog.Append(ctx, tx, joblog.Job{Project: target.project, ID: target.job, Revision: revision}, servicePrincipal, assignee, now.UTC().Format(time.RFC3339Nano), joblog.Entry{Kind: kind})
 }

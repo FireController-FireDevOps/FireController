@@ -68,6 +68,17 @@ const JobWaitClockSQL = `CREATE TABLE job_wait_clocks (
  FOREIGN KEY(project_id,job_id) REFERENCES jobs(project_id,id) ON DELETE CASCADE
 )`
 
+// One interval per interruption, shared by the job's clocks. The end is
+// provisional until the helper confirms recovery or its evidence expires.
+const JobUsageHoldsSQL = `CREATE TABLE IF NOT EXISTS job_usage_holds (
+ project_id TEXT NOT NULL,
+ job_id TEXT NOT NULL,
+ started_unix INTEGER NOT NULL,
+ until_unix INTEGER NOT NULL CHECK(until_unix>=started_unix),
+ PRIMARY KEY(project_id,job_id,started_unix),
+ FOREIGN KEY(project_id,job_id) REFERENCES jobs(project_id,id) ON DELETE CASCADE
+)`
+
 const WorkerStartupSQL = `CREATE TABLE worker_startup_receipts (
  project_id TEXT NOT NULL,
  launch_id TEXT NOT NULL,

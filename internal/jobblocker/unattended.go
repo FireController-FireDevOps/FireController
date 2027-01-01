@@ -12,3 +12,10 @@ const LiveWaitSQL = `EXISTS(SELECT 1 FROM job_typed_blockers b WHERE b.project_i
 
 // QuietSinceSQL is when job j last moved, in Unix seconds, given its clock c.
 const QuietSinceSQL = `max(coalesce(c.quiet_since_unix,0),unixepoch(j.created_at))`
+
+// Keep QuietSinceSQL as the real movement time used in history. Only elapsed
+// working time counts toward the timeout. The current interval includes its
+// remaining time, so exclude active holds independently for overdue jobs.
+const QuietDelaySQL = `coalesce((SELECT sum(h.until_unix-max(h.started_unix,` + QuietSinceSQL + `)) FROM job_usage_holds h
+ WHERE h.project_id=j.project_id AND h.job_id=j.id AND h.until_unix>` + QuietSinceSQL + `),0)`
+const HoldUntilSQL = `coalesce((SELECT max(h.until_unix) FROM job_usage_holds h WHERE h.project_id=j.project_id AND h.job_id=j.id),0)`

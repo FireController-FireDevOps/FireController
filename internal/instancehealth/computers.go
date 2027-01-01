@@ -89,6 +89,7 @@ func applyComputerReport(ctx context.Context, tx *sql.Tx, project string, now ti
 	if err != nil {
 		return none, err
 	}
+	wasHeld := record.HoldUntil(now) != 0
 	notices := record.Apply(now, report, setting.Value == settingsmodel.Act, chats)
 	routine, err := routineUsageNotice(ctx, tx, project, now, report, &record)
 	if err != nil {
@@ -96,6 +97,11 @@ func applyComputerReport(ctx context.Context, tx *sql.Tx, project string, now ti
 	}
 	if err := saveComputer(ctx, tx, project, report.Host, record); err != nil {
 		return none, err
+	}
+	if wasHeld || record.HoldUntil(now) != 0 {
+		if err := core.RefreshJobUsage(ctx, tx, project, "", now); err != nil {
+			return none, err
+		}
 	}
 	if err := tellComputerNotices(ctx, tx, project, report.Host, now, notices); err != nil {
 		return none, err
@@ -219,6 +225,17 @@ func (m *Monitor) quietComputers(ctx context.Context, tx *sql.Tx, now time.Time)
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return f, err
+	}
+	// Recheck current claims before deciding which jobs are due. A worker
+	// can move between machines without either helper reporting a change.
+	refreshed := map[string]bool{}
+	for _, r := range all {
+		if r.record.HoldUntil(now) != 0 && !refreshed[r.project] {
+			if err := core.RefreshJobUsage(ctx, tx, r.project, "", now); err != nil {
+				return f, err
+			}
+			refreshed[r.project] = true
+		}
 	}
 	heard, reported := map[string]bool{}, map[string]bool{}
 	for i := range all {

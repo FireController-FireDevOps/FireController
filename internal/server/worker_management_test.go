@@ -67,6 +67,11 @@ func TestWorkerManagementPage(t *testing.T) {
 	if m := get("quiet").Management; m.Quiet != 1 {
 		t.Fatal(m)
 	}
+	exec(`INSERT INTO job_usage_holds(project_id,job_id,started_unix,until_unix) VALUES(?,?,unixepoch()-60,unixepoch()+240)`, project, job)
+	if m := get("waiting").Management; m.Quiet != 0 {
+		t.Fatal(m)
+	}
+	exec(`DELETE FROM job_usage_holds WHERE project_id=? AND job_id=?`, project, job)
 	exec(`INSERT INTO job_typed_blockers(project_id,job_id,id,kind,detail) VALUES(?,?,'test','ci','build')`, project, job)
 	if m := get("waiting").Management; m.Quiet != 0 || !slices.Equal(m.WaitingOn, []string{"ci"}) {
 		t.Fatal(m)

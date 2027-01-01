@@ -636,10 +636,12 @@ func remindOwners(ctx context.Context, tx *sql.Tx, ops operators, now time.Time,
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT `+issueColumns+` FROM instance_health_issues WHERE state='open' AND recipient<>'' AND (notified_at=''
  OR reminders=0 AND max(notified_at,last_reminder_at)<=? OR reminders>0 AND max(notified_at,last_reminder_at)<=?)
+ AND (kind<>'job_blocked' OR NOT EXISTS(SELECT 1 FROM job_usage_holds h WHERE h.project_id=instance_health_issues.project_id
+ AND h.job_id=substr(instance_health_issues.subject,length(instance_health_issues.project_id)+2) AND h.until_unix>?))
  AND (kind<>'job_blocked' OR NOT EXISTS(SELECT 1 FROM project_archives a WHERE a.project_id=instance_health_issues.project_id))
  AND (kind<>'review_blocked' OR subject IN (SELECT value FROM json_each(?)))
  AND (kind NOT IN ('job_quiet','worker_startup_missing') OR subject IN (SELECT value FROM json_each(?))) ORDER BY first_seen_at LIMIT 500`,
-		stamp(now.Add(-ownerReminderFloor)), stamp(now.Add(-ownerReminderFloor)), string(reviewKeys), string(jobKeys))
+		stamp(now.Add(-ownerReminderFloor)), stamp(now.Add(-ownerReminderFloor)), now.Unix(), string(reviewKeys), string(jobKeys))
 	if err != nil {
 		return err
 	}
@@ -686,6 +688,13 @@ func remindOwners(ctx context.Context, tx *sql.Tx, ops operators, now time.Time,
 		last := issue.NotifiedAt
 		if issue.LastReminderAt > last {
 			last = issue.LastReminderAt
+		}
+		if issue.Kind == jobBlockedKind || issue.Kind == jobQuietKind {
+			delay, err := jobUsageDelay(ctx, tx, issue.ProjectID, strings.TrimPrefix(issue.Subject, issue.ProjectID+"/"), parse(last).Unix())
+			if err != nil {
+				return err
+			}
+			every += delay
 		}
 		if now.Before(parse(last).Add(every)) {
 			continue
