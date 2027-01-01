@@ -174,6 +174,63 @@ func TestPruneContinuesPastARetiredTreeItCannotRemove(t *testing.T) {
 	}
 }
 
+// A checkout that stays stuck must not let the source caches grow for ever.
+func TestCacheRepackRunsWhileACheckoutStaysStuck(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("directory permissions do not refuse this user")
+	}
+	dir := t.TempDir()
+	root, marker := filepath.Join(dir, "isolated"), filepath.Join(dir, "repacked")
+	packs := filepath.Join(root, "repositories", "1.git", "objects", "pack")
+	locked := filepath.Join(root, "workspaces", ".retired-review_attempt_"+strings.Repeat("1", 32), "locked")
+	for _, path := range []string{packs, locked} {
+		if err := os.MkdirAll(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range cacheMaintenancePacks + 1 {
+		if err := os.WriteFile(filepath.Join(packs, fmt.Sprintf("%d.pack", i)), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git := filepath.Join(dir, "git")
+	if err := os.WriteFile(git, []byte("#!/bin/sh\n: > '"+marker+"'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(locked, "file"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(locked, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
+	m, err := New(root, git)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var reported error
+	done, err := m.StartPruning(ctx, func(context.Context, string) (bool, error) { return true, nil }, func(err error) {
+		reported = err
+		cancel()
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("worker did not stop")
+	}
+	if !errors.Is(reported, os.ErrPermission) {
+		t.Fatal("the stuck checkout was not reported", reported)
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatal("a stuck checkout stopped the cache repack", err)
+	}
+}
+
 // A full sweep's worth of refused checkouts must not hold back the rest for ever,
 // and must be tried again once the others have had their turn.
 func TestPruneReachesCheckoutsBehindASweepOfRefusals(t *testing.T) {
