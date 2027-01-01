@@ -92,11 +92,8 @@ func (m *Manager) Fetch(ctx context.Context, repositoryID int64, canonicalReposi
 	// A failed initialization may leave only our empty private directory. Retry
 	// that case without deleting anything or reinitializing nonempty state.
 	if len(entries) == 0 {
-		if _, err = m.fetchOutput(operationCtx, m.root, token, "init", "--bare", "--template=", "--", cache); err != nil {
-			return errMaterialize
-		}
-		if privateDirectory(cache, false) != nil {
-			return errConfiguration
+		if err := m.initializeCache(operationCtx, cache); err != nil {
+			return err
 		}
 	}
 	gitDir := "--git-dir=" + cache
@@ -106,6 +103,7 @@ func (m *Manager) Fetch(ctx context.Context, repositoryID int64, canonicalReposi
 	}
 
 	if !m.completeFetchObjects(operationCtx, cache, gitDir, candidateSHA, baseSHA) {
+		clearStoppedDownloads(cache)
 		remote := "https://github.com/" + canonicalRepository + ".git"
 		if _, err = m.fetchOutput(operationCtx, cache, token, gitDir, "fetch", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", "--", remote, candidateSHA, baseSHA); err != nil {
 			return errMaterialize
@@ -116,13 +114,52 @@ func (m *Manager) Fetch(ctx context.Context, repositoryID int64, canonicalReposi
 	}
 	// Fixed private refs let a genuinely new pinned fetch negotiate retained
 	// ancestry. They never select source, track a remote branch or store a token.
+	// The exact objects are already verified, so a pin that cannot be written,
+	// such as behind a lock file left by a killed Git, must not refuse them.
 	for _, pin := range []struct{ ref, sha string }{{"refs/firecontroller/cache/candidate", candidateSHA}, {"refs/firecontroller/cache/base", baseSHA}} {
-		if _, err := m.fetchOutput(operationCtx, cache, "", gitDir, "update-ref", pin.ref, pin.sha); err != nil {
-			return errMaterialize
-		}
+		_, _ = m.fetchOutput(operationCtx, cache, "", gitDir, "update-ref", pin.ref, pin.sha)
 	}
 	m.keepRecentPins(operationCtx, cache, gitDir, candidateSHA, baseSHA)
 	return nil
+}
+
+// initializeCache builds the bare repository beside the cache and renames it
+// into place. Git killed or out of space part way then leaves the cache path
+// empty and retryable, not a half-made repository that refuses every fetch.
+func (m *Manager) initializeCache(ctx context.Context, cache string) error {
+	staged, err := os.MkdirTemp(m.root, ".cache-init-")
+	if err != nil {
+		return errMaterialize
+	}
+	defer os.RemoveAll(staged)
+	if _, err := m.fetchOutput(ctx, m.root, "", "init", "--bare", "--template=", "--", staged); err != nil {
+		return errMaterialize
+	}
+	if privateDirectory(staged, false) != nil {
+		return errConfiguration
+	}
+	// Remove refuses anything but the empty placeholder.
+	if os.Remove(cache) != nil || os.Rename(staged, cache) != nil {
+		return errMaterialize
+	}
+	return nil
+}
+
+// clearStoppedDownloads removes the partial packs of fetches that were killed.
+// Git only prunes them once a cache holds many complete packs, so a download
+// that keeps timing out would fill the disk. The caller holds the fetch gate,
+// so no Git process is still writing one.
+func clearStoppedDownloads(cache string) {
+	packs := filepath.Join(cache, "objects", "pack")
+	entries, err := os.ReadDir(packs)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), "tmp_") && entry.Type().IsRegular() {
+			_ = os.Remove(filepath.Join(packs, entry.Name()))
+		}
+	}
 }
 
 const (
