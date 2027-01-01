@@ -149,9 +149,21 @@ func (m *Manager) workspacesPresent() (bool, error) {
 }
 
 func cacheMaintenanceDue(cache string, now time.Time) (bool, error) {
-	packs, err := filepath.Glob(filepath.Join(cache, "objects", "pack", "*.pack"))
-	if err != nil || len(packs) <= cacheMaintenancePacks {
+	entries, err := os.ReadDir(filepath.Join(cache, "objects", "pack"))
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
 		return false, err
+	}
+	packs := 0
+	for _, entry := range entries {
+		if strings.HasSuffix(entry.Name(), ".pack") {
+			packs++
+		}
+	}
+	if packs <= cacheMaintenancePacks {
+		return false, nil
 	}
 	for _, ref := range []string{"candidate", "base"} {
 		info, err := os.Lstat(filepath.Join(cache, "refs", "firecontroller", "cache", ref))
