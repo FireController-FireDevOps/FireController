@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -62,22 +63,41 @@ func TestBackupAndStartupRefuseAnyChangedSchema(t *testing.T) {
 	}
 }
 
-// Removing any one object or version stamp refuses the database, so no package's
-// tables, indexes, triggers or views can go missing unnoticed.
-func TestBackupRefusesEveryMissingObject(t *testing.T) {
+// Removing or changing any one object or version stamp refuses the database, so
+// nothing in any package's tables, indexes, triggers or views can differ unnoticed.
+func TestBackupRefusesEveryMissingOrChangedObject(t *testing.T) {
 	f := newRestoreFixture(t)
 	changes := map[string]string{}
-	rows, err := f.store.DB().Query(`SELECT type,name FROM sqlite_schema WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%'`)
+	rows, err := f.store.DB().Query(`SELECT type,name,tbl_name,sql FROM sqlite_schema WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%'`)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var kind, name string
-		if err := rows.Scan(&kind, &name); err != nil {
+		var kind, name, table, definition string
+		if err := rows.Scan(&kind, &name, &table, &definition); err != nil {
 			t.Fatal(err)
 		}
-		changes[kind+" "+name] = "DROP " + kind + " " + name
+		drop := "DROP " + kind + " " + name
+		changes["without "+kind+" "+name] = drop
+		switch kind {
+		case "table":
+			changes["with an extra column in "+name] = "ALTER TABLE " + name + " ADD COLUMN unexpected TEXT"
+			if strings.Contains(definition, "NOT NULL") {
+				changes["with empty values allowed in "+name] = "UPDATE sqlite_schema SET sql=replace(sql,'NOT NULL','') WHERE name='" + name + "'"
+			}
+			if strings.Contains(definition, "CHECK") {
+				changes["without the value checks in "+name] = "UPDATE sqlite_schema SET sql=replace(sql,'CHECK','DEFAULT') WHERE name='" + name + "'"
+			}
+			changes["with an extra trigger on "+name] = "CREATE TRIGGER unexpected AFTER DELETE ON " + name + " BEGIN SELECT 1; END"
+			changes["with an extra unique index on "+name] = "CREATE UNIQUE INDEX unexpected ON " + name + "(length('x')) WHERE 0"
+		case "index":
+			changes["with a changed index "+name] = drop + "; CREATE INDEX " + name + " ON " + table + "(length('x'))"
+		case "trigger":
+			changes["with a changed trigger "+name] = drop + "; CREATE TRIGGER " + name + " AFTER DELETE ON jobs BEGIN SELECT 1; END"
+		case "view":
+			changes["with a changed view "+name] = drop + "; CREATE VIEW " + name + " AS SELECT 1 AS id"
+		}
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
@@ -92,12 +112,12 @@ func TestBackupRefusesEveryMissingObject(t *testing.T) {
 		if err := stamps.Scan(&key); err != nil {
 			t.Fatal(err)
 		}
-		changes["stamp "+key] = "DELETE FROM metadata WHERE key='" + key + "'"
+		changes["without stamp "+key] = "DELETE FROM metadata WHERE key='" + key + "'"
 	}
 	if err := stamps.Err(); err != nil {
 		t.Fatal(err)
 	}
-	if len(changes) < 200 {
+	if len(changes) < 800 {
 		t.Fatal("the fixture has too few objects to prove anything", len(changes))
 	}
 	path := filepath.Join(restoreBundle(t, f).Path, "firecontroller.sqlite")
@@ -109,7 +129,7 @@ func TestBackupRefusesEveryMissingObject(t *testing.T) {
 	if err := os.WriteFile(copied, raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	db, err := sql.Open("sqlite", "file:"+copied+"?_pragma=foreign_keys(0)")
+	db, err := sql.Open("sqlite", "file:"+copied+"?_pragma=foreign_keys(0)&_pragma=writable_schema(1)")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,11 +151,11 @@ func TestBackupRefusesEveryMissingObject(t *testing.T) {
 		t.Fatal("the unchanged schema was refused", err)
 	}
 	// Older backups lack these two, and startup builds them.
-	delete(changes, "index inbox_forwarded_delivery")
-	delete(changes, "table named_ci_watches")
+	delete(changes, "without index inbox_forwarded_delivery")
+	delete(changes, "without table named_ci_watches")
 	for name, change := range changes {
 		if check(change) == nil {
-			t.Error("accepted without", name)
+			t.Error("accepted", name)
 		}
 	}
 }
