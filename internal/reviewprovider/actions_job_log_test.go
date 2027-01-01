@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 )
 
@@ -262,6 +263,31 @@ func TestReadActionsJobLogRequiresExactRepositoryBeforeSignedStorage(t *testing.
 			server.Close()
 			if err == nil || got.JobID != 0 || metadata != movedAt || redirect != movedAt-1 || storage != 0 {
 				t.Fatalf("moved binding was trusted: job=%d err=%v reads=%d/%d/%d", got.JobID, err, metadata, redirect, storage)
+			}
+		})
+	}
+}
+
+func TestScanJobLogPageUnknownSizeInterruptedKeepsContinuation(t *testing.T) {
+	const prefix = "first line\nsecond line\n"
+	for _, tc := range []struct {
+		name        string
+		total       int64
+		interrupted bool
+		want        int64
+	}{
+		{"unknown-size interrupted", -1, true, int64(len(prefix))},
+		{"unknown-size EOF", -1, false, -1},
+		{"known-size interrupted", int64(len(prefix)) + 10, true, int64(len(prefix))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var body io.Reader = strings.NewReader(prefix)
+			if tc.interrupted {
+				body = io.MultiReader(body, iotest.ErrReader(io.ErrUnexpectedEOF))
+			}
+			out, err := scanJobLogPage(t.Context(), body, 0, tc.total, 0, false)
+			if err != nil || len(out.Page) != 2 || out.NextOffset != tc.want || out.ResumeOffset != -1 {
+				t.Fatalf("page lines=%d next=%d resume=%d err=%v", len(out.Page), out.NextOffset, out.ResumeOffset, err)
 			}
 		})
 	}
