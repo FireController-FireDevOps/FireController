@@ -20,7 +20,7 @@ func RegisterBackupHealth(mux apiroutes.Registrar, store *core.Store, monitor *M
 			core.WriteError(w, err)
 			return
 		}
-		scope, err := store.Scope(r, "read")
+		scope, err := apiroutes.Authorize(store, r)
 		if err != nil {
 			core.WriteError(w, err)
 			return

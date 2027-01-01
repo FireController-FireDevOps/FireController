@@ -1,4 +1,6 @@
-import { createContext, useLayoutEffect, useMemo, type RefObject } from 'react';
+import { readingEdge } from './header-edge';
+import { createContext, useLayoutEffect, useMemo, useRef, type RefObject } from 'react';
+import { useLocation, useNavigationType } from 'react-router';
 
 export type ReadingLandmark = { id: string; top: number; bottom: number };
 export type ReadingPoint = { anchor: string; offset: number; y: number; after: string[]; before: string[] };
@@ -22,7 +24,13 @@ export function captureReadingPoint(
   if (y < 2) return undefined;
   const visible = items.filter((item) => item.bottom > edge && item.top < height);
   const covering = visible.filter((item) => item.top <= edge);
-  const anchor = covering.sort((a, b) => b.top - a.top)[0] ?? visible.sort((a, b) => a.top - b.top)[0];
+  let anchor = covering.sort((a, b) => b.top - a.top)[0] ?? visible.sort((a, b) => a.top - b.top)[0];
+  // A clipped tail above a readable row is a poor target for a reorder.
+  // Cap the threshold so a tall row still owns the screen partway through it.
+  if (anchor && anchor.bottom - edge < Math.min(64, (anchor.bottom - anchor.top) / 3)) {
+    anchor =
+      visible.find((item) => item.top >= anchor.bottom && Math.min(item.bottom, height) - item.top >= 64) ?? anchor;
+  }
   if (!anchor) return undefined;
   const index = items.indexOf(anchor);
   return {
@@ -108,6 +116,49 @@ export function scrollToReadingTarget(element: HTMLElement): void {
   element.scrollIntoView();
 }
 
+/** Puts a landmark just under the header, and holds it there while the page around it loads. */
+export function scrollBelowHeader(element: HTMLElement, anchor: string): void {
+  const edge = readingEdge();
+  notifyReadingNavigation();
+  window.scrollBy({ top: element.getBoundingClientRect().top - edge, left: 0, behavior: 'instant' });
+  retainReadingTarget(anchor, edge);
+}
+
+// On a new link the old page may have been scrolled thousands of pixels.
+// A short loading shell can clamp the first scroll. Retry as it fills, yielding
+// immediately to reader input or a more specific jump.
+export function usePageStart() {
+  const { pathname, hash, state } = useLocation();
+  const navigation = useNavigationType();
+  const previous = useRef(pathname);
+  const content = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const changed = previous.current !== pathname;
+    previous.current = pathname;
+    const page = content.current;
+    if (!changed || !page || navigation !== 'PUSH' || hash || state?.openAt) return;
+    const align = () => {
+      const edge = readingEdge();
+      const top = page.getBoundingClientRect().top - edge;
+      if (Math.abs(top) > 0.5) window.scrollBy({ top, behavior: 'instant' });
+    };
+    const sizes = new ResizeObserver(align);
+    sizes.observe(page);
+    const tabs = document.querySelector('.navigation:not(.phone-tabs)');
+    if (tabs) sizes.observe(tabs);
+    if (page.parentElement) sizes.observe(page.closest('main') ?? page.parentElement);
+    const events = [navigationEvent, 'wheel', 'touchstart', 'pointerdown', 'keydown'];
+    const stop = () => {
+      sizes.disconnect();
+      for (const event of events) window.removeEventListener(event, stop);
+    };
+    for (const event of events) window.addEventListener(event, stop, { passive: true });
+    align();
+    return stop;
+  }, [pathname, hash, state, navigation]);
+  return content;
+}
+
 // Follow stable document landmarks, not total page height. A tab-local position
 // contains only opaque UI identities and offsets, never copied project content.
 export function useReadingPosition(
@@ -127,6 +178,7 @@ export function useReadingPosition(
       pendingRestore = !!initial,
       followingTarget = anchorQueue && !!initial,
       touching = false,
+      scrollbarPointer: number | undefined,
       frame = 0,
       readerUntil = 0;
     let queuePoint: ReadingPoint | undefined;
@@ -139,13 +191,13 @@ export function useReadingPosition(
       history.scrollRestoration = 'manual';
     }
     const header = document.querySelector('.mast');
-    const edge = () => Math.max(0, header?.getBoundingClientRect().bottom ?? 0) + 12;
     const landmarks = (query = selector): ReadingLandmark[] =>
       [...element.querySelectorAll<HTMLElement>(query)].flatMap((node) => {
         const box = node.getBoundingClientRect();
         return box.height > 0 ? [{ id: node.dataset.readingAnchor!, top: box.top, bottom: box.bottom }] : [];
       });
-    const capture = (items = landmarks()) => captureReadingPoint(items, edge(), window.innerHeight, window.scrollY);
+    const capture = (items = landmarks()) =>
+      captureReadingPoint(items, readingEdge(), window.innerHeight, window.scrollY);
     const moveBy = (delta: number) => {
       if (Math.abs(delta) <= 0.5) return;
       const before = window.scrollY;
@@ -158,8 +210,9 @@ export function useReadingPosition(
       documentRoot.style.overflowAnchor =
         pendingRestore || followingTarget || (!anchorQueue && items.length) ? 'none' : previousAnchoring;
       history.scrollRestoration = items.length || pendingRestore ? 'manual' : 'auto';
-      const reading = touching || performance.now() < readerUntil;
+      const reading = touching || scrollbarPointer !== undefined || performance.now() < readerUntil;
       if (anchorQueue && !pendingRestore && !followingTarget) {
+        const scrollBefore = window.scrollY;
         const rows = landmarks(queueRows);
         const current = rows.find((row) => row.id === queuePoint?.anchor);
         if (queuePoint && !reading) {
@@ -170,12 +223,14 @@ export function useReadingPosition(
             // kept it in place, its remaining viewport offset is zero.
             if (Math.abs(documentDelta) > 0.5) moveBy(offset);
           } else {
-            const offset = readingCorrection(queuePoint, rows, edge());
+            const offset = readingCorrection(queuePoint, rows, readingEdge());
             if (offset !== undefined) moveBy(offset);
           }
         }
-        queuePoint = capture(landmarks(queueRows));
-        point = capture();
+        // The rectangles are still current unless the correction moved the viewport.
+        const moved = window.scrollY !== scrollBefore;
+        queuePoint = capture(moved ? landmarks(queueRows) : rows);
+        point = capture(moved ? landmarks() : items);
         return;
       }
       if (reading) {
@@ -187,13 +242,12 @@ export function useReadingPosition(
         if (pendingRestore) {
           const renderedRegion =
             element.querySelector(`[data-reading-region="${region}"]`) ??
-            element.querySelector('[data-reading-region="delivery"]');
-          // An anchor from a previous build can name an omitted region. Wait
-          // for the fallback window if it exists, not for a region that cannot
-          // mount here. Once it settles, resume at the nearest surviving row.
+            (region === 'reviews' ? element.querySelector('[data-reading-region="delivery"]') : null);
+          // The queue and delivery advertise readiness even while loading. A route
+          // with neither marker does not own an asynchronous region restore.
           if (renderedRegion && renderedRegion.getAttribute('data-reading-ready') !== 'true') return;
         }
-        const delta = readingCorrection(point, items, edge());
+        const delta = readingCorrection(point, items, readingEdge());
         if (delta === undefined && (pendingRestore || followingTarget)) {
           // A completed window can legitimately lose every retained landmark
           // (expired cursor, removed jobs, changed membership). Release the
@@ -285,7 +339,17 @@ export function useReadingPosition(
       if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' ', 'Tab'].includes(event.key)) reader();
     };
     const scrollbar = (event: PointerEvent) => {
-      if (event.target === documentRoot) reader();
+      if (event.target !== documentRoot || event.button !== 0) return;
+      scrollbarPointer = event.pointerId;
+      reader();
+    };
+    const finishScrollbar = (event: PointerEvent) => {
+      if (event.pointerId !== scrollbarPointer) return;
+      scrollbarPointer = undefined;
+      reader();
+    };
+    const blurScrollbar = () => {
+      scrollbarPointer = undefined;
     };
     const navigate = (event: Event) => {
       reader();
@@ -326,6 +390,9 @@ export function useReadingPosition(
       window.addEventListener('touchcancel', touch, { passive: true });
     }
     window.addEventListener('pointerdown', scrollbar, { passive: true });
+    window.addEventListener('pointerup', finishScrollbar, { passive: true });
+    window.addEventListener('pointercancel', finishScrollbar, { passive: true });
+    window.addEventListener('blur', blurScrollbar);
     window.addEventListener('keydown', key);
     window.addEventListener('pagehide', save);
     window.addEventListener(saveEvent, save);
@@ -347,6 +414,9 @@ export function useReadingPosition(
         window.removeEventListener('touchcancel', touch);
       }
       window.removeEventListener('pointerdown', scrollbar);
+      window.removeEventListener('pointerup', finishScrollbar);
+      window.removeEventListener('pointercancel', finishScrollbar);
+      window.removeEventListener('blur', blurScrollbar);
       window.removeEventListener('keydown', key);
       window.removeEventListener('pagehide', save);
       window.removeEventListener(saveEvent, save);

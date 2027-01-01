@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strconv"
 
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
@@ -81,7 +82,7 @@ func readRecordPage[T any](ctx context.Context, tx *sql.Tx, window historyWindow
 
 func jobRecordHistory[T any](store *core.Store, name, column, query string, scan func(*sql.Rows, *T, int64) (int64, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, err := store.Scope(r, "read")
+		scope, err := apiroutes.Authorize(store, r)
 		if err != nil {
 			core.WriteError(w, err)
 			return

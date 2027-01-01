@@ -1,3 +1,4 @@
+import { readFileSync, readdirSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { RelativeTime, UpcomingTime, exactTime, relativeAge, relativeMoment, subscribeMinute } from './relative-time';
@@ -56,6 +57,41 @@ describe('relative review ages', () => {
     expect(relativeAge('2026-10-19T06:30:00Z', now)).toBe('1h 30m ago');
     expect(relativeAge('2026-10-17T07:00:00Z', now)).toBe('2d 1h ago');
   });
+});
+
+// Behaviour B05: pages show ages through this module. A new place that writes a
+// date or clock time itself fails here; show an age and put the exact time in `title`.
+it('keeps every other page from writing its own clock times', () => {
+  const folder = new URL('./', import.meta.url);
+  const writes = /toLocale(?:Date|Time)String|DateTimeFormat|new Date\([^)]*\)\.to(?:Locale|UTC)?String/gu;
+  const found = readdirSync(folder)
+    .filter((name) => /\.tsx?$/u.test(name) && !/\.test/u.test(name) && name !== 'relative-time.tsx')
+    .flatMap(
+      (name) =>
+        readFileSync(new URL(name, folder), 'utf8')
+          .match(writes)
+          ?.map(() => name) ?? [],
+    );
+  // This intermediate slice has not moved the clock-formatting source modules yet.
+  // Pin the exact #269 parent inventory: no additional raw clock writers are allowed.
+  // The full canonical six-entry inventory remains in #45 and applies when its
+  // source modules compose. Later slices owning those conversions update this list.
+  expect(found.sort()).toEqual([
+    'App.tsx', // two inherited clock writers
+    'App.tsx',
+    'changes-page.tsx', // day headings, no clock time
+    'changes-page.tsx', // the day an undated change happened by, no clock time
+    'coordination.tsx',
+    'hosted-attempt-diagnostic.tsx',
+    'oauth.tsx', // hover text only, checked below
+    'project-map.tsx',
+    'project-roles.tsx',
+    'public-site.tsx',
+    'worker-delivery-console.tsx',
+    'worker-management.tsx',
+  ]);
+  const oauth = readFileSync(new URL('oauth.tsx', folder), 'utf8');
+  expect(oauth.match(/\bwhen\(/gu)).toHaveLength(1 + (oauth.match(/title=\{when\(/gu)?.length ?? 0));
 });
 
 it('shares one minute timer across a full page and stops when the page closes', () => {

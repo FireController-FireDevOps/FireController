@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/inbox"
 )
@@ -68,7 +69,7 @@ type hostWakeAttentionPage struct {
 
 func getHostWakeAttention(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, err := store.WakeManagerScope(r)
+		scope, err := apiroutes.Authorize(store, r)
 		if err != nil {
 			core.WriteError(w, err)
 			return
@@ -112,7 +113,7 @@ func getHostWakeAttention(store *core.Store) http.HandlerFunc {
 
 func getHostWakeClaim(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, err := store.WakeManagerScope(r)
+		scope, err := apiroutes.Authorize(store, r)
 		if err != nil {
 			core.WriteError(w, err)
 			return

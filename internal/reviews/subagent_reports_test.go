@@ -70,6 +70,23 @@ func TestSubagentRunRequiresCanonicalRecordingTimestamps(t *testing.T) {
 	}
 }
 
+// A committed report signals the merge gate; a refused one does not.
+func TestSubagentReportWakesTheMergeGateAfterCommit(t *testing.T) {
+	f, token, base := subagentFixture(t)
+	mux, woken := http.NewServeMux(), 0
+	Register(mux, f.store, Readers{WakeMergeGate: func() { woken++ }})
+	f.mux = mux
+	bad := subagentInput()
+	bad.HeadSHA = "not-a-commit"
+	if w := f.call(http.MethodPost, base, token, "refused-report", bad); w.Code < 400 || woken != 0 {
+		t.Fatal(w.Code, woken)
+	}
+	subagentRecord(t, f, token, base, "kept-report", subagentInput())
+	if woken != 1 {
+		t.Fatal("a recorded report must wake the merge gate once", woken)
+	}
+}
+
 func subagentRecord(t *testing.T, f *apiFixture, token, base, key string, in SubagentRecordRequest) SubagentReceipt {
 	t.Helper()
 	w := f.call(http.MethodPost, base, token, key, in)

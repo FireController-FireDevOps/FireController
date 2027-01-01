@@ -569,6 +569,7 @@ func (e *Engine) runNext(ctx context.Context, readers map[string]TargetReader) (
 	})
 	if err == nil && changed != "" {
 		e.notifyOperation(changed)
+		e.wakeMergeGate()
 	}
 	if err != nil || selected == nil {
 		return changed != "", err
@@ -583,6 +584,7 @@ func (e *Engine) runNext(ctx context.Context, readers map[string]TargetReader) (
 			changed, err := e.holdRetainedFront(ctx, r)
 			if err == nil && changed {
 				e.notifyOperation(r.ID)
+				e.wakeMergeGate()
 			}
 			return true, err
 		}
@@ -897,6 +899,7 @@ func (e *Engine) finishRunChoice(ctx context.Context, r Run, repo int64, metadat
 	}
 	if err == nil {
 		e.notifyOperation(r.ID)
+		e.wakeMergeGate()
 		select {
 		case e.wake <- struct{}{}:
 		default:

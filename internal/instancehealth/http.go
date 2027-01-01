@@ -166,7 +166,7 @@ func reportIssue(store *core.Store) http.HandlerFunc {
 			core.WriteError(w, err)
 			return
 		}
-		scope, err := store.Scope(r, "write")
+		scope, err := apiroutes.Authorize(store, r)
 		if err != nil {
 			core.WriteError(w, err)
 			return
@@ -361,7 +361,7 @@ func listIssues(store *core.Store) http.HandlerFunc {
 			}
 			limit = n
 		}
-		scope, err := store.Scope(r, "read")
+		scope, err := apiroutes.Authorize(store, r)
 		if err != nil {
 			core.WriteError(w, err)
 			return
@@ -432,7 +432,7 @@ func readIssue(store *core.Store) http.HandlerFunc {
 			core.WriteError(w, err)
 			return
 		}
-		scope, err := store.Scope(r, "read")
+		scope, err := apiroutes.Authorize(store, r)
 		if err != nil {
 			core.WriteError(w, err)
 			return
@@ -470,7 +470,7 @@ func resolveIssue(store *core.Store) http.HandlerFunc {
 			core.WriteError(w, err)
 			return
 		}
-		scope, err := store.Scope(r, "write")
+		scope, err := apiroutes.Authorize(store, r)
 		if err != nil {
 			core.WriteError(w, err)
 			return
@@ -528,7 +528,7 @@ func readSettings(store *core.Store, monitor *Monitor) http.HandlerFunc {
 			core.WriteError(w, err)
 			return
 		}
-		scope, err := store.Scope(r, "read")
+		scope, err := apiroutes.Authorize(store, r)
 		if err != nil {
 			core.WriteError(w, err)
 			return
@@ -568,7 +568,7 @@ func writeSettings(store *core.Store, monitor *Monitor) http.HandlerFunc {
 			core.WriteError(w, err)
 			return
 		}
-		scope, err := store.Scope(r, "write")
+		scope, err := apiroutes.Authorize(store, r)
 		if err != nil {
 			core.WriteError(w, err)
 			return
@@ -622,7 +622,7 @@ func testPush(store *core.Store, monitor *Monitor) http.HandlerFunc {
 			core.WriteError(w, err)
 			return
 		}
-		scope, err := store.Scope(r, "write")
+		scope, err := apiroutes.Authorize(store, r)
 		if err != nil {
 			core.WriteError(w, err)
 			return

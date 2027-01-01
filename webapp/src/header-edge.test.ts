@@ -1,6 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { compactCss } from './css-source.test-support';
-import { headerFillsTop } from './header-edge';
+import { headerFillsTop, readingEdge, watchProjectTabs } from './header-edge';
 
 describe('colour above the header', () => {
   it('matches the header near the top of a long page', () => {
@@ -18,9 +17,44 @@ describe('colour above the header', () => {
   });
 });
 
-it('uses the header colour for the document edge while retaining the canvas colour on the page', async () => {
-  const { readFileSync } = await vi.importActual<{ readFileSync(path: URL, encoding: 'utf8'): string }>('node:fs');
-  const styles = compactCss(readFileSync(new URL('./styles.css', import.meta.url), 'utf8'));
-  expect(styles).toContain(':root.header-edge{background:var(--fc-header_background,#a21f29)}');
-  expect(styles).toContain(':root.header-edge body{background:var(--fc-canvas_background,#e8e7e4)}');
+it('reserves the tabs before a jump, follows wrapping and releases the top of the page on a phone', () => {
+  const mast = { getBoundingClientRect: () => ({ height: 53, bottom: 53 }) };
+  let height = 45;
+  const style = () => ({ setProperty: vi.fn(), removeProperty: vi.fn() });
+  const tabs = { style: style(), getBoundingClientRect: () => ({ top: 400, height }) };
+  const root = style();
+  let phone = false;
+  vi.stubGlobal('document', {
+    documentElement: { style: root },
+    querySelector: (selector: string) => (selector.startsWith('.navigation') ? (phone ? null : tabs) : mast),
+  });
+  let resize!: () => void;
+  const disconnect = vi.fn();
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      constructor(update: () => void) {
+        resize = update;
+      }
+      observe() {}
+      disconnect = disconnect;
+    },
+  );
+  try {
+    const cleanup = watchProjectTabs(tabs as unknown as HTMLElement);
+    expect(tabs.style.setProperty).toHaveBeenCalledWith('--mast-height', '53px');
+    expect(root.setProperty).toHaveBeenCalledWith('--project-header', '98px');
+    expect(readingEdge()).toBe(110);
+    height = 75;
+    resize();
+    expect(root.setProperty).toHaveBeenLastCalledWith('--project-header', '128px');
+    expect(readingEdge()).toBe(140);
+    phone = true;
+    cleanup?.();
+    expect(disconnect).toHaveBeenCalledOnce();
+    expect(root.removeProperty).toHaveBeenCalledWith('--project-header');
+    expect(readingEdge()).toBe(65);
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });

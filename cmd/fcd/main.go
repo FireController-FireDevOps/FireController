@@ -20,6 +20,7 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/backup"
 	"github.com/FireController-FireDevOps/FireController/internal/backuphealth"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/githubhook"
 	"github.com/FireController-FireDevOps/FireController/internal/inbox"
 	"github.com/FireController-FireDevOps/FireController/internal/instancehealth"
 	"github.com/FireController-FireDevOps/FireController/internal/jobs"
@@ -98,6 +99,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 		return nil
 	})
 	tokenFile := flags.String("github-token-file", "", "optional private GitHub credential file")
+	githubWebhookSecretFile := flags.String("github-webhook-secret-file", "", "optional private GitHub webhook secret file; enables signed observation hints")
+	mergeGateConfigPath := flags.String("merge-gate-config", "", "optional private GitHub App configuration for the review merge gate")
 	reviewCatalog := flags.String("review-catalog", "", "optional private native CLI capability catalog")
 	backupDestination := flags.String("backup-destination", "", "explicit managed backup root")
 	backupInterval := flags.Duration("backup-interval", 0, "managed backup interval, 1m through 720h")
@@ -217,10 +220,22 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 			return 3
 		}
 	}
+	var webhookSecret []byte
 	var catalog reviewruntime.Catalog
 	var resolver server.RepositoryResolver
+	var mergeGate mergeGateConfig
 	if !recovery.ProvidersHeld {
+		webhookSecret, err = loadGitHubWebhookSecret(*githubWebhookSecretFile)
+		if err != nil {
+			diagnosticError(stderr, err)
+			return 3
+		}
 		catalog, err = reviewruntime.LoadCatalog(*reviewCatalog)
+		if err != nil {
+			diagnosticError(stderr, err)
+			return 3
+		}
+		mergeGate, err = loadMergeGateConfig(*mergeGateConfigPath, *dataDir)
 		if err != nil {
 			diagnosticError(stderr, err)
 			return 3
@@ -329,7 +344,15 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 		oauthServer = oauth.New(store, remoteMCP.Origin)
 		acceptsOAuthHost = oauthServer.AcceptsHost
 	}
-	mux := newDaemonRoutesWithPagePictures(ctx, store, execution, monitor, pictures, server.WithRepositoryResolver(resolver), server.WithBrowser(webui.Handler(acceptsOAuthHost)))
+	var hook http.Handler
+	if len(webhookSecret) > 0 {
+		hook, err = githubhook.New(webhookSecret, execution.QueueGitHubHint)
+		if err != nil {
+			diagnostic(stderr, "configuration_invalid", "The GitHub webhook configuration is invalid.")
+			return 3
+		}
+	}
+	mux := newDaemonRoutesWithPagePictures(ctx, store, execution, hook, monitor, pictures, server.WithRepositoryResolver(resolver), server.WithBrowser(webui.Handler(acceptsOAuthHost)))
 	searchIndex := search.New(store, *dataDir)
 	searchIndex.Register(mux)
 	searchCtx, cancelSearch := context.WithCancel(ctx)
@@ -385,6 +408,17 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 		cancelReviews()
 		diagnosticError(stderr, err)
 		return 3
+	}
+	if mergeGateDone := startMergeGate(reviewCtx, mergeGate, execution, drivers, stderr); mergeGateDone != nil {
+		defer func() {
+			cancelReviews()
+			select {
+			case <-mergeGateDone:
+			case <-time.After(12 * time.Second):
+				diagnostic(stderr, "shutdown_failed", "The GitHub merge gate did not settle within the shutdown budget.")
+				exitCode = 3
+			}
+		}()
 	}
 	if !recovery.ProvidersHeld && retentionConfig.PhaseLease != "" {
 		retentionDone := startRetentionWorker(reviewCtx, store, *dataDir, retentionConfig, stderr)
@@ -475,9 +509,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 
 // newDaemonRoutes composes the daemon's existing live routes and discovery index.
 func newDaemonRoutes(ctx context.Context, store *core.Store, execution *reviewexec.Engine, monitor *instancehealth.Monitor, options ...server.Option) *apiroutes.Recorder {
-	return newDaemonRoutesWithPagePictures(ctx, store, execution, monitor, pagepicture.Config{}, options...)
+	return newDaemonRoutesWithPagePictures(ctx, store, execution, nil, monitor, pagepicture.Config{}, options...)
 }
-func newDaemonRoutesWithPagePictures(ctx context.Context, store *core.Store, execution *reviewexec.Engine, monitor *instancehealth.Monitor, pictures pagepicture.Config, options ...server.Option) *apiroutes.Recorder {
+func newDaemonRoutesWithPagePictures(ctx context.Context, store *core.Store, execution *reviewexec.Engine, hook http.Handler, monitor *instancehealth.Monitor, pictures pagepicture.Config, options ...server.Option) *apiroutes.Recorder {
 	mux := apiroutes.New()
 	pagepicture.Register(mux, store, pictures, ctx)
 	server.Register(mux, store, options...)
@@ -490,9 +524,12 @@ func newDaemonRoutesWithPagePictures(ctx context.Context, store *core.Store, exe
 	inbox.Register(mux, store)
 	instancehealth.Register(mux, store, monitor)
 	instancehealth.RegisterBackupHealth(mux, store, monitor, nil)
-	reviews.Register(mux, store, execution.ObservationHealth)
+	reviews.Register(mux, store, reviews.Readers{WakeMergeGate: execution.WakeMergeGate, Health: execution.ObservationHealth})
 	publicsite.New(store, reviews.PublicSiteReviewFacts).Register(mux, ctx)
 	execution.Register(mux)
+	if hook != nil {
+		apiroutes.Private(mux).Handle("POST /api/v1/hooks/github", hook)
+	}
 	server.RegisterMessageStream(mux, store, ctx)
 	server.RegisterProjectStream(mux, store, ctx)
 	jobs.RegisterHostWakeStream(mux, store, ctx)

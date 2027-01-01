@@ -9,6 +9,7 @@ The [Hosted source foundation](delivery.md#hosted-source-foundation) records the
 ## Documents
 
 - [Project management](local-api.md#project-management-and-guarded-retirement): explicit scoped grants, permission-set CAS and native administration.
+- [Permission reference](permissions.md): who may call each route and MCP tool, generated from the one table that decides it.
 - [Worker retirement](worker-retirement.md): blocker cleanup, active/archive reads and retained historical identities.
 
 - [Carried review obligations](adoption-obligations.md): original source-bound holds, minimum-only rules, guarded resolution and retargeting.
@@ -40,6 +41,7 @@ The [Hosted source foundation](delivery.md#hosted-source-foundation) records the
 - [Required CI observations](review-ci.md): explicit collection, current workflow identity and compact stored assessment.
 - [Waiting for CI](ci-wait.md): bounded pinned-comparison observation through the client, CLI and MCP.
 - [Automatic GitHub observation](github-observation.md): service-owned lifecycle/CI reads, external Hosted history and runtime health.
+- [GitHub review merge gate](github-merge-gate.md): publish the review half of merge readiness as a GitHub status.
 - [Provider observations](provider-observations.md): bounded raw reads, parent/history lookup and Hosted format decoding, separate from native persistence.
 - [Native review evidence controls](review-controls.md): explicit retained capture reads, guarded finding decisions, fix references and source finalization.
 - [Same-project finding routes](review-routes.md): immutable source counts, receiving decisions/fix proof, guarded rerouting and incoming-policy holds.

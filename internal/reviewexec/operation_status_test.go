@@ -6,17 +6,23 @@ import (
 	"errors"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 )
 
+// engineRoutes serves the engine's routes as mounted, permission rules included.
+func engineRoutes(e *Engine) http.Handler {
+	mux := http.NewServeMux()
+	e.Register(mux)
+	return mux
+}
+
 func statusHTTP(t *testing.T, f *attemptFixture, id, query, prefer string, waitVersion ...string) *httptest.ResponseRecorder {
 	t.Helper()
 	r := httptest.NewRequest("GET", "/api/v1/projects/"+attemptProject+"/reviews/operations/"+id+"/status"+query, nil)
-	r.SetPathValue("project_id", attemptProject)
-	r.SetPathValue("operation_id", id)
 	r.Header.Set("Authorization", "Bearer "+f.reader)
 	if len(waitVersion) > 0 {
 		r.Header.Set(operationWaitHeader, waitVersion[0])
@@ -25,7 +31,7 @@ func statusHTTP(t *testing.T, f *attemptFixture, id, query, prefer string, waitV
 		r.Header.Set("Prefer", prefer)
 	}
 	w := httptest.NewRecorder()
-	f.e.readOperationStatusHTTP(w, r)
+	engineRoutes(f.e).ServeHTTP(w, r)
 	return w
 }
 func TestOperationStatusEvidenceIdentityAndCompactHTTP(t *testing.T) {

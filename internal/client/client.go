@@ -22,7 +22,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/FireController-FireDevOps/FireController/internal/profile"
-	"github.com/FireController-FireDevOps/FireController/internal/removed"
 	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
 
@@ -739,16 +738,8 @@ func (c *Client) requestWithResponseBudgets(ctx context.Context, method string, 
 		return withWakeRefusalStatus(invalidResponse())
 	}
 	if !success {
-		// These details belong only to the exact History wait envelopes,
-		// not to other service refusals or unrelated mutations.
-		history := wait != nil && len(segments) >= 6 && segments[4] == "history" && segments[5] == "collections"
-		historyRead := history && method == http.MethodGet && len(segments) == 7
-		historyPost := history && method == http.MethodPost && len(segments) == 6
 		if mutation && response.StatusCode >= 400 && response.StatusCode < 600 {
-			if refusal, valid := c.serviceWaitError(data, response.StatusCode, false, historyPost); valid {
-				if retiredServiceRefusal(refusal, segments) {
-					return refusal
-				}
+			if refusal, valid := c.serviceError(data, response.StatusCode); valid {
 				if wait != nil && sourceResponseOutcomeUnknown(data) {
 					refusal.OutcomeUnknown = true
 					refusal.Action = mutationAction()
@@ -758,23 +749,17 @@ func (c *Client) requestWithResponseBudgets(ctx context.Context, method string, 
 					refusal.Action = mutationAction()
 					refusal.OutcomeUnknown = true
 				}
-				if historyPost && refusal.OutcomeUnknown {
-					if details, ok := refusal.Details.(map[string]any); ok && details["operation_id"] != nil {
-						refusal.Action = "After restoring access, read the accepted History collection in details.operation_id. To recover the enqueue receipt, retry only with the original selection, idempotency key, and binding (instance, project, worker, and principal)."
-					}
-				}
 				return refusal
 			}
 		}
 		if mutation {
 			return unknownRequest("unexpected_status", operation, "returned an unexpected status", response.StatusCode)
 		}
-		failure, valid := c.serviceWaitError(data, response.StatusCode, historyRead, false)
+		failure, valid := c.serviceError(data, response.StatusCode)
 		if valid && wait != nil && wait.workerLaunch && response.StatusCode == http.StatusNotFound &&
 			failure.Code == "not_found" && workerLaunchRouterRefusal(data) {
 			return workerLaunchRouteUnavailable()
 		}
-		retiredServiceRefusal(failure, segments)
 		if preserveWakeReadStatus {
 			failure.Status = response.StatusCode
 		}
@@ -798,22 +783,6 @@ func (c *Client) requestWithResponseBudgets(ctx context.Context, method string, 
 	return nil
 }
 
-// A typed 410 for one exact retired route is authoritative, and does
-// not instruct the caller to retry the write. Do not trust arbitrary remote
-// prose or change error behavior for any still-supported route.
-func retiredServiceRefusal(failure *Error, segments []string) bool {
-	if failure.Status != http.StatusGone || failure.Code != removed.Code {
-		return false
-	}
-	feature, gone := removed.Path("/" + strings.Join(segments, "/"))
-	if !gone {
-		return false
-	}
-	failure.Message, failure.Action = feature.Message(), feature.Action()
-	failure.OutcomeUnknown = false
-	return true
-}
-
 type serviceFailure struct {
 	Error struct {
 		Code    string `json:"code"`
@@ -823,53 +792,7 @@ type serviceFailure struct {
 	RequestID string `json:"request_id"`
 }
 
-// The enclosing service failure was already strictly validated. Decode the
-// exact raw details so int64 revisions do not round through interface{} numbers.
-func validLargeMapImportConflict(data []byte) bool {
-	var envelope struct {
-		Error struct {
-			Details json.RawMessage `json:"details"`
-		} `json:"error"`
-	}
-	var detail struct {
-		Conflicts int `json:"conflicts"`
-		Items     []struct {
-			SourceKey       string `json:"source_key"`
-			Reason          string `json:"reason"`
-			CurrentRevision int64  `json:"current_revision,omitempty"`
-		} `json:"items"`
-		HasMore bool `json:"has_more"`
-	}
-	if json.Unmarshal(data, &envelope) != nil || len(envelope.Error.Details) > 8<<10 || strictjson.Decode(envelope.Error.Details, &detail) != nil || !completeShape(envelope.Error.Details, &detail) || detail.Conflicts < 1 || detail.Conflicts > 100 || len(detail.Items) != min(detail.Conflicts, 20) || detail.HasMore != (len(detail.Items) < detail.Conflicts) {
-		return false
-	}
-	seen := make(map[string]bool, len(detail.Items))
-	for _, item := range detail.Items {
-		if !ValidMapImportSourceKey(item.SourceKey) || seen[item.SourceKey] {
-			return false
-		}
-		seen[item.SourceKey] = true
-		switch item.Reason {
-		case "unmapped_source_item":
-			if item.CurrentRevision != 0 {
-				return false
-			}
-		case "entry_changed", "source_content_changed", "revision_changed", "map_contract_conflict":
-			if item.CurrentRevision < 1 {
-				return false
-			}
-		default:
-			return false
-		}
-	}
-	return true
-}
-
 func (c *Client) serviceError(data []byte, status int) (*Error, bool) {
-	return c.serviceWaitError(data, status, false, false)
-}
-
-func (c *Client) serviceWaitError(data []byte, status int, historyRead, historyPost bool) (*Error, bool) {
 	var value serviceFailure
 	if len(data) > 64<<10 || strictjson.Decode(data, &value) != nil || !completeShape(data, &value) || !safeCode(value.Error.Code) || len(value.Error.Message) > 512 || !validID(value.RequestID) {
 		return invalidResponse(), false
@@ -883,10 +806,7 @@ func (c *Client) serviceWaitError(data []byte, status int, historyRead, historyP
 	// envelope, including worst-case six-byte JSON escapes per identity byte.
 	if len(details) > 4096 {
 		retirement := value.Error.Code == "worker_retirement_blocked" && len(details) <= 48<<10 && safeWorkerRetirementBlockers(value.Error.Details) != nil
-		// A map import may report twenty bounded conflicts. Validate its exact
-		// refusal shape before admitting the larger detail budget.
-		mapConflict := value.Error.Code == "map_import_conflict" && status == http.StatusConflict && len(details) <= 8<<10 && validLargeMapImportConflict(data)
-		if !retirement && !mapConflict {
+		if !retirement {
 			return invalidResponse(), false
 		}
 	}
@@ -928,13 +848,10 @@ func (c *Client) serviceWaitError(data []byte, status int, historyRead, historyP
 			"publication_revision_conflict", "summary_revision_conflict", "worker_pause_revision_conflict":
 			result.Message = "The record changed since the selected revision."
 			result.Action = "Read the current record, preserve concurrent edits, and only if the change is still intended use its current revision and a new idempotency key."
-		case "coordination_import_conflict", "import_preview_mismatch", "map_import_conflict":
+		case "import_preview_mismatch":
 			result.Message = "The selected content, destination or retained mapping differs from the preview."
 			result.Action = "Read the current destination and obtain a fresh preview of the selected input. Inspect it before applying with a new key. Recover any earlier uncertain apply using its original request, key and binding."
 		}
-	}
-	if historyPost && result.Code == "collection_unavailable" {
-		setHistoryAcquisitionHint(result)
 	}
 	if result.Code == "worker_retirement_blocked" {
 		if blockers, ok := result.Details.(WorkerRetirementBlockers); ok {
@@ -1023,31 +940,6 @@ func (c *Client) serviceWaitError(data []byte, status int, historyRead, historyP
 	if result.Code == "instance_mismatch" {
 		result.Message = "The service instance does not match the selected profile."
 		result.Action = "Verify the service and explicitly update the private profile if its identity changed."
-	}
-	if details, ok := value.Error.Details.(map[string]any); ok {
-		if historyRead && status == http.StatusServiceUnavailable && result.Code == "overloaded" {
-			if reason, ok := details["reason"].(string); ok {
-				switch reason {
-				case "collection_wait_capacity":
-					result.Message = "The History collection wait capacity is occupied."
-					result.Action = "Read the retained History collection without waiting."
-					result.Details = map[string]any{"reason": reason}
-				case "collection_wait_lifetime":
-					result.Message = "The controller ended this History collection wait during shutdown."
-					result.Action = "Read or reattach to the same History collection after the controller returns. The interrupted wait did not cancel the collection."
-					result.Details = map[string]any{"reason": reason}
-				}
-			}
-		}
-		accepted, _ := details["outcome_unknown"].(bool)
-		if id, ok := details["operation_id"].(string); historyPost && accepted && ok && ValidateHistoryCollectionID(id) == nil && !c.sensitive(id) {
-			safe, _ := result.Details.(map[string]any)
-			if safe == nil {
-				safe = make(map[string]any)
-			}
-			safe["operation_id"] = id
-			result.Details = safe
-		}
 	}
 	return result, true
 }

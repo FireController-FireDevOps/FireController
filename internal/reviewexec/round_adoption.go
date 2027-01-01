@@ -109,7 +109,7 @@ func (e *Engine) ApplyRoundAdoption(ctx context.Context, scope core.Scope, key s
 		return nil, core.Fail("import_preview_mismatch", "The prepared rule or destination differs from its preview.", 409)
 	}
 	input.Control = p
-	return e.store.Mutate(ctx, scope, core.Mutation{Operation: "reviews.rounds.adopt", Target: encoded([]any{p.PullNumber, p.Channel}), Key: key, Request: input}, func(ctx context.Context, tx *sql.Tx) (any, error) {
+	return e.mutateReview(ctx, scope, core.Mutation{Operation: "reviews.rounds.adopt", Target: encoded([]any{p.PullNumber, p.Channel}), Key: key, Request: input}, func(ctx context.Context, tx *sql.Tx) (any, error) {
 		if err := e.admitRoundAdoption(ctx, tx, scope, p); err != nil {
 			return nil, err
 		}

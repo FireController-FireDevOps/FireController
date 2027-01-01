@@ -6,11 +6,12 @@ import (
 	"errors"
 	"net/http"
 
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
 func (a *api) followProjectRepository(w http.ResponseWriter, r *http.Request) {
-	scope, err := a.store.AdminScope(r)
+	scope, err := apiroutes.Authorize(a.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return

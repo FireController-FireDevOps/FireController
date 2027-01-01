@@ -318,7 +318,7 @@ func searchError(ctx context.Context, err error) error {
 // Register mounts the search read.
 func (x *Index) Register(mux apiroutes.Registrar) {
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/search", func(w http.ResponseWriter, r *http.Request) {
-		scope, err := x.store.Scope(r, "read")
+		scope, err := apiroutes.Authorize(x.store, r)
 		if err != nil {
 			core.WriteError(w, err)
 			return

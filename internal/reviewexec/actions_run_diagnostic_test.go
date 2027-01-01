@@ -360,13 +360,12 @@ func TestActionsRunWaitBudgetStartsAfterSetup(t *testing.T) {
 	}
 	stop, done := refreshStart(t, f, reader)
 	defer refreshStop(t, stop, done)
-	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"run_id":50,"run_attempt":2,"limit":10,"wait_seconds":1}`))
-	req.SetPathValue("project_id", attemptProject)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+attemptProject+"/reviews/actions-run/observe", strings.NewReader(`{"run_id":50,"run_attempt":2,"limit":10,"wait_seconds":1}`))
 	req.Header.Set("Authorization", "Bearer "+f.reader)
 	req.Header.Set("X-FC-Worker", worker)
 	req.Header.Set("X-FC-Session", strings.Repeat("a", 32))
 	w := &runWriteDeadline{ResponseRecorder: httptest.NewRecorder()}
-	f.e.actionsRunDiagnosticHTTP(w, req)
+	engineRoutes(f.e).ServeHTTP(w, req)
 	checkContact(false)
 	if w.Code != http.StatusOK || w.firstSet.IsZero() || w.deadline.Sub(w.firstSet) < time.Second+actionsDiagnosticBudget+5*time.Second {
 		t.Fatalf("wait lost setup time: HTTP %d, write budget %s", w.Code, w.deadline.Sub(w.firstSet))

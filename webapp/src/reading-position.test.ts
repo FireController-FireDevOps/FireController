@@ -5,12 +5,23 @@ import {
   readingCorrection,
   retainReadingTarget,
   saveReadingPosition,
+  usePageStart,
   useReadingPosition,
 } from './reading-position';
 
-const hooks = vi.hoisted(() => ({ effect: undefined as (() => void | (() => void)) | undefined }));
+const hooks = vi.hoisted(() => ({
+  effect: undefined as (() => void | (() => void)) | undefined,
+  previous: { current: '' },
+  route: { pathname: '', hash: '', state: null as null | { openAt: string } },
+  navigation: 'PUSH',
+}));
+vi.mock('react-router', () => ({
+  useLocation: () => hooks.route,
+  useNavigationType: () => hooks.navigation,
+}));
 vi.mock('react', async (importOriginal) => ({
   ...(await importOriginal<typeof import('react')>()),
+  useRef: (initial: unknown) => (typeof initial === 'string' ? hooks.previous : { current: initial }),
   useMemo: (factory: () => unknown) => factory(),
   useLayoutEffect: (effect: () => void | (() => void)) => {
     hooks.effect = effect;
@@ -21,6 +32,51 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   hooks.effect = undefined;
+});
+
+describe('opening a page from the queue', () => {
+  it.each([
+    { navigation: 'PUSH', hash: '', state: null, align: true },
+    { navigation: 'POP', hash: '', state: null, align: false },
+    { navigation: 'PUSH', hash: '#delivery-title', state: null, align: false },
+    { navigation: 'PUSH', hash: '', state: { openAt: 'review-queue-head' }, align: false },
+    { navigation: 'PUSH', hash: '', state: { openAt: 'tabs' }, align: false },
+  ])('respects the destination on $navigation $hash $state', ({ navigation, hash, state, align }) => {
+    hooks.previous.current = '/reviews';
+    hooks.route = { pathname: '/jobs', hash, state };
+    hooks.navigation = navigation;
+    let resize: (() => void) | undefined;
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(fn: () => void) {
+          resize = fn;
+        }
+        observe() {}
+        disconnect() {
+          resize = undefined;
+        }
+      },
+    );
+    const scrollBy = vi.fn();
+    vi.stubGlobal('window', Object.assign(new EventTarget(), { scrollBy }));
+    vi.stubGlobal('document', { querySelector: () => ({ getBoundingClientRect: () => ({ bottom: 68 }) }) });
+    const page = usePageStart();
+    let top = -1220;
+    page.current = { getBoundingClientRect: () => ({ top }) } as HTMLDivElement;
+    const cleanup = hooks.effect?.();
+    if (align) {
+      expect(scrollBy).toHaveBeenCalledWith({ top: -1300, behavior: 'instant' });
+      // The opening shell was too short. A resize makes the heading reachable.
+      top = 230;
+      resize?.();
+      expect(scrollBy).toHaveBeenLastCalledWith({ top: 150, behavior: 'instant' });
+      window.dispatchEvent(new Event('wheel'));
+      resize?.();
+      expect(scrollBy).toHaveBeenCalledTimes(2);
+    } else expect(scrollBy).not.toHaveBeenCalled();
+    cleanup?.();
+  });
 });
 
 const rows = [
@@ -42,6 +98,16 @@ describe('reading position across layout changes', () => {
       ).toBe(change);
     }
   });
+  it('prefers a readable next row to a clipped edge, but keeps a tall row and a short last row', () => {
+    const clipped = { id: 'edge', top: -440, bottom: 94 };
+    const next = { id: 'reading', top: 100, bottom: 540 };
+    const point = captureReadingPoint([clipped, next], 80, 844, 1200)!;
+    expect(point.anchor).toBe('reading');
+    expect(readingCorrection(point, [{ ...next, top: 600 }, clipped], 80)).toBe(500);
+    expect(captureReadingPoint([clipped], 80, 844, 1200)?.anchor).toBe('edge');
+    const tall = { id: 'tall', top: -2400, bottom: 310 };
+    expect(captureReadingPoint([tall, { ...next, top: 320 }], 80, 844, 1200)?.anchor).toBe('tall');
+  });
   it('uses the nearest surviving next item if the item being read is removed', () => {
     const point = captureReadingPoint(rows, 80, 800, 1000)!;
     expect(readingCorrection(point, [rows[0], { ...rows[2], top: -50 }], 80)).toBe(-130);
@@ -60,13 +126,20 @@ describe('reading position across layout changes', () => {
     { view: 'the queue with native anchoring', queue: true, native: true, corrects: false },
     { view: 'the queue without native anchoring', queue: true, native: false, corrects: true },
     {
+      view: 'a non-queue page during a long scrollbar drag',
+      queue: false,
+      native: false,
+      corrects: false,
+      drags: true,
+    },
+    {
       view: 'the queue after removal of its anchor',
       queue: true,
       native: false,
       corrects: true,
       removesAnchor: true,
     },
-  ])('preserves continuity through a layout change on $view', ({ queue, native, corrects, removesAnchor }) => {
+  ])('preserves continuity through a layout change on $view', ({ queue, native, corrects, removesAnchor, drags }) => {
     const events = new EventTarget(),
       frames = new Map<number, FrameRequestCallback>();
     let nextFrame = 0,
@@ -112,7 +185,7 @@ describe('reading position across layout changes', () => {
     vi.spyOn(performance, 'now').mockReturnValue(1000);
     const row = {
       dataset: { readingAnchor: 'review-reading' },
-      getBoundingClientRect: () => ({ top, bottom: top + 500, height: 500 }),
+      getBoundingClientRect: vi.fn(() => ({ top, bottom: top + 500, height: 500 })),
     };
     const following = {
       dataset: { readingAnchor: 'review-following' },
@@ -138,6 +211,25 @@ describe('reading position across layout changes', () => {
       );
       const saved = JSON.parse(vi.mocked(sessionStorage.setItem).mock.calls.at(-1)![1]);
       expect(saved[0].point).toMatchObject({ anchor: 'review-reading', offset: -50, y: 1000 });
+      if (drags) {
+        const down = Object.assign(new Event('pointerdown'), { button: 0, pointerId: 7 });
+        Object.defineProperty(down, 'target', { value: document.documentElement });
+        events.dispatchEvent(down);
+        vi.spyOn(performance, 'now').mockReturnValue(2000);
+        mutate();
+        expect(frames.size).toBe(1);
+        browser.scrollY += 300;
+        top -= 300;
+        events.dispatchEvent(new Event('scroll'));
+        flush();
+        expect(scrollBy).not.toHaveBeenCalled();
+        events.dispatchEvent(Object.assign(new Event('pointerup'), { pointerId: 7 }));
+        vi.spyOn(performance, 'now').mockReturnValue(3000);
+        top += 100;
+        resize();
+        expect(scrollBy).toHaveBeenCalledWith({ top: 100, left: 0, behavior: 'instant' });
+        return;
+      }
       if (removesAnchor) {
         removed = true;
         nextTop = -50;
@@ -154,7 +246,9 @@ describe('reading position across layout changes', () => {
         mutate();
         expect(frames.size).toBe(1);
       }
+      row.getBoundingClientRect.mockClear();
       resize();
+      if (queue && native) expect(row.getBoundingClientRect).toHaveBeenCalledTimes(2);
       expect(frames.size).toBe(0);
       expect(document.documentElement.style.overflowAnchor).toBe(queue ? '' : 'none');
       if (corrects) expect(scrollBy).toHaveBeenCalledWith({ top: 300, left: 0, behavior: 'instant' });
@@ -188,6 +282,101 @@ describe('reading position across layout changes', () => {
       if (typeof cleanup === 'function') cleanup();
     }
   });
+
+  it.each(['delivery', 'reviews', 'no region', 'no landmarks'])(
+    'uses the available layout for a legacy review anchor (%s)',
+    (layout) => {
+      const reviewsPresent = layout === 'reviews';
+      const deliveryPresent = reviewsPresent || layout === 'delivery';
+      const hasLandmark = layout !== 'no landmarks';
+      let deliveryReady = false;
+      let reviewsReady = false;
+      let resize = () => {};
+      let frame: FrameRequestCallback | undefined;
+      const scrollBy = vi.fn();
+      vi.stubGlobal('window', Object.assign(new EventTarget(), { innerHeight: 800, scrollY: 0, scrollBy }));
+      vi.stubGlobal('history', { scrollRestoration: 'auto' });
+      vi.stubGlobal('document', { documentElement: { style: { overflowAnchor: '' } }, querySelector: () => null });
+      vi.stubGlobal('sessionStorage', {
+        getItem: () =>
+          JSON.stringify([
+            {
+              scope: 'legacy',
+              point: { anchor: 'review-missing', offset: 30, y: 750, before: [], after: ['inbox-neighbor'] },
+            },
+          ]),
+        setItem: vi.fn(),
+      });
+      vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+        frame = callback;
+        return 1;
+      });
+      vi.stubGlobal('cancelAnimationFrame', () => {
+        frame = undefined;
+      });
+      vi.stubGlobal(
+        'MutationObserver',
+        class {
+          observe() {}
+          disconnect() {}
+        },
+      );
+      vi.stubGlobal(
+        'ResizeObserver',
+        class {
+          constructor(callback: () => void) {
+            resize = callback;
+          }
+          observe() {}
+          disconnect() {}
+        },
+      );
+      const row = {
+        dataset: { readingAnchor: 'inbox-neighbor' },
+        getBoundingClientRect: () => ({ top: 1100, bottom: 1700, height: 600 }),
+      };
+      const readiness = (ready: boolean) => ({
+        getAttribute: (name: string) => (name === 'data-reading-ready' ? String(ready) : null),
+      });
+      const root = {
+        querySelector: (selector: string) => {
+          if (selector === '[data-reading-region="reviews"]') return reviewsPresent ? readiness(reviewsReady) : null;
+          if (selector === '[data-reading-region="delivery"]') return deliveryPresent ? readiness(deliveryReady) : null;
+          return selector === '[data-reading-anchor]' ? row : null;
+        },
+        querySelectorAll: (selector: string) => (selector === '[data-reading-anchor]' && hasLandmark ? [row] : []),
+      } as unknown as HTMLElement;
+      useReadingPosition({ current: root }, 'legacy', true);
+      const cleanup = hooks.effect!();
+      try {
+        frame?.(1000);
+        if (!deliveryPresent) {
+          resize();
+          if (hasLandmark) {
+            expect(scrollBy).toHaveBeenCalledExactlyOnceWith({ top: 1088, left: 0, behavior: 'instant' });
+          } else {
+            expect(scrollBy).not.toHaveBeenCalled();
+            expect(history.scrollRestoration).toBe('auto');
+            expect(document.documentElement.style.overflowAnchor).toBe('');
+          }
+          expect(sessionStorage.setItem).not.toHaveBeenCalled();
+          return;
+        }
+        expect(scrollBy).not.toHaveBeenCalled();
+        deliveryReady = true;
+        resize();
+        if (reviewsPresent) {
+          expect(scrollBy).not.toHaveBeenCalled();
+          reviewsReady = true;
+          resize();
+        }
+        expect(scrollBy).toHaveBeenCalledTimes(1);
+        expect(scrollBy).toHaveBeenCalledWith({ top: 1088, left: 0, behavior: 'instant' });
+      } finally {
+        if (typeof cleanup === 'function') cleanup();
+      }
+    },
+  );
 
   it.each([false, true])('holds a clamped queue offset as content loads (restore: %s)', (restore) => {
     const events = new EventTarget();

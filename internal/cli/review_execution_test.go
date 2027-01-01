@@ -2,6 +2,7 @@ package cli_test
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -64,6 +65,14 @@ func reviewRequestArgs() []string {
 	return []string{"reviews", "request", "2", "--key", "explicit-review-key", "--expect-config", "1", "--channel", "cli", "--head", strings.Repeat("a", 40), "--wait-seconds", "0"}
 }
 
+func TestReviewExecutionCLIExplicitOrderWire(t *testing.T) {
+	testReviewExecutionCLIBypassWire(t, "--out-of-order", "allow_out_of_order")
+}
+
+func TestReviewExecutionCLIFileLimitOverrideWire(t *testing.T) {
+	testReviewExecutionCLIBypassWire(t, "--override-file-limit", "override_file_limit")
+}
+
 const (
 	wireInstance = "instance-wire"
 	wireProject  = "project-wire"
@@ -77,6 +86,46 @@ func wireCLIProfile(t *testing.T, service string) string {
 	return fixture(t, encode(t, map[string]any{"version": 1, "profiles": map[string]any{
 		"chosen": map[string]any{"server_url": service, "instance_id": wireInstance, "project_id": wireProject, "worker_id": wireWorker, "credential_file": credential},
 	}}))
+}
+
+func testReviewExecutionCLIBypassWire(t *testing.T, flag, wire string) {
+	for _, choice := range []struct {
+		name, argument string
+		enabled        bool
+	}{{"default", "", false}, {"bare", flag, true}, {"true", flag + "=true", true}, {"false", flag + "=false", false}} {
+		t.Run(choice.name, func(t *testing.T) {
+			var posts atomic.Int64
+			want := `{"expected_configuration_revision":1,"pull_number":2,"channel":"cli","head_sha":"` + strings.Repeat("a", 40) + `"`
+			if choice.enabled {
+				want += `,"` + wire + `":true`
+			}
+			want += `}`
+			service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if r.URL.Path == "/api/v1/instance" {
+					_ = json.NewEncoder(w).Encode(map[string]string{"instance_id": wireInstance})
+					return
+				}
+				posts.Add(1)
+				body, err := io.ReadAll(r.Body)
+				if err != nil || string(body) != want || r.Method != http.MethodPost || r.URL.Path != "/api/v1/projects/"+wireProject+"/reviews/requests" || r.Header.Get("X-FC-Worker") != wireWorker || r.Header.Get("X-FC-Instance") != wireInstance || r.Header.Get("Authorization") != "Bearer "+wireToken || r.Header.Get("Idempotency-Key") != "explicit-review-key" || r.Header.Get("Prefer") != "wait=0" {
+					t.Error("CLI changed exact action or binding", string(body), err)
+				}
+				w.WriteHeader(http.StatusAccepted)
+				_ = json.NewEncoder(w).Encode(client.ReviewRequestReceipt{ID: "review_operation_" + strings.Repeat("a", 32), State: "queued", Revision: 1})
+			}))
+			defer service.Close()
+			args := reviewRequestArgs()
+			if choice.argument != "" {
+				// Place a bare boolean immediately before --key to check that it does not consume the key.
+				args = append(append(append([]string{}, args[:3]...), choice.argument), args[3:]...)
+			}
+			receipt := mutationSuccess(t, wireCLIProfile(t, service.URL), "chosen", args...)
+			if receipt["state"] != "queued" || receipt["revision"] != float64(1) || posts.Load() != 1 {
+				t.Fatal("CLI did not return one queued receipt", receipt)
+			}
+		})
+	}
 }
 
 func TestReviewExecutionCLIReadsAndQueuedReceiptRemainBound(t *testing.T) {
@@ -141,6 +190,15 @@ func TestReviewExecutionCLIInvalidArgumentsPrecedeCredentialAndHTTP(t *testing.T
 		{"reviews", "operation", "review_operation_" + strings.Repeat("a", 32), "--worker", "other"},
 		base[:3], replace(2, "0"), replace(2, "2147483648"), replace(2, "+2"), replace(2, "02"), replace(2, "2.0"), replace(4, ""), replace(4, " padded"), replace(4, "bad\nkey"), replace(6, "0"), replace(6, "-1"), replace(6, "01"), replace(6, "1.5"), replace(6, "9223372036854775808"), replace(8, "CLI"), replace(8, "manual"), replace(10, strings.Repeat("A", 40)), replace(10, strings.Repeat("a", 39)), replace(10, string([]byte{255})),
 		append(append([]string(nil), base...), "--head", strings.Repeat("a", 40)), append(append([]string(nil), base...), "--project", "other"), append(append([]string(nil), base...), "extra"),
+	}
+	for _, suffix := range [][]string{{"--out-of-order", "--out-of-order"}, {"--out-of-order=false", "--out-of-order"}, {"--out-of-order="}, {"--out-of-order=1"}, {"--out-of-order=TRUE"}, {"--out-of-order=null"}, {"--out-of-order", "false"}, {"--allow-out-of-order"}} {
+		invalid = append(invalid, append(append([]string{}, base...), suffix...))
+	}
+	for _, suffix := range [][]string{{"--override-file-limit", "--override-file-limit"}, {"--override-file-limit=null"}, {"--override-file-limit=1"}, {"--override-file-limit", "false"}} {
+		invalid = append(invalid, append(append([]string{}, base...), suffix...))
+	}
+	for _, flag := range []string{"--out-of-order", "--out-of-order=true", "--out-of-order=false", "--override-file-limit", "--override-file-limit=false"} {
+		invalid = append(invalid, []string{"reviews", "start", "--channel", "cli", "--key", "automatic", flag})
 	}
 	for _, args := range invalid {
 		code, out, stderr := mutationInvoke(t, path, "chosen", args...)

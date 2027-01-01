@@ -147,6 +147,8 @@ type Engine struct {
 	pendingScanCursor          [2]pendingScanPosition
 	pendingScanTimeout         [2]pendingScanPosition
 	runWake                    chan struct{}
+	mergeGateWake              chan struct{}
+	webhookHints               webhookHintQueue
 	runRunning                 atomic.Bool
 	hostedObserverMu           sync.Mutex
 	hostedObservers            map[string]*hostedObserverEntry
@@ -204,7 +206,7 @@ var hash = regexp.MustCompile(`^[0-9a-f]{64}$`)
 var repository = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$`)
 
 func New(store *core.Store, capabilities []Capability, options ...EngineOption) (*Engine, error) {
-	e := &Engine{runSourceBudget: 15 * time.Second, runWake: make(chan struct{}, 1), checkpointWake: make(chan struct{}, 1), checkpointWaiters: make(map[string]map[*checkpointWaiter]struct{}), checkpointWaiterPrincipals: make(map[string]int), store: store, capabilities: map[string]Capability{}, wake: make(chan struct{}, 1), sourceWake: make(chan struct{}, 1), sourceWaiters: make(map[string]map[*sourceRefreshWaiter]struct{}), sourceWaiterPrincipals: make(map[string]int)}
+	e := &Engine{runSourceBudget: 15 * time.Second, runWake: make(chan struct{}, 1), mergeGateWake: make(chan struct{}, 1), checkpointWake: make(chan struct{}, 1), checkpointWaiters: make(map[string]map[*checkpointWaiter]struct{}), checkpointWaiterPrincipals: make(map[string]int), store: store, capabilities: map[string]Capability{}, wake: make(chan struct{}, 1), sourceWake: make(chan struct{}, 1), sourceWaiters: make(map[string]map[*sourceRefreshWaiter]struct{}), sourceWaiterPrincipals: make(map[string]int)}
 	for _, input := range capabilities {
 		c, err := normalizedCapability(input)
 		if err != nil {

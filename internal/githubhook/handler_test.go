@@ -1,6 +1,7 @@
 package githubhook
 
 import (
+	"bufio"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -8,6 +9,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -97,6 +100,10 @@ func TestAuthenticationAndBounds(t *testing.T) {
 	if calls.Load() != 1 {
 		t.Fatalf("callback count=%d", calls.Load())
 	}
+	// All but the accepted, unsigned and wrong-method requests.
+	if h.Refused() != 6 {
+		t.Fatalf("refused=%d", h.Refused())
+	}
 	r := signed("status", "private invalid JSON", testDelivery)
 	r.Header.Set("X-Hub-Signature-256", "bad")
 	w := httptest.NewRecorder()
@@ -114,8 +121,65 @@ func TestAuthenticationAndBounds(t *testing.T) {
 	if w := serve(h, "status", padded, "11111111-2222-4333-8444-000000000002"); w.Code != 202 {
 		t.Fatalf("at bound=%d", w.Code)
 	}
+	before := h.Refused()
 	if w := serve(h, "status", padded+" ", testDelivery); w.Code != 413 {
 		t.Fatalf("above bound=%d", w.Code)
+	}
+	r = signed("status", padded+" ", testDelivery)
+	r.ContentLength = -1
+	w = httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != 413 || h.Refused() != before+2 {
+		t.Fatalf("above bound without a declared size=%d refused=%d", w.Code, h.Refused()-before)
+	}
+}
+
+type bodyFunc func([]byte) (int, error)
+
+func (f bodyFunc) Read(p []byte) (int, error) { return f(p) }
+
+func TestUnsignedBodyIsNeverRead(t *testing.T) {
+	h := mustHandler(t, func(context.Context, Hint) error { return nil })
+	for _, signature := range []string{"", "sha256=short", "sha1=" + strings.Repeat("0", 66)} {
+		r := httptest.NewRequest(http.MethodPost, "/hook", bodyFunc(func([]byte) (int, error) {
+			t.Error("read an unsigned body")
+			return 0, io.EOF
+		}))
+		r.Header.Set("Content-Type", "application/json")
+		if signature != "" {
+			r.Header.Set("X-Hub-Signature-256", signature)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != 401 || h.Refused() != 0 {
+			t.Fatalf("%q: status=%d refused=%d", signature, w.Code, h.Refused())
+		}
+	}
+}
+
+// A push of 1,000 commits was 4.5 MB (FireMUD, 22 Dec 2026).
+func TestLargePushIsAcceptedOneAtATime(t *testing.T) {
+	var got Hint
+	h := mustHandler(t, func(_ context.Context, hint Hint) error { got = hint; return nil })
+	commit := `{"id":"` + testSHA + `","added":["` + strings.Repeat("a", 5000) + `"]}`
+	push := `{"ref":"refs/heads/main","after":"` + testSHA + `","deleted":false,"commits":[` + commit + strings.Repeat(","+commit, 999) + `],"repository":{"id":42}}`
+	if len(push) <= 4<<20 {
+		t.Fatalf("fixture size %d", len(push))
+	}
+	h.largeWait = time.Millisecond
+	h.large <- struct{}{}
+	if w := serve(h, "push", push, testDelivery); w.Code != 503 || h.Refused() != 0 {
+		t.Fatalf("second large delivery=%d refused=%d", w.Code, h.Refused())
+	}
+	if w := serve(h, "status", statusBody, "11111111-2222-4333-8444-000000000003"); w.Code != 202 {
+		t.Fatalf("small delivery beside a large one=%d", w.Code)
+	}
+	<-h.large
+	if w := serve(h, "push", push, testDelivery); w.Code != 202 || got.BranchRef != "main" || got.HeadSHA != testSHA {
+		t.Fatalf("large push=%d hint=%+v", w.Code, got)
+	}
+	if len(h.large) != 0 {
+		t.Fatal("the large slot was not released")
 	}
 }
 
@@ -141,10 +205,46 @@ func TestNormalizedEvents(t *testing.T) {
 			hint              *Hint
 		}{event, event, body, &Hint{RepositoryID: 42, CI: true, PullNumbers: []int64{7, 9}, HeadSHA: testSHA}})
 	}
+	for id, want := range map[string]int64{"9001": 9001, `"9001"`: 0, "0": 0} {
+		body := `{"repository":{"id":42},"action":"completed","workflow_run":{"id":` + id + `,"head_sha":"` + testSHA + `"}}`
+		cases = append(cases, struct {
+			name, event, body string
+			hint              *Hint
+		}{"workflow_run completed id " + id, "workflow_run", body, &Hint{RepositoryID: 42, CI: true, HeadSHA: testSHA, CompletedRunID: want}})
+	}
+	for _, status := range []string{"queued", "completed"} {
+		body := `{"repository":{"id":42},"action":"created","check_run":{"name":"Build (a / 1)","status":"` + status + `","head_sha":"` + testSHA + `","pull_requests":[{"number":7}]}}`
+		cases = append(cases, struct {
+			name, event, body string
+			hint              *Hint
+		}{"check_run created " + status, "check_run", body, &Hint{RepositoryID: 42, CI: true, PullNumbers: []int64{7}, HeadSHA: testSHA, Started: status != "completed", CheckName: "Build (a / 1)"}})
+	}
+	for _, tc := range []struct {
+		event, action string
+		progress      bool
+	}{{"workflow_run", "requested", true}, {"workflow_run", "in_progress", true}, {"check_suite", "requested", true}, {"check_suite", "rerequested", false}} {
+		body := `{"repository":{"id":42},"action":"` + tc.action + `","` + tc.event + `":{"head_sha":"` + testSHA + `"}}`
+		cases = append(cases, struct {
+			name, event, body string
+			hint              *Hint
+		}{tc.event + " " + tc.action, tc.event, body, &Hint{RepositoryID: 42, CI: true, HeadSHA: testSHA, Progress: tc.progress}})
+	}
+	controlName := `{"repository":{"id":42},"action":"completed","check_run":{"name":"bad\u0007name","head_sha":"` + testSHA + `"}}`
+	cases = append(cases, struct {
+		name, event, body string
+		hint              *Hint
+	}{"unusable check name is dropped", "check_run", controlName, &Hint{RepositoryID: 42, CI: true, HeadSHA: testSHA}})
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			var got []Hint
-			h := mustHandler(t, func(_ context.Context, h Hint) error { got = append(got, h); return nil })
+			var pushed time.Time
+			now := time.Unix(1797206400, 0).UTC()
+			h := mustHandler(t, func(ctx context.Context, h Hint) error {
+				got = append(got, h)
+				pushed = ReceivedPushAt(ctx)
+				return nil
+			})
+			h.now = func() time.Time { return now }
 			w := serve(h, tc.event, tc.body, testDelivery)
 			if tc.hint == nil {
 				if w.Code != 204 || len(got) != 0 {
@@ -154,6 +254,10 @@ func TestNormalizedEvents(t *testing.T) {
 			}
 			if w.Code != 202 || len(got) != 1 || !reflect.DeepEqual(got[0], *tc.hint) {
 				t.Fatalf("status=%d hint=%+v want=%+v", w.Code, got, tc.hint)
+			}
+			if wantPushTime := tc.event == "push" && tc.hint.HeadSHA != ""; wantPushTime != pushed.Equal(now) ||
+				!wantPushTime && !pushed.IsZero() {
+				t.Fatalf("push receipt=%v want timestamp=%v", pushed, wantPushTime)
 			}
 		})
 	}
@@ -332,5 +436,72 @@ func TestOnlyCompletedWorkflowRunSelectsWaiters(t *testing.T) {
 		if err != nil || ignored || !got.CI || got.CompletedRunID != tc.want {
 			t.Fatal(tc, got, ignored, err)
 		}
+	}
+}
+
+// Anyone can claim a large body. One that never sends it must give up the slot
+// before the next large delivery stops waiting.
+func TestStalledLargeBodyGivesUpItsSlot(t *testing.T) {
+	if largeBodyRead >= largeBodyWait {
+		t.Fatal("a stalled sender outlasts the wait for its slot")
+	}
+	h := mustHandler(t, func(context.Context, Hint) error { return nil })
+	// Short enough to test, long enough for the real delivery below to finish.
+	h.largeRead = time.Second
+	s := httptest.NewServer(h)
+	defer s.Close()
+	conn, err := net.Dial("tcp", s.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	fmt.Fprintf(conn, "POST /hook HTTP/1.1\r\nHost: hook\r\nContent-Type: application/json\r\nContent-Length: %d\r\nX-Hub-Signature-256: sha256=%s\r\n\r\n", 2<<20, strings.Repeat("0", 64))
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	response, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil || response.StatusCode != http.StatusBadRequest || len(h.large) != 0 {
+		t.Fatal("the stalled sender kept its slot", err)
+	}
+	body := `{"repository":{"id":42},"sha":"` + testSHA + `","description":"` + strings.Repeat("a", 2<<20) + `"}`
+	request := signed("status", body, testDelivery)
+	request.RequestURI, request.URL.Scheme, request.URL.Host = "", "http", s.Listener.Addr().String()
+	accepted, err := http.DefaultClient.Do(request)
+	if err != nil || accepted.StatusCode != http.StatusAccepted {
+		t.Fatal("the next large delivery was refused", err)
+	}
+	accepted.Body.Close()
+}
+
+// A body over the limit that never ends must still be answered and let go.
+func TestOversizedUnfinishedBodyIsRefusedInTime(t *testing.T) {
+	h := mustHandler(t, func(context.Context, Hint) error { return nil })
+	h.largeRead = 3 * time.Second
+	s := httptest.NewServer(h)
+	defer s.Close()
+	conn, err := net.Dial("tcp", s.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(15 * time.Second))
+	size := MaxBodyBytes + 1
+	fmt.Fprintf(conn, "POST /hook HTTP/1.1\r\nHost: hook\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nX-Hub-Signature-256: sha256=%s\r\n\r\n%x\r\n", strings.Repeat("0", 64), size)
+	if _, err := io.WriteString(conn, strings.Repeat("a", size)+"\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	response, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil || response.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Fatal("the oversized sender kept its connection", err)
+	}
+}
+
+func TestCancelledSlotWaitIsNotASuccess(t *testing.T) {
+	h := mustHandler(t, func(context.Context, Hint) error { return nil })
+	h.large <- struct{}{}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, signed("status", strings.Repeat("a", largeBodyBytes+1), testDelivery).WithContext(ctx))
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatal(w.Code)
 	}
 }

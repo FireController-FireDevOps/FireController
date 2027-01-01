@@ -59,7 +59,7 @@ func (a *api) eventStream(w http.ResponseWriter, r *http.Request, project bool) 
 		return
 	}
 	authCtx, cancel := core.WorkerContactAdmissionContext(r.Context(), 2*time.Second)
-	scope, err := a.store.ScopeWithLifetime(r.WithContext(authCtx), "read", r.Context())
+	scope, err := apiroutes.AuthorizeWithLifetime(a.store, r.WithContext(authCtx), r.Context())
 	cancel()
 	if err != nil {
 		core.WriteError(w, err)

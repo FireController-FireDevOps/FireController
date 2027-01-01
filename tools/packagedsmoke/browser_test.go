@@ -347,6 +347,15 @@ func (o *browserOutput) safePhase() string {
 					}
 				}
 			}
+			if record.Phase == "metadata-reconnect" {
+				switch record.Checkpoint {
+				case "reconnect-heading", "reconnect-accent", "reconnect-names", "reconnect-indicator", "reconnect-literal", "reconnect-fits", "reconnect-notice", "reconnect-inbox", "reconnect-counts", "reconnect-binding", "reconnect-worker":
+					switch record.FailureKind {
+					case "assertion", "timeout", "driver":
+						return fmt.Sprintf("metadata-reconnect/%s kind=%s", record.Checkpoint, record.FailureKind)
+					}
+				}
+			}
 			if record.Phase == "live-jobs" {
 				switch record.Checkpoint {
 				case "job-selection", "job-nav", "job-list-ready", "job-create-write", "job-created-list",

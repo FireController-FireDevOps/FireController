@@ -37,8 +37,8 @@ func RegisterRetainedImportFixture(mux *http.ServeMux, store *core.Store) {
 	registerImport(mux, store)
 }
 
-func scopeFor(store *core.Store, w http.ResponseWriter, r *http.Request, permission string, keys ...string) (core.Scope, bool) {
-	scope, err := store.Scope(r, permission)
+func scopeFor(store *core.Store, w http.ResponseWriter, r *http.Request, keys ...string) (core.Scope, bool) {
+	scope, err := apiroutes.Authorize(store, r)
 	if err == nil {
 		_, err = core.QueryKeys(r, "invalid_query", keys...)
 	}
@@ -152,7 +152,7 @@ func writeEntry(ctx context.Context, tx *sql.Tx, scope core.Scope, e Entry, crea
 }
 func createEntry(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, ok := scopeFor(store, w, r, "write")
+		scope, ok := scopeFor(store, w, r)
 		if !ok {
 			return
 		}
@@ -179,7 +179,7 @@ func createEntry(store *core.Store) http.HandlerFunc {
 }
 func replaceEntry(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, ok := scopeFor(store, w, r, "write")
+		scope, ok := scopeFor(store, w, r)
 		if !ok {
 			return
 		}
@@ -215,7 +215,7 @@ func replaceEntry(store *core.Store) http.HandlerFunc {
 }
 func getEntry(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, ok := scopeFor(store, w, r, "read")
+		scope, ok := scopeFor(store, w, r)
 		if !ok {
 			return
 		}
@@ -234,7 +234,7 @@ func getEntry(store *core.Store) http.HandlerFunc {
 }
 func listEntries(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, ok := scopeFor(store, w, r, "read", "kind", "archived", "cursor", "limit")
+		scope, ok := scopeFor(store, w, r, "kind", "archived", "cursor", "limit")
 		if !ok {
 			return
 		}
@@ -309,7 +309,7 @@ func listEntries(store *core.Store) http.HandlerFunc {
 }
 func entryHistory(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, ok := scopeFor(store, w, r, "read", "limit", "cursor")
+		scope, ok := scopeFor(store, w, r, "limit", "cursor")
 		if !ok {
 			return
 		}
@@ -440,7 +440,7 @@ func readCapturedEntryRevision(ctx context.Context, q importIdentityReader, proj
 
 func getRevision(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, ok := scopeFor(store, w, r, "read")
+		scope, ok := scopeFor(store, w, r)
 		if !ok {
 			return
 		}
@@ -575,7 +575,7 @@ func normalizeChanges(data []byte) (map[string]json.RawMessage, error) {
 
 func updateEntry(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, ok := scopeFor(store, w, r, "write")
+		scope, ok := scopeFor(store, w, r)
 		if !ok {
 			return
 		}

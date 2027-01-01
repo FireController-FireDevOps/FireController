@@ -19,7 +19,7 @@ func TestQueueObservationHealthIsScopedLiveAndNegotiated(t *testing.T) {
 		return ObserverHealth{State: "running", StartedAt: "2026-10-23T00:00:00Z"}, map[int64]PullObservationHealth{2: {State: "current", LastSuccessAt: "2026-10-23T00:01:00Z"}}, nil
 	}
 	mux := http.NewServeMux()
-	Register(mux, f.store, reader)
+	Register(mux, f.store, Readers{Health: reader})
 	f.mux = mux
 	base := "/api/v1/projects/" + f.project + "/reviews/queue"
 	old := f.call("GET", base, f.readToken, "", nil)

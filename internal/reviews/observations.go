@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/FireController-FireDevOps/FireController/internal/apicontract"
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/publicsite"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
@@ -374,7 +375,7 @@ func runOpaqueID(projectID, source, sourceRunID string) string {
 }
 
 func appendObservation(store *core.Store, w http.ResponseWriter, r *http.Request) {
-	scope, err := store.AdminScope(r)
+	scope, err := apiroutes.Authorize(store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return

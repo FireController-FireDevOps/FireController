@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
 
@@ -418,3 +419,6 @@ try {
   await browser?.close();
   await server.close();
 }
+
+// Run the isolated markdown memoization regression in the same pinned browser test lane.
+execFileSync(process.execPath, ['--test', 'src/editorial-markdown.browser.mjs'], { stdio: 'inherit' });

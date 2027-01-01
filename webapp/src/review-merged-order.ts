@@ -2,7 +2,7 @@ import type { ReviewPullSummary } from './types';
 
 // Closed PRs finish like merged ones: they share the history block, ordered
 // by when each left the queue.
-const finished = (pull: ReviewPullSummary) => pull.state === 'merged' || pull.state === 'closed';
+export const finished = (pull: ReviewPullSummary) => pull.state === 'merged' || pull.state === 'closed';
 export function finishedAt(pull: ReviewPullSummary): string | undefined {
   return pull.state === 'merged' ? pull.merged_at : pull.state === 'closed' ? pull.closed_at : undefined;
 }

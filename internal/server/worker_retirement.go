@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
@@ -80,7 +81,7 @@ func readWorkerRetirement(ctx context.Context, tx *sql.Tx, project, worker strin
 }
 
 func (a *api) workerRetirement(w http.ResponseWriter, r *http.Request) {
-	scope, err := a.store.Scope(r, "read")
+	scope, err := apiroutes.Authorize(a.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return

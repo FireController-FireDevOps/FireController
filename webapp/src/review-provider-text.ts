@@ -15,7 +15,15 @@ import { fromMarkdown } from 'mdast-util-from-markdown';
 type Container = { start: number; end: number; startLine: number; endLine: number };
 
 interface Outline {
-  code: { start: number; end: number; startLine: number; endLine: number; block: boolean; value: string }[];
+  code: {
+    start: number;
+    end: number;
+    startLine: number;
+    endLine: number;
+    block: boolean;
+    root: boolean;
+    value: string;
+  }[];
   html: { start: number; end: number; root: boolean }[];
   containers: Container[];
   liveMarkers: Set<number>;
@@ -37,7 +45,7 @@ function outline(text: string, htmlBlocks = false): Outline {
     switch (node.type) {
       case 'code':
       case 'inlineCode':
-        result.code.push({ ...range, block: node.type === 'code', value: node.value });
+        result.code.push({ ...range, block: node.type === 'code', root, value: node.value });
         return;
       case 'html':
         result.html.push({ start: range.start, end: range.end, root });
@@ -192,7 +200,7 @@ function providerTags(text: string, comment?: (start: number) => number, from = 
   return tags;
 }
 
-type Edit = { start: number; end: number; text: string };
+type Edit = { start: number; end: number; text: string; after?: (offset: number) => void };
 
 class Edits {
   private items: Edit[] = [];
@@ -202,8 +210,8 @@ class Edits {
     if (coverageLength !== undefined) this.coverage = new Int32Array(coverageLength + 2);
   }
 
-  add(start: number, end: number, text = '') {
-    this.items.push({ start, end, text });
+  add(start: number, end: number, text = '', after?: Edit['after']) {
+    this.items.push({ start, end, text, after });
     if (this.coverage && end > start) {
       this.adjustCoverage(start, 1);
       this.adjustCoverage(end, -1);
@@ -226,9 +234,12 @@ class Edits {
     const sorted = [...this.items].sort((a, b) => a.start - b.start || b.end - a.end);
     const parts: string[] = [];
     let from = 0;
+    let shift = 0;
     for (const item of sorted) {
       if (item.start < from) continue;
       parts.push(source.slice(from, item.start), item.text);
+      shift += item.text.length - (item.end - item.start);
+      item.after?.(item.end + shift);
       from = item.end;
     }
     parts.push(source.slice(from));
@@ -238,20 +249,262 @@ class Edits {
 
 const htmlCodeReference = /&(?:#[0-9]{1,7}|#x[A-Fa-f0-9]{1,6}|[A-Za-z][A-Za-z0-9]{0,31});/giu;
 
+function decodeReferences(body: string, references: Map<string, string>): string {
+  return body.replace(htmlCodeReference, (reference) => {
+    const cached = references.get(reference);
+    if (cached !== undefined) return cached;
+    // Sentinel letters make this one unambiguous Markdown text node. Decode
+    // only complete references, never Markdown escapes or the original body.
+    const paragraph = parse('x' + reference + 'x').children[0];
+    const child = paragraph?.type === 'paragraph' ? paragraph.children[0] : undefined;
+    const decoded = child?.type === 'text' ? child.value.slice(1, -1) : reference;
+    references.set(reference, decoded);
+    return decoded;
+  });
+}
+
 function htmlCodeValue(body: string, references: Map<string, string>): string {
-  return body
-    .replace(htmlCodeReference, (reference) => {
-      const cached = references.get(reference);
-      if (cached !== undefined) return cached;
-      // Sentinel letters make this one unambiguous Markdown text node. Decode
-      // only complete references, never Markdown escapes or the original body.
-      const paragraph = parse('x' + reference + 'x').children[0];
-      const child = paragraph?.type === 'paragraph' ? paragraph.children[0] : undefined;
-      const decoded = child?.type === 'text' ? child.value.slice(1, -1) : reference;
-      references.set(reference, decoded);
-      return decoded;
-    })
-    .replace(/[\r\n]/gu, ' ');
+  return decodeReferences(body, references).replace(/[\r\n]/gu, ' ');
+}
+
+// CodeRabbit writes some review-body findings as one HTML list item with a
+// <div> per paragraph (FireController #236, 24 Dec 2026). Only that exact shape
+// is unwrapped here, to the Markdown its other findings use.
+const htmlItem = /^\s*<li><div>/u;
+const htmlItemTag =
+  /<pre><code(?: class="language-([\w-]+)")?>([\s\S]*?)<\/code><\/pre>|<a href="([^"<>\s]+)">([^<>]*)<\/a>|<(\/?)(ol|ul|li|div|p|hr|details|summary)>|<(ol|ul|li)(?=[ \t])/gu;
+
+// Markdown escapes literal punctuation when preceded by an odd backslash run.
+function escapedMarker(text: string, at: number): boolean {
+  let escapes = 0;
+  while (at > 0 && text[--at] === '\\') escapes++;
+  return escapes % 2 === 1;
+}
+
+// A fence longer than any run of backticks inside, one line per entry.
+function fencedLines(code: string, language = ''): string[] {
+  let fence = '```';
+  while (code.includes(fence)) fence += '`';
+  return [fence + language, ...code.split('\n'), fence];
+}
+
+// What an HTML list item holds, in order. Text is Markdown from column 0; its
+// place in the page comes only from where it sits in this tree.
+type ItemBlock = { kind: 'text' | 'code'; text: string } | ItemList;
+type ItemList = { kind: 'list'; ordered: boolean; items: ItemBlock[][] };
+
+const listMarker = /^ {0,3}(?:[-+*]|\d{1,9}[.)])[ \t]/u;
+const fenceLine = /^(?:```[^`\n]*(?:\n|$)|~~~)/u;
+
+// Classify an adjacent Markdown list using the existing bounded parser. Only
+// its marker influences the delimiter of the generated HTML list; the source
+// Markdown is left exactly where it is.
+function markdownListEdge(block: ItemBlock | undefined, last: boolean): string {
+  if (block?.kind !== 'text') return '';
+  const node = parse(block.text).children.at(last ? -1 : 0);
+  if (node?.type !== 'list' || node.position?.start.offset === undefined) return '';
+  return listMarker.exec(block.text.slice(node.position.start.offset))?.[0].trimEnd().at(-1) ?? '';
+}
+
+function nonemptyBlock(block: ItemBlock): boolean {
+  return block.kind !== 'list' || block.items.length > 0;
+}
+
+function renderBlocks(blocks: ItemBlock[], depth = 0): string {
+  if (depth > maxContainerDepth) throw new ReviewMarkdownBudgetExceeded();
+  blocks = blocks.filter(nonemptyBlock);
+  let out = '';
+  let previous: ItemBlock | undefined;
+  let delimiter = '';
+  for (const [blockIndex, block] of blocks.entries()) {
+    let text: string;
+    if (block.kind === 'list') {
+      // Touching Markdown lists with one delimiter are a single list. Avoid
+      // markers used by either neighbouring list where the syntax allows it.
+      const markers = block.ordered ? ['.', ')'] : ['-', '+', '*'];
+      const before = previous?.kind === 'list' ? delimiter : markdownListEdge(previous, true);
+      const after = markdownListEdge(blocks[blockIndex + 1], false);
+      delimiter =
+        markers.find((marker) => marker !== before && marker !== after) ?? markers.find((marker) => marker !== before)!;
+      text = block.items
+        .map((item, index) => {
+          const marker = block.ordered ? `${index + 1}${delimiter} ` : `${delimiter} `;
+          const content = renderBlocks(item, depth + 1);
+          const firstBlock = item.find(nonemptyBlock);
+          const leadingBreak =
+            firstBlock?.kind === 'text' &&
+            thematicBreak.test(firstBlock.text.split('\n', 1)[0]) &&
+            parse(firstBlock.text).children[0]?.type === 'thematicBreak';
+          const ownLine =
+            (firstBlock && firstBlock.kind !== 'text') ||
+            fenceLine.test(content) ||
+            listMarker.test(content) ||
+            leadingBreak;
+          const indented = content.replace(/^(?=.)/gmu, ' '.repeat(marker.length));
+          return marker + (ownLine ? '\n' + indented : indented.trimStart());
+        })
+        .join('\n');
+      // Two different adjacent ordered-list markers exhaust the choices.
+      // Keep the generated list distinct from the next Markdown list too.
+      if (text && delimiter === after) text += '\n\n***';
+    } else {
+      text = block.text;
+      delimiter = '';
+    }
+    // A nested list follows its item's text directly, unless its first item is
+    // empty there: that marker would read as the text's heading underline.
+    const tight =
+      depth > 0 && block.kind === 'list' && previous?.kind === 'text' && /^\S+ \S/u.test(text) && !/\n\n/u.test(out);
+    out += (previous ? (tight ? '\n' : '\n\n') : '') + text;
+    previous = block;
+  }
+  return out;
+}
+
+// An item marker changes the scope of technical headings. Only move a
+// single line of ordinary prose into that scope.
+function plainItemText(value: string): boolean {
+  return /^[\p{L}\p{N}][\p{L}\p{M}\p{N} ,.:;!?'-]*$/u.test(value) && !technicalHeading(value);
+}
+
+// Use only complete parser spans in flat lists of prose and simple inline
+// code. A mixed wrapper keeps its existing cleanup and omission boundaries.
+// A list with custom numbering stays intact: Markdown would renumber it.
+function plainListLayout(text: string, inline: Outline) {
+  if (!/<(?:ul|ol|li)\s/u.test(text) || inline.code.length) return;
+  const layout = new Map<number, { end: number; preserve?: boolean }>();
+  let offset = 0;
+  let list: { name: string; start: number; numbered: boolean } | undefined;
+  let code = false;
+  for (const { start, end, root } of inline.html) {
+    const prose = text.slice(offset, start).trim();
+    if (!root || (prose && !plainItemText(prose))) return;
+    const tag = text.slice(start, end);
+    const name = /^<(ol|ul|li)(?=[ \t>])/u.exec(tag)?.[1];
+    if (code) {
+      if (tag !== '</code>' || !prose || text.slice(offset, start).includes('\n')) return;
+      code = false;
+    } else if (list && tag === '<code>') code = true;
+    else if (name) {
+      if (name !== 'li') {
+        if (list) return;
+        list = { name, start, numbered: false };
+      }
+      if (tag !== `<${name}>`) {
+        if (!list || tag.endsWith('/>') || tag.includes('\n')) return;
+        if (/\s(?:start|value|reversed)\b/iu.test(tag)) list.numbered = true;
+        layout.set(start, { end });
+      }
+    } else if (list && tag === `</${list.name}>`) {
+      if (list.numbered) layout.set(list.start, { end, preserve: true });
+      list = undefined;
+    } else if (!/^<(?:\/?div|\/li)>$/u.test(tag)) return;
+    offset = end;
+  }
+  if (!list && !code && !text.slice(offset).trim()) return layout;
+}
+
+function unwrapHTMLItem(text: string, original: FindingSource): string {
+  if (!htmlItem.test(text)) return text;
+  const inline = text === original.text ? original.inline : outline(text);
+  const { code, html } = inline;
+  const layout = plainListLayout(text, inline);
+  // An indented code block can have exactly the provider wrapper's spelling.
+  // Keep it literal instead of treating its first line as raw HTML.
+  const beginning = text.search(/\S/u);
+  const tags = new Set(html.map(({ start }) => start));
+  if (code.some(({ start, end }) => start <= beginning && beginning < end)) return text;
+  const bodyStart = text.match(/^\s*<li>/u)![0].length;
+  const end = text.trimEnd().length;
+  const closing = end - '</li>'.length;
+  const bodyEnd = text.slice(closing, end) === '</li>' && tags.has(closing) ? closing : text.length;
+
+  const references = new Map<string, string>();
+  const root: ItemBlock[] = [];
+  const lists: ItemList[] = []; // the open lists, outermost first
+  // Content between items belongs to the item before it.
+  const current = () => {
+    let depth = lists.length;
+    while (depth > 0 && !lists[depth - 1].items.length) depth--;
+    return lists[depth - 1]?.items.at(-1) ?? root;
+  };
+  let pending = '';
+  const flush = () => {
+    // Only a list needs the spaces before its first line.
+    const value = pending.replace(/^(?:[ \t]*\n)+/u, '').trimEnd();
+    if (value) current().push({ kind: 'text', text: listMarker.test(value) ? value : value.trimStart() });
+    pending = '';
+  };
+  let nextCode = 0;
+  // Parsed Markdown stays as it is. Indentation means something else beside a
+  // list marker, so code that depends on it gets a fence.
+  const append = (from: number, to: number) => {
+    for (; nextCode < code.length && code[nextCode].start < to; nextCode++) {
+      const block = code[nextCode];
+      const start = lineStart(text, block.start);
+      if (!block.block || !block.root || start < from || block.end > to) continue;
+      if (!/^(?: {4}| {0,3}\t)/u.test(text.slice(start, block.end))) continue;
+      pending += text.slice(from, start) + fencedLines(block.value).join('\n');
+      from = block.end;
+    }
+    pending += text.slice(from, to);
+  };
+
+  let from = bodyStart;
+  let scan = bodyStart;
+  let misread = 0;
+  while (scan < bodyEnd) {
+    htmlItemTag.lastIndex = scan;
+    const match = htmlItemTag.exec(text);
+    if (!match || match.index >= bodyEnd) break;
+    const at = match.index;
+    // Only what the parser reads as a tag counts: not code, an escape or a link's
+    // address or title.
+    if (!tags.has(at) && (at >= misread || escapedMarker(text, at))) {
+      scan = at + 1;
+      continue;
+    }
+    const [tag, language, body, href, label, slash, bare, attributed] = match;
+    const span = layout?.get(at);
+    if (attributed && !span) {
+      scan = at + 1;
+      continue;
+    }
+    const name = bare ?? attributed;
+    append(from, at);
+    from = scan = span?.end ?? at + tag.length;
+    // What looked like Markdown code inside HTML code is part of it, even if it
+    // seemed to run on past the end.
+    for (; nextCode < code.length && code[nextCode].start < from; nextCode++)
+      misread = Math.max(misread, code[nextCode].end);
+    if (href !== undefined) {
+      if (pending.endsWith('!') && !escapedMarker(pending, pending.length - 1)) pending = pending.slice(0, -1) + '\\!';
+      pending += `[${label.replace(/[\\\x60*_[\]]/gu, (character) => '\\' + character)}](<${href}>)`;
+      continue;
+    }
+    if (name === 'details' || name === 'summary') {
+      // Kept for the disclosure cleanup, on lines of their own in a list item.
+      pending += lists.length ? `\n\n${tag}\n\n` : tag;
+      continue;
+    }
+    flush();
+    if (span?.preserve) {
+      current().push({ kind: 'text', text: text.slice(at, from) });
+    } else if (body !== undefined) {
+      const lines = fencedLines(decodeReferences(body, references).replace(/\n$/u, ''), language);
+      current().push({ kind: 'code', text: lines.join('\n') });
+    } else if (name === 'ol' || name === 'ul') {
+      if (slash) lists.pop();
+      else {
+        const list: ItemList = { kind: 'list', ordered: name === 'ol', items: [] };
+        current().push(list);
+        lists.push(list);
+      }
+    } else if (name === 'li' && !slash) lists.at(-1)?.items.push([]);
+  }
+  append(from, bodyEnd);
+  flush();
+  return renderBlocks(root);
 }
 
 function codeSpan(value: string): string {
@@ -310,16 +563,21 @@ function tagReplacement(name: string, tag: string): string {
   }
 }
 
-// Removes comments, decoration and (for the rationale) technical disclosures
-// and code blocks, and unwraps provider HTML. Edits touch only raw HTML nodes.
+// CommonMark and inline-HTML offsets belong to one exact version of the
+// text. Share them across both views, rebuilding only when edits move them.
+function findingSource(text: string) {
+  return { text, blocks: outline(text, true), inline: outline(text) };
+}
+type FindingSource = ReturnType<typeof findingSource>;
+
 // Removes closed comments, and unfinished ones inside a quote or list item.
 // An unfinished top-level comment runs to EOF and stays literal: it is swapped
 // for a token that later passes cannot read into, then restored.
-function removeComments(text: string): { text: string; restore: (value: string) => string } {
-  const shape = outline(text, true);
+function removeComments({ text, blocks: shape, inline }: FindingSource) {
+  if (!text.includes('<!--')) return { text, restore: (value: string) => value };
   // A provider wrapper can make its Markdown one HTML block in the full
   // parser. Also protect code recognized after treating those tags as inline.
-  const mask = masked(text, [...shape.code, ...outline(text).code]);
+  const mask = masked(text, [...shape.code, ...inline.code]);
   const edits = new Edits();
   const literals: string[] = [];
   const used = new Set(Array.from(text.matchAll(/\uE002(\d+):/gu), (match) => match[1]));
@@ -353,14 +611,17 @@ function removeComments(text: string): { text: string; restore: (value: string) 
   const token = new RegExp(`\uE002${base}:(\\d+)\uE003`, 'gu');
   return {
     text: edits.apply(text),
-    restore: (value) => value.replace(token, (match, index: string) => literals[Number(index)] ?? match),
+    restore: (value: string) => value.replace(token, (match, index: string) => literals[Number(index)] ?? match),
   };
 }
 
 // Removes decoration and (for the rationale) technical disclosures and code
 // blocks, and unwraps provider HTML. Edits touch only raw HTML and code blocks.
-function cleanHTML(text: string, compact: boolean): string {
-  const shape = outline(text);
+function cleanHTML(
+  { text, inline: shape, blocks: full }: FindingSource,
+  compact: boolean,
+  markers: Map<number, string>,
+): string {
   const mask = masked(text, shape.code);
   const edits = new Edits(text.length);
   const tags: ProviderTag[] = [];
@@ -373,7 +634,7 @@ function cleanHTML(text: string, compact: boolean): string {
   // Container bounds follow full CommonMark: an HTML block takes no lazy
   // continuation, so a quoted disclosure ends with its own quote. The outline
   // is in source preorder: each container is pushed and popped at most once.
-  const blocks = outline(text, true).containers;
+  const blocks = full.containers;
   const active: Container[] = [];
   let nextBlock = 0;
   const scopes = tags.map(({ start }) => {
@@ -440,6 +701,8 @@ function cleanHTML(text: string, compact: boolean): string {
   }
 
   if (compact) {
+    // Where each removed disclosure starts and ends.
+    const disclosures = new Map<number, number>();
     const between = /^[ \t]*(?:\n[ \t]*(?:>[ \t]*)*)*$/u;
     let boundary = tags.length;
     const nextLabelBoundary = new Array<number>(tags.length);
@@ -473,10 +736,46 @@ function cleanHTML(text: string, compact: boolean): string {
       const markerOnly = scope !== undefined && markerPrefix.test(text.slice(start, tag.start));
       const prefix = markerOnly ? text.slice(start, tag.start) : '';
       const separator = emptyQuote.test(prefix) ? prefix.trimEnd() + (text[end] === '\n' ? '' : '\n') : '\n\n';
-      edits.add(markerOnly ? start : tag.start, end, separator);
+      // Keep the original omission. Only restore a leading item marker
+      // after the surviving line has passed title and section cleanup.
+      // A skipped overlapping edit must not leave a stray marker.
+      let after: Edit['after'];
+      if (scope && markerOnly && scope.start >= start && /^ *(?:[-+*]|\d{1,9}[.)]) +$/u.test(prefix)) {
+        const tail = text.slice(end, scope.end);
+        if (plainItemText(tail.trim())) {
+          const skip = tail.search(/\S/u);
+          after = (offset) => markers.set(offset + skip, prefix);
+        }
+      }
+      edits.add(markerOnly ? start : tag.start, end, separator, after);
+      disclosures.set(tag.start, end);
     }
     // Code blocks stay in the full text only. Their quote and list markers
-    // stay, so the container still holds the lines after the block.
+    // stay, so the container still holds the lines after the block. An item
+    // can't begin with a blank line, so what follows its first code moves up,
+    // past any removed disclosure, and an item left with nothing goes. Inner
+    // items come first in this order.
+    const omitted = new Map<number, number>();
+    for (const block of shape.code)
+      if (block.block) omitted.set(block.start + text.slice(block.start).search(/\S/u), block.end);
+    for (let i = blocks.length - 1; i >= 0; i--) {
+      const item = blocks[i];
+      if (text.slice(lineStart(text, item.start), item.start).includes('>')) continue;
+      const lead = text.slice(item.start, item.end).match(/^([-+*]|\d{1,9}[.)])([ \t]*)(\n[ \t]*)?/u);
+      if (!lead) continue;
+      const first = item.start + lead[0].length;
+      let next = first;
+      for (let end = omitted.get(next); end !== undefined; end = omitted.get(next) ?? disclosures.get(next))
+        next = end + text.slice(end).match(/^\s*/u)![0].length;
+      if (next === first) continue;
+      if (next >= item.end) {
+        omitted.set(item.start, item.end);
+        edits.add(item.start, item.end);
+      } else {
+        const gap = !lead[3] && /^(?: {1,4}|\t)$/u.test(lead[2]) ? lead[2] : ' ';
+        edits.add(item.start + lead[1].length, next, gap);
+      }
+    }
     for (const block of shape.code) if (block.block) edits.add(block.start, block.end);
   }
 
@@ -682,8 +981,10 @@ function markerOnlyLine(line: string): boolean {
 // and, for the rationale, technical sections. Structure comes from the parser:
 // a line inside code is never touched, and a technical section ends with its
 // quote or list item or at a heading of the same or a higher level.
-function cleanedLines(text: string, title: string, compact: boolean): string {
-  const shape = outline(text);
+function cleanedLines(source: FindingSource, title: string, compact: boolean): string {
+  const markers = new Map<number, string>();
+  const text = cleanHTML(source, compact, markers);
+  const shape = text === source.text ? source.inline : outline(text);
   const lines = text.split('\n');
   // Parser ranges arrive in source order. Advance only once per range,
   // including across lines skipped with a title block.
@@ -724,8 +1025,11 @@ function cleanedLines(text: string, title: string, compact: boolean): string {
       ? label.replace(/[ \t]+#+$/u, '')
       : label;
   };
+  let offset = 0;
   for (const [index, line] of lines.entries()) {
     const number = index + 1;
+    const marker = markers.size ? markers.get(offset + line.search(/\S/u)) : undefined;
+    offset += line.length + 1;
     if (number <= skipThrough) continue;
     while (nextCode < shape.code.length && shape.code[nextCode].startLine <= number) {
       const range = shape.code[nextCode++];
@@ -778,7 +1082,7 @@ function cleanedLines(text: string, title: string, compact: boolean): string {
         }
       }
     }
-    result.push({ line, code: false });
+    result.push({ line: marker ? marker + line.trimStart() : line, code: false });
   }
   // Keep an empty quote line only where it separates two lines at its depth or deeper.
   let next = '';
@@ -976,6 +1280,7 @@ function parse(value: string, options?: ParseOptions) {
 }
 
 export function reviewProviderText(detail: string, title: string): ReviewProviderText {
+  if (!detail) return { full: '', rationale: '' };
   const truncated = detail.length > providerDisplayLimit;
   const plain = truncated ? displayExcerpt(detail) : detail;
   // Outside the display's parser budget: show the bounded text as it is.
@@ -985,11 +1290,14 @@ export function reviewProviderText(detail: string, title: string): ReviewProvide
     full: truncated ? plain + '\n\n[Display text truncated.]' : plain,
   };
   try {
-    const { text, restore } = removeComments(plain.replace(/\r\n?/gu, '\n'));
+    const original = findingSource(plain.replace(/\r\n?/gu, '\n'));
+    const { text: uncommented, restore } = removeComments(original);
+    const text = unwrapHTMLItem(uncommented, original);
+    const source = text === original.text ? original : findingSource(text);
     const boundedTitle = title.slice(0, providerDisplayLimit);
-    const full = restore(cleanedLines(cleanHTML(text, false), boundedTitle, false));
+    const full = restore(cleanedLines(source, boundedTitle, false));
     return {
-      rationale: restore(cleanedLines(cleanHTML(text, true), boundedTitle, true)),
+      rationale: restore(cleanedLines(source, boundedTitle, true)),
       full: truncated ? full + '\n\n[Display text truncated.]' : full,
     };
   } catch (error) {

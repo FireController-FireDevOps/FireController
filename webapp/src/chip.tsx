@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import './shared.css';
 
 /** What a colour says: nothing, done, needs doing, put off, or wrong. */
 export type Tone = 'plain' | 'good' | 'due' | 'later' | 'bad';
