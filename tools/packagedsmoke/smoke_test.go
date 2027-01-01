@@ -870,9 +870,9 @@ func (d *daemonProcess) stop(t *testing.T) {
 
 var shutdownReport = regexp.MustCompile(`(?m)^[0-9]{4}/[0-9]{2}/[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} INFO daemon_shutdown \{"total_ms":[0-9]+,"phases_ms":(?:null|\{[^\n]*\})\}\n`)
 
-// A browser cancels its page reads on every refresh and page change. The daemon
-// logs each as an abandoned read, which is no fault.
-var abandonedRead = regexp.MustCompile(`(?m)^\{"event":"request_overloaded","method":"GET","route":"[^"\n]*","cause":"canceled","abandoned":true,"elapsed_ms":[0-9]+\}\n`)
+// A browser cancels its page reads, and a session renewal, on every refresh and
+// page change. The daemon logs each as an abandoned request, which is no fault.
+var abandonedRead = regexp.MustCompile(`(?m)^\{"event":"request_overloaded",(?:"method":"GET","route":"[^"\n]*"|"method":"POST","route":"POST /api/v1/projects/\{project_id\}/browser-session/renew"),"cause":"canceled","abandoned":true,"elapsed_ms":[0-9]+\}\n`)
 
 var openingReport = regexp.MustCompile(`(?m)^[0-9]{4}/[0-9]{2}/[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} INFO Browser opening report failure=([a-z_]+/[a-z_]+) count=[1-9][0-9]*\n`)
 
@@ -995,6 +995,23 @@ func seedAccess(t *testing.T, ctx context.Context, data, instance, admin, privat
 	}
 	t.Log("trusted setup: four authenticated handler calls, one synthetic repository lookup; no provider/network setup")
 	return project, worker, other, credential
+}
+
+func TestBrowserAbandonedRequestDiagnostics(t *testing.T) {
+	const renewal = `{"event":"request_overloaded","method":"POST","route":"POST /api/v1/projects/{project_id}/browser-session/renew","cause":"canceled","abandoned":true,"elapsed_ms":14}` + "\n"
+	read := strings.NewReplacer("POST", "GET", "browser-session/renew", "delivery").Replace(renewal)
+	if got := withoutShutdownReport([]byte(read + renewal)); len(got) != 0 {
+		t.Fatalf("abandoned requests rejected: %q", got)
+	}
+	for _, bad := range []string{
+		strings.Replace(renewal, `"abandoned":true`, `"abandoned":false`, 1),
+		strings.Replace(renewal, "canceled", "sqlite_busy", 1),
+		strings.Replace(renewal, "browser-session/renew", "jobs", 1),
+	} {
+		if got := string(withoutShutdownReport([]byte(renewal + bad))); got != bad {
+			t.Fatalf("unexpected diagnostic changed: got %q, want %q", got, bad)
+		}
+	}
 }
 
 func TestBrowserOpeningDiagnostics(t *testing.T) {
