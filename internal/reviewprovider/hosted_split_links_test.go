@@ -35,6 +35,7 @@ func TestHostedSplitFindingLinks(t *testing.T) {
 	}
 	plain := fmt.Sprintf(`<li><!-- actionable-inline:%064x --><a href="https://github.com/example/controller/pull/1#discussion_r1">Title</a></li>`+"\n", 1)
 	hfWant(t, split(t, plain+plain), true, 2)
+	hfWant(t, split(t, rows+"\n</ol>\nThe #finding- fragment names a finding.\n<ol>"), true, 2)
 	for name, bad := range map[string]string{
 		"joined extra":             rows + link(3),
 		"malformed extra":          rows + "\n" + strings.TrimSuffix(link(3), "</li>"),

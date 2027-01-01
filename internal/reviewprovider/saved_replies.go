@@ -42,7 +42,8 @@ type savedReplyTransport struct {
 func (t *savedReplyTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	entry, ok := t.replies[r.URL.String()]
 	if !ok {
-		t.missing = true
+		// An App lookup is optional: the status rows are read without it.
+		t.missing = t.missing || !strings.HasPrefix(r.URL.Path, "/apps/")
 		return nil, errReplyNotSaved
 	}
 	body, err := entry.decodedBody()

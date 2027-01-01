@@ -36,17 +36,17 @@ var architectureRiskLabel = regexp.MustCompile(`^<summary><strong>Security archi
 // label in a standing summary.
 func architectureRiskHead(body string) (string, bool) {
 	head, found := "", 0
-	for _, raw := range strings.Split(body, "\n") {
-		line := strings.TrimSuffix(raw, "\r")
-		if strings.Contains(line, "Security architecture risk:</strong>") {
-			m := architectureRiskLabel.FindStringSubmatch(line)
+	lines, sound := findingLines(body)
+	for _, l := range lines {
+		if !l.hidden && l.quote == 0 && strings.Contains(l.text, "Security architecture risk:</strong>") {
+			m := architectureRiskLabel.FindStringSubmatch(l.text)
 			if m == nil {
 				return "", false
 			}
 			head, found = m[1], found+1
 		}
 	}
-	return head, found == 1
+	return head, sound && found == 1
 }
 
 // mergeRiskPresent reports whether a summary carries any part of CodeRabbit's
@@ -328,8 +328,8 @@ func listedArchitectureRows(body string) ([]ArchitectureFinding, bool) {
 }
 
 // withoutInlineArchitectureContext removes each inline item's Architecture
-// context block. sound is false unless every block sits under the Inline
-// Comments heading and holds exactly one complete row.
+// context block. sound is false unless every block sits in the Inline Comments
+// section and holds exactly one complete row.
 func withoutInlineArchitectureContext(body string) (string, bool) {
 	inline := strings.Index(body, "#### Inline Comments")
 	var out strings.Builder
@@ -341,7 +341,7 @@ func withoutInlineArchitectureContext(body string) (string, bool) {
 		}
 		at := found[0]
 		end := strings.Index(body[at:], "</details>")
-		if inline < 0 || at < inline || end < 0 {
+		if inline < 0 || at < inline || end < 0 || strings.Contains(body[inline+1:max(at, inline+1)], "\n#### ") {
 			return "", false
 		}
 		block := body[at : at+end]
@@ -463,10 +463,11 @@ func standingArchitecture(body string) (items []ArchitectureFinding, present, ok
 // architectureFinding turns one architecture finding into an inventory entry.
 func architectureHostedFinding(f ArchitectureFinding, reviewID int64) HostedFinding {
 	title, _, _ := strings.Cut(f.Text, "\n")
-	if runes := []rune(title); len(runes) > 200 {
-		title = string(runes[:200]) + "…"
+	const label = "Architecture: "
+	if short, cut := shortTitle(title, 200, maxHostedTitleBytes-len(label)); cut {
+		title = short + "…"
 	}
-	return HostedFinding{Kind: architectureFindingKind, ReviewID: reviewID, Fingerprint: architectureFingerprint(f), Title: "Architecture: " + title, Severity: findingSeverity(f.Severity)}
+	return HostedFinding{Kind: architectureFindingKind, ReviewID: reviewID, Fingerprint: architectureFingerprint(f), Title: label + title, Severity: findingSeverity(f.Severity)}
 }
 
 // recordArchitecture adds one architecture finding. A finding repeated in two

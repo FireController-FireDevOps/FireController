@@ -3,10 +3,12 @@ package reviewprovider
 import (
 	"encoding/json"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func readArchitectureFixture(t *testing.T, name string) string {
@@ -237,6 +239,10 @@ func TestArchitectureOnlyStandingSummarySettles(t *testing.T) {
 	wrong := strings.Replace(readArchitectureFixture(t, "coderabbit-standing-architecture-only-165.md"), "up to <code>073c9</code>", "up to <code>9b495</code>", 1)
 	if _, ok := parseStandingZero(wrong); ok {
 		t.Fatal("architecture label for another head accepted")
+	}
+	example := regexp.MustCompile(`(?m)^<summary><strong>Security architecture risk:.*$`).ReplaceAllString(readArchitectureFixture(t, "coderabbit-standing-architecture-only-165.md"), "~~~html\n$0\n~~~")
+	if _, ok := architectureRiskHead(example); ok {
+		t.Fatal("architecture label in an example accepted")
 	}
 }
 
@@ -508,5 +514,35 @@ func TestStandingArchitectureRefusesAFindingAfterTheList(t *testing.T) {
 	}
 	if _, _, ok := standingArchitecture(list + "- **Major · security · observed:** Two.\n" + end); ok {
 		t.Fatal("a later finding disappeared")
+	}
+}
+
+func TestArchitectureContextOutsideInlineCommentsIsRefused(t *testing.T) {
+	const block = "<details>\n<summary>&nbsp;&nbsp;Architecture context</summary>\n" + architectureRowStart + "\nx\n" + architectureRowEnd + "\n</details>\n"
+	if _, sound := withoutInlineArchitectureContext("#### Inline Comments\n" + block + block); !sound {
+		t.Fatal("context of inline items refused")
+	}
+	if _, sound := withoutInlineArchitectureContext("#### Inline Comments\n" + block + "\n#### Other\n" + block); sound {
+		t.Fatal("a later section's row disappeared")
+	}
+}
+
+func TestSizeLimitOutranksAnEarlierReason(t *testing.T) {
+	result := HostedFindingInventory{Complete: true}
+	d := findingDecoder{inventory: &result}
+	d.fail("finding_format_unsupported")
+	d.fail("finding_title_limit")
+	d.fail("finding_count_mismatch")
+	if result.Reason != "finding_title_limit" {
+		t.Fatal(result.Reason)
+	}
+}
+
+func TestLongTitlesFitTheEvidenceLimit(t *testing.T) {
+	wide := strings.Repeat("界", 300)
+	for _, title := range []string{architectureHostedFinding(ArchitectureFinding{Severity: "Minor", Text: wide[:180*3]}, 1).Title, architectureHostedFinding(ArchitectureFinding{Severity: "Minor", Text: wide}, 1).Title, fallbackSentence(wide)} {
+		if len(title) > maxHostedTitleBytes || !utf8.ValidString(title) || !strings.HasSuffix(title, "界…") {
+			t.Errorf("%d bytes: %q", len(title), title)
+		}
 	}
 }

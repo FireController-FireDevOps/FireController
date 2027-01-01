@@ -305,11 +305,14 @@ func (g *GitHub) ciStatuses(ctx context.Context, path string, budget *actionsBud
 			return nil, invalidResponse(false, http.StatusOK)
 		}
 		if !more {
+			// Lookups have their own budget and are tried once per App: they are
+			// optional, and the reads that follow are not.
+			lookups, failed := &actionsBudget{}, map[string]bool{}
 			for i, slug := range slugs {
-				if slug == "" {
+				if slug == "" || failed[slug] {
 					continue
 				}
-				id, err := g.statusAppID(ctx, slug, budget)
+				id, err := g.statusAppID(ctx, slug, lookups)
 				if ctx.Err() != nil {
 					return nil, providerTransportError(ctx, nil, false)
 				}
@@ -317,6 +320,7 @@ func (g *GitHub) ciStatuses(ctx context.Context, path string, budget *actionsBud
 					// An unproven App only withholds credit from this status. It
 					// must not hide the other results.
 					slog.WarnContext(ctx, "GitHub status App not identified", "slug", slug, "error", err)
+					failed[slug] = true
 					continue
 				}
 				rows[i].AppID = id

@@ -100,7 +100,10 @@ func jobLogFailure(line []byte) bool {
 }
 
 func jobLogText(line []byte) string {
-	line = bytes.TrimRight(line, "\r\n")
+	// A longer line kept only in part does not hold its own ending.
+	if len(line) <= JobLogLineBytes || line[len(line)-1] == '\n' {
+		line = bytes.TrimRight(line, "\r\n")
+	}
 	if len(line) > JobLogLineBytes {
 		cut := JobLogLineBytes
 		for cut > 0 && line[cut]&0xC0 == 0x80 { // keep UTF-8 whole
@@ -356,6 +359,9 @@ func jobLogRange(ctx context.Context, location *url.URL, spec string) (*http.Res
 		if ok && valid && start == first && (response.StatusCode == http.StatusRequestedRangeNotSatisfiable) == (first == total) &&
 			(first == total || response.ContentLength < 0 || response.ContentLength == last-first+1) &&
 			(first == total || strings.HasPrefix(response.Header.Get("Content-Range"), "bytes "+strconv.FormatInt(first, 10)+"-"+strconv.FormatInt(last, 10)+"/")) {
+			if first < total {
+				response.Body = &jobLogRangeBody{ReadCloser: response.Body, left: last - first + 1}
+			}
 			return response, start, total, nil
 		}
 		response.Body.Close()
@@ -363,6 +369,21 @@ func jobLogRange(ctx context.Context, location *url.URL, spec string) (*http.Res
 	}
 	response.Body.Close()
 	return nil, 0, 0, statusError(response, false)
+}
+
+// jobLogRangeBody fails a body that ends before its declared range does, which
+// would otherwise read as the end of the log.
+type jobLogRangeBody struct {
+	io.ReadCloser
+	left int64
+}
+
+func (b *jobLogRangeBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if b.left -= int64(n); err == io.EOF && b.left > 0 {
+		err = io.ErrUnexpectedEOF
+	}
+	return n, err
 }
 
 // requestedLogRange resolves a "bytes=a-b", "bytes=a-" or "bytes=-n" request
@@ -406,7 +427,9 @@ func contentRange(value string) (int64, int64, bool) {
 }
 
 func readJobLogPage(ctx context.Context, location *url.URL, offset int64) (ActionsJobLog, error) {
-	response, start, total, err := jobLogRange(ctx, location, "bytes="+strconv.FormatInt(offset, 10)+"-"+strconv.FormatInt(offset+jobLogPageRead-1, 10))
+	// The byte before tells whether a line starts at offset; if not, the page
+	// starts at the next line.
+	response, start, total, err := jobLogRange(ctx, location, "bytes="+strconv.FormatInt(max(0, offset-1), 10)+"-"+strconv.FormatInt(offset+jobLogPageRead-1, 10))
 	if err != nil {
 		return ActionsJobLog{}, err
 	}
@@ -422,17 +445,18 @@ func scanJobLogPage(ctx context.Context, body io.Reader, start, total, offset in
 }
 
 func scanJobLogPageWithin(ctx context.Context, body io.Reader, start, total, offset int64, ranged bool, streamLimit int64) (ActionsJobLog, error) {
-	cutLast := ranged && total-start > jobLogPageRead
+	lookbehind := offset - start // at most one byte of a range read
+	cutLast := ranged && total-offset > jobLogPageRead
 	var window *io.LimitedReader
-	if cutLast && start == offset {
-		window = &io.LimitedReader{R: body, N: jobLogPageRead}
+	if cutLast && lookbehind <= 1 {
+		window = &io.LimitedReader{R: body, N: jobLogPageRead + lookbehind}
 		body = window
 	}
 	out, end, err := scanJobLogWithin(body, start, offset, false, cutLast, streamLimit)
 	if err != nil && len(out.Page) == 0 {
 		return ActionsJobLog{}, providerTransportError(ctx, err, false)
 	}
-	if err == nil && window != nil && window.N == 0 && end == offset && len(out.Page) == 0 {
+	if err == nil && window != nil && window.N == 0 && end <= offset && len(out.Page) == 0 {
 		return ActionsJobLog{NextOffset: -1, ResumeOffset: -1}, ErrJobLogLineExceedsPageWindow
 	}
 	if !ranged && out.streamBytes >= streamLimit && (out.Truncated || err != nil || end < total) {

@@ -50,7 +50,7 @@ func (s *hostedComparisonScanner) text(text, line string) bool {
 		s.label.WriteString(text)
 		return true
 	}
-	if s.visibilityOnly || s.blocked != 0 || !strings.Contains(strings.ToLower(text), "reviewing files") {
+	if s.visibilityOnly || s.blocked != 0 || !strings.Contains(strings.ToLower(strings.Join(strings.Fields(text), " ")), "reviewing files") {
 		return true
 	}
 	declaration := hostedComparisonLine.FindStringSubmatch(line)
@@ -187,7 +187,7 @@ func (s *hostedComparisonScanner) body(body string) bool {
 				for n < len(trimmed) && trimmed[n] == trimmed[0] {
 					n++
 				}
-				if n >= 3 {
+				if n >= 3 && fenceInfo(trimmed[0], trimmed[n:]) {
 					s.fence = trimmed[0]
 					s.fenceLength = n
 					continue

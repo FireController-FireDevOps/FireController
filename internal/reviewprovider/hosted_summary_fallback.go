@@ -61,6 +61,7 @@ type summaryFallback struct {
 	lines                              []findingLine
 	kind, severity, path               string
 	group                              string // count key of the current file group
+	groupLine                          int    // its heading
 	declared, decoded                  map[string]int
 	previous, listed, block            int    // previous marker; this item's <li> and first <details>
 	pending                            int    // range line of an unmarked grouped item
@@ -70,7 +71,10 @@ type summaryFallback struct {
 }
 
 func (d *findingDecoder) markedSummary(review HostedReview) {
-	lines, _ := findingLines(review.Body)
+	lines, sound := findingLines(review.Body)
+	if !sound {
+		d.fail("finding_format_unsupported") // text after an open block is unread
+	}
 	f := summaryFallback{d: d, review: review, lines: lines, kind: "additional", declared: map[string]int{}, decoded: map[string]int{}, previous: -1, listed: -1, block: -1, pending: -1}
 	for i, l := range lines {
 		// The line reader hides a fingerprint that follows a closing tag.
@@ -198,15 +202,29 @@ func (f *summaryFallback) heading(i int) {
 	}
 	if path != "" && validRepoPath(path) {
 		f.flush(i - 1)
-		if f.group != "" && f.decoded[f.group] == 0 {
+		if f.group != "" && f.decoded[f.group] == 0 && !f.closed(f.groupLine, i) {
 			// A group whose first content is another group was a wrapper
 			// heading, not a file.
 			delete(f.declared, f.group)
 		}
 		n, _ := strconv.Atoi(count)
-		f.path, f.group = path, fmt.Sprintf("file %d", i)
+		f.path, f.group, f.groupLine = path, fmt.Sprintf("file %d", i), i
 		f.declared[f.group] += n
 	}
+}
+
+// closed reports whether the block under a heading ended before a later line.
+func (f *summaryFallback) closed(heading, before int) bool {
+	start := heading
+	if !strings.Contains(f.lines[start].text, "<details") {
+		for start--; start >= 0 && f.lines[start].text == ""; start-- {
+		}
+	}
+	if start < 0 || !strings.HasPrefix(f.lines[start].text, "<details") {
+		return false
+	}
+	end, ok := findingBlock(f.lines, start, f.lines[start].quote)
+	return ok && end < before
 }
 
 func (f *summaryFallback) marker(i int) {
@@ -245,13 +263,13 @@ func (f *summaryFallback) marker(i int) {
 	f.emit(first, i, rangeLine, m[1])
 }
 
-// findingProse is the text of lines without their code examples, which may
-// show a location that is not the finding's own.
+// findingProse is the text a reader sees outside code examples. An example or
+// a hidden comment may name a location that is not the finding's own.
 func findingProse(lines []findingLine) string {
 	var out strings.Builder
 	for _, l := range lines {
 		if !l.code {
-			out.WriteString(l.text)
+			out.WriteString(l.countText)
 			out.WriteByte('\n')
 		}
 	}
@@ -295,17 +313,19 @@ func (f *summaryFallback) emit(first, last, rangeLine int, fingerprint string) {
 			finding.Severity = findingSeverity(m[1])
 		}
 	}
-	stated := findingProse(f.lines[first : last+1])
-	loc := fallbackHTMLLocation.FindStringSubmatch(stated)
-	if loc == nil {
-		loc = fallbackTickLocation.FindStringSubmatch(stated)
-	}
-	if loc == nil && f.path != "" && rangeLine >= 0 {
+	var loc []string
+	if f.path != "" && rangeLine >= 0 {
 		// Grouped items carry only "`first-last`: ..." under a file heading.
+		// Their text may name other places.
 		r := findingRange.FindStringSubmatch(f.lines[rangeLine].text)
 		loc = []string{"", f.path, r[1], r[2]}
 		if severity := findingSeverity(strings.Trim(strings.SplitN(r[3], " · ", 2)[0], "*")); severity != "" {
 			finding.Severity = severity
+		}
+	} else {
+		stated := findingProse(f.lines[first : last+1])
+		if loc = fallbackHTMLLocation.FindStringSubmatch(stated); loc == nil {
+			loc = fallbackTickLocation.FindStringSubmatch(stated)
 		}
 	}
 	if loc != nil {
@@ -381,8 +401,8 @@ func fallbackSentence(text string) string {
 	if end := strings.Index(text, ". "); end >= 0 {
 		text = text[:end+1]
 	}
-	if r := []rune(text); len(r) > 200 {
-		text = strings.TrimSpace(string(r[:199])) + "…"
+	if short, cut := shortTitle(text, 200, maxHostedTitleBytes); cut {
+		text = strings.TrimSpace(short) + "…"
 	}
 	return text
 }

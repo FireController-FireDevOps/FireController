@@ -89,3 +89,24 @@ func TestReadSavedRepliesJudgesRunLists(t *testing.T) {
 		}
 	}
 }
+
+// The App behind a status is looked up on top; its missing reply must not hide
+// that the statuses were read.
+func TestReadSavedRepliesReadsStatusesWithoutTheirApp(t *testing.T) {
+	g, err := NewGitHub("synthetic-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "saved.gob")
+	g.LoadConditional(path)
+	status := ciStatusFixture(1)
+	status["creator"] = map[string]any{"login": "fixture-app[bot]", "type": "Bot"}
+	g.RememberReply("/repos/owner/repo/commits/"+ciHead+"/statuses?page=1&per_page=100", ciJSON([]map[string]any{status}))
+	if err := g.SaveConditional(); err != nil {
+		t.Fatal(err)
+	}
+	kinds, err := ReadSavedReplies(t.Context(), path)
+	if err != nil || len(kinds) != 1 || kinds[0].Kind != "statuses" || kinds[0].Read != 1 {
+		t.Fatalf("%+v, %v", kinds, err)
+	}
+}
