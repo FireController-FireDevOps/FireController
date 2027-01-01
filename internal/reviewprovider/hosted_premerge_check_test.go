@@ -7,7 +7,7 @@ import (
 )
 
 func TestHostedPreMergeCheckOnlyFinishesWithoutCredit(t *testing.T) {
-	for _, mode := range []string{"verified", "different base", "unknown count", "not billed", "missing collection", "pending review", "root", "competing reply", "no publication marker", "hidden header", "architecture"} {
+	for _, mode := range []string{"verified", "different base", "unknown count", "not billed", "missing collection", "pending review", "root", "competing reply", "no publication marker", "hidden header", "architecture", "minor"} {
 		t.Run(mode, func(t *testing.T) {
 			s, intent, poster, bot, earliest := publicationFixture(t)
 			root := s.ReviewComments[0]
@@ -41,6 +41,8 @@ func TestHostedPreMergeCheckOnlyFinishesWithoutCredit(t *testing.T) {
 				body = strings.Replace(body, publicationTestMarker(1, 1), "", 1)
 			case "architecture":
 				body += "\n#### Architecture Findings\nOne finding requires review."
+			case "minor":
+				body += "\n<summary>Minor comments (1)</summary>"
 			case "hidden header":
 				body = strings.Replace(body, "**Failed pre-merge checks (1)**", "> **Failed pre-merge checks (1)**", 1)
 			}
@@ -75,7 +77,7 @@ func TestHostedPreMergeCheckOnlyWithReviewedFilesIsComplete(t *testing.T) {
 		"<details>\n<summary><picture><img src=\"https://storage.googleapis.com/coderabbit_public_assets/review-comment-icons-v1/bot.svg\" width=\"16\" height=\"16\" align=\"absmiddle\" alt=\"\"></picture> Prompt to fix all issues</summary>\n<dl>\n<dd>\n\n```\nFailed pre-merge checks:\n- Description check:\nRestructure the description under the template headings.\n\nAfter applying the fix, consider running a local review.\n```\n\n</dd>\n</dl>\n</details>\n\n" +
 		`- **Run ID**: ` + "`" + publicationTestID + "`" + "\n" +
 		hostedScopeDeclaration(parent, intent.HeadSHA) + "\n" +
-		"<details>\n<summary><picture><img src=\"https://storage.googleapis.com/coderabbit_public_assets/review-comment-icons-v1/file.svg\" width=\"16\" height=\"16\" align=\"absmiddle\" alt=\"\"></picture> Files selected for processing: 9</summary>\n\n* `tools/ci/go-tests.py`\n\n</details>\n\n" +
+		"<details>\n<summary><picture><img src=\"https://storage.googleapis.com/coderabbit_public_assets/review-comment-icons-v1/file.svg\" width=\"16\" height=\"16\" align=\"absmiddle\" alt=\"\"></picture> Files selected for processing: 1</summary>\n\n* `tools/ci/go-tests.py`\n\n</details>\n\n" +
 		"**Included review availability:** This review used your included allowance. Your plan provides up to 1 included review per hour; 0 remain after this review.\n" +
 		publicationTestMarker(1, 1)
 	for _, extract := range []func(HostedPublicationSnapshot, HostedTriggerIntent, Author, Author, time.Time) (HostedFindingInventory, error){
@@ -91,5 +93,38 @@ func TestHostedPreMergeCheckOnlyWithReviewedFilesIsComplete(t *testing.T) {
 		if len(got.CoverageLimits) != 1 || !strings.Contains(got.CoverageLimits[0], "pre-merge check failed: Description check. Restructure the description under the template headings.") {
 			t.Fatalf("notes = %q", got.CoverageLimits)
 		}
+	}
+	for _, section := range []string{"**Minor comments (1)**", "<summary>Duplicate comments (1)</summary>"} {
+		changed := s
+		changed.Reviews = []HostedReview{s.Reviews[0]}
+		changed.Reviews[0].Body = strings.Replace(s.Reviews[0].Body, "- **Run ID**", section+"\n\n- **Run ID**", 1)
+		if got, err := ExtractHostedFindings(changed, intent, poster, bot, earliest); err != nil || got.Complete {
+			t.Errorf("unread section %q accepted: %v", section, err)
+		}
+	}
+}
+
+func TestPreMergeReviewedFilesNeedsACompleteList(t *testing.T) {
+	const list = "<details>\n<summary>Files selected for processing: 1</summary>\n\n* `a.go`\n\n</details>\n"
+	if !preMergeReviewedFiles(list) {
+		t.Fatal("complete list refused")
+	}
+	for name, body := range map[string]string{
+		"no files":   "<details>\n<summary>Files selected for processing: 1</summary>\n</details>\n",
+		"more files": strings.Replace(list, "processing: 1", "processing: 2", 1),
+		"example":    "<details>\n<summary>Example</summary>\n\n" + list + "\n</details>\n",
+	} {
+		if preMergeReviewedFiles(body) {
+			t.Errorf("%s accepted", name)
+		}
+	}
+}
+
+func TestPreMergeWarningsContinueAfterABlankLine(t *testing.T) {
+	result := HostedFindingInventory{Complete: true}
+	d := findingDecoder{inventory: &result}
+	d.preMergeChecks(HostedReview{Body: "**Failed pre-merge checks (2)**\n\n- `Description check`\n\n- `Title check`\n\nMore.\n"})
+	if !result.Complete || len(result.CoverageLimits) != 2 {
+		t.Fatalf("%+v", result)
 	}
 }

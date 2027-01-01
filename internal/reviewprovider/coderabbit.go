@@ -50,8 +50,10 @@ const MaxFindingTitleBytes = 4 << 10
 const MaxFindingDetailBytes = 1 << 20
 
 const (
-	cliCaptureMax       = 16 << 20
-	cliLineMax          = 256 << 10
+	cliCaptureMax = 16 << 20
+	// One line holds a whole finding. JSON may encode even one ASCII
+	// byte as six bytes (for example, \u0061).
+	cliLineMax          = 6*MaxFindingDetailBytes + 256<<10
 	cliEventsMax        = 4096
 	cliFindingMax       = 100
 	cliReviewedFilesMax = 10000

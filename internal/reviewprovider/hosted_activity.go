@@ -161,7 +161,7 @@ func (g *GitHub) ObserveHostedActivity(ctx context.Context, repository, head str
 		if r.App.ID != selector.AppID || r.HeadSHA != head || !strings.EqualFold(r.Name, "CodeRabbit") {
 			continue
 		}
-		if !selector.TriggerAt.IsZero() && selector.CheckID != 0 && r.ID != selector.CheckID {
+		if selector.CheckID != 0 && r.ID != selector.CheckID {
 			continue
 		}
 		if r.Status == "in_progress" && slices.Contains(selector.EndedCheckIDs, r.ID) {
@@ -194,6 +194,11 @@ func (g *GitHub) ObserveHostedActivity(ctx context.Context, repository, head str
 			if matched {
 				return HostedActivity{State: "unproven", Reason: "activity_ambiguous", ObservedAt: observed}, nil
 			}
+		}
+		// Conclusion is optional lifecycle detail, not part of the inventory
+		// identity. Bound it on this selected surface before copying it.
+		if r.Conclusion != nil && !validIdentifierText(*r.Conclusion, 64) {
+			return HostedActivity{State: "unproven", Reason: "activity_not_proven"}, invalidResponse(false, http.StatusOK)
 		}
 		isActive := false
 		switch r.Status {

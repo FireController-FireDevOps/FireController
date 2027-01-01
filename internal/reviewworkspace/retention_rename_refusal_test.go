@@ -3,6 +3,7 @@ package reviewworkspace
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -170,5 +171,100 @@ func TestPruneContinuesPastARetiredTreeItCannotRemove(t *testing.T) {
 	}
 	if _, err := os.Lstat(stuck); err != nil {
 		t.Fatal("the stuck tree vanished", err)
+	}
+}
+
+// A checkout that stays stuck must not let the source caches grow for ever.
+func TestCacheRepackRunsWhileACheckoutStaysStuck(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("directory permissions do not refuse this user")
+	}
+	dir := t.TempDir()
+	root, marker := filepath.Join(dir, "isolated"), filepath.Join(dir, "repacked")
+	packs := filepath.Join(root, "repositories", "1.git", "objects", "pack")
+	locked := filepath.Join(root, "workspaces", ".retired-review_attempt_"+strings.Repeat("1", 32), "locked")
+	for _, path := range []string{packs, locked} {
+		if err := os.MkdirAll(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range cacheMaintenancePacks + 1 {
+		if err := os.WriteFile(filepath.Join(packs, fmt.Sprintf("%d.pack", i)), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git := filepath.Join(dir, "git")
+	if err := os.WriteFile(git, []byte("#!/bin/sh\n: > '"+marker+"'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(locked, "file"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(locked, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
+	m, err := New(root, git)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var reported error
+	done, err := m.StartPruning(ctx, func(context.Context, string) (bool, error) { return true, nil }, func(err error) {
+		reported = err
+		cancel()
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("worker did not stop")
+	}
+	if !errors.Is(reported, os.ErrPermission) {
+		t.Fatal("the stuck checkout was not reported", reported)
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatal("a stuck checkout stopped the cache repack", err)
+	}
+}
+
+// A full sweep's worth of refused checkouts must not hold back the rest for ever,
+// and must be tried again once the others have had their turn.
+func TestPruneReachesCheckoutsBehindASweepOfRefusals(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "isolated")
+	workspaces := filepath.Join(root, "workspaces")
+	for _, path := range []string{root, filepath.Join(root, "repositories"), workspaces} {
+		if err := os.Mkdir(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range 20 {
+		if err := os.Mkdir(filepath.Join(workspaces, fmt.Sprintf("review_attempt_%032x", i)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m := &Manager{root: root}
+	refused, blocked := map[string]bool{}, true
+	sweep := func() (int, error) {
+		return m.pruneWithRename(t.Context(), func(context.Context, string) (bool, error) { return true, nil }, func(r *os.Root, name, target string) error {
+			if blocked && (len(refused) < 16 || refused[name]) {
+				refused[name] = true
+				return &os.LinkError{Op: "rename", Old: name, New: target, Err: os.ErrPermission}
+			}
+			return r.Rename(name, target)
+		})
+	}
+	if n, err := sweep(); n != 0 || !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("first sweep removed=%d err=%v", n, err)
+	}
+	if n, err := sweep(); n != 4 || err != nil {
+		t.Fatalf("checkouts behind sixteen refusals: removed=%d err=%v", n, err)
+	}
+	blocked = false
+	if n, err := sweep(); n != 16 || err != nil {
+		t.Fatalf("released checkouts: removed=%d err=%v", n, err)
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -23,8 +24,12 @@ func TestProjectActionsJobLogTrimsEarliestExcerptsToTheAnswerBound(t *testing.T)
 	}
 	facts.Tail = facts.Excerpts[5][:40]
 	out, err := projectActionsJobLog(request, facts)
+	var omitted []int64
+	for i := range out.OmittedText {
+		omitted = append(omitted, int64(i*100000+25*400))
+	}
 	raw, _ := json.Marshal(out)
-	if err != nil || len(raw)+1 > ActionsJobLogBytes || out.OmittedText == 0 || len(out.Excerpts)+out.OmittedText != 6 || len(out.MoreFailures) != out.OmittedText || out.MoreFailures[0] != 25*400 || out.Tail == nil || out.Excerpts[len(out.Excerpts)-1].Offset != 500000 {
+	if err != nil || len(raw)+1 > ActionsJobLogBytes || out.OmittedText == 0 || len(out.Excerpts)+out.OmittedText != 6 || len(out.MoreFailures) != out.OmittedText || !slices.Equal(out.MoreFailures, omitted) || out.Tail == nil || out.Excerpts[len(out.Excerpts)-1].Offset != 500000 {
 		t.Fatal(len(raw), out.OmittedText, out.MoreFailures, err)
 	}
 	if _, err := projectActionsJobLog(request, reviewprovider.ActionsJobLog{JobID: 8}); err == nil {

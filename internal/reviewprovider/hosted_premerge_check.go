@@ -2,6 +2,7 @@ package reviewprovider
 
 import (
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -55,6 +56,8 @@ func completePreMergeCheckOnly(snapshot HostedPublicationSnapshot, result Hosted
 		case strings.Contains(strings.ToLower(line), "outside diff") ||
 			strings.Contains(strings.ToLower(line), "outside-diff") ||
 			strings.Contains(strings.ToLower(line), "additional comment") ||
+			strings.Contains(strings.ToLower(line), "minor comment") ||
+			strings.Contains(strings.ToLower(line), "duplicate comment") ||
 			strings.Contains(strings.ToLower(line), "nitpick"):
 			return false
 		}
@@ -83,14 +86,27 @@ func HostedCheckOnlyFinished(publication HostedPublication, headSHA, parentSHA, 
 }
 
 // CodeRabbit lists the files it reviewed in a "Files selected for processing:
-// N" summary. Its presence on a check-only review is the proof of code
+// N" summary. A complete list on a check-only review is the proof of code
 // coverage that a bare check report lacks.
-var hostedFilesSelected = regexp.MustCompile(`Files selected for processing: [1-9][0-9]{0,4}</summary>$`)
-
 func preMergeReviewedFiles(body string) bool {
-	for _, line := range publicationVisibleLines(body) {
-		if hostedFilesSelected.MatchString(line) {
-			return true
+	lines, sound := findingLines(body)
+	if !sound {
+		return false
+	}
+	for i := 0; i < len(lines); i++ {
+		line := lines[i]
+		if line.hidden || line.quote != 0 {
+			continue
+		}
+		if line.text == "<details>" {
+			if end, valid := findingBlock(lines, i, 0); valid && looseExample(lines, i, end) {
+				i = end
+				continue
+			}
+		}
+		if match := looseSelectedHeader.FindStringSubmatch(strings.TrimSpace(looseTag.ReplaceAllString(line.text, ""))); match != nil {
+			files := looseSelectedFiles(lines, i)
+			return len(files) > 0 && match[1] == strconv.Itoa(len(files))
 		}
 	}
 	return false
@@ -125,7 +141,7 @@ func (d *findingDecoder) preMergeChecks(review HostedReview) {
 			inList = true
 			continue
 		}
-		if !inList || text == "" && found == 0 {
+		if !inList || text == "" {
 			continue
 		}
 		match := hostedPreMergeItem.FindStringSubmatch(text)

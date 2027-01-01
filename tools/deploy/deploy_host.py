@@ -446,6 +446,20 @@ def replay_reviews(fcd, copy, captures, root, accept=False, custody_fds=()):
     return fields
 
 
+def promote_pending_replay(pending):
+    """Publish only results bound to this candidate before clearing its hold."""
+    expected = pending.get("replay_sha256")
+    if expected is None:
+        return
+    candidate = REPLAY_DIR / "candidate.json"
+    # A retry after rename but before selecting the generation is harmless.
+    result = candidate if candidate.exists() else REPLAY_DIR / "deployed.json"
+    if not result.is_file() or sha256(result) != expected:
+        raise DeployError("replay results do not match the pending release")
+    keep_replay_results(REPLAY_DIR)
+    _fsync_path(REPLAY_DIR, directory=True)
+
+
 def keep_replay_results(root):
     """The rolled-out build's readings become what the next build is held to."""
     candidate = root / "candidate.json"
@@ -912,6 +926,8 @@ def _select_verified_helper_generation_locked(selector, releases, source, fcd_sh
         record = helper_generation.verify_record(helper_generation.read_record(selector), releases)
         if record["pending"] is not None and record["pending"]["candidate"] != candidate:
             raise DeployError("pending rollout selects a different verified helper candidate")
+        if record["pending"] is not None:
+            promote_pending_replay(record["pending"])
         if record["current"] != candidate:
             return helper_generation.write_record(selector, candidate, record["current"])
         if record["pending"] is not None:
@@ -925,7 +941,7 @@ def _pending_controller_locked(record, source, image):
     """Return the recorded generation for an exact observed controller pair."""
     pending = record["pending"]
     prior = pending.get("prior_controller", record["current"])
-    # Redeploying one release names the same pair twice; either way it is live.
+    # The generation can be identical on redeploy. Settlement checks the rollout ID too.
     if (source, image) == (pending["candidate"]["source"], pending["image"]):
         return pending["candidate"]
     if (source, image) == (prior["source"], pending["old_image"]):
@@ -934,7 +950,7 @@ def _pending_controller_locked(record, source, image):
 
 
 def _begin_helper_rollout_locked(selector, releases, previous_source, previous_image, source, sha, image, *,
-                                 recover_crashloop=False, catalog=None):
+                                 recover_crashloop=False, catalog=None, rollout_id=None, replay_sha256=None):
     record = _record_or_none(selector, releases)
     if record is None:
         raise DeployError("active controller and helper generations must agree before rollout")
@@ -953,6 +969,10 @@ def _begin_helper_rollout_locked(selector, releases, previous_source, previous_i
             # Its identity comes only from the existing durable hold.
             helper_generation.verify_generation(prior, releases)
             pending["prior_controller"] = prior
+        if rollout_id is not None:
+            pending["rollout_id"] = rollout_id
+        if replay_sha256 is not None:
+            pending["replay_sha256"] = replay_sha256
         if catalog is not None:
             pending["catalog"] = catalog
         helper_generation.write_record(selector, record["current"], record["previous"], pending=pending)
@@ -1093,10 +1113,19 @@ def _settle_pending_rollout_locked(selector, releases, recover_crashloop=False):
         live, source, image = prior, prior["source"], pending["old_image"]
     catalog_restored = False
     outcome = "candidate" if live == pending["candidate"] else "prior"
+    if (source, image) == (prior["source"], pending["old_image"]) and outcome == "candidate":
+        observed = deployment["spec"]["template"].get("metadata", {}).get("annotations", {})
+        if "rollout_id" in pending:
+            if observed.get("firecontroller.dev/rollout-id") != pending["rollout_id"]:
+                outcome, live = "prior", prior
+        elif "catalog" in pending:
+            raise DeployError("cannot identify the catalog of this older interrupted redeploy")
     try:
         helper_generation.verify_generation(live, releases)
         if outcome == "prior":
             catalog_restored = restore_review_catalog(pending.get("catalog"))
+        else:
+            promote_pending_replay(pending)
         resume_admission()
         helper_generation.write_record(selector, live, record["previous"] if live == record["current"] else record["current"])
     except (OSError, ValueError, helper_generation.GenerationError) as error:
@@ -1224,6 +1253,9 @@ def verify(source, image):
     running = [p for p in pods if p["status"].get("phase") == "Running" and not p["metadata"].get("deletionTimestamp")]
     if len(running) != 1:
         raise DeployError("expected exactly one running controller pod")
+    marker = annotations.get("firecontroller.dev/rollout-id")
+    if marker and running[0]["metadata"].get("annotations", {}).get("firecontroller.dev/rollout-id") != marker:
+        raise DeployError("running controller has not switched to the new rollout")
     status = next(c for c in running[0]["status"]["containerStatuses"] if c["name"] == "controller")
     digest = image.split("@", 1)[1]
     if not status.get("ready") or digest not in status.get("imageID", ""):
@@ -1573,6 +1605,8 @@ def main(argv=None):
         p.error("detaching CodeRabbit requires an exact volume name")
     if not 0 <= a.drain_seconds <= 3600:
         p.error("drain seconds must be from 0 through 3600")
+    if a.backup_keep is not None and not 1 <= a.backup_keep <= 1000:
+        p.error("managed backup count must be from 1 through 1000")
     if a.backup_max_bytes is not None and not 0 < a.backup_max_bytes <= (1 << 40):
         p.error("managed backup byte budget must be from 1 through 1099511627776")
     if a.detach_coderabbit_mount is not None and not a.require_idle:
@@ -1710,13 +1744,16 @@ def main(argv=None):
             rollout_cmd.extend(["--switch-review-catalog", str(catalog)])
         prepare_review_catalog(catalog, staged_catalog)
         rollout_cmd.extend(["--namespace", NAMESPACE, "--deployment", DEPLOYMENT, "--kubectl", *KUBECTL_COMMAND])
+        rollout_id = uuid.uuid4().hex
+        replay = REPLAY_DIR / "candidate.json"
         _begin_helper_rollout_locked(HELPER_SELECTOR, HELPER_RELEASES, old_source, old_image,
                                      a.source, a.fcd_sha256, a.image,
                                      recover_crashloop=a.recover_crashloop,
+                                     rollout_id=rollout_id, replay_sha256=sha256(replay) if replay.is_file() else None,
                                      catalog=catalog_switch_intent(catalog, staged_catalog))
         rollback = {"rollback_image": old_image, "rollback_snapshot": str(snap)}
         try:
-            rollout_env = {**os.environ, "FC_ROLLOUT_CUSTODY_FDS": ",".join(map(str, lock_descriptors))}
+            rollout_env = {**os.environ, "FC_ROLLOUT_ID": rollout_id, "FC_ROLLOUT_CUSTODY_FDS": ",".join(map(str, lock_descriptors))}
             rollout = subprocess.run(rollout_cmd, capture_output=True, text=True,
                                      timeout=a.drain_seconds + 600, pass_fds=lock_descriptors, env=rollout_env)
         except (DeployError, OSError, ValueError, subprocess.SubprocessError) as error:
@@ -1739,10 +1776,6 @@ def main(argv=None):
             return _fail_rollout_locked("helper_selection_failed", error=str(error)[:300], **rollback)
         log("verified", source=a.source, image=a.image, assets=assets,
             helper_generation=selected["current"]["source"], **checked)
-        try:
-            keep_replay_results(REPLAY_DIR)
-        except OSError as e:
-            log("replay_results_not_kept", error=str(e)[:200])
         try:
             log("pruned", **prune_after_deploy({a.image.split("@", 1)[1], old_image.split("@", 1)[1]}
                                               | recent_release_images(),

@@ -48,6 +48,7 @@ type Error struct {
 	FailureStage   FailureStage
 	Code           string
 	OutcomeUnknown bool
+	billingActive  bool
 }
 
 func (e *Error) Error() string {
@@ -83,6 +84,9 @@ type Capture struct {
 	Started  bool
 	// Exited proves Wait returned and cleanup of the owned process group succeeded.
 	Exited bool
+	// Interrupted records that a started review did not end cleanly, even if
+	// its process later exited. It is kept with the capture across a restart.
+	Interrupted bool
 }
 
 type Runner struct {
@@ -93,6 +97,7 @@ type Runner struct {
 	permits         map[workspaceKey]*usagePermit
 	usageGeneration map[workspaceKey]uint64
 	nextGeneration  uint64
+	refusedAt       map[string]uint64 // latest refused check per repository
 	usageTimeout    time.Duration
 	now             func() time.Time
 	home            string // configured HOME, the source of login files
@@ -153,7 +158,7 @@ func New(manager *reviewworkspace.Manager, executable string, authenticationEnvi
 	}
 	env = append(env, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_TERMINAL_PROMPT=0", "GIT_PAGER=cat", "LANG=C.UTF-8", "NO_COLOR=1")
 	home := authenticationEnvironment["HOME"]
-	runner := &Runner{home: home, manager: manager, executable: resolved, env: env, now: time.Now, usageTimeout: usageTimeout, permits: map[workspaceKey]*usagePermit{}, usageGeneration: map[workspaceKey]uint64{}}
+	runner := &Runner{home: home, manager: manager, executable: resolved, env: env, now: time.Now, usageTimeout: usageTimeout, permits: map[workspaceKey]*usagePermit{}, usageGeneration: map[workspaceKey]uint64{}, refusedAt: map[string]uint64{}}
 	for _, option := range options {
 		if option == nil {
 			return nil, processError("configuration_invalid", false)
@@ -229,13 +234,20 @@ func (r *Runner) Usage(ctx context.Context, workspace reviewworkspace.Workspace,
 			}
 		case <-commandCtx.Done():
 		}
-		if errors.Is(commandCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
+		// An answer that arrived in time stays good, even if storing a refreshed
+		// login afterwards ran past the deadline.
+		if err != nil && errors.Is(commandCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
 			return Usage{}, &Error{Code: "usage_unavailable", FailureStage: FailureStageTimeout}
 		}
 	}
 	if err != nil {
 		if ctx.Err() != nil {
 			return Usage{}, processError("usage_unavailable", false)
+		}
+		if errors.As(err, &failure) && failure.billingActive {
+			r.mu.Lock()
+			r.dropOlderPermits(key, generation)
+			r.mu.Unlock()
 		}
 		return Usage{}, err
 	}
@@ -253,10 +265,30 @@ func (r *Runner) Usage(ctx context.Context, workspace reviewworkspace.Workspace,
 	// Negative allowance is retained by callers too, so it must share the
 	// same latest-query fence as a positive one-use permit.
 	if usage.Remaining == 0 {
+		r.dropOlderPermits(key, generation)
 		return usage, processError("rate_limited", false)
+	}
+	// A later check of this repository may have been refused while this older one
+	// was still being answered.
+	if generation < r.refusedAt[key.repositoryCanonical] {
+		return Usage{}, processError("usage_unavailable", false)
 	}
 	r.permits[key] = &usagePermit{workspace: key, issued: r.now()}
 	return usage, nil
+}
+
+// dropOlderPermits is called under r.mu. Included reviews and billing belong to
+// the repository, so a check that refuses them also withdraws the unused permits
+// that other workspaces of that repository got from earlier checks. Earlier
+// checks still being answered may not issue one either.
+func (r *Runner) dropOlderPermits(key workspaceKey, generation uint64) {
+	r.refusedAt[key.repositoryCanonical] = max(r.refusedAt[key.repositoryCanonical], generation)
+	for other := range r.permits {
+		if other.repositoryCanonical == key.repositoryCanonical && r.usageGeneration[other] < generation {
+			delete(r.permits, other)
+			delete(r.usageGeneration, other)
+		}
+	}
 }
 
 func (r *Runner) readUsage(ctx context.Context, workspace reviewworkspace.Workspace, repository, organization string) (Usage, error) {
@@ -265,6 +297,12 @@ func (r *Runner) readUsage(ctx context.Context, workspace reviewworkspace.Worksp
 		usage, err := parseUsage(result.capture.Stdout, repository, organization)
 		if errors.Is(err, errUsageLookupFailed) {
 			return Usage{}, &Error{Code: "usage_unavailable", FailureStage: FailureStageLookupFailed}
+		}
+		// A partial report may exit 1. It cannot grant a permit, but an
+		// explicit billing refusal still withdraws earlier permits.
+		var refusal *Error
+		if errors.As(err, &refusal) && refusal.billingActive {
+			return Usage{}, &Error{Code: "usage_unavailable", FailureStage: FailureStageResponseUnproven, billingActive: true}
 		}
 		if result.capture.ExitCode == 0 {
 			if err != nil {
@@ -311,19 +349,27 @@ func (r *Runner) ReviewWithStart(ctx context.Context, workspace reviewworkspace.
 	key := keyFor(workspace)
 	r.mu.Lock()
 	permit := r.permits[key]
-	if permit != nil {
-		delete(r.permits, key)
-		delete(r.usageGeneration, key)
-	}
 	r.mu.Unlock()
-	if permit == nil || permit.workspace != key || r.now().Before(permit.issued) || r.now().Sub(permit.issued) > permitLifetime {
+	if permit == nil || permit.workspace != key {
 		return Capture{}, processError("permit_required", false)
 	}
+	// Failure during preparation still consumes this permit, never a newer one.
+	defer func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if r.permits[key] == permit {
+			delete(r.permits, key)
+			delete(r.usageGeneration, key)
+		}
+	}()
 	args := []string{"review", "--agent", "--committed", "--base", workspace.ComparisonRef}
 	if len(instructions) == 1 && filepath.IsAbs(instructions[0]) && !strings.HasPrefix(filepath.Clean(instructions[0])+string(filepath.Separator), filepath.Clean(workspace.Directory)+string(filepath.Separator)) {
 		args = append(args, "-c", instructions[0])
 	}
-	result := r.run(ctx, workspace.Directory, args, maxReviewOutput, maxErrorOutput, onStart)
+	result := r.runWithPermit(ctx, workspace.Directory, args, maxReviewOutput, maxErrorOutput, permit, onStart)
+	if errors.Is(result.err, errPermitWithdrawn) {
+		return result.capture, processError("permit_required", false)
+	}
 	if err := r.manager.Verify(ctx, workspace); err != nil {
 		if ctx.Err() != nil {
 			return result.capture, processError("process_failed", result.capture.Started)
@@ -342,6 +388,32 @@ type runResult struct {
 }
 
 func (r *Runner) run(ctx context.Context, directory string, args []string, stdoutLimit, stderrLimit int, onStart ...func(time.Time)) runResult {
+	return r.runWithPermit(ctx, directory, args, stdoutLimit, stderrLimit, nil, onStart...)
+}
+
+var errPermitWithdrawn = errors.New("review permit withdrawn")
+
+// Keep an unused permit revocable during HOME and pipe preparation. Only
+// process creation itself must be serialized with a concurrent refusal.
+func (r *Runner) start(command *exec.Cmd, permit *usagePermit) error {
+	if permit == nil {
+		return command.Start()
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	key := permit.workspace
+	if r.permits[key] != permit {
+		return errPermitWithdrawn
+	}
+	delete(r.permits, key)
+	delete(r.usageGeneration, key)
+	if age := r.now().Sub(permit.issued); age < 0 || age > permitLifetime {
+		return errPermitWithdrawn
+	}
+	return command.Start()
+}
+
+func (r *Runner) runWithPermit(ctx context.Context, directory string, args []string, stdoutLimit, stderrLimit int, permit *usagePermit, onStart ...func(time.Time)) runResult {
 	commandCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	command := exec.CommandContext(commandCtx, r.executable, args...)
@@ -375,7 +447,7 @@ func (r *Runner) run(ctx context.Context, directory string, args []string, stdou
 	defer errRead.Close()
 	defer errWrite.Close()
 	command.Stdout, command.Stderr = outWrite, errWrite
-	if err := command.Start(); err != nil {
+	if err := r.start(command, permit); err != nil {
 		return runResult{capture: Capture{Stdout: out.Bytes(), Stderr: stderr.Bytes(), ExitCode: -1}, err: err}
 	}
 	// The child now holds its own writer descriptors. Any later EOF must
@@ -532,6 +604,12 @@ func parseUsage(data []byte, expectedRepository, expectedOrganization string) (U
 	if json.Unmarshal(root["billingPeriod"], &billing) != nil || billing == nil || hasAliases(billing, "state", "reason", "usageBillingStatus") {
 		return zero, processError("usage_unavailable", false)
 	}
+	var billingState, billingStatus string
+	billingKnown := decodeExact(billing, "state", &billingState) == nil && decodeExact(billing, "usageBillingStatus", &billingStatus) == nil && billingState == "available"
+	// Active billing refuses the repository even when the quota lookup failed.
+	if billingKnown && billingStatus == "active" {
+		return zero, &Error{Code: "usage_unavailable", billingActive: true}
+	}
 	if event.Status == "unavailable" || event.Status == "partial" {
 		var quota map[string]json.RawMessage
 		if json.Unmarshal(root["includedReviews"], &quota) == nil &&
@@ -542,8 +620,7 @@ func parseUsage(data []byte, expectedRepository, expectedOrganization string) (U
 	if event.Status != "complete" && event.Status != "partial" {
 		return zero, processError("usage_unavailable", false)
 	}
-	var billingState, billingStatus string
-	if decodeExact(billing, "state", &billingState) != nil || decodeExact(billing, "usageBillingStatus", &billingStatus) != nil || billingState != "available" || billingStatus != "inactive" {
+	if !billingKnown || billingStatus != "inactive" {
 		return zero, processError("usage_unavailable", false)
 	}
 	var raw json.RawMessage

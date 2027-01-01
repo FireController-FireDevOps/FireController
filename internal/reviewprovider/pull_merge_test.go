@@ -17,10 +17,12 @@ func TestPullMergeGraphQLPinsAndClassifiesActions(t *testing.T) {
 		name, action, mutation, method, refusal, code string
 		errorType                                     string // UNPROCESSABLE unless given; "none" leaves it out.
 		merge, squash, rebase, partial, unknown       bool
+		ghost                                         bool
 	}{
 		{name: "arm prefers merge", action: "enable", mutation: "enablePullRequestAutoMerge", method: "MERGE", merge: true, squash: true, rebase: true},
 		{name: "direct squash", action: "merge", mutation: "mergePullRequest", method: "SQUASH", squash: true, rebase: true},
 		{name: "rebase only", action: "merge", mutation: "mergePullRequest", method: "REBASE", rebase: true},
+		{name: "auto-merge by a deleted account", action: "disable", mutation: "disablePullRequestAutoMerge", ghost: true},
 		{name: "disarm", action: "disable", mutation: "disablePullRequestAutoMerge"},
 		{name: "already clean", action: "enable", mutation: "enablePullRequestAutoMerge", merge: true, method: "MERGE", refusal: "Pull request Pull request is in clean status", code: "github_merge_clean"},
 		{name: "optional checks failing", action: "enable", mutation: "enablePullRequestAutoMerge", merge: true, method: "MERGE", refusal: "Pull request Pull request is in unstable status", code: "github_merge_clean"},
@@ -39,6 +41,9 @@ func TestPullMergeGraphQLPinsAndClassifiesActions(t *testing.T) {
 			pair := metadataPairFixture()["data"].(map[string]any)["repository"].(map[string]any)
 			pull := pair["p0"].(map[string]any)
 			pull["id"] = "PR_synthetic7"
+			if tc.ghost {
+				pull["autoMergeRequest"] = map[string]any{"mergeMethod": "SQUASH", "enabledBy": nil, "enabledAt": "2026-12-11T08:00:00Z"}
+			}
 			var writes atomic.Int64
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				var req struct {

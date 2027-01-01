@@ -128,6 +128,8 @@ def main(argv=None):
         p.error("detaching CodeRabbit requires an exact volume name")
     if not 0 <= a.drain_seconds <= 3600:
         p.error("drain seconds must be from 0 through 3600")
+    if a.backup_keep is not None and not 1 <= a.backup_keep <= 1000:
+        p.error("managed backup count must be from 1 through 1000")
     if a.backup_max_bytes is not None and not 0 < a.backup_max_bytes <= (1 << 40):
         p.error("managed backup byte budget must be from 1 through 1099511627776")
     pinned = os.environ.get(PINNED_ENV)
@@ -892,6 +894,9 @@ def install_restore_proof(git, source, tmp, ssh, host, remote, data_root=DATA_RO
     staged = {f: shlex.quote(remote + "/" + f) for f in names}
     tools = shlex.quote(data_root + "/operator-health-tools")
     run(ssh + [" && ".join([
+        "test -s " + shlex.quote(data_root + "/operator-offsite-v1/google/offsite.json")
+        + " && test -d " + shlex.quote(data_root + "/operator-offsite-v1/google/state")
+        + " || { echo 'Configure the Google restore proof destination and state directory first' >&2; exit 1; }",
         "install -d -m 0700 " + shlex.quote(data_root + "/restore-proof-work") + " " + tools
         + " " + shlex.quote(data_root + "/database-copies"),
         "install -m 0700 " + staged[RESTORE_PROOF[0]] + " " + shlex.quote(data_root + "/operator-health-tools/restore_proof.py"),
@@ -945,7 +950,7 @@ def prepare_client_bundles(source, output, settings, platforms):
     if go is None:
         raise SystemExit('no Go toolchain found to build the client bundles; install Go, set "go" in the deploy '
                          'settings, or set "clients": {"platforms": []} to offer none')
-    env = {**os.environ, "PATH": str(Path(go).parent) + os.pathsep + os.environ.get("PATH", "")}
+    env = {**os.environ, "FC_BUNDLE_GO": str(go), "PATH": str(Path(go).parent) + os.pathsep + os.environ.get("PATH", "")}
     run([sys.executable, str(REPO / "tools/release/package-clients.py"), "build-server-bundles",
          "--source", source, "--output", str(output), "--platforms", *platforms], cwd=REPO, env=env, stdout=subprocess.DEVNULL)
 

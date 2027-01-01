@@ -72,6 +72,9 @@ func TestHostedOutsidePictureKeepsUnknownIconsAndInventoryGuardsClosed(t *testin
 			got := f.extract(t)
 			if layoutOnly("unknown_wrapper", "repeated_picture", "nonempty_alt", "wrong_scheme", "extra_attribute", "missing_title", "unbalanced_blockquote", "unclosed_picture")[name] {
 				requireLayoutTolerated(t, got)
+				if kept := got.Findings; len(kept) != 5 || hostedFindingLocation(kept[4]) != "engine/queue.go:12-15" {
+					t.Fatalf("finding lost or moved: %+v", kept)
+				}
 				return
 			}
 			if got.Complete || got.Reason == "finding_inventory_complete" || got.Publication.State != "attributed" {

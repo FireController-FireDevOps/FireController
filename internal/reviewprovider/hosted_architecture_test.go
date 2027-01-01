@@ -3,10 +3,12 @@ package reviewprovider
 import (
 	"encoding/json"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func readArchitectureFixture(t *testing.T, name string) string {
@@ -237,6 +239,10 @@ func TestArchitectureOnlyStandingSummarySettles(t *testing.T) {
 	wrong := strings.Replace(readArchitectureFixture(t, "coderabbit-standing-architecture-only-165.md"), "up to <code>073c9</code>", "up to <code>9b495</code>", 1)
 	if _, ok := parseStandingZero(wrong); ok {
 		t.Fatal("architecture label for another head accepted")
+	}
+	example := regexp.MustCompile(`(?m)^<summary><strong>Security architecture risk:.*$`).ReplaceAllString(readArchitectureFixture(t, "coderabbit-standing-architecture-only-165.md"), "~~~html\n$0\n~~~")
+	if _, ok := architectureRiskHead(example); ok {
+		t.Fatal("architecture label in an example accepted")
 	}
 }
 
@@ -486,5 +492,81 @@ func TestStandingSummaryInlineCodeTagSettles(t *testing.T) {
 	// A real unclosed tag outside inline code still fails closed.
 	if _, ok := parseStandingZero(strings.Replace(summary, "`protos/<service>/` selects", "protos/<service>/ selects", 1)); ok {
 		t.Fatal("unclosed tag accepted")
+	}
+}
+
+func TestArchitectureRowKeepsItsCode(t *testing.T) {
+	body := readArchitectureFixture(t, "coderabbit-review-architecture-170.md")
+	for _, fence := range []string{"```", "~~~"} {
+		code := fence + "go\n\tif x {\n" + architectureRowStart + "\n" + fence
+		rows, ok := architectureRows(strings.Replace(body, architectureRowEnd, code+"\n"+architectureRowEnd, 1))
+		if !ok || len(rows) != 1 || !strings.Contains(rows[0].Text, code) {
+			t.Fatal(fence, ok, rows)
+		}
+	}
+}
+
+func TestStandingArchitectureRefusesAFindingAfterTheList(t *testing.T) {
+	const list = "<!-- architecture_review_start -->\n**Architecture findings**\n- **Minor · security · observed:** One.\n\nClosing words.\n"
+	const end = "<!-- architecture_review_end -->"
+	if items, _, ok := standingArchitecture(list + "- an ordinary bullet\n" + end); !ok || len(items) != 1 {
+		t.Fatal(ok, items)
+	}
+	if _, _, ok := standingArchitecture(list + "- **Major · security · observed:** Two.\n" + end); ok {
+		t.Fatal("a later finding disappeared")
+	}
+}
+
+func TestArchitectureContextOutsideInlineCommentsIsRefused(t *testing.T) {
+	const block = "<details>\n<summary>&nbsp;&nbsp;Architecture context</summary>\n" + architectureRowStart + "\nx\n" + architectureRowEnd + "\n</details>\n"
+	if _, sound := withoutInlineArchitectureContext("#### Inline Comments\n" + block + block); !sound {
+		t.Fatal("context of inline items refused")
+	}
+	if _, sound := withoutInlineArchitectureContext("#### Inline Comments\n" + block + "\n#### Other\n" + block); sound {
+		t.Fatal("a later section's row disappeared")
+	}
+}
+
+func TestSizeLimitOutranksAnEarlierReason(t *testing.T) {
+	result := HostedFindingInventory{Complete: true}
+	d := findingDecoder{inventory: &result}
+	d.fail("finding_format_unsupported")
+	d.fail("finding_title_limit")
+	d.fail("finding_count_mismatch")
+	if result.Reason != "finding_title_limit" {
+		t.Fatal(result.Reason)
+	}
+}
+
+func TestLongTitlesFitTheEvidenceLimit(t *testing.T) {
+	wide := strings.Repeat("界", 300)
+	for _, title := range []string{architectureHostedFinding(ArchitectureFinding{Severity: "Minor", Text: wide[:180*3]}, 1).Title, architectureHostedFinding(ArchitectureFinding{Severity: "Minor", Text: wide}, 1).Title, fallbackSentence(wide)} {
+		if len(title) > maxHostedTitleBytes || !utf8.ValidString(title) || !strings.HasSuffix(title, "界…") {
+			t.Errorf("%d bytes: %q", len(title), title)
+		}
+	}
+}
+
+func TestLegacyArchitectureRowsIgnoreHTMLExamples(t *testing.T) {
+	const row = "### Architecture review (1)\n" + architectureRowStart + "\n<sub><picture>alt=\"Minor\"</picture></sub> Title\n" + architectureRowEnd
+	for _, tag := range []string{"pre", "blockquote", "code"} {
+		example := "<" + tag + ">\n" + row + "\n</" + tag + ">"
+		if rows, ok := legacyArchitectureRows(example); !ok || len(rows) != 0 {
+			t.Errorf("%s counted a sample", tag)
+		}
+		real := strings.Replace(row, architectureRowEnd, example+"\n"+architectureRowEnd, 1)
+		if rows, ok := legacyArchitectureRows(real); !ok || len(rows) != 1 || !strings.Contains(rows[0].Text, example) {
+			t.Errorf("%s lost example in finding", tag)
+		}
+	}
+}
+
+func TestSummarySizeLimitOutranksEarlierBadInline(t *testing.T) {
+	f := hfNew(t, nil, hfOutsideCategory(1, hfOutside(2, "a/source.go", "4", strings.Repeat("界", 200))))
+	result := HostedFindingInventory{Reason: "finding_format_unsupported"}
+	d := findingDecoder{inventory: &result, seen: map[string]bool{}}
+	d.summary(f.snapshot.Reviews[0], true)
+	if result.Complete || result.Reason != "finding_title_limit" {
+		t.Fatal(result.Reason)
 	}
 }

@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -45,10 +46,16 @@ func (e *operationalError) Unwrap() error { return e.cause }
 // Manager owns its private workspace layout and a resolved operator Git executable.
 type Manager struct {
 	pruning   atomic.Bool
+	refused   map[string]bool // checkouts to pass over until a sweep finishes; owned by pruning
 	root      string
 	git       string
 	env       []string
 	fetchGate chan struct{}
+	// Register foreground interest before waiting for the gate, so another
+	// cache cannot start maintenance while a fetch waits for Git to exit.
+	cacheMu         sync.Mutex
+	fetchers        int
+	stopMaintenance context.CancelCauseFunc
 }
 
 // Workspace identifies the exact source and comparison prepared for an attempt.

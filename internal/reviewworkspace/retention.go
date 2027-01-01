@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -62,8 +63,13 @@ func (m *Manager) pruneSweepWithRename(ctx context.Context, disposable func(cont
 	removed := 0
 	var localRefusal *checkoutRefusal
 	refusals := 0
+	earlier := maps.Clone(m.refused)
 	// refuse reports whether this sweep met its limit of refused checkouts.
-	refuse := func(err error) bool {
+	refuse := func(id string, err error) bool {
+		if m.refused == nil {
+			m.refused = make(map[string]bool)
+		}
+		m.refused[id] = true
 		if localRefusal == nil {
 			localRefusal = &checkoutRefusal{cause: err}
 		}
@@ -94,6 +100,10 @@ func (m *Manager) pruneSweepWithRename(ctx context.Context, disposable func(cont
 				if !strings.HasPrefix(id, "review_attempt_") || !lowerHex(strings.TrimPrefix(id, "review_attempt_"), 32) || !entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
 					continue
 				}
+				// Refused before a sweep that stopped early: let the others go first.
+				if earlier[id] {
+					continue
+				}
 				allowed, err := disposable(ctx, id)
 				if err != nil {
 					return removed, nil, err
@@ -117,7 +127,7 @@ func (m *Manager) pruneSweepWithRename(ctx context.Context, disposable func(cont
 						if !unchangedRenameRefusal(root, name, retired, before, err) {
 							return removed, nil, err
 						}
-						if refuse(err) {
+						if refuse(id, err) {
 							return removed, localRefusal, nil
 						}
 						continue
@@ -133,7 +143,7 @@ func (m *Manager) pruneSweepWithRename(ctx context.Context, disposable func(cont
 					if ctx.Err() != nil || !errors.Is(err, os.ErrPermission) {
 						return removed, nil, err
 					}
-					if refuse(err) {
+					if refuse(id, err) {
 						return removed, localRefusal, nil
 					}
 					continue
@@ -151,6 +161,8 @@ func (m *Manager) pruneSweepWithRename(ctx context.Context, disposable func(cont
 			}
 		}
 	}
+	// Everything had its turn, so the next sweep tries the refused ones again.
+	clear(m.refused)
 	return removed, localRefusal, nil
 }
 
@@ -291,14 +303,17 @@ func (m *Manager) StartPruningWithMaintenance(ctx context.Context, disposable fu
 			// Cache repacks get their own budget and run at most hourly. A check
 			// that met live work is repeated on the next pass, so a busy day
 			// cannot keep missing the quiet minutes.
-			if now := time.Now(); err == nil && ctx.Err() == nil && now.Sub(cachesChecked) >= cacheCheckInterval {
+			// A checkout that cannot be removed says nothing about the caches.
+			_, refusedOnly := err.(*checkoutRefusal)
+			if now := time.Now(); (err == nil || refusedOnly) && ctx.Err() == nil && now.Sub(cachesChecked) >= cacheCheckInterval {
 				span, cancelSpan := context.WithTimeout(ctx, cacheMaintenanceSpan)
-				_, err = m.MaintainCaches(span, now)
+				_, cacheErr := m.MaintainCaches(span, now)
 				cancelSpan()
-				if errors.Is(err, errCachesBusy) {
-					err = nil
-				} else {
+				if !errors.Is(cacheErr, errCachesBusy) {
 					cachesChecked = now
+					if cacheErr != nil {
+						err = errors.Join(err, cacheErr)
+					}
 				}
 			}
 			if err != nil && ctx.Err() == nil && report != nil {

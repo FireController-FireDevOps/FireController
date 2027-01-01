@@ -153,7 +153,7 @@ func logStorage(t *testing.T, log string, slowHead bool) (*GitHub, func()) {
 			http.Redirect(w, r, server.URL+"/storage/job-logs.txt", http.StatusFound)
 		case "/storage/job-logs.txt":
 			if slowHead && strings.HasPrefix(r.Header.Get("Range"), "bytes=0-") {
-				w.Header().Set("Content-Range", fmt.Sprintf("bytes 0-%d/%d", len(log)/2, len(log)))
+				w.Header().Set("Content-Range", fmt.Sprintf("bytes %s/%d", strings.TrimPrefix(r.Header.Get("Range"), "bytes="), len(log)))
 				w.WriteHeader(http.StatusPartialContent)
 				_, _ = w.Write([]byte(log[:1000]))
 				w.(http.Flusher).Flush()
@@ -205,7 +205,10 @@ func TestReadActionsJobLogReturnsTheEndAndAResumeOffsetWhenTheStartIsSlow(t *tes
 		t.Fatal(got.Failures, len(got.Excerpts), got.ResumeOffset, got.TotalBytes, err)
 	}
 	// Resuming scans the unscanned middle for failures from that offset.
-	middle := strings.Index(log, "early line\n") + len("early line\n")
+	middle := int(got.ResumeOffset)
+	if middle == 0 || log[middle-1] != '\n' {
+		t.Fatal("resume offset is not after a whole scanned line:", middle)
+	}
 	resumed, err := g.ReadActionsJobLog(t.Context(), "owner/repo", 20, 77, -1, int64(middle))
 	if err != nil || resumed.ResumeOffset != -1 || resumed.Failures != 1 || resumed.TotalBytes != int64(len(log)) || resumed.ScannedBytes != int64(len(log)-middle) {
 		t.Fatal(resumed.ResumeOffset, resumed.Failures, resumed.ScannedBytes, err)
@@ -331,7 +334,7 @@ func TestReadActionsJobLogDoesNotDoubleCountTailWhenPrefixRangeIsIgnored(t *test
 			}
 			if err != nil || got.Failures != 2 || got.TotalLines != 5 ||
 				got.ScannedBytes != int64(len(contents)) || got.ResumeOffset != -1 ||
-				len(got.Tail) != 2 || got.Tail[0].Offset != tailFirst {
+				len(got.Tail) != 5 || got.Tail[0].Offset != 0 || got.Tail[3].Offset != tailFirst {
 				t.Fatalf("invalid disjoint summary: %+v, %v", got, err)
 			}
 		})

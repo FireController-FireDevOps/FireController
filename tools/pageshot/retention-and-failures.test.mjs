@@ -6,6 +6,30 @@ import path from 'node:path';
 import test from 'node:test';
 import { observeFailures } from './capture.mjs';
 import { prune } from './retention.mjs';
+import { openStream } from './traffic-events.mjs';
+
+test('the stream sampler uses the project and session issued at sign-in', async (t) => {
+  const origin = 'https://controller.example';
+  let seen = 0, session;
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    seen++;
+    if (seen === 1) {
+      session = JSON.parse(options.body).session_id;
+      return Response.json({ project_id: 'project_1', instance_id: 'test', session_id: session,
+        allow_writes: false, can_edit_presentation: false }, {
+        headers: { 'Set-Cookie': '__Host-fc-browser-' + session + '=sample; Path=/; Secure' },
+      });
+    }
+    assert.equal(options.headers.Cookie, '__Host-fc-browser-' + session + '=sample');
+    assert.equal(options.headers['X-FC-Browser-Session'], session);
+    const base = origin + '/api/v1/projects/project_1';
+    if (url === base + '/presentation') return Response.json({ event_cursor: 'start' });
+    assert.equal(url, base + '/project-events/stream?cursor=start&limit=25');
+    return new Response('', { headers: { 'Content-Type': 'text/event-stream' } });
+  });
+  await openStream({ origin, project: 'handle', token: 'test', instance: 'test' });
+  assert.equal(seen, 3);
+});
 
 const old = new Date(Date.now() - 3600e3);
 const writeOld = async (file) => {
