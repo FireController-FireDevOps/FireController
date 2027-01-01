@@ -586,18 +586,6 @@ func TestReviewTopologyBackupRefusesResealedTerminalBranchClaim(t *testing.T) {
 	}
 }
 
-// A predecessor without a run-order basis cannot have the current nonworker
-// front installed; backup inspection rejects that combination.
-const removeNonworkerFrontFixtureSQL = `DROP TABLE review_nonworker_run_front;
- DROP TABLE review_nonworker_front_pulls;
- DELETE FROM metadata WHERE key='schema:review_current_nonworker_front';`
-
-// Drop topology and its later derived projections when reconstructing v15.
-const downgradeReviewSizeCompletionToV15FixtureSQL = removeNonworkerFrontFixtureSQL + `DROP TABLE review_topology_claims;
- DROP TABLE review_run_order_bases; DROP TABLE review_run_order_transitions; DROP TABLE review_worker_run_front; DROP TABLE review_worker_run_totals; DROP TABLE review_delivery_child_candidates;
- DELETE FROM metadata WHERE key='schema:review_run_order_basis';
- UPDATE metadata SET value='15' WHERE key='schema:reviews';`
-
 func TestReviewSizeCompletionInventoryCurrentRoundTrip(t *testing.T) {
 	f := historyInventoryCompletionFixture(t)
 	if _, err := f.store.DB().Exec(`INSERT INTO metadata(key,value) VALUES(?,'2')`, core.ReviewHistoryFloorPrefix+f.project); err != nil {

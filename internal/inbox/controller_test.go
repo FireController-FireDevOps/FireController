@@ -514,23 +514,6 @@ func TestControllerNoticeRejectsActorOutsideReplayContract(t *testing.T) {
 	}
 }
 
-func requireInboxStamp(t *testing.T, f *fixture, want string) {
-	t.Helper()
-	var got string
-	if err := f.store.DB().QueryRowContext(t.Context(), `SELECT value FROM metadata WHERE key='schema:inbox'`).Scan(&got); err != nil || got != want {
-		t.Fatalf("inbox stamp = %q, want %q (%v)", got, want, err)
-	}
-}
-
-func assertInboxCurrentStartupRefused(t *testing.T, f *fixture) {
-	t.Helper()
-	var failure *core.Error
-	if err := inbox.EnsureSchema(t.Context(), f.store); !errors.As(err, &failure) || failure.Code != "schema_invalid" {
-		t.Fatalf("incompatible current Inbox startup returned %v", err)
-	}
-	requireInboxStamp(t, f, strconv.Itoa(inbox.WorkerCreationSchemaVersion))
-}
-
 func TestControllerInboxDeliveryAndHandlingRefuseInconsistentNoticeRoot(t *testing.T) {
 	f := setup(t)
 	id := controllerNotice(t, f, "selected-notice", f.recipient, "Fixture selected notice")

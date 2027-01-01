@@ -20,9 +20,6 @@ const (
 	outboxUnreadWhere         = "origin_kind='worker' AND outbox_state<2"
 	outboxUnacknowledgedWhere = "origin_kind='worker' AND outbox_state<3"
 
-	outboxRefreshNew = "UPDATE inbox_messages SET outbox_state=CASE WHEN NEW.acknowledged=1 THEN 3 WHEN NEW.seen=1 THEN 2 ELSE 1 END WHERE project_id=NEW.project_id AND id=NEW.message_id AND recipient_worker_id=NEW.worker_id;"
-	outboxClearOld   = "UPDATE inbox_messages SET outbox_state=0 WHERE project_id=OLD.project_id AND id=OLD.message_id AND recipient_worker_id=OLD.worker_id"
-
 	outboxExpectedFromReceipt = "COALESCE((SELECT CASE WHEN s.acknowledged=1 THEN 3 WHEN s.seen=1 THEN 2 ELSE 1 END FROM inbox_recipient_state s WHERE s.project_id=m.project_id AND s.message_id=m.id AND s.worker_id=m.recipient_worker_id),0)"
 )
 

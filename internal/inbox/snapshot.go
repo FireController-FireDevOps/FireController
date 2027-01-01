@@ -55,12 +55,6 @@ func IsSnapshotReadUnavailable(err error) bool {
 	return false
 }
 
-type inboxSchemaReadUnavailable struct{ error }
-
-func (e inboxSchemaReadUnavailable) Unwrap() []error {
-	return []error{e.error, ErrSnapshotReadUnavailable}
-}
-
 // Keep this content invariant separate from the installed physical catalog.
 const unsupportedReportWriterMessage = `kind IS NOT 'report' OR question_state IS NOT '' OR close_reason IS NOT ''`
 
