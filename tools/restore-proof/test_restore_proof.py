@@ -1,4 +1,4 @@
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import ExitStack, redirect_stderr, redirect_stdout
 import datetime
 import fcntl
 import http.server
@@ -761,16 +761,19 @@ class RestoreProofScratchCleanup(unittest.TestCase):
 
         cases = (("end_children", still_running), ("end_children", still_running_with_a_stop_waiting),
                  ("end_children", PermissionError("synthetic")), ("pthread_sigmask", stop_before_the_processes_are_ended))
-        for name, effect in cases:
-            with self.subTest(effect=effect), open("/bin/true", "rb") as helper, open(self.config, "rb") as lease:
+        for index, (name, effect) in enumerate(cases):
+            with (self.subTest(effect=effect), open("/bin/true", "rb") as helper, open(self.config, "rb") as lease,
+                  patch.object(self, "work", self.root / f"work-{index}"),
+                  patch.object(restore_proof, "helpers_ended", True), ExitStack() as cleanup):
+                self.mirror.write_text(json.dumps(self.previous))
                 for stop in restore_proof.STOP_SIGNALS:
-                    self.addCleanup(signal.signal, stop, signal.getsignal(stop))
-                self.addCleanup(setattr, restore_proof, "helpers_ended", True)
+                    cleanup.callback(signal.signal, stop, signal.getsignal(stop))
                 target = restore_proof if name == "end_children" else restore_proof.signal
                 output = io.StringIO()
                 with (patch.dict(os.environ, {"INVOCATION_ID": INVOCATION_ID}), redirect_stdout(output),
-                      patch.object(target, name, side_effect=effect), patch.object(restore_proof, "clear_scratch") as clear):
+                      patch.object(target, name, side_effect=effect) as injected, patch.object(restore_proof, "clear_scratch") as clear):
                     status = restore_proof.main(self.arguments(helper.fileno(), lease.fileno()))
+                injected.assert_called()
                 report = json.loads(output.getvalue())
                 self.assertEqual((status, report["state"], report["reason"]), (1, "failed", "helper_still_running"))
                 self.assertEqual(json.loads(self.mirror.read_text())["reason"], "helper_still_running")

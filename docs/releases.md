@@ -8,6 +8,8 @@ For an interrupted deploy, recovery checks the rollout ID on the pod template an
 
 Before upgrading from an S3-only restore proof, configure and test the Google destination under `operator-offsite-v1/google` in the host data directory. The installer requires `offsite.json` and the `state` directory there before replacing the proof unit. It does not create provider credentials.
 
+The trial follows every page of active projects. If the browser launches, it must finish its page report. A missing browser image is recorded as unavailable.
+
 The release helper builds a client bundle for each offered platform. It includes the wake helper and its installer. The host also keeps the previous recovery helper for backups made before an upgrade. Only complete, marked snapshots count towards automatic pruning.
 
 ## Same-user trust scope
