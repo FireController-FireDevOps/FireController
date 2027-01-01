@@ -217,7 +217,7 @@ fc inbox list
     );
     expect(preview).toContain('**preview only**');
     expect(preview).not.toContain('<strong>preview only</strong>');
-    expect(preview).toContain('Open the note to read its full body.');
+    expect(preview).toContain('**preview only**…</p>');
     for (const html of [render(<JobProgressContent progress={progress} />)]) {
       expect(html).toContain('**literal evidence reference**');
       expect(html).not.toContain('<strong>literal evidence reference</strong>');

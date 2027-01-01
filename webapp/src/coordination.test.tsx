@@ -103,12 +103,12 @@ describe('read-only coordination rendering', () => {
     const html = render(
       <NoteSummaryRows rows={[summary, { ...summary, id: 'note_two', body_truncated: false }]} home={home} />,
     );
-    expect(html).toContain('source<span class="review-detail-gap">, </span>dismissed');
-    expect(html).toContain('Revision 7');
-    expect(html).toContain('Truncated preview.');
-    expect(html).toContain('Preview.');
-    expect(html.match(/Open the note to read its full body/gu)).toHaveLength(2);
-    expect(html).toContain('Preview &lt;img src=x&gt;');
+    expect(html).toContain('reference<span class="review-detail-gap">, </span>dropped');
+    // Only the cut-off preview ends in an ellipsis; both lead to the full note.
+    expect(html.match(/Preview &lt;img src=x&gt;…<\/p>/gu)).toHaveLength(1);
+    expect(html.match(/Preview &lt;img src=x&gt;<\/p>/gu)).toHaveLength(1);
+    expect(html.match(/>Read note<\/a>/gu)).toHaveLength(2);
+    expect(html).not.toContain('Revision 7');
     expect(html).toContain('href="/projects/project_one/notes/note_one"');
     expect(html).not.toMatch(/FULL_PRIVATE_BODY|instruction|Reason|<img|<script|<button/u);
   });
@@ -122,7 +122,7 @@ describe('read-only coordination rendering', () => {
     expect(html).toContain('>Builder</a>');
     expect(html).toContain('<dt>Job</dt>');
     expect(html).toContain('>Ship &lt;literal&gt;</a>');
-    expect(html).toContain('<dt>Phase</dt>');
+    expect(html).toContain('<dt>Label</dt>');
     expect(html).not.toContain('selector');
     expect(html).toContain('Phase &lt;literal&gt;' + '長'.repeat(40));
     expect(html).toContain('href="/projects/project_one/workers/worker_one"');
@@ -139,7 +139,7 @@ describe('read-only coordination rendering', () => {
     expect(html).not.toMatch(/<dt>(Worker|Job)<\/dt>/u);
     expect(html).toContain('phase-only');
     expect(html).toContain('No status reason recorded.');
-    expect(html).not.toMatch(/href=|owner|dismissed/u);
+    expect(html).not.toMatch(/href=|owner|dismissed|dropped/u);
   });
   it('keeps history rows compact and requires an explicit captured revision read', () => {
     const html = render(

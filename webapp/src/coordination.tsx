@@ -355,7 +355,7 @@ function NotesBrowser({ params, change }: { params: URLSearchParams; change: (va
       <div className="page-heading tab-heading">
         <p className="eyebrow">Project coordination</p>
         <h2>{label}</h2>
-        <p>Project reminders and source notes. Reading leaves their status unchanged.</p>
+        <p>Reminders and reference notes your agents left for later. Reading one doesn’t change it.</p>
       </div>
       <form
         className="coordination-filters"
@@ -364,7 +364,7 @@ function NotesBrowser({ params, change }: { params: URLSearchParams; change: (va
         data-browser-draft
         data-browser-dirty={noteFilterDraftChanged(applied, values)}
       >
-        <p>Job ID selects all notes attached to that job. Worker and assignment filters apply when Job ID is empty.</p>
+        <p>Fill in a job to see all its notes. To look by worker instead, leave the job empty.</p>
         <label>
           Worker ID
           <input value={values.worker_id} onChange={(event) => update('worker_id', event.target.value)} />
@@ -374,7 +374,7 @@ function NotesBrowser({ params, change }: { params: URLSearchParams; change: (va
           <input value={values.job_id} onChange={(event) => update('job_id', event.target.value)} />
         </label>
         <label>
-          Phase
+          Label
           <input value={values.phase} onChange={(event) => update('phase', event.target.value)} />
         </label>
         <label>
@@ -382,15 +382,15 @@ function NotesBrowser({ params, change }: { params: URLSearchParams; change: (va
           <select value={values.kind} onChange={(event) => update('kind', event.target.value)}>
             <option value="">All kinds</option>
             <option value="reminder">Reminder</option>
-            <option value="source">Source</option>
+            <option value="source">Reference</option>
           </select>
         </label>
         <label>
           Status
           <select value={values.status} onChange={(event) => update('status', event.target.value)}>
-            <option value="pending">Pending</option>
-            <option value="consumed">Consumed</option>
-            <option value="dismissed">Dismissed</option>
+            <option value="pending">Open</option>
+            <option value="consumed">Done</option>
+            <option value="dismissed">Dropped</option>
             <option value="all">All statuses</option>
           </select>
         </label>
@@ -400,10 +400,10 @@ function NotesBrowser({ params, change }: { params: URLSearchParams; change: (va
             checked={values.include_assigned_jobs}
             onChange={(event) => update('include_assigned_jobs', event.target.checked)}
           />
-          Include this worker’s assigned jobs
+          Also show notes on this worker’s jobs
         </label>
         <button className="primary" type="submit">
-          Apply note filters
+          Show notes
         </button>
         {formError && (
           <p className="notice" role="alert">
@@ -421,9 +421,16 @@ function NotesBrowser({ params, change }: { params: URLSearchParams; change: (va
     </div>
   );
 }
+/** The website's words for a stored note kind or status. */
+const noteWords: Record<string, string> = {
+  source: 'reference',
+  pending: 'open',
+  consumed: 'done',
+  dismissed: 'dropped',
+};
 /** Names what is missing, and that filters are hiding the rest. */
 function noNotes({ status = 'pending', worker_id, job_id, phase, kind }: NoteOptions): string {
-  const which = status === 'all' ? '' : `${status} `;
+  const which = status === 'all' ? '' : `${noteWords[status] ?? status} `;
   return `No ${which}notes${worker_id || job_id || phase || kind ? ' match these filters' : ''}.`;
 }
 function NotesList({ options }: { options: NoteOptions }) {
@@ -478,7 +485,7 @@ function NoteScope({ value, home }: { value: Pick<NoteSummary, 'worker_id' | 'jo
       )}
       {value.phase && (
         <div>
-          <dt>Phase</dt>
+          <dt>Label</dt>
           <dd className="full-text">{value.phase}</dd>
         </div>
       )}
@@ -492,16 +499,15 @@ export function NoteSummaryRows({ rows, home }: { rows: NoteSummary[]; home: str
         <li key={note.id}>
           <p>
             <span className="badge neutral">
-              {note.kind}
+              {noteWords[note.kind] ?? note.kind}
               <DetailGap />
-              {note.status}
-            </span>{' '}
-            Revision {note.revision}
+              {noteWords[note.status] ?? note.status}
+            </span>
           </p>
           <NoteScope value={note} home={home} />
-          <p className="full-text">{note.body_preview}</p>
-          <p className="item-meta">
-            {note.body_truncated ? 'Truncated preview.' : 'Preview.'} Open the note to read its full body.
+          <p className="full-text">
+            {note.body_preview}
+            {note.body_truncated && '…'}
           </p>
           <Link to={notePath(home, note.id)} aria-label={`Read note ${note.id}`}>
             Read note
@@ -517,9 +523,9 @@ export function NoteContent({ value, home }: { value: Note; home: string }) {
       <h2>Note</h2>
       <p>
         <span className="badge neutral">
-          {value.kind}
+          {noteWords[value.kind] ?? value.kind}
           <DetailGap />
-          {value.status}
+          {noteWords[value.status] ?? value.status}
         </span>{' '}
         Revision {value.revision}
       </p>
@@ -579,9 +585,9 @@ export function NoteHistoryRows({ rows, home, noteId }: { rows: NoteHistorySumma
           <p>
             <Link to={`${notePath(home, noteId)}/history/${row.revision}`}>Read revision {row.revision}</Link>
             <DetailGap />
-            {row.kind}
+            {noteWords[row.kind] ?? row.kind}
             <DetailGap />
-            {row.status}
+            {noteWords[row.status] ?? row.status}
           </p>
           <NoteScope value={row} home={home} />
           <p className="full-text">{row.body_preview}</p>

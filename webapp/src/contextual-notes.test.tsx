@@ -132,7 +132,7 @@ describe('contextual pending notes', () => {
       </MemoryRouter>,
     );
     expect(html).not.toContain('<script');
-    expect(html).not.toContain('consumed');
+    expect(html).not.toMatch(/consumed|>Done</u);
     expect(html).not.toContain('<button');
   });
   it('sends one finite pending read with an explicit direct target and cancellation', async () => {

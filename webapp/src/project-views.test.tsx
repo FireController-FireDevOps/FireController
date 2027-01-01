@@ -90,7 +90,7 @@ function render(path: string, workspace = false) {
 
 describe('one Project view with separate publication authority', () => {
   it.each([
-    ['notes', 'Project reminders and source notes.'],
+    ['notes', 'Reminders and reference notes your agents left for later.'],
     ['search?q=lantern', 'aria-label="Search jobs, notes and findings"'],
   ])('opens a direct link to %s after its code loads', async (route, expected) => {
     const client = new QueryClient();

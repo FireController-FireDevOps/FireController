@@ -101,13 +101,13 @@ function QueueSortingEditor({
         </p>
       )}
       <p>
-        Auto puts proven independent PRs first and keeps stack parents before children. Draft status does not change
-        priority. Unresolved dependencies retain their saved positions.
+        <strong>Auto:</strong> PRs that don’t depend on another PR go first, and a stack stays in order. Drafts aren’t
+        moved down. If FireController can’t tell what a PR depends on, it keeps its place.
       </p>
       <p>
-        Manual uses saved queue order. Switching modes never rewrites it. Both modes retain all review eligibility and
-        dependency checks.
+        <strong>Manual:</strong> PRs stay in the order you saved. Switching to Auto and back doesn’t change that order.
       </p>
+      <p>Either way, a PR still has to be ready before it’s reviewed.</p>
       {writer ? (
         <FormButtons notice={notice}>
           <button className="primary" type="submit" disabled={refreshing || action.locked || !initial.writable}>

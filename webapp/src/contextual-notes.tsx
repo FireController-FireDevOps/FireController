@@ -35,7 +35,7 @@ export function ContextualNoteRows({ notes, home }: { notes: NoteSummary[]; home
     <ul className="contextual-note-list">
       {notes.map((note) => (
         <li key={note.id}>
-          <span className="contextual-note-kind">{note.kind === 'source' ? 'Source' : 'Reminder'}</span>
+          <span className="contextual-note-kind">{note.kind === 'source' ? 'Reference' : 'Reminder'}</span>
           <p className="contextual-note-preview">{note.body_preview || 'No preview available.'}</p>
           <Link to={`${home}/notes/${encodeURIComponent(note.id)}`}>Read note</Link>
         </li>

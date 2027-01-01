@@ -877,9 +877,9 @@ try {
   await expect(page.getByLabel('Worker ID', {exact:true})).toHaveValue(config.worker);
   await expect(page.getByRole('form', {name:'Note filters', exact:true}).getByRole('combobox', {name:/^Status/})).toHaveValue('all');
   checkpoint = 'worker-history-phase-filter';
-  await page.getByLabel('Phase', {exact:true}).fill('live-proof');
+  await page.getByLabel('Label', {exact:true}).fill('live-proof');
   const filtered = page.waitForResponse(value => value.request().method() === 'GET' && new URL(value.url()).pathname === prefix + '/notes' && new URL(value.url()).searchParams.get('phase') === 'live-proof');
-  await page.getByRole('button', {name:'Apply note filters', exact:true}).click();
+  await page.getByRole('button', {name:'Show notes', exact:true}).click();
   need((await filtered).status() === 200);
   checkpoint = 'worker-note-create';
   const noteBody = {worker_id:config.worker, job_id:'', phase:'live-proof', kind:'reminder', body:'Live note before'};
@@ -925,7 +925,7 @@ try {
   checkpoint = 'job-read';
   await pendingPanel.getByRole('link', {name:'Read note', exact:true}).click();
   checkpoint = 'job-pending-detail';
-  await page.getByText('reminder, pending', {exact:true}).waitFor();
+  await page.getByText('reminder, open', {exact:true}).waitFor();
   checkpoint = 'job-open-history';
   await page.getByRole('button', {name:'Show note history', exact:true}).click();
   checkpoint = 'job-history-loaded';
@@ -938,11 +938,11 @@ try {
   await expect(pendingPanel).toHaveCount(0);
   checkpoint = 'consumed-history-return';
   await page.goBack();
-  await page.getByText('reminder, consumed', {exact:true}).waitFor();
+  await page.getByText('reminder, done', {exact:true}).waitFor();
   await page.getByRole('button', {name:'Show note history', exact:true}).click();
   await page.getByRole('link', {name:'Read revision 1', exact:true}).click();
   await page.getByRole('heading', {name:'Captured note revision 1', exact:true}).waitFor();
-  await page.getByText('reminder, pending', {exact:true}).waitFor();
+  await page.getByText('reminder, open', {exact:true}).waitFor();
   await openBuilder();
   await openBuilderSection('About');
   checkpoint = 'worker-create';
@@ -958,12 +958,12 @@ try {
   need(forbiddenWrites === 0 && actionWrites === 0);
   await pendingPanel.getByRole('link', {name:'View all notes and history', exact:true}).click();
   await page.getByRole('link', {name:'Read note ' + workerNote.id, exact:true}).click();
-  await page.getByText('source, dismissed', {exact:true}).waitFor();
+  await page.getByText('reference, dropped', {exact:true}).waitFor();
   await page.getByText('Synthetic dismissal proof', {exact:true}).waitFor();
   await page.getByRole('button', {name:'Show note history', exact:true}).click();
   await page.getByRole('link', {name:'Read revision 1', exact:true}).click();
   await page.getByRole('heading', {name:'Captured note revision 1', exact:true}).waitFor();
-  await page.getByText('source, pending', {exact:true}).waitFor();
+  await page.getByText('reference, open', {exact:true}).waitFor();
 
   beginPhase('live-reviews');
   checkpoint = 'reviews-open';
