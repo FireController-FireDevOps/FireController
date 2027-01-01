@@ -15,9 +15,13 @@ def fixture_env():
     return {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
 
 
+def git_env():
+    return dict(fixture_env(), GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+
+
 def git(root, *args, env=None):
     return subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, text=True,
-                          env=fixture_env() if env is None else env).stdout.strip()
+                          env=git_env() if env is None else env).stdout.strip()
 
 
 @unittest.skipUnless(shutil.which("git"), "git is required")
@@ -30,7 +34,7 @@ class TestCheckEventMerge(unittest.TestCase):
         self.root = Path(self.directory.name)
         self.repo = self.root / "repo"
         self.repo.mkdir()
-        self.env = dict(fixture_env(), GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.invalid",
+        self.env = dict(git_env(), GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.invalid",
                         GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.invalid",
                         GIT_AUTHOR_DATE="2026-12-23T00:00:00Z", GIT_COMMITTER_DATE="2026-12-23T00:00:00Z")
         git(self.repo, "init", "-q", env=self.env)
@@ -79,6 +83,13 @@ class TestCheckEventMerge(unittest.TestCase):
         with patch.dict(os.environ, GIT_DIR=str(self.root / "absent"), GIT_WORK_TREE="/elsewhere"):
             self.assertEqual(git(self.repo, "rev-parse", "--show-toplevel"), str(self.repo.resolve()))
             self.assertFalse(any(key.startswith("GIT_") for key in fixture_env()))
+
+    def test_user_signing_policy_does_not_affect_the_fixture(self):
+        with tempfile.TemporaryDirectory() as home, patch.dict(os.environ, HOME=home, XDG_CONFIG_HOME=home):
+            (Path(home) / ".gitconfig").write_text("[commit]\n    gpgSign = true\n")
+            self.assertEqual(git(self.repo, "config", "--default", "false", "--bool", "commit.gpgSign"), "false")
+            self.assertEqual(self.env["GIT_CONFIG_NOSYSTEM"], "1")
+            self.assertEqual(self.env["GIT_CONFIG_GLOBAL"], os.devnull)
 
     def test_current_merge_passes_without_a_fetch(self):
         result = self.check(self.fresh, self.live, origin="/nonexistent")
