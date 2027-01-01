@@ -551,6 +551,61 @@ func TestMergeGatePublishesOneStatusForSharedTestMerge(t *testing.T) {
 	}
 }
 
+// GitHub reads a PR's head when its test merge has no status, so an approval
+// must not reach another open PR that has not qualified itself.
+func TestMergeGateHoldsAnApprovalAnotherPRCouldUse(t *testing.T) {
+	config := Project{ID: "project_a", Repository: "o/r", RepositoryID: 1, Branch: "main",
+		NativeChecks: []reviewprovider.RequiredCheck{{Context: "Test", AppID: 1}}}
+	for _, test := range []struct {
+		name, held string
+		share      func(*gateFixture, *reviewprovider.MergeGatePull)
+	}{
+		{"unqueued head", "#3 has the same commit but isn't queued for review", func(f *gateFixture, p *reviewprovider.MergeGatePull) { p.HeadSHA = f.pulls[0].HeadSHA }},
+		{"unqueued test merge", "#3 has the same commit but isn't queued for review", func(f *gateFixture, p *reviewprovider.MergeGatePull) { p.MergeHint = f.pulls[0].MergeHint }},
+		{"unqueued head on the test merge", "#3 has the same commit but isn't queued for review", func(f *gateFixture, p *reviewprovider.MergeGatePull) { p.HeadSHA = f.pulls[0].MergeHint }},
+		{"queued and held", "#3 has the same commit and hasn't passed yet", func(f *gateFixture, p *reviewprovider.MergeGatePull) {
+			p.HeadSHA = f.pulls[0].HeadSHA
+			f.project.Configuration.Queue = []int64{1, 3}
+			f.badReview = 3
+		}},
+		{"queued and passing", "", func(f *gateFixture, p *reviewprovider.MergeGatePull) {
+			p.HeadSHA = f.pulls[0].HeadSHA
+			f.project.Configuration.Queue = []int64{1, 3}
+		}},
+		{"another base", "", func(f *gateFixture, p *reviewprovider.MergeGatePull) {
+			p.HeadSHA, p.BaseRef = f.pulls[0].HeadSHA, "other"
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := newGateFixture()
+			head, merge := f.pulls[0].HeadSHA, f.pulls[0].MergeHint
+			gate := &Reconciler{}
+			f.reconcile(t, gate)
+			if f.statuses[head].Conclusion != "success" {
+				t.Fatal("the front was not approved on its own")
+			}
+			other := f.pulls[0]
+			other.Number, other.HeadRef, other.HeadSHA, other.MergeHint = 3, "copy", gateSHA("7"), gateSHA("8")
+			test.share(f, &other)
+			f.pulls = append(f.pulls, other)
+			if _, err := gate.Sweep(t.Context(), f, func(string) Source { return f }, f, config); err != nil {
+				t.Fatal(err)
+			}
+			if test.name != "another base" && f.statuses[head].Conclusion == "success" && f.statuses[merge].Conclusion == "success" {
+				t.Fatalf("the sweep kept an approval the new PR could use: %+v", f.statuses)
+			}
+			f.reconcile(t, gate)
+			approved := f.statuses[head].Conclusion == "success" && f.statuses[merge].Conclusion == "success"
+			if approved != (test.held == "") || !strings.Contains(f.statuses[merge].Summary, test.held) {
+				t.Fatalf("approved %t, want held %q: %+v", approved, test.held, f.statuses)
+			}
+			if test.held != "" && (f.statuses[head].Conclusion == "success" || f.statuses[merge].Conclusion == "success") {
+				t.Fatalf("one commit kept its approval: %+v", f.statuses)
+			}
+		})
+	}
+}
+
 // A branch can start at another PR's test merge. That commit has one status,
 // which must neither fail the pass nor lose the test merge's own hold.
 func TestMergeGateKeepsOneClaimWhenAHeadIsAnotherTestMerge(t *testing.T) {
