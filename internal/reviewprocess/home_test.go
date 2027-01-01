@@ -1,10 +1,8 @@
 package reviewprocess
 
 import (
-	"bytes"
 	"context"
 	"fmt"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -140,10 +138,7 @@ exit 7`, usageJSON("owner/repo", "owner", 4, 5, 12000, 3600000), filepath.Join(s
 		t.Fatal(err)
 	}
 
-	var logs bytes.Buffer
-	previous := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
-	defer slog.SetDefault(previous)
+	logs := captureLogs(t)
 
 	if _, err := r.Usage(context.Background(), f.workspace, "owner/repo", "owner"); err != nil {
 		t.Fatal("usage fixture did not establish a review permit", err)
@@ -342,10 +337,7 @@ func TestIsolatedHomeTreatsObservedSharedLoginLinksAsReadOnly(t *testing.T) {
 				}
 			}
 
-			var logs bytes.Buffer
-			prior := slog.Default()
-			slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
-			defer slog.SetDefault(prior)
+			logs := captureLogs(t)
 			done(true, true)
 			if !test.removed {
 				if current, err := os.Readlink(link); err != nil || current != bound {
@@ -443,10 +435,7 @@ func TestIsolatedHomeReportsALoginItCannotReadBack(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(home, ".coderabbit", "auth.json"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	var logs bytes.Buffer
-	previous := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
-	defer slog.SetDefault(previous)
+	logs := captureLogs(t)
 	release(true, true)
 	if got := logs.String(); strings.Count(got, "reason=login_writeback_failed") != 1 || strings.Contains(got, home) {
 		t.Fatalf("want one warning without private paths, got %q", got)

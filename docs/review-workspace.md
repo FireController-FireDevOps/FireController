@@ -10,7 +10,7 @@ This slice provides the read model for the [review engine](reviews.md). Optional
 
 Each review root keeps one bare Git cache per repository (`repositories/<repository-id>.git`). A fetch downloads only the two pinned commits into it, one fetch at a time, and a comparison is used only after every object it needs is present. Attempt checkouts under `workspaces` borrow their objects from the cache.
 
-A stopped fetch needs no cleanup. The next download clears its partial packs, and a cache whose creation was cut short is created again. If a download leaves files missing because the cache itself lost some, the fetch downloads the two commits in full once. A leftover Git lock on a cache pin doesn't block a review; it only makes later downloads larger.
+A stopped fetch needs no cleanup. The next download clears its partial packs, and a cache whose creation was cut short is created again. If a download fails or leaves files missing because the cache itself lost some, the fetch downloads the two commits in full once. A leftover Git lock on a cache pin doesn't block a review; it only makes later downloads larger.
 
 If a normal retry cannot recover:
 
