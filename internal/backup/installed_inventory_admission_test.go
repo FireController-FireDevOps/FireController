@@ -19,7 +19,7 @@ type failInstalledStampRead struct {
 }
 
 func (r failInstalledStampRead) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
-	if strings.Contains(query, "substr(key,8)") {
+	if strings.Contains(query, "key LIKE 'schema:%'") {
 		return nil, r.cause
 	}
 	return r.sqlReader.QueryContext(ctx, query, args...)

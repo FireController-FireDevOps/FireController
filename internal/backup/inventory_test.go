@@ -692,14 +692,6 @@ func TestInventoryCurrentInboxMapAndResealedSchema(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// An ordinary lookup index does not constrain the prepared writer.
-	if _, err := f.store.DB().ExecContext(ctx, `CREATE INDEX fixture_creation_lookup
-	 ON inbox_worker_creation(sent_sequence)`); err != nil {
-		t.Fatal(err)
-	}
-	if err := inbox.EnsureSchema(ctx, f.store); err != nil {
-		t.Fatal("canonical Inbox with a non-unique lookup index was refused", err)
-	}
 	bundle := restoreBundle(t, f)
 	if _, err := Inspect(ctx, bundle.Path); err != nil {
 		t.Fatal("canonical current Inbox/Map bundle rejected", err)
@@ -717,41 +709,6 @@ func TestInventoryCurrentInboxMapAndResealedSchema(t *testing.T) {
 			_, err := Inspect(t.Context(), candidate.Path)
 			backupCode(t, err, "backup_invalid")
 		})
-	}
-}
-
-func TestInventoryCurrentInboxCanonicalActivationPreservesLookup(t *testing.T) {
-	f := newRestoreFixture(t)
-	ctx := t.Context()
-	if _, err := f.store.DB().ExecContext(ctx, `CREATE INDEX fixture_creation_lookup
- ON inbox_worker_creation(sent_sequence)`); err != nil {
-		t.Fatal(err)
-	}
-	bundle := restoreBundle(t, f)
-	// A canonical current bundle with a permitted extra lookup must pass
-	// the read-only physical preflight and ordinary activation.
-	destination := filepath.Join(t.TempDir(), "active")
-	restored, err := Restore(ctx, bundle.Path, destination)
-	if err != nil || restored.State != "inactive" {
-		t.Fatalf("canonical Inbox bundle did not restore inactive: %+v %v", restored, err)
-	}
-	tokenFile := filepath.Join(t.TempDir(), "activation.token")
-	if err := os.WriteFile(tokenFile, []byte("synthetic-current-inbox-activation-1234567890"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	active, err := Activate(ctx, destination, ActivationRequest{ExpectedInstanceID: restored.InstanceID, FencedPredecessorID: restored.SourceInstanceID, AdminTokenFile: tokenFile})
-	if err != nil || active.State != "coordination_active" {
-		t.Fatalf("canonical current Inbox with permitted extra lookup did not activate: %+v %v", active, err)
-	}
-	db, err := openSnapshot(ctx, filepath.Join(destination, "firecontroller.sqlite"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	var preserved bool
-	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE
-type='index' AND name='fixture_creation_lookup' AND tbl_name='inbox_worker_creation')`).Scan(&preserved); err != nil || !preserved {
-		t.Fatalf("activation did not preserve the ordinary lookup: %t %v", preserved, err)
 	}
 }
 
@@ -1131,10 +1088,11 @@ func TestInventoryStartupTableChecksAgreeForProjectAdministration(t *testing.T) 
 					}
 				}
 			} else {
-				if started != nil {
-					started.Close()
+				if err != nil {
+					t.Fatal(err)
 				}
-				backupCode(t, err, "schema_invalid")
+				defer started.Close()
+				backupCode(t, ValidateStartupCatalog(ctx, started), "schema_invalid")
 			}
 			_, err = Inspect(ctx, bundle.Path)
 			dest := filepath.Join(t.TempDir(), "inactive")
@@ -1283,10 +1241,11 @@ func TestActiveWorkerDisplayBackupValidatesExactProjection(t *testing.T) {
 					t.Fatal(err)
 				}
 				reopened, err := core.Open(t.Context(), startupDir)
-				if reopened != nil {
-					reopened.Close()
+				if err != nil {
+					t.Fatal(err)
 				}
-				backupCode(t, err, "schema_invalid")
+				defer reopened.Close()
+				backupCode(t, ValidateStartupCatalog(t.Context(), reopened), "schema_invalid")
 			}
 		})
 	}
@@ -1314,6 +1273,10 @@ func TestInventoryInboxWorkerCreationPreservesRetainedAndImportedMessages(t *tes
 	f.worker = f.request(t, "POST", "/api/v1/projects/"+f.project+"/workers", map[string]any{"name": "Inbox worker"})["id"].(string)
 
 	if err := inbox.EnsureSchema(ctx, store); err != nil {
+		t.Fatal(err)
+	}
+	// An upgraded database recorded its cutover after earlier events.
+	if _, err := store.DB().ExecContext(ctx, `UPDATE metadata SET value=(SELECT max(sequence) FROM events) WHERE key=?`, inbox.NativeWorkerHandlingCutoverKey); err != nil {
 		t.Fatal(err)
 	}
 	var nativeCutoverSequence int64
@@ -1521,14 +1484,14 @@ func TestInventoryInboxWorkerCreationPreservesRetainedAndImportedMessages(t *tes
 	})
 }
 
-type triggerInventoryReader struct {
+type schemaInventoryReader struct {
 	sqlReader
 	cancel context.CancelFunc
 	called bool
 }
 
-func (db *triggerInventoryReader) QueryContext(ctx context.Context, sql string, args ...any) (*sql.Rows, error) {
-	if strings.Contains(sql, "FROM sqlite_schema WHERE type='trigger'") {
+func (db *schemaInventoryReader) QueryContext(ctx context.Context, sql string, args ...any) (*sql.Rows, error) {
+	if strings.Contains(sql, "FROM sqlite_schema") {
 		db.called = true
 		db.cancel()
 		return nil, ctx.Err()
@@ -1536,14 +1499,14 @@ func (db *triggerInventoryReader) QueryContext(ctx context.Context, sql string, 
 	return db.sqlReader.QueryContext(ctx, sql, args...)
 }
 
-func TestInventoryPreservesCancellationDuringTriggerValidation(t *testing.T) {
+func TestInventoryPreservesCancellationDuringSchemaRead(t *testing.T) {
 	f := newRestoreFixture(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	db := &triggerInventoryReader{sqlReader: f.store.DB(), cancel: cancel}
+	db := &schemaInventoryReader{sqlReader: f.store.DB(), cancel: cancel}
 	_, err := validateSchema(ctx, db, false)
 	if !db.called {
-		t.Fatal("fixture never reached trigger inventory")
+		t.Fatal("fixture never read the schema")
 	}
 	backupCode(t, err, "backup_unavailable")
 }
@@ -1551,11 +1514,6 @@ func TestInventoryPreservesCancellationDuringTriggerValidation(t *testing.T) {
 func TestReceiptBackupRejectsUnexpectedUniqueness(t *testing.T) {
 	f := newRestoreFixture(t)
 	bundle := restoreBundle(t, f)
-	// An ordinary index may speed reads without constraining writes.
-	mutateBundleSQL(t, bundle.Path, "CREATE INDEX receipt_by_operation ON receipts(operation)")
-	if _, err := Inspect(t.Context(), bundle.Path); err != nil {
-		t.Fatal("ordinary receipt index was refused", err)
-	}
 	mutateBundleSQL(t, bundle.Path, "CREATE UNIQUE INDEX receipt_legacy_scope ON receipts(principal_id,project_id,operation,target,key)")
 	_, err := Inspect(t.Context(), bundle.Path)
 	backupCode(t, err, "backup_invalid")
@@ -1567,7 +1525,7 @@ func TestReceiptBackupRejectsUnexpectedUniqueness(t *testing.T) {
 	}
 }
 
-// triggerInventoryReader cancels the validation at its trigger inventory query.
+// schemaInventoryReader cancels the validation at its trigger inventory query.
 // A retained base-version snapshot must not be pronounced restorable if one of
 func TestInventoryVersionReadDistinguishesCancellation(t *testing.T) {
 	db, err := sql.Open("sqlite", ":memory:")

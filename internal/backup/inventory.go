@@ -343,6 +343,12 @@ func readValidSchema(ctx context.Context, db sqlReader, allowInactive bool) (map
 			HAVING count(*)>? OR (count(*)>1 AND max(worker_id='*')=1))`, core.MaxConnectorProjects, core.MaxConnectorWorkers).Scan(&invalidBindings); err != nil || invalidBindings {
 		return nil, snapshotReadError(ctx, db, err, invalid())
 	}
+	var duplicateNames bool
+	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM workers w
+		WHERE NOT EXISTS(SELECT 1 FROM worker_retirements r WHERE r.project_id=w.project_id AND r.worker_id=w.id)
+		GROUP BY w.project_id,w.name HAVING count(*)>1)`).Scan(&duplicateNames); err != nil || duplicateNames {
+		return nil, snapshotReadError(ctx, db, err, invalid())
+	}
 	if err := validateRetentionMetadata(ctx, db); err != nil {
 		return nil, err
 	}

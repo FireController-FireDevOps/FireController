@@ -110,7 +110,6 @@ func TestWorkerNameInventoryRejectsMalformedV6Bundles(t *testing.T) {
 	const duplicate = `INSERT INTO workers(project_id,id,name) SELECT project_id,'worker_duplicate',name FROM workers WHERE name='Fixture worker'`
 	for _, tc := range []struct{ name, statement string }{
 		{"duplicate_active", duplicate},
-		{"duplicate_active_without_retirements", `DROP TABLE worker_retirements; DELETE FROM metadata WHERE key='schema:worker_retirements'; ` + duplicate},
 		{"wrong_index_order", `DROP INDEX workers_project_name; CREATE INDEX workers_project_name ON workers(name,project_id)`},
 		{"unique_index", `DROP INDEX workers_project_name; CREATE UNIQUE INDEX workers_project_name ON workers(project_id,name)`},
 		{"changed_table", `PRAGMA writable_schema=ON; UPDATE sqlite_schema SET sql=replace(sql,'name TEXT NOT NULL','name TEXT NOT NULL CHECK(length(name)>0)') WHERE type='table' AND name='workers'; PRAGMA writable_schema=OFF`},

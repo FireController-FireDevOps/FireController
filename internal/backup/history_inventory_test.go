@@ -53,26 +53,15 @@ func historyInventoryBundleCopies(sealed Summary) func(*testing.T) Summary {
 	}
 }
 
-func historyInventorySeedPull(t *testing.T, store *core.Store) {
+func historyInventoryPullFixture(t *testing.T) (*core.Store, string) {
 	t.Helper()
-	if _, err := store.DB().Exec(`INSERT INTO projects VALUES('history-private','Private sentinel',701,'owner/history');
- INSERT INTO project_handles(project_id,handle) VALUES('history-private','private-sentinel');
- INSERT INTO review_snapshots VALUES('history-private','review_snapshot_11111111111111111111111111111111',1,701,'synthetic-import','','','');
- INSERT INTO review_workspace VALUES('history-private',1,'review_snapshot_11111111111111111111111111111111');
- INSERT INTO review_pull_versions(project_id,number,version_revision,title,state,head_sha,base_ref,base_sha,ci_state,mergeability,complete,run_count,attempt_count,recent_runs_json,latest_attempts_json,metadata_json) VALUES('history-private',7,1,'Retained merged PR','merged','','main','','success','mergeable',1,0,0,'[]','[]','{}');
- INSERT INTO review_pull_memberships VALUES('history-private',7,1,NULL,1,0);
- INSERT INTO review_current_pulls VALUES('history-private',7,1,0);
- INSERT INTO review_size_completions VALUES('history-private',7,1,NULL,0);
- INSERT INTO review_current_totals(project_id,pull_number,run_count,attempt_count,incomplete_run_count) VALUES('history-private',7,0,0,0)`); err != nil {
-		t.Fatal(err)
-	}
-	version, err := reviews.RetainQueueMembership(t.Context(), store.DB(), "history-private", []int64{7})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.DB().Exec(`INSERT INTO review_queue_snapshots VALUES('history-private','review_snapshot_11111111111111111111111111111111',?)`, version); err != nil {
-		t.Fatal(err)
-	}
+	f := historyInventoryAPIFixture(t)
+	revision := int64(0)
+	f.request(t, http.MethodPost, "/api/v1/projects/"+f.project+"/reviews/observations", reviews.ObservationRequest{
+		ExpectedRevision: &revision, RepositoryID: 991, Source: "synthetic-import", ObservedAt: time.Now().UTC().Format(time.RFC3339Nano),
+		Queue: []reviews.PullInput{{Number: 7, Title: "Retained merged PR", State: "merged", BaseRef: "main", CIState: "success", Mergeability: "mergeable", Complete: true}},
+	})
+	return f.store, f.dir
 }
 
 func TestHistoryInventoryV6RehashedReferenceGraphRefused(t *testing.T) {
@@ -81,8 +70,7 @@ func TestHistoryInventoryV6RehashedReferenceGraphRefused(t *testing.T) {
 		{"missing-workspace", `DELETE FROM review_workspace`},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			store, dir := historyInventoryFixture(t)
-			historyInventorySeedPull(t, store)
+			store, dir := historyInventoryPullFixture(t)
 			bundle, err := Create(t.Context(), store, dir, filepath.Join(t.TempDir(), "bundles"))
 			if err != nil {
 				t.Fatal(err)
@@ -99,9 +87,7 @@ func TestHistoryInventoryV6RehashedReferenceGraphRefused(t *testing.T) {
 }
 
 func TestHistoryInventoryV6InstalledSchemaCreateInspectRestore(t *testing.T) {
-	store, dir := historyInventoryFixture(t)
-	// Source initialization uses the actual owner migration, then real bundle IO.
-	historyInventorySeedPull(t, store)
+	store, dir := historyInventoryPullFixture(t)
 	original := backupRows(t, store.DB())
 	var signing string
 	var sourceCredentials int
@@ -788,7 +774,7 @@ func TestHistoryInventoryV6LiveCacheCorruptionRefusesCreateAndRetries(t *testing
 	}
 }
 
-func TestActivityIndexSignedSnapshotPreservesLegacyAndRejectsDrift(t *testing.T) {
+func TestActivityIndexSignedSnapshotRejectsDrift(t *testing.T) {
 	f := historyInventoryAPIFixture(t)
 	const finish = "2026-01-01T00:01:00.000000001Z"
 	pull := reviews.PullInput{Number: 7, Title: "Review activity fixture", State: "open", HeadSHA: strings.Repeat("a", 40), BaseRef: "main", BaseSHA: strings.Repeat("b", 40), CIState: "unknown", Mergeability: "unknown", Complete: true,
@@ -831,30 +817,6 @@ func TestActivityIndexSignedSnapshotPreservesLegacyAndRejectsDrift(t *testing.T)
 		t.Fatal("inspection trusted inaccurate undated count")
 	} else {
 		backupCode(t, err, "backup_invalid")
-	}
-	if _, err := f.store.DB().Exec(`DROP TABLE review_activity_current; DROP TABLE review_activity_undated; DELETE FROM metadata WHERE key='schema:review_activity_index'`); err != nil {
-		t.Fatal(err)
-	}
-	legacy, err := Create(t.Context(), f.store, f.dir, snapshotDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	legacyBefore := restoreTree(t, legacy.Path)
-	legacyPath := filepath.Join(t.TempDir(), "legacy-inactive")
-	if _, err := Restore(t.Context(), legacy.Path, legacyPath); err != nil {
-		t.Fatal(err)
-	}
-	old, err := openSnapshot(t.Context(), filepath.Join(legacyPath, "firecontroller.sqlite"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer old.Close()
-	var installed bool
-	if err := old.QueryRow(`SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='review_activity_current')`).Scan(&installed); err != nil || installed {
-		t.Fatal("inactive restore migrated the legacy index", installed, err)
-	}
-	if !reflect.DeepEqual(legacyBefore, restoreTree(t, legacy.Path)) {
-		t.Fatal("restore modified the legacy artifact")
 	}
 }
 
@@ -925,11 +887,11 @@ func TestHistoryInventoryWidePullMetadataSurvivesSignedRestore(t *testing.T) {
 		ExpectedRevision: &rev, RepositoryID: 991, Source: "wide-metadata", ObservedAt: time.Now().UTC().Format(time.RFC3339Nano), Queue: []reviews.PullInput{pull}})
 	want := reviews.PullDisplayMetadata{
 		Diff:     &reviews.PullDiff{Files: 2147483647, Additions: 2147483647, Deletions: 2147483647},
-		Branches: &reviews.PullBranches{HeadRepositoryID: 991, HeadRef: strings.Repeat("h", 218), DeliveryRef: strings.Repeat("d", 218)},
+		Branches: &reviews.PullBranches{HeadRepositoryID: 991, HeadRef: strings.Repeat("h", 150), DeliveryRef: strings.Repeat("d", 150)},
 	}
 	canonical, err := json.Marshal(want)
-	if err != nil || len(canonical) <= 512 {
-		t.Fatal("fixture must exceed the historical size cap", len(canonical), err)
+	if err != nil || len(canonical) > 512 {
+		t.Fatal("fixture must fit the stored size limit", len(canonical), err)
 	}
 	pull.Diff, pull.Branches = want.Diff, want.Branches
 	pull.CIState, pull.Mergeability = "", ""

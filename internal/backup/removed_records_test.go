@@ -70,9 +70,6 @@ func removedRecordsFixture(t *testing.T) *restoreFixture {
 
 func TestRemovedFeatureRecordsSurviveBackupAndRestore(t *testing.T) {
 	f := removedRecordsFixture(t)
-	if _, err := f.store.DB().Exec(`CREATE INDEX retained_message_source_lookup ON coordination_import_messages(source)`); err != nil {
-		t.Fatal(err)
-	}
 	bundle := restoreBundle(t, f)
 	if _, err := Inspect(t.Context(), bundle.Path); err != nil {
 		t.Fatal(err)

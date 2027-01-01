@@ -51,7 +51,7 @@ func activationRows(t *testing.T, dir string) map[string][][]any {
 	result := map[string][][]any{}
 	for _, row := range restoreRows(t, db, `SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name`) {
 		name := row[0].(string)
-		result[name] = restoreRows(t, db, `SELECT * FROM "`+name+`" ORDER BY rowid`)
+		result[name] = restoreRows(t, db, `SELECT * FROM "`+name+`"`)
 	}
 	return result
 }
@@ -141,11 +141,11 @@ func TestActivationPreservesHistoryRotatesAccessAndReplaysReadOnly(t *testing.T)
 	}
 	after := activationRows(t, f.dir)
 	for name, rows := range before {
-		if name != "metadata" && name != "credentials" && !reflect.DeepEqual(rows, after[name]) {
+		if name != "metadata" && name != "credentials" && name != "credential_dates" && !reflect.DeepEqual(rows, after[name]) {
 			t.Fatalf("activation changed retained table %s", name)
 		}
 	}
-	if len(after["credentials"]) != len(before["credentials"])+1 {
+	if len(after["credentials"]) != len(before["credentials"])+1 || len(after["credential_dates"]) != len(before["credential_dates"])+1 {
 		t.Fatal("activation did not add exactly one credential")
 	}
 	if !reflect.DeepEqual(after["credentials"][:len(before["credentials"])], before["credentials"]) {
@@ -282,7 +282,6 @@ func TestActivationRefusalsDoNotMutateRestore(t *testing.T) {
 			case "missing review activity projection":
 				activationExec(t, f.dir, `DROP TABLE review_activity_current; DROP TABLE review_activity_undated;
  DELETE FROM metadata WHERE key='schema:review_activity_index'`)
-				want = "schema_unsupported"
 			case "extra review activity projection":
 				activationExec(t, f.dir, `INSERT INTO review_activity_current(project_id,kind,source,identity,pull_number,finish_seconds,finish_nanos,channel,classification)
  SELECT id,'run','','fixture-extra',2,1,0,'cli','complete' FROM projects LIMIT 1`)

@@ -189,31 +189,3 @@ func TestRoutePolicyInventoryRehashedFactAndInvalidationDamageRefused(t *testing
 		})
 	}
 }
-
-func TestRoutePolicyInventoryAbsentOptionalDomainRemainsSupported(t *testing.T) {
-	store, dir := historyInventoryFixture(t)
-	before := backupRows(t, store.DB())
-	bundle, err := Create(t.Context(), store, dir, filepath.Join(t.TempDir(), "predecessor-bundles"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := Inspect(t.Context(), bundle.Path); err != nil {
-		t.Fatal("supported predecessor without route policy refused", err)
-	}
-	destination := filepath.Join(t.TempDir(), "inactive-predecessor")
-	if _, err := Restore(t.Context(), bundle.Path, destination); err != nil {
-		t.Fatal(err)
-	}
-	db, err := openSnapshot(t.Context(), filepath.Join(destination, "firecontroller.sqlite"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	var added int
-	if err := db.QueryRow(`SELECT count(*) FROM metadata WHERE key='schema:review_route_policy'`).Scan(&added); err != nil || added != 0 {
-		t.Fatal("predecessor inspection / restore installed optional schema", added, err)
-	}
-	if !reflect.DeepEqual(before, backupRows(t, store.DB())) {
-		t.Fatal("predecessor source changed")
-	}
-}

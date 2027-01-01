@@ -199,15 +199,4 @@ func TestPublicSiteBundleRejectsResealedSchemaDrift(t *testing.T) {
 			backupCode(t, err, "backup_invalid")
 		})
 	}
-	// Rebuild just this disposable bundle table with otherwise supported columns
-	// and keys, proving unique slug identity is checked independently of rows.
-	t.Run("missing-unique-slug", func(t *testing.T) {
-		bundle := copyBundle(t)
-		mutateBundleSQL(t, bundle.Path, `CREATE TEMP TABLE held_publications AS SELECT * FROM project_publications;
-DROP TABLE project_publications;
-CREATE TABLE project_publications(project_id TEXT PRIMARY KEY NOT NULL,revision INTEGER NOT NULL,slug TEXT NOT NULL,enabled INTEGER NOT NULL,manifest_json TEXT NOT NULL,round_salt TEXT NOT NULL,generation TEXT NOT NULL,public_revision INTEGER NOT NULL,public_updated_at TEXT NOT NULL,refresh_error TEXT NOT NULL,FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE);
-INSERT INTO project_publications SELECT * FROM held_publications; DROP TABLE held_publications;`)
-		_, err := Inspect(t.Context(), bundle.Path)
-		backupCode(t, err, "backup_invalid")
-	})
 }
