@@ -2,8 +2,13 @@ package reviewprocess
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -61,15 +66,36 @@ func TestRunReapsChildBeforePropagatingStartCallbackPanic(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	sentinel := &struct{ message string }{"synthetic start callback panic"}
-	dir := t.TempDir()
+	dir, pid := t.TempDir(), 0
 	func() {
 		defer func() {
 			if got := recover(); got != sentinel {
 				t.Fatalf("callback panic did not propagate unchanged: %v", got)
 			}
 		}()
-		r.run(ctx, dir, []string{"-c", "sleep 30"}, 1024, 1024, func(time.Time) { panic(sentinel) })
+		r.run(ctx, dir, []string{"-c", `printf '%s\n' "$$" > child.pid; exec sleep 30`}, 1024, 1024, func(time.Time) {
+			for ctx.Err() == nil && pid == 0 {
+				if raw, err := os.ReadFile(filepath.Join(dir, "child.pid")); err == nil && strings.HasSuffix(string(raw), "\n") {
+					pid, _ = strconv.Atoi(strings.TrimSpace(string(raw)))
+				}
+				time.Sleep(time.Millisecond)
+			}
+			panic(sentinel)
+		})
 	}()
+	if pid <= 0 {
+		t.Fatal("child did not report its PID before the panic")
+	}
+	child, err := os.FindProcess(pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer child.Release()
+	// An unreaped child still answers, so this proves it was waited for too.
+	if err := child.Signal(syscall.Signal(0)); !errors.Is(err, os.ErrProcessDone) && !errors.Is(err, syscall.ESRCH) {
+		_ = child.Kill()
+		t.Fatalf("child outlived the panic: %v", err)
+	}
 	entries, err := os.ReadDir(homeRoot)
 	if err != nil || len(entries) != 0 {
 		t.Fatalf("panic skipped owned-process reaping/home release: %v (%d homes)", err, len(entries))

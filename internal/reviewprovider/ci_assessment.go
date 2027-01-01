@@ -47,9 +47,9 @@ func AssessRequiredCI(authority RequiredCheckAuthority, inventory CIResultInvent
 }
 
 // ValidRetainedRequiredCIAssessment accepts exact current facts or an exact
-// legacy reduction of the same typed inventory. A validated legacy positive
-// can remain as historical storage but must be projected through the current
-// assessment when its facts expose a competing rerun.
+// legacy reduction of the same typed inventory. A success saved under an
+// earlier rule stays readable as what was observed then. Reads never re-derive
+// it: the next refresh replaces it, and the merge gate always reads afresh.
 func ValidRetainedRequiredCIAssessment(authority RequiredCheckAuthority, inventory CIResultInventory, actions ActionsHeadInventory, attempts []ActionsAttempt, retained RequiredCIAssessment) bool {
 	current, err := AssessRequiredCI(authority, inventory, actions, attempts)
 	if err != nil {

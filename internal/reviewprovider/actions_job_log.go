@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -333,6 +334,8 @@ func (g *GitHub) ReadActionsJobLog(ctx context.Context, repository string, repos
 
 // jobLogRange reads one byte range. It reports the range start and the whole
 // log size; a server without range support answers 200 with the whole log.
+// Any other answer must cover exactly the requested bytes that exist: scans
+// place their offsets and detect cut lines from that.
 func jobLogRange(ctx context.Context, location *url.URL, spec string) (*http.Response, int64, int64, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, location.String(), nil)
 	if err != nil {
@@ -349,7 +352,10 @@ func jobLogRange(ctx context.Context, location *url.URL, spec string) (*http.Res
 		return response, 0, response.ContentLength, nil
 	case http.StatusPartialContent, http.StatusRequestedRangeNotSatisfiable:
 		start, total, ok := contentRange(response.Header.Get("Content-Range"))
-		if ok {
+		first, last, valid := requestedLogRange(spec, total)
+		if ok && valid && start == first && (response.StatusCode == http.StatusRequestedRangeNotSatisfiable) == (first == total) &&
+			(first == total || response.ContentLength < 0 || response.ContentLength == last-first+1) &&
+			(first == total || strings.HasPrefix(response.Header.Get("Content-Range"), "bytes "+strconv.FormatInt(first, 10)+"-"+strconv.FormatInt(last, 10)+"/")) {
 			return response, start, total, nil
 		}
 		response.Body.Close()
@@ -357,6 +363,24 @@ func jobLogRange(ctx context.Context, location *url.URL, spec string) (*http.Res
 	}
 	response.Body.Close()
 	return nil, 0, 0, statusError(response, false)
+}
+
+// requestedLogRange resolves a "bytes=a-b", "bytes=a-" or "bytes=-n" request
+// against the log size. First equals total when no requested byte exists.
+func requestedLogRange(spec string, total int64) (first, last int64, ok bool) {
+	from, to, ok := strings.Cut(strings.TrimPrefix(spec, "bytes="), "-")
+	last = total - 1
+	if from == "" {
+		length, err := strconv.ParseInt(to, 10, 64)
+		return max(0, total-length), last, ok && err == nil
+	}
+	first, err := strconv.ParseInt(from, 10, 64)
+	if err == nil && to != "" {
+		var through int64
+		through, err = strconv.ParseInt(to, 10, 64)
+		last = min(last, through)
+	}
+	return min(first, total), last, ok && err == nil
 }
 
 // contentRange parses "bytes a-b/total" and "bytes */total".
@@ -499,8 +523,12 @@ func readJobLogExcerptWithRangeWithin(ctx context.Context, location *url.URL, re
 		if response.StatusCode == http.StatusOK && tail.streamBytes >= streamLimit {
 			out.Truncated = true
 		} else {
-			// The end itself could not be read in time: page on from where it stopped.
+			// The end itself could not be read in time. The earliest unscanned
+			// byte is the log's start unless this read began there.
 			out.ResumeOffset = tailEnd
+			if start > 0 {
+				out.ResumeOffset = 0
+			}
 		}
 		return out, nil
 	}
@@ -515,7 +543,7 @@ func readJobLogExcerptWithRangeWithin(ctx context.Context, location *url.URL, re
 			// Storage can ignore the Range header and send the entire log.
 			// Keep the head and already-counted tail on disjoint intervals.
 			headUnranged = response.StatusCode == http.StatusOK
-			head, headEnd, _ = scanJobLogWithin(io.LimitReader(response.Body, tail.scanFrom), 0, -1, false, true, streamLimit)
+			head, headEnd, _ = scanJobLogWithin(io.LimitReader(response.Body, tail.scanFrom), 0, -1, false, tail.scanFrom < total, streamLimit)
 			response.Body.Close()
 		}
 	}
@@ -530,20 +558,23 @@ func readJobLogExcerptWithRangeWithin(ctx context.Context, location *url.URL, re
 	out.TotalLines += head.TotalLines
 	out.Failures += head.Failures
 	out.ScannedBytes += head.ScannedBytes
-	// Keep the earliest windows from the start and the latest from the end.
-	first := head.Excerpts[:min(JobLogFirstExcerpts, len(head.Excerpts))]
-	stitchJobLogBoundary(first, &head, headEnd, &tail)
-	marks := append([]int64{}, head.MoreMarks...)
-	for _, window := range head.Excerpts[len(first):] {
-		marks = append(marks, FirstJobLogFailure(window))
+	if headEnd == tail.scanFrom && !head.Truncated {
+		// The end can hold fewer whole lines than a full tail.
+		joined := append(head.Tail, tail.Tail...)
+		out.Tail = joined[max(0, len(joined)-JobLogTailLines):]
 	}
-	last := tail.Excerpts
-	for len(first)+len(last) > JobLogFirstExcerpts+JobLogLastExcerpts {
-		marks = append(marks, FirstJobLogFailure(last[0]))
-		last = last[1:]
+	// Keep the earliest and the latest windows of both scans together.
+	stitchJobLogBoundary(head.Excerpts, &head, headEnd, &tail)
+	windows := append(append([][]ActionsJobLogLine{}, head.Excerpts...), tail.Excerpts...)
+	marks := append(append([]int64{}, head.MoreMarks...), tail.MoreMarks...)
+	if last := len(windows) - JobLogLastExcerpts; last > JobLogFirstExcerpts {
+		for _, window := range windows[JobLogFirstExcerpts:last] {
+			marks = append(marks, FirstJobLogFailure(window))
+		}
+		windows = append(windows[:JobLogFirstExcerpts], windows[last:]...)
 	}
-	out.Excerpts = append(append([][]ActionsJobLogLine{}, first...), last...)
-	out.MoreMarks = append(marks, tail.MoreMarks...)
+	slices.Sort(marks)
+	out.Excerpts, out.MoreMarks = windows, marks
 	if len(out.MoreMarks) > JobLogMaxMarks {
 		out.MoreMarks = out.MoreMarks[:JobLogMaxMarks]
 	}
@@ -595,7 +626,9 @@ func stitchJobLogBoundary(first [][]ActionsJobLogLine, head *ActionsJobLog, head
 // readJobLogExcerptFrom continues an excerpt scan from a resume offset to the
 // end of the log, again stopping with a resume offset when time runs out.
 func readJobLogExcerptFrom(ctx context.Context, location *url.URL, from int64) (ActionsJobLog, error) {
-	response, _, total, err := jobLogRange(ctx, location, "bytes="+strconv.FormatInt(from, 10)+"-")
+	// The byte before tells a whole line from a position inside one.
+	readStart := max(0, from-1)
+	response, _, total, err := jobLogRange(ctx, location, "bytes="+strconv.FormatInt(readStart, 10)+"-")
 	if err != nil {
 		return ActionsJobLog{}, err
 	}
@@ -604,7 +637,7 @@ func readJobLogExcerptFrom(ctx context.Context, location *url.URL, from int64) (
 		return ActionsJobLog{TotalBytes: total, NextOffset: -1, ResumeOffset: -1}, nil
 	}
 	if response.StatusCode == http.StatusPartialContent {
-		return scanTerminalJobLogExcerpt(response.Body, response.Header.Get("Content-Range"), from)
+		return scanTerminalJobLogExcerpt(response.Body, response.Header.Get("Content-Range"), readStart, from > 0)
 	}
 	// Storage ignored the Range header: scan from the start with exact offsets.
 	out, err := scanUnrangedJobLogExcerptFrom(ctx, response.Body, from)
@@ -642,7 +675,7 @@ func scanUnrangedJobLogExcerptFromWithin(ctx context.Context, body io.Reader, fr
 
 // scanTerminalJobLogExcerpt admits one complete suffix only. A shorter range
 // cannot prove log EOF, and this adapter has no representation-bound cursor.
-func scanTerminalJobLogExcerpt(body io.Reader, frame string, requestedStart int64) (ActionsJobLog, error) {
+func scanTerminalJobLogExcerpt(body io.Reader, frame string, requestedStart int64, lookbehind bool) (ActionsJobLog, error) {
 	start, total, ok := contentRange(frame)
 	spec, _, hasSize := strings.Cut(frame, "/")
 	_, last, hasEnd := strings.Cut(spec, "-")
@@ -654,7 +687,16 @@ func scanTerminalJobLogExcerpt(body io.Reader, frame string, requestedStart int6
 	// Continue to actual EOF, allowing only one bounded extra byte to
 	// distinguish an oversized body from an exact framing witness.
 	bound := &io.LimitedReader{R: body, N: total - start + 1}
-	out, end, err := scanJobLog(bound, start, -1, false, false)
+	var lines io.Reader = bound
+	skipFirst := false
+	if lookbehind {
+		var previous [1]byte
+		if _, err := io.ReadFull(bound, previous[:]); err != nil {
+			return ActionsJobLog{}, invalidResponse(false, http.StatusPartialContent)
+		}
+		start, skipFirst = start+1, previous[0] != '\n'
+	}
+	out, end, err := scanJobLog(lines, start, -1, skipFirst, false)
 	if err != nil || bound.N != 1 || end != total || out.Truncated {
 		return ActionsJobLog{}, invalidResponse(false, http.StatusPartialContent)
 	}

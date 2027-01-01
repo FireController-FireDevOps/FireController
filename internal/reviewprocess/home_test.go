@@ -378,22 +378,31 @@ func TestIsolatedHomeLoginWritebackOnAnyExitKeepsOnlyCompleteLogins(t *testing.T
 	for _, tc := range []struct {
 		name, written, want string
 		exit                int
+		nested              bool
 	}{
-		{"rotated before rate limit", `{"accessToken":"rotated","expiresAt":"later"}`, `{"accessToken":"rotated","expiresAt":"later"}`, 1},
-		{"rotated on success", `{"accessToken":"rotated","expiresAt":"later"}`, `{"accessToken":"rotated","expiresAt":"later"}`, 0},
-		{"logged out", `{"accessToken":"","expiresAt":"later"}`, `{"accessToken":"old","expiresAt":"soon"}`, 1},
-		{"credential dropped", `{"expiresAt":"later"}`, `{"accessToken":"old","expiresAt":"soon"}`, 0},
-		{"emptied", `{}`, `{"accessToken":"old","expiresAt":"soon"}`, 1},
-		{"truncated", `{"accessToken":"rot`, `{"accessToken":"old","expiresAt":"soon"}`, 1},
+		{"rotated before rate limit", `{"accessToken":"rotated","expiresAt":"later"}`, `{"accessToken":"rotated","expiresAt":"later"}`, 1, false},
+		{"rotated on success", `{"accessToken":"rotated","expiresAt":"later"}`, `{"accessToken":"rotated","expiresAt":"later"}`, 0, false},
+		{"logged out", `{"accessToken":"","expiresAt":"later"}`, `{"accessToken":"old","expiresAt":"soon"}`, 1, false},
+		{"credential dropped", `{"expiresAt":"later"}`, `{"accessToken":"old","expiresAt":"soon"}`, 0, false},
+		{"emptied", `{}`, `{"accessToken":"old","expiresAt":"soon"}`, 1, false},
+		{"truncated", `{"accessToken":"rot`, `{"accessToken":"old","expiresAt":"soon"}`, 1, false},
+		{"nested credential rotated", `{"session":{"refreshToken":"new"}}`, `{"session":{"refreshToken":"new"}}`, 1, true},
+		{"nested credential emptied", `{"session":{"refreshToken":""}}`, `{"session":{"refreshToken":"old"}}`, 1, true},
+		{"nested credential dropped", `{"session":{}}`, `{"session":{"refreshToken":"old"}}`, 1, true},
+		{"nested object dropped", `{"other":"x"}`, `{"session":{"refreshToken":"old"}}`, 1, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			original := `{"accessToken":"old","expiresAt":"soon"}`
+			if tc.nested {
+				original = `{"session":{"refreshToken":"old"}}`
+			}
 			f := newProcessFixture(t)
 			shared := filepath.Join(f.dir, "shared-home")
 			if err := os.MkdirAll(filepath.Join(shared, ".coderabbit"), 0o700); err != nil {
 				t.Fatal(err)
 			}
 			auth := filepath.Join(shared, ".coderabbit", "auth.json")
-			if err := os.WriteFile(auth, []byte(`{"accessToken":"old","expiresAt":"soon"}`), 0o600); err != nil {
+			if err := os.WriteFile(auth, []byte(original), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			script := fmt.Sprintf(`if [ "$1" = usage ]; then printf '%%s' %q; exit 0; fi
@@ -415,5 +424,31 @@ exit %d`, usageJSON("owner/repo", "owner", 4, 5, 12000, 3600000), tc.written, tc
 				t.Fatalf("shared login = %s, want %s", data, tc.want)
 			}
 		})
+	}
+}
+
+func TestIsolatedHomeReportsALoginItCannotReadBack(t *testing.T) {
+	r := &Runner{home: t.TempDir(), homeRoot: t.TempDir()}
+	env, release, err := r.prepareHome()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var home string
+	for _, entry := range env {
+		if value, ok := strings.CutPrefix(entry, "HOME="); ok {
+			home = value
+		}
+	}
+	// Not a regular file, so reading it fails for root as well.
+	if err := os.MkdirAll(filepath.Join(home, ".coderabbit", "auth.json"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	defer slog.SetDefault(previous)
+	release(true, true)
+	if got := logs.String(); strings.Count(got, "reason=login_writeback_failed") != 1 || strings.Contains(got, home) {
+		t.Fatalf("want one warning without private paths, got %q", got)
 	}
 }

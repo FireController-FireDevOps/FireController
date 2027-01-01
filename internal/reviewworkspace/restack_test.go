@@ -148,6 +148,11 @@ func TestRestackMergesARewrittenParent(t *testing.T) {
 	child := r.commit("child.txt", "child\n")
 	r.git(r.work, "checkout", "-q", "-B", "parent", "main")
 	r.commit("parent.txt", "one\n")
+	// A new message: the same commit made within one second has the same SHA.
+	r.git(r.work, "commit", "-q", "--amend", "-m", "reworded")
+	if r.git(r.work, "rev-parse", "HEAD") == r.git(r.work, "rev-parse", "child^") {
+		t.Fatal("the parent was not rewritten")
+	}
 	rewritten := r.commit("parent2.txt", "two\n")
 	r.git(r.work, "push", "-q", "-f", r.origin, "main", "parent", "child")
 	m, err := New(filepath.Join(t.TempDir(), "workspaces"), "git")
