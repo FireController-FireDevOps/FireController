@@ -53,7 +53,11 @@ Then write `~/.config/firecontroller/page-shot/profiles.json`, also owner-only:
 
 `TestPackagedPageShot` in `tools/packagedsmoke` runs the command against a built server, as part of `make browser-smoke`. `TestPackagedPagePictures` and `TestPagePictureServiceIsolation` do the same for the browser service.
 
+An aborted API read lasting at least five seconds is reported as `long_abort`. Chromium cannot distinguish a deadline from a late cancellation. Short cancellations and stream shutdowns stay out of the failure list.
+
 ## Measuring website traffic
+
+The meter counts revalidations as network requests with no transferred body. Stream measurements track encoded bytes received and decoded bytes separately.
 
 On this stack Jobs is the start page. There is no separate Project tab yet.
 The disposable fixture commands below require the later `TestWebsiteTraffic`

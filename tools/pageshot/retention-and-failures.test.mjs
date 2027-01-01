@@ -6,6 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { observeFailures } from './capture.mjs';
 import { prune } from './retention.mjs';
+import { streamMeter, transferredBody } from './traffic.mjs';
 import { openStream } from './traffic-events.mjs';
 
 test('the stream sampler uses the project and session issued at sign-in', async (t) => {
@@ -203,4 +204,34 @@ test('failure diagnostics are same-origin bounded labels, without raw browser de
   response('https://controller.example/api/v1/browser-session/adopt?token=PRIVATE_TOKEN', 401);
   assert.equal(failures.refused(), true, 'sign-in denial is retained even after the diagnostic limit');
   assert.equal(failures.requests().length, 10);
+});
+
+test('slow aborted API reads stay visible without counting short cancellations or streams', () => {
+  const page = new EventEmitter();
+  const failures = observeFailures(page, 'https://controller.example');
+  for (const [path, duration] of [['jobs', 5000], ['workers', 250], ['events/stream', 9000]])
+    page.emit('requestfailed', {
+      url: () => 'https://controller.example/api/' + path + '?private',
+      method: () => 'GET',
+      failure: () => ({errorText: 'net::ERR_ABORTED'}),
+      timing: () => ({responseEnd: duration}),
+    });
+  assert.deepEqual(failures.requests(), ['long_abort /api/jobs']);
+});
+
+test('the stream keeps encoded and decoded bytes distinct across visits', () => {
+  const cdp = new EventEmitter();
+  const take = streamMeter(cdp);
+  cdp.emit('Network.responseReceived', {requestId: 7, response: {mimeType: 'text/event-stream'}});
+  cdp.emit('Network.dataReceived', {requestId: 7, dataLength: 150, encodedDataLength: 42});
+  cdp.emit('Network.dataReceived', {requestId: 9, dataLength: 60, encodedDataLength: 25});
+  assert.deepEqual(take(), [1, 42, 150]);
+  cdp.emit('Network.dataReceived', {requestId: 7, dataLength: 80, encodedDataLength: 0});
+  assert.deepEqual(take(), [0, 0, 80]);
+});
+
+test('a revalidation transfers no cached body', () => {
+  assert.deepEqual(transferredBody(304, 320, 1000, 2400), [0, 0]);
+  assert.deepEqual(transferredBody(200, 300, 1000, 2400), [0, 0]);
+  assert.deepEqual(transferredBody(200, 1300, 1000, 2400), [1000, 2400]);
 });
