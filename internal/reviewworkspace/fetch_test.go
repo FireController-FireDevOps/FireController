@@ -442,8 +442,8 @@ case "$*" in *"rev-parse --is-bare-repository"*) echo true;; *"rev-parse --is-sh
 			trace = append(trace, "fetch")
 		}
 	}
-	if got := strings.Join(trace, " "); got != "candidate fetch candidate" {
-		t.Fatalf("expected wrong candidate lookup before and after the pinned fetch, got %q", got)
+	if got := strings.Join(trace, " "); got != "candidate fetch candidate fetch candidate" {
+		t.Fatalf("expected wrong candidate lookup before and after each of two pinned fetches, got %q", got)
 	}
 }
 
@@ -485,8 +485,8 @@ esac
 			attempted = append(attempted, "fetch")
 		}
 	}
-	if got := strings.Join(attempted, " "); got != "candidate base fetch candidate base" {
-		t.Fatalf("expected exact candidate and missing base on both checks, got %q", got)
+	if got := strings.Join(attempted, " "); got != "candidate base fetch candidate base fetch candidate base" {
+		t.Fatalf("expected exact candidate and missing base on every check, got %q", got)
 	}
 }
 
