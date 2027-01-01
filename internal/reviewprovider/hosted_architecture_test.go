@@ -570,3 +570,26 @@ func TestSummarySizeLimitOutranksEarlierBadInline(t *testing.T) {
 		t.Fatal(result.Reason)
 	}
 }
+
+func TestArchitectureCodeSpanAndClosingProse(t *testing.T) {
+	t.Run("code span", func(t *testing.T) {
+		body := readArchitectureFixture(t, "coderabbit-review-architecture-170.md")
+		title := "Use `<code>` for inline samples."
+		body = strings.Replace(body, "Project response compatibility is one-way.", title, 1)
+		rows, ok := architectureRows(body)
+		if !ok || len(rows) != 1 || !strings.HasPrefix(rows[0].Text, title) {
+			t.Fatal("literal tag hid the end of the row")
+		}
+	})
+	t.Run("after list", func(t *testing.T) {
+		body := readArchitectureFixture(t, "coderabbit-standing-architecture-170.md")
+		const end = "<!-- architecture_review_end -->"
+		with := func(bullet string) string { return strings.Replace(body, end, "\nClosing words.\n"+bullet+"\n"+end, 1) }
+		if _, ok := parseStandingZero(with("- **Major:** Another concern.")); ok {
+			t.Fatal("lost unreadable architecture row")
+		}
+		if _, ok := parseStandingZero(with("- Read the guide.")); !ok {
+			t.Fatal("ordinary closing bullet rejected")
+		}
+	})
+}

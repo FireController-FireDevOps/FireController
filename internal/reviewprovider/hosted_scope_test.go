@@ -230,3 +230,11 @@ func TestHostedComparisonHeadingWithUnreadableSummary(t *testing.T) {
 		t.Fatal("nested heading declared the base")
 	}
 }
+
+func TestHostedComparisonIncidentalProse(t *testing.T) {
+	head, parent, merge := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
+	line := hostedScopeDeclaration(parent, head)
+	if _, ok := ResolveHostedComparison(hostedScopePublication(line+"\nWhen reviewing files, preserve the envelope."), head, parent, merge); !ok {
+		t.Fatal("ordinary prose rejected")
+	}
+}

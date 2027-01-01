@@ -368,7 +368,7 @@ func legacyArchitectureRows(body string) (rows []ArchitectureFinding, ok bool) {
 		code := fence != ""
 		if !code {
 			code = exampleDepth > 0
-			for _, tag := range architectureExampleTag.FindAllString(trimmed, -1) {
+			for _, tag := range architectureExampleTag.FindAllString(findingPreStructuralText(trimmed), -1) {
 				if strings.HasPrefix(tag, "</") {
 					exampleDepth = max(0, exampleDepth-1)
 				} else {
@@ -448,7 +448,7 @@ func standingArchitecture(body string) (items []ArchitectureFinding, present, ok
 			}
 			listed, inList = true, true
 		case !inList:
-			if listed && architectureStandingItem.MatchString(line) {
+			if listed && (architectureStandingItem.MatchString(line) || severityRow.MatchString(line)) {
 				return nil, true, false // a finding after the list ended
 			}
 		case line == "":

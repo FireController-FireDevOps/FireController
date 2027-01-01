@@ -29,6 +29,20 @@ func TestHostedSplitFindingLinks(t *testing.T) {
 		return f
 	}
 	rows := link(2) + "\n" + link(1)
+	t.Run("historical root", func(t *testing.T) {
+		f := split(t, rows)
+		old := f.snapshot.Reviews[0]
+		old.ID, old.Body, old.SubmittedAt = 400, "Earlier review", f.earliest.Add(-time.Hour)
+		root := f.snapshot.ReviewComments[0]
+		root.ID, root.ReviewID, root.CreatedAt, root.UpdatedAt = 500, old.ID, old.SubmittedAt, old.SubmittedAt
+		f.snapshot.Reviews = append(f.snapshot.Reviews, old)
+		f.snapshot.ReviewComments = append(f.snapshot.ReviewComments, root)
+		hfWant(t, f, true, 2)
+		f.snapshot.ReviewComments[2].UpdatedAt = f.snapshot.Reviews[0].SubmittedAt
+		if f.extract(t).Complete {
+			t.Fatal("ignored a current edit of an earlier root")
+		}
+	})
 	got := hfWant(t, split(t, rows), true, 2)
 	if len(got.CoverageLimits) != 0 || got.Findings[1].ReviewID != 402 {
 		t.Fatalf("unexpected coverage or batch binding: %v", got.CoverageLimits)

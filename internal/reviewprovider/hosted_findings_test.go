@@ -449,3 +449,33 @@ func TestHostedLongInlineFindingKeepsFullDetail(t *testing.T) {
 		t.Fatal("long inline finding was shortened")
 	}
 }
+
+func TestHostedInlineExampleAndFooterBoundaries(t *testing.T) {
+	t.Run("textarea", func(t *testing.T) {
+		inv := decodedHostedRoots([]ReviewComment{{ID: 501, ReviewID: 401, Path: "engine/work.go", Body: "<textarea>\n" + hfInline(1) + "\n</textarea>\n" + hfInline(2)}})
+		if !inv.Complete || len(inv.Findings) != 1 || inv.Findings[0].Fingerprint != strings.Repeat("0", 23)+"2" {
+			t.Fatalf("wrong inventory %v %d", inv.Reason, len(inv.Findings))
+		}
+	})
+	t.Run("early footer", func(t *testing.T) {
+		body := findingCommentFooter + "\n\n" + hfInline(1) + "\n```text\nunfinished"
+		if hfNew(t, []string{body}, "").extract(t).Complete {
+			t.Fatal("prefix footer excused an open fence")
+		}
+	})
+	t.Run("comment boundary", func(t *testing.T) {
+		for _, body := range []string{"@coderabbitai<!-- -->review", "@coderabbitai review<!-- note -->suffix", "@coderabbit<!-- -->ai review"} {
+			if publicationHasReviewCommand(body) {
+				t.Errorf("invented command %q", body)
+			}
+		}
+		if !publicationHasReviewCommand("@coderabbitai review <!-- explanation -->") {
+			t.Fatal("lost visible command")
+		}
+	})
+	t.Run("fence space", func(t *testing.T) {
+		if publicationHasReviewCommand("```\nexample\n```\u00a0\n@coderabbitai review") {
+			t.Fatal("code example ended at a nonbreaking space")
+		}
+	})
+}
