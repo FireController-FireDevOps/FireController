@@ -302,6 +302,9 @@ def snapshot(source, root, label, keep=KEEP_SNAPSHOTS):
             src.close()
         os.chmod(target, 0o600)
         _fsync_path(target)
+        marker = partial / ".snapshot-complete"
+        marker.touch(mode=0o600, exist_ok=False)
+        _fsync_path(marker)
         _fsync_path(partial, directory=True)
         partial.rename(target_dir)
         _fsync_path(root, directory=True)
@@ -313,9 +316,16 @@ def snapshot(source, root, label, keep=KEEP_SNAPSHOTS):
 
 
 def prune_snapshots(root, keep, *, preserve=None):
-    # Only names a deploy gives its copies: anything else here is an operator's.
-    dirs = [path for path in root.iterdir() if path.is_dir() and not path.is_symlink()
-            and SNAPSHOT_LABEL.fullmatch(path.name)]
+    # Untagged legacy directories and incomplete staging dirs have no completion
+    # evidence. Neither counts toward retention or becomes eligible for deletion.
+    dirs = []
+    for path in root.iterdir():
+        if (path.is_symlink() or not path.is_dir()
+                or not SNAPSHOT_LABEL.fullmatch(path.name)):
+            continue
+        marker, database = path / ".snapshot-complete", path / "firecontroller.sqlite"
+        if not marker.is_symlink() and marker.is_file() and not database.is_symlink() and database.is_file():
+            dirs.append(path)
     if keep > 0 and preserve in dirs:
         # A backward clock step can give this newly published copy the oldest label.
         dirs.remove(preserve)
@@ -974,7 +984,7 @@ def resume_admission():
     """Lift a drain that an interrupted rollout left on the running controller."""
     request = urllib.request.Request(URL + "/api/v1/operator/deployment-drain", method="DELETE", headers={
         "Authorization": "Bearer " + CREDENTIAL.read_text().strip(), "X-FC-Instance": INSTANCE_FILE.read_text().strip()})
-    with urllib.request.build_opener(NoRedirect).open(request, timeout=10) as response:
+    with urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect).open(request, timeout=10) as response:
         if json.loads(response.read(16385)).get("draining") is not False:
             raise DeployError("the running controller still refuses new review work")
 

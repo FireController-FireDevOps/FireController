@@ -410,20 +410,21 @@ class PrePushCheckTest(unittest.TestCase):
                                        SCRIPT.parents[2] / "webapp" / "node_modules"))
         if not (installed / ".bin" / "prettier").is_file():
             self.skipTest("requires installed prettier")
-        for bad in (False, True):
-            with self.subTest(bad=bad):
+        for folder, ext, bad in (("src", "ts", False), ("src", "ts", True),
+                                 ("demo", "ts", True), ("demo", "tsx", True)):
+            with self.subTest(folder=folder, bad=bad):
                 result = self.run_formatter_hook(
                     dependency=("webapp/node_modules", installed),
                     config="webapp/.prettierrc.json", committed_config='{"semi":true}\n',
                     dirty_config='{"semi":false}\n',
-                    source="webapp/src/part[1].ts",
+                    source=f"webapp/{folder}/part[1].{ext}",
                     data="const answer = 42\n" if bad else "const answer = 42;\n",
-                    sibling="webapp/src/part1.ts", sibling_data="const answer = 42;\n",
+                    sibling=f"webapp/{folder}/part1.{ext}", sibling_data="const answer = 42;\n",
                     ignore="webapp/.prettierignore" if bad else None,
                 )
                 self.assertEqual(result.returncode, int(bad), result.stderr + result.stdout)
                 if bad:
-                    self.assertIn("part[1].ts", result.stdout + result.stderr)
+                    self.assertIn(f"part[1].{ext}", result.stdout + result.stderr)
 
 
     def test_atomic_stack_publication_checks_each_pinned_commit_with_hook(self):
