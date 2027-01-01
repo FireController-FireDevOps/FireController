@@ -205,7 +205,7 @@ func ValidateCurrentSummaries(ctx context.Context, q HistoryQuery) error {
 			return err
 		}
 		for _, key := range page {
-			if err := validateCurrentSummaryFrontColumns(ctx, q, key.project, key.number, columns); err != nil {
+			if err := validateCurrentSummaryFront(ctx, q, key.project, key.number); err != nil {
 				return err
 			}
 			project, number = key.project, key.number
@@ -347,8 +347,7 @@ func (w *historySnapshotWrite) installCurrentSummaries(ctx context.Context, tx *
 	return nil
 }
 
-const summaryAttemptColumnsV7 = `v.source_attempt_id,v.channel,v.head_sha,v.state,v.started_at,v.finished_at,v.duration_seconds,v.source_run_id,v.trigger_id,v.provider_review_id`
-const summaryAttemptColumns = summaryAttemptColumnsV7 + `,v.reason`
+const summaryAttemptColumns = `v.source_attempt_id,v.channel,v.head_sha,v.state,v.started_at,v.finished_at,v.duration_seconds,v.source_run_id,v.trigger_id,v.provider_review_id,v.reason`
 
 func (w *historySnapshotWrite) latestCurrentAttempts(ctx context.Context, tx HistoryQuery, number int64) ([]AttemptSummary, error) {
 	var changed []historyCurrentChange

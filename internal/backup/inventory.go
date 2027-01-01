@@ -13,7 +13,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -24,7 +23,6 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/historycollect"
 	"github.com/FireController-FireDevOps/FireController/internal/inbox"
-	"github.com/FireController-FireDevOps/FireController/internal/instancehealth"
 	"github.com/FireController-FireDevOps/FireController/internal/jobs"
 	"github.com/FireController-FireDevOps/FireController/internal/opvars"
 	"github.com/FireController-FireDevOps/FireController/internal/presentation"
@@ -413,12 +411,9 @@ func ValidateSource(ctx context.Context, dataDir string) error {
 		return retentionReadError(ctx, err)
 	}
 	defer tx.Rollback()
-	versions, err := validateSchema(ctx, tx, false)
-	if err != nil {
+	if _, err := validateSchema(ctx, tx, false); err != nil {
 		return err
 	}
-	// Source preflight does not admit the historical stored-selection v17
-	// lineage. Every admitted Reviews v17 or later snapshot derives Delivery.
 	if err := validateDeliverySnapshotLinkInventory(ctx, tx); err != nil {
 		return err
 	}
@@ -722,19 +717,10 @@ func validateSnapshotContent(ctx context.Context, dataDir string, m Manifest, al
 		ctx: ctx,
 		db:  tx,
 	}
-	for _, owner := range []struct {
-		domain   string
-		validate func(context.Context, sqlReader) error
-	}{
-		{reviewexec.HostedReplyWaitDomain, validateHostedReplyWaits},
-		{reviewexec.HostedCaptureReleaseDomain, func(ctx context.Context, db sqlReader) error {
-			return releasedHostedCaptures(ctx, db)
-		}},
-		{reviewexec.CLICaptureReleaseDomain, releasedCLICaptures},
-		{reviewexec.HostedObservationPruneDomain, prunedHostedObservations},
-		{reviewexec.HostedUnreadReleaseDomain, releasedUnreadHosted},
+	for _, validate := range []func(context.Context, sqlReader) error{
+		validateHostedReplyWaits, releasedHostedCaptures, releasedCLICaptures, prunedHostedObservations, releasedUnreadHosted,
 	} {
-		if err := owner.validate(ctx, tx); err != nil {
+		if err := validate(ctx, tx); err != nil {
 			return err
 		}
 	}

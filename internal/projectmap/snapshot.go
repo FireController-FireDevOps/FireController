@@ -7,6 +7,79 @@ import (
 	"strconv"
 )
 
+// ValidateSnapshot checks retained logical bindings during operator backup and
+// inspection. Ordinary map reads never scan archives. The caller owns a single
+// read transaction and schema/foreign-key validation.
+func ValidateSnapshot(ctx context.Context, tx *sql.Tx) error {
+	rows, err := tx.QueryContext(ctx, `SELECT project_id,id FROM project_map_entries ORDER BY project_id,id`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		var project, id string
+		if err = rows.Scan(&project, &id); err != nil {
+			return err
+		}
+		current, err := readEntry(ctx, tx, project, id)
+		if err != nil {
+			return err
+		}
+		if err = validateEntryHistory(ctx, tx, current); err != nil {
+			return err
+		}
+	}
+	if err = rows.Err(); err != nil {
+		return err
+	}
+	if err = rows.Close(); err != nil {
+		return err
+	}
+	// Include explicit orphan checks so this helper also fails closed when its
+	// caller has not enabled SQLite's foreign-key enforcement on that connection.
+	var orphans int
+	err = tx.QueryRowContext(ctx, `SELECT
+ (SELECT count(*) FROM project_map_entries e LEFT JOIN projects p ON p.id=e.project_id WHERE p.id IS NULL)+
+ (SELECT count(*) FROM project_map_entry_history h LEFT JOIN project_map_entries e ON e.project_id=h.project_id AND e.id=h.entry_id WHERE e.id IS NULL)+
+ (SELECT count(*) FROM job_workstreams a LEFT JOIN jobs j ON j.project_id=a.project_id AND j.id=a.job_id WHERE j.id IS NULL)+
+ (SELECT count(*) FROM job_workstream_history h LEFT JOIN job_workstreams a ON a.project_id=h.project_id AND a.job_id=h.job_id WHERE a.job_id IS NULL)`).Scan(&orphans)
+	if err != nil {
+		return err
+	}
+	if orphans != 0 {
+		return unavailable()
+	}
+	associations, err := tx.QueryContext(ctx, `SELECT project_id,job_id FROM job_workstreams ORDER BY project_id,job_id`)
+	if err != nil {
+		return err
+	}
+	defer associations.Close()
+	for associations.Next() {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		var project, job string
+		if err = associations.Scan(&project, &job); err != nil {
+			return err
+		}
+		if !validID(project) || !validID(job) {
+			return unavailable()
+		}
+		if err = validateJobHistory(ctx, tx, project, job); err != nil {
+			return err
+		}
+	}
+	if err := associations.Err(); err != nil {
+		return err
+	}
+	if err := associations.Close(); err != nil {
+		return err
+	}
+	return validateImportSnapshot(ctx, tx)
+}
 func validateEntryHistory(ctx context.Context, tx *sql.Tx, current Entry) error {
 	rows, err := tx.QueryContext(ctx, `SELECT `+entryRevisionColumns+` FROM project_map_entry_history WHERE project_id=? AND entry_id=? ORDER BY revision`, maxProjectMapIDBytes, maxEntryStampBytes, maxEntryBytes, current.ProjectID, current.ID)
 	if err != nil {

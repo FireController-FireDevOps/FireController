@@ -17,7 +17,6 @@ import (
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/inbox"
-	"github.com/FireController-FireDevOps/FireController/internal/projectmap"
 	"github.com/FireController-FireDevOps/FireController/internal/reviews"
 )
 

@@ -3,7 +3,6 @@ package backup
 import (
 	"context"
 	"database/sql"
-	"strings"
 )
 
 func validateReviewOrderRows(ctx context.Context, db sqlReader) error {

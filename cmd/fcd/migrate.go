@@ -227,7 +227,7 @@ func runMigrateCommand(ctx context.Context, args []string, stdout, stderr io.Wri
 			_ = store.Close()
 		}
 	}()
-	if err = ensureDaemonStorage(ctx, store, false, daemonStorageStartup{migrationTimeout: *domainTimeout}); err != nil {
+	if err = ensureDaemonStorage(ctx, store, daemonStorageStartup{migrationTimeout: *domainTimeout}); err != nil {
 		diagnosticError(stderr, err)
 		return 3
 	}

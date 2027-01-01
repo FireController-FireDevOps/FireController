@@ -1,9 +1,6 @@
 package reviewexec
 
-import (
-	"context"
-	"github.com/FireController-FireDevOps/FireController/internal/core"
-)
+import ()
 
 // SelectionSchemaSQL returns an independent canonical DDL slice.
 func SelectionSchemaSQL() []string {

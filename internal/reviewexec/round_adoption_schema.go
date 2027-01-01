@@ -1,9 +1,6 @@
 package reviewexec
 
-import (
-	"context"
-	"github.com/FireController-FireDevOps/FireController/internal/core"
-)
+import ()
 
 // RoundAdoptionSchemaSQL is the canonical optional provenance domain. A row
 // records configuration history, never captured native completion credit.

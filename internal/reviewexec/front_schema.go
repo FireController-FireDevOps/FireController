@@ -1,10 +1,6 @@
 package reviewexec
 
-import (
-	"context"
-	"database/sql"
-	"github.com/FireController-FireDevOps/FireController/internal/core"
-)
+import ()
 
 // FrontSchemaSQL is independent canonical DDL for the optional current cache.
 func FrontSchemaSQL() []string {
