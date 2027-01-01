@@ -33,6 +33,19 @@
       ]
     },
     {
+      "description": "Goldmark v2 needs a manual port of the review formatter's HTML block parser and syntax tree checks.",
+      "matchManagers": [
+        "gomod"
+      ],
+      "matchPackageNames": [
+        "github.com/yuin/goldmark"
+      ],
+      "matchUpdateTypes": [
+        "major"
+      ],
+      "enabled": false
+    },
+    {
       "description": "SQLite owns the compatible libc version; update libc through the SQLite dependency graph.",
       "matchManagers": [
         "gomod"
