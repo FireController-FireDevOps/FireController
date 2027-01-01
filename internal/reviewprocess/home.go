@@ -33,10 +33,12 @@ func WithIsolatedHomes(root string) Option {
 		if !filepath.IsAbs(root) || r.home == "" {
 			return processError("configuration_invalid", false)
 		}
-		// Joining a run's name onto the root drops ".." by spelling alone, which
-		// behind a symlink names another directory than the one created here.
-		if slices.Contains(strings.Split(filepath.ToSlash(root), "/"), "..") {
-			return processError("configuration_invalid", false)
+		// Join cleans parent steps lexically. After a symlink that can select
+		// the wrong shared login or put a run outside its designated root.
+		for _, path := range []string{root, r.home} {
+			if slices.Contains(strings.Split(filepath.ToSlash(path), "/"), "..") {
+				return processError("configuration_invalid", false)
+			}
 		}
 		if err := os.MkdirAll(root, 0o700); err != nil {
 			return processError("configuration_invalid", false)
