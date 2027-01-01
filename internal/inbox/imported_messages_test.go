@@ -69,8 +69,13 @@ func TestImportedMessagesStayMarked(t *testing.T) {
 		decode(t, f.request("GET", f.path(f.a, path), f.clientA, f.sender, "", nil), http.StatusOK, &got)
 		return got
 	}
-	check("inbox", 1, page("inbox/"+f.recipient, f.recipient)...)
-	check("outbox", 1, page("outbox/"+f.sender, f.sender)...)
+	for path, worker := range map[string]string{"inbox/" + f.recipient: f.recipient, "outbox/" + f.sender: f.sender} {
+		items := page(path, worker)
+		check(path, 1, items...)
+		if want := strconv.Quote(imported.ID); string(items[0]["id"]) != want {
+			t.Fatalf("%s: want the imported message %s, got %s", path, want, items[0]["id"])
+		}
+	}
 	check("conversation", 2, page("conversations/"+imported.ConversationID, f.sender)...)
 	for id := range marked {
 		message, delivery := one("messages/"+id), one("messages/"+id+"/delivery")
