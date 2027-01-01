@@ -1870,6 +1870,16 @@ describe('code beside list tags in an HTML finding', () => {
     expect(output.full).toBe(detail);
     expect(output.rationale).toBe(rationale);
   });
+
+  it.each([
+    ['\n\n  after\n- b', '- after\n- b'],
+    ['\n\n  ```\n  y\n  ```\n\n  after', '- after'],
+    ['', ''],
+  ])('removes a technical disclosure that follows the first code (%j)', (rest, rationale) => {
+    const disclosure = '<details>\n  <summary>Tools</summary>\n  diagnostic output\n  </details>';
+    const detail = `- \`\`\`\n  x\n  \`\`\`\n\n  ${disclosure}${rest}`;
+    expect(reviewProviderText(detail, '').rationale).toBe(rationale);
+  });
 });
 
 describe('HTML finding ordinary Markdown list layout', () => {
@@ -2030,6 +2040,42 @@ describe('HTML finding thematic breaks and ordinary adjacent list boundaries', (
   ] as const)('keeps an HTML list distinct from adjacent Markdown (%j)', (body, ordered) => {
     const output = reviewProviderText('<li><div>Steps:</div>' + body + '</li>', '');
     const expected = [steps, list(ordered, item(prose('First'))), list(ordered, item(prose('Outside')))];
+    for (const value of [output.full, output.rationale]) expect(fromMarkdown(value).children).toMatchObject(expected);
+  });
+
+  it.each([
+    ['.', ')'],
+    [')', '.'],
+  ])('keeps an HTML ordered list between different Markdown markers (%s and %s)', (before, after) => {
+    const body = `3${before} First\n\n<ol><li>Middle</li></ol>\n\n7${after} Last`;
+    const output = reviewProviderText('<li><div>Steps:</div>' + body + '</li>', '');
+    const expected = [
+      steps,
+      { ...list(true, item(prose('First'))), start: 3 },
+      { ...list(true, item(prose('Middle'))), start: 1 },
+      { type: 'thematicBreak' },
+      { ...list(true, item(prose('Last'))), start: 7 },
+    ];
+    for (const value of [output.full, output.rationale]) expect(fromMarkdown(value).children).toMatchObject(expected);
+  });
+
+  it('keeps the same ordered-list boundary inside an HTML list item', () => {
+    const body = '<ul><li>Parent\n\n1. First\n\n<ol><li>Middle</li></ol>\n\n7) Last</li><li>Next</li></ul>';
+    const output = reviewProviderText('<li><div>Steps:</div>' + body + '</li>', '');
+    const expected = [
+      steps,
+      list(
+        false,
+        item(
+          prose('Parent'),
+          { ...list(true, item(prose('First'))), start: 1 },
+          { ...list(true, item(prose('Middle'))), start: 1 },
+          { type: 'thematicBreak' },
+          { ...list(true, item(prose('Last'))), start: 7 },
+        ),
+        item(prose('Next')),
+      ),
+    ];
     for (const value of [output.full, output.rationale]) expect(fromMarkdown(value).children).toMatchObject(expected);
   });
 });
