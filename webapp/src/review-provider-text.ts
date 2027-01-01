@@ -336,6 +336,9 @@ function renderBlocks(blocks: ItemBlock[], depth = 0): string {
           return marker + (ownLine ? '\n' + indented : indented.trimStart());
         })
         .join('\n');
+      // Two different adjacent ordered-list markers exhaust the choices.
+      // Keep the generated list distinct from the next Markdown list too.
+      if (text && delimiter === after) text += '\n\n***';
     } else {
       text = block.text;
       delimiter = '';
