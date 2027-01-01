@@ -27,8 +27,8 @@ type lifecycleClaimProject struct {
 }
 
 type lifecyclePullList struct {
-	numbers                 []int64
-	blockerOnly, applicable map[int64]bool
+	numbers              []int64
+	blockerOnly, waiting map[int64]bool
 }
 
 // lifecycleClaims returns the lane's stored rows. The caller holds s.claim.
@@ -73,7 +73,7 @@ func (e *Engine) lifecyclePulls(ctx context.Context, stored *lifecycleStored, p 
 	if pulls, ok := stored.pulls[p.id]; ok {
 		return pulls, nil
 	}
-	pulls := lifecyclePullList{blockerOnly: map[int64]bool{}, applicable: map[int64]bool{}}
+	pulls := lifecyclePullList{blockerOnly: map[int64]bool{}, waiting: map[int64]bool{}}
 	err := e.readAdmission(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		rows, err := tx.QueryContext(ctx, `WITH queued AS (
 	SELECT c.number,q.key FROM json_each(?2) q JOIN review_current_pulls c ON c.project_id=?1 AND c.number=q.value
@@ -85,7 +85,7 @@ func (e *Engine) lifecyclePulls(ctx context.Context, stored *lifecycleStored, p 
 	AND NOT EXISTS(SELECT 1 FROM project_archives a WHERE a.project_id=b.project_id)
 	GROUP BY b.target_pull
 )
-SELECT number,0 AS standalone,key,1 AS usable FROM queued
+SELECT q.number,0 AS standalone,q.key,coalesce(w.usable,0) AS usable FROM queued q LEFT JOIN waiting w ON w.number=q.number
 UNION ALL SELECT number,1,number,usable FROM waiting WHERE number NOT IN (SELECT number FROM queued)
 ORDER BY standalone,key`, p.id, encoded(p.config.Queue), e.pullBlockerObserver != nil, p.repository, lifecycleBlockerKind(lane))
 		if err != nil {
@@ -100,7 +100,9 @@ ORDER BY standalone,key`, p.id, encoded(p.config.Queue), e.pullBlockerObserver !
 			}
 			pulls.numbers = append(pulls.numbers, n)
 			pulls.blockerOnly[n] = standalone
-			pulls.applicable[n] = usable
+			if usable {
+				pulls.waiting[n] = true
+			}
 		}
 		return rows.Err()
 	})

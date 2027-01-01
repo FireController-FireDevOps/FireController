@@ -450,7 +450,7 @@ func (e *Engine) claimLifecycleMember(ctx context.Context, readers map[string]Ta
 		if err != nil {
 			return nil, err
 		}
-		numbers, blockerOnly, applicable := pulls.numbers, pulls.blockerOnly, pulls.applicable
+		numbers, blockerOnly := pulls.numbers, pulls.blockerOnly
 		s.mu.Lock()
 		// Preserve hint generations while either lane still owns a project claim.
 		if !s.lanes[lifecycleMetadata].projects[p.id] && !s.lanes[lifecycleEnrichment].projects[p.id] {
@@ -471,7 +471,7 @@ func (e *Engine) claimLifecycleMember(ctx context.Context, readers map[string]Ta
 		var ordinaryDue bool
 		for offset := range len(numbers) {
 			n := numbers[(start+offset)%len(numbers)]
-			if !applicable[n] {
+			if blockerOnly[n] && !pulls.waiting[n] {
 				continue
 			}
 			d := s.due[lifecycleKey{p.id, n}]
@@ -483,6 +483,10 @@ func (e *Engine) claimLifecycleMember(ctx context.Context, readers map[string]Ta
 			if lane == lifecycleEnrichment {
 				next = d.enrichmentNext
 				changed = d.head != "" && (d.head != d.enrichmentHead || d.baseSHA != d.enrichmentBaseSHA || d.baseRef != d.enrichmentBaseRef)
+			} else if d.merged && pulls.waiting[n] && d.lastErrorCode == "" {
+				// A new merge wait needs a verified read before the monthly
+				// poll. Leave retries on their existing schedule.
+				changed = true
 			}
 			hint := d.hints[lane]
 			eventDue := hint.wanted != hint.done && (hint.attemptAt.IsZero() || !now.Before(hint.attemptAt.Add(5*time.Second)))
@@ -639,7 +643,7 @@ func (s *lifecycleSchedule) finish(target lifecycleTarget, state, head string, c
 	if state == "closed" {
 		interval = s.options.ClosedInterval
 	}
-	if state == "merged" {
+	if state == "merged" && providerErr == nil {
 		interval = s.options.MergedInterval
 	}
 	errorCode, delay := s.finishAccountLocked(target, providerErr, now)
