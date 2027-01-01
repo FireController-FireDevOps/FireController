@@ -3,6 +3,7 @@ package inbox_test
 import (
 	"encoding/json"
 	"net/http"
+	"strconv"
 	"testing"
 
 	"github.com/FireController-FireDevOps/FireController/internal/coordimport"
@@ -38,11 +39,16 @@ func TestImportedMessagesStayMarked(t *testing.T) {
 		if len(items) != want {
 			t.Fatalf("%s: want %d messages, got %d", where, want, len(items))
 		}
+		seen := map[string]bool{}
 		for _, item := range items {
 			var id string
 			if err := json.Unmarshal(item["id"], &id); err != nil {
 				t.Fatal(err)
 			}
+			if seen[id] {
+				t.Fatalf("%s: message %s is listed twice", where, id)
+			}
+			seen[id] = true
 			value, present := item["historical_import"]
 			if mark, known := marked[id]; !known || present != mark || present && string(value) != "true" {
 				t.Fatalf("%s: wrong mark on %s: %s", where, id, value)
@@ -67,7 +73,11 @@ func TestImportedMessagesStayMarked(t *testing.T) {
 	check("outbox", 1, page("outbox/"+f.sender, f.sender)...)
 	check("conversation", 2, page("conversations/"+imported.ConversationID, f.sender)...)
 	for id := range marked {
-		check("message", 1, one("messages/"+id))
-		check("delivery", 1, one("messages/"+id+"/delivery"))
+		message, delivery := one("messages/"+id), one("messages/"+id+"/delivery")
+		check("message", 1, message)
+		check("delivery", 1, delivery)
+		if want := strconv.Quote(id); string(message["id"]) != want || string(delivery["id"]) != want {
+			t.Fatalf("asked for %s, got message %s and delivery %s", want, message["id"], delivery["id"])
+		}
 	}
 }

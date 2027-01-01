@@ -336,6 +336,9 @@ function renderBlocks(blocks: ItemBlock[], depth = 0): string {
           return marker + (ownLine ? '\n' + indented : indented.trimStart());
         })
         .join('\n');
+      // Two different adjacent ordered-list markers exhaust the choices.
+      // Keep the generated list distinct from the next Markdown list too.
+      if (text && delimiter === after) text += '\n\n***';
     } else {
       text = block.text;
       delimiter = '';
@@ -632,6 +635,8 @@ function cleanHTML({ text, inline: shape, blocks: full }: FindingSource, compact
   }
 
   if (compact) {
+    // Where each removed disclosure starts and ends.
+    const disclosures = new Map<number, number>();
     const between = /^[ \t]*(?:\n[ \t]*(?:>[ \t]*)*)*$/u;
     let boundary = tags.length;
     const nextLabelBoundary = new Array<number>(tags.length);
@@ -666,11 +671,13 @@ function cleanHTML({ text, inline: shape, blocks: full }: FindingSource, compact
       const prefix = markerOnly ? text.slice(start, tag.start) : '';
       const separator = emptyQuote.test(prefix) ? prefix.trimEnd() + (text[end] === '\n' ? '' : '\n') : '\n\n';
       edits.add(markerOnly ? start : tag.start, end, separator);
+      disclosures.set(tag.start, end);
     }
     // Code blocks stay in the full text only. Their quote and list markers
     // stay, so the container still holds the lines after the block. An item
     // can't begin with a blank line, so what follows its first code moves up,
-    // and an item left with nothing goes. Inner items come first in this order.
+    // past any removed disclosure, and an item left with nothing goes. Inner
+    // items come first in this order.
     const omitted = new Map<number, number>();
     for (const block of shape.code)
       if (block.block) omitted.set(block.start + text.slice(block.start).search(/\S/u), block.end);
@@ -681,7 +688,7 @@ function cleanHTML({ text, inline: shape, blocks: full }: FindingSource, compact
       if (!lead) continue;
       const first = item.start + lead[0].length;
       let next = first;
-      for (let end = omitted.get(next); end !== undefined; end = omitted.get(next))
+      for (let end = omitted.get(next); end !== undefined; end = omitted.get(next) ?? disclosures.get(next))
         next = end + text.slice(end).match(/^\s*/u)![0].length;
       if (next === first) continue;
       if (next >= item.end) {
