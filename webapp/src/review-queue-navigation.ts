@@ -1,6 +1,12 @@
+import { readingEdge, scrollPaddingTop } from './header-edge';
 import { createContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { useLocation, useNavigationType, type Location } from 'react-router';
-import { notifyReadingNavigation, retainReadingTarget, scrollToReadingTarget } from './reading-position';
+import { useLocation, useNavigationType, type Location, type NavigationType } from 'react-router';
+import {
+  notifyReadingNavigation,
+  retainReadingTarget,
+  scrollBelowHeader,
+  scrollToReadingTarget,
+} from './reading-position';
 import type { ReviewPullSummary, ReviewQueue } from './types';
 
 export function firstReviewProgressByPull<T extends { pull_number: number }>(
@@ -14,7 +20,22 @@ export function firstReviewProgressByPull<T extends { pull_number: number }>(
 }
 
 export const reviewQueueHeadHash = '#review-queue-head';
+export const deliveryHash = '#delivery-title';
 export const ReviewFragmentNavigation = createContext({ follow: false, canFollow: (): boolean => false });
+
+/** Carried by a tap on the phone's Review queue tab. The address stays plain, so nothing later repeats the jump. */
+export const queueHeadTap = { openAt: 'review-queue-head' };
+
+/** Where this visit opens in the queue: the address's own fragment, or the head on a tap, but not on a reload or Back. */
+export function reviewQueueEntryHash(
+  location: Pick<Location, 'hash' | 'state'>,
+  navigation: `${NavigationType}`,
+  follow: boolean,
+): string {
+  if (location.hash) return follow ? location.hash : '';
+  const state = location.state as Partial<typeof queueHeadTap> | null;
+  return navigation !== 'POP' && state?.openAt === queueHeadTap.openAt ? reviewQueueHeadHash : '';
+}
 
 export function isReviewQueueFragment(hash: string): boolean {
   return hash === '#review-queue' || hash === reviewQueueHeadHash || /^#review-pr-[1-9][0-9]*$/u.test(hash);
@@ -53,12 +74,15 @@ export function scrollToReviewQueueTarget(element: HTMLElement): void {
   if (!window.matchMedia('(min-width: 651px)').matches || !previous?.classList.contains('review-row-merged')) {
     scrollToReadingTarget(element);
     const anchor = element.dataset?.readingAnchor;
-    if (anchor) retainReadingTarget(anchor, parseFloat(getComputedStyle(element).scrollMarginTop) || 0);
+    if (anchor) {
+      const margin = parseFloat(getComputedStyle(element).scrollMarginTop) || 0;
+      retainReadingTarget(anchor, margin + scrollPaddingTop());
+    }
     return;
   }
   // Keep as much merged context as fits without putting the target title
   // below the viewport. When clipped, retain the target at that exact offset.
-  const edge = Math.max(0, document.querySelector('.mast')?.getBoundingClientRect().bottom ?? 0) + 12;
+  const edge = readingEdge();
   const previousTop = previous.getBoundingClientRect().top;
   const targetTop = element.getBoundingClientRect().top;
   const headingBottom = element.querySelector('.review-pull-heading h3')?.getBoundingClientRect().bottom ?? targetTop;
@@ -178,10 +202,7 @@ export function useReviewQueuePaginationScroll(
       const list = document.getElementById('review-queue-list');
       if (!list) return;
       requested.current = false;
-      const edge = Math.max(0, document.querySelector('.mast')?.getBoundingClientRect().bottom ?? 0) + 12;
-      notifyReadingNavigation();
-      window.scrollBy({ top: list.getBoundingClientRect().top - edge, left: 0, behavior: 'instant' });
-      retainReadingTarget('review-queue-list', edge);
+      scrollBelowHeader(list, 'review-queue-list');
     });
     return () => cancelAnimationFrame(frame);
   }, [pageKey, ready, failed, headTarget]);
@@ -189,13 +210,4 @@ export function useReviewQueuePaginationScroll(
     requested.current = true;
     notifyReadingNavigation();
   };
-}
-
-import type { ReviewQueueWindowView } from './types';
-
-export function reviewQueueWindowView(search: string): ReviewQueueWindowView {
-  const selected = new URLSearchParams(search).getAll('view');
-  if (selected.length !== 1) return 'active';
-  const view = selected[0];
-  return view === 'finished' || view === 'recent' || view === 'merged' ? view : 'active';
 }

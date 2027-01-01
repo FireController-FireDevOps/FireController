@@ -4,6 +4,7 @@ import { QueryClient, QueryObserver } from '@tanstack/react-query';
 import { ApiError } from './api';
 import {
   HostedAttemptObservation,
+  hostedAttemptDisplayValue,
   SelectedHostedAttempt,
   hostedAttemptReadOptions,
   type HostedAttemptDiagnostic,
@@ -48,8 +49,25 @@ describe('selected Hosted attempt', () => {
       <HostedAttemptObservation value={{ ...identity, state: 'check_observed', observed_at }} />,
     );
     expect(html).toContain('Provider activity was observed');
-    expect(html).toContain(`<time dateTime="${observed_at}">${observed_at}</time>`);
+    expect(html).toContain(`<time dateTime="${observed_at}" title="${new Date(observed_at).toLocaleString()}">`);
     expect(html).toContain('This does not confirm a review result');
+  });
+
+  it('maps the staged and composed timestamp names to the same retained display fact', () => {
+    const observed_at = '2026-12-16T10:00:00Z';
+    const expected = { ...identity, state: 'check_observed', observed_at } as const;
+    expect(hostedAttemptDisplayValue({ ...identity, state: 'check_observed', check_observed_at: observed_at })).toEqual(
+      expected,
+    );
+    expect(hostedAttemptDisplayValue(expected)).toEqual(expected);
+    const unavailable = hostedAttemptDisplayValue({ ...identity, state: 'check_observed' });
+    expect(unavailable).toEqual({ ...identity, state: 'check_evidence_unavailable' });
+    const html = renderToStaticMarkup(<HostedAttemptObservation value={unavailable} />);
+    expect(html).toContain('No exact observation can be shown for this attempt.');
+    expect(html).not.toContain('<time');
+    for (const state of ['not_observed', 'result_unavailable', 'abandoned_locally', 'closed_by_administrator'] as const) {
+      expect(hostedAttemptDisplayValue({ ...identity, state })).toEqual({ ...identity, state });
+    }
   });
 
   it('explicit reopens fetch fresh evidence and do not reinstate cached proof after denial', async () => {

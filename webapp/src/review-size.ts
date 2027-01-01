@@ -1,12 +1,11 @@
-import type { ReviewSize } from './types';
+import { conforms } from './shape';
+import type { ReviewSize } from './generated/api-types';
 
 export type { ReviewSize };
 
 export function validReviewSize(value: unknown, number: number): value is ReviewSize {
-  if (!value || typeof value !== 'object') return false;
-  const v = value as Partial<ReviewSize>;
-  if (typeof v.message !== 'string' || (v.unavailable !== undefined && typeof v.unavailable !== 'boolean') ||
-    (v.above_suggested !== undefined && typeof v.above_suggested !== 'boolean')) return false;
+  if (!conforms(value, 'ReviewSize')) return false;
+  const v = value;
   if (
     v.pull_number !== number ||
     !Number.isSafeInteger(number) ||
@@ -26,7 +25,7 @@ export function validReviewSize(value: unknown, number: number): value is Review
     'retained_reviews',
   ] as const) {
     const count = v[field];
-    if (count !== undefined && (!Number.isSafeInteger(count) || count < 0)) return false;
+    if (count !== undefined && count < 0) return false;
   }
   const suggestion = Number(v.suggested_max_pr_files ?? 0),
     maximum = Number(v.max_review_files ?? 0);
