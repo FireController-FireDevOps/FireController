@@ -409,10 +409,10 @@ jobs:
         env:
           FC_SMOKE_BIN_DIR: ${{ runner.temp }}/firecontroller-native-bin
         run: go test -v -tags=packaged_smoke -run '^TestPackagedSmoke$' -count=1 -timeout=60s ./tools/packagedsmoke
-      - name: Verify Windows History export privacy
+      - name: Verify Windows publication file privacy
         if: runner.os == 'Windows'
         timeout-minutes: 2
-        run: go test -v -run '^TestHistoryCollection(CLIWindowsExportDoesNotInheritReadAccess|WindowsEmptyExportTempHasProtectedOwnerACL)$' -count=1 -timeout=30s ./internal/cli
+        run: go test -v -run '^TestWindows(EmptyPublicationTempHasProtectedOwnerACL|PreparedPublicationKeepsProtectedOwnerACL)$' -count=1 -timeout=30s ./internal/cli
       - name: Smoke native retained-state restart
         timeout-minutes: 2
         env:

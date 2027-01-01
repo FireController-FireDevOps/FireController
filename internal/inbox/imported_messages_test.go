@@ -3,6 +3,7 @@ package inbox_test
 import (
 	"encoding/json"
 	"net/http"
+	"strconv"
 	"testing"
 
 	"github.com/FireController-FireDevOps/FireController/internal/coordimport"
@@ -72,7 +73,11 @@ func TestImportedMessagesStayMarked(t *testing.T) {
 	check("outbox", 1, page("outbox/"+f.sender, f.sender)...)
 	check("conversation", 2, page("conversations/"+imported.ConversationID, f.sender)...)
 	for id := range marked {
-		check("message", 1, one("messages/"+id))
-		check("delivery", 1, one("messages/"+id+"/delivery"))
+		message, delivery := one("messages/"+id), one("messages/"+id+"/delivery")
+		check("message", 1, message)
+		check("delivery", 1, delivery)
+		if want := strconv.Quote(id); string(message["id"]) != want || string(delivery["id"]) != want {
+			t.Fatalf("asked for %s, got message %s and delivery %s", want, message["id"], delivery["id"])
+		}
 	}
 }

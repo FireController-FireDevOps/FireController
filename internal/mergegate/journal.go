@@ -13,7 +13,13 @@ import (
 	"strings"
 )
 
-const journalLimit = 128 << 10
+// The size limit fits a journal at both count limits, so the gate can always
+// reopen what it saved.
+const (
+	journalEntries = 512
+	journalBases   = 100
+	journalLimit   = journalEntries * (journalBases*65 + 200)
+)
 
 var journalExternalID = regexp.MustCompile(`^fc-(?:merge-v(?:1:[1-9][0-9]{0,18}:[1-9][0-9]{0,9}|2:[1-9][0-9]{0,18})|head-v1:[1-9][0-9]{0,18}):([a-f0-9]{40})$`)
 var journalBasis = regexp.MustCompile(`^[a-f0-9]{64}$`)
@@ -52,7 +58,7 @@ func NewReconciler(path string, repositoryID int64) (*Reconciler, error) {
 	}
 	data, err := io.ReadAll(io.LimitReader(f, journalLimit+1))
 	var rows []journalEntry
-	if err != nil || len(data) > journalLimit || json.Unmarshal(data, &rows) != nil || rows == nil || len(rows) > 512 {
+	if err != nil || len(data) > journalLimit || json.Unmarshal(data, &rows) != nil || rows == nil || len(rows) > journalEntries {
 		return nil, errors.New("merge gate revocation journal is invalid")
 	}
 	for _, row := range rows {
@@ -84,7 +90,7 @@ func (r *Reconciler) verifyJournalRepository(repositoryID int64) error {
 
 func validJournalBasis(basis string) bool {
 	parts := strings.Split(basis, ",")
-	return len(parts) <= 100 && !slices.ContainsFunc(parts, func(part string) bool { return !journalBasis.MatchString(part) })
+	return len(parts) <= journalBases && !slices.ContainsFunc(parts, func(part string) bool { return !journalBasis.MatchString(part) })
 }
 
 func (r *Reconciler) remember(check Check, basis string) error {
@@ -92,7 +98,7 @@ func (r *Reconciler) remember(check Check, basis string) error {
 	if old.ExternalID == check.ExternalID && r.bases[check.SHA] == basis {
 		return nil
 	}
-	if !validJournalBasis(basis) || old.ExternalID != "" || len(r.ledger) >= 512 {
+	if !validJournalBasis(basis) || old.ExternalID != "" || len(r.ledger) >= journalEntries {
 		return errors.New("merge gate revocation journal capacity or identity conflict")
 	}
 	r.ledger[check.SHA] = check
