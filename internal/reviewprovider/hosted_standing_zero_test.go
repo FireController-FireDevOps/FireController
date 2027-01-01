@@ -1086,6 +1086,41 @@ func TestHostedStandingZeroPathFilteredCoverage(t *testing.T) {
 	}
 }
 
+// At the top level the label has no suffix, so the flag is the only mark
+// (FireMUD #3691). The summary existed before the review, as it does in an
+// import with a saved baseline.
+func TestHostedStandingZeroPathFilteredRootCoverage(t *testing.T) {
+	for _, ignored := range []bool{true, false} {
+		t.Run(fmt.Sprintf("ignored files listed %t", ignored), func(t *testing.T) {
+			s, intent, poster, bot, earliest := standingTestFixture(t)
+			s.IssueComments = s.IssueComments[:2]
+			before, root := standingTestRootBody(intent.HeadSHA, strings.Repeat("b", 40))
+			if !ignored {
+				before = strings.Replace(before, standingTestIgnoredBlock(t, before), "", 1)
+			}
+			summary := &s.IssueComments[1]
+			summary.Body = before + strings.Replace(root, `"kind":"reviewed"}`, `"kind":"reviewed","pathFiltersExcludedFiles":true}`, 1)
+			s.ObservedAt = summary.UpdatedAt.Add(standingSettle)
+			old := *summary
+			old.UpdatedAt = old.CreatedAt
+			old.Body = standingTestBody(strings.Repeat("d", 40), strings.Repeat("b", 40))
+			baseline := HostedPublicationSnapshot{Complete: true, ObservedAt: s.IssueComments[0].CreatedAt.Add(-time.Second), IssueComments: []IssueComment{old}, Reviews: []HostedReview{}, ReviewComments: []ReviewComment{}}
+			got, err := ExtractHostedFindingsWithBaseline(s, baseline, intent, poster, bot, earliest)
+			if err != nil || got.Complete != ignored || len(got.Findings) != 0 {
+				t.Fatalf("complete=%v reason=%s findings=%d err=%v", got.Complete, got.Reason, len(got.Findings), err)
+			}
+			if zero := got.Publication.StandingZero; ignored && (zero == nil || zero.HeadSHA != intent.HeadSHA || zero.IgnoredFiles != 1) {
+				t.Fatalf("standing zero: %+v", zero)
+			}
+			// After an operator gives the request up, the observer imports this.
+			runs, err := DiscoverExternalHosted(s, bot)
+			if err != nil || (len(runs) == 1 && runs[0].Inventory.Complete && runs[0].HeadSHA == intent.HeadSHA) != ignored {
+				t.Fatalf("observer runs: %+v, %v", runs, err)
+			}
+		})
+	}
+}
+
 // CodeRabbit stopped replying to review commands after 9 Dec 2026. A clean
 // run's summary alone proves zero inventory once it has stayed unchanged for
 // standingSettle; a reply that is present must still be exact.
@@ -1118,13 +1153,18 @@ func TestHostedStandingZeroWithoutCommandReplyNeedsSettledSummary(t *testing.T) 
 	}
 }
 
+// standingTestRootBody puts Merge Risk at the top level, as newer summaries do.
+func standingTestRootBody(head, base string) (before, root string) {
+	before, _, _ = strings.Cut(standingTestBody(head, base), "<details>\n<summary><strong>Merge Risk:")
+	return before, "<!-- final_review_risk_start -->\n<!-- final_review_risk_label\n**Merge Risk:** **⚪ Minimal** · up to `" + head[:5] + "`\n-->\n" +
+		`<!-- final_review_risk_coverage:{"sourceCommitId":"` + head + `","coveredCommitId":"` + head + `","kind":"reviewed"} -->` +
+		"\nAssessment text.\n<!-- final_review_risk_end -->"
+}
+
 func TestHostedStandingRootRiskCoverage(t *testing.T) {
 	head := strings.Repeat("c", 40)
 	legacy := standingTestBody(head, strings.Repeat("b", 40))
-	before, _, _ := strings.Cut(legacy, "<details>\n<summary><strong>Merge Risk:")
-	root := "<!-- final_review_risk_start -->\n<!-- final_review_risk_label\n**Merge Risk:** **⚪ Minimal** · up to `ccccc`\n-->\n" +
-		`<!-- final_review_risk_coverage:{"sourceCommitId":"` + head + `","coveredCommitId":"` + head + `","kind":"reviewed"} -->` +
-		"\nAssessment text.\n<!-- final_review_risk_end -->"
+	before, root := standingTestRootBody(head, strings.Repeat("b", 40))
 	if got, ok := parseStandingZero(before + root); !ok || got.HeadSHA != head || got.ProviderRunID != standingTestRun {
 		t.Fatal("missing root coverage")
 	}
