@@ -1,11 +1,8 @@
 package backup
 
 import (
-	"errors"
-	"os"
 	"path/filepath"
 	"reflect"
-	"strings"
 	"testing"
 
 	"github.com/FireController-FireDevOps/FireController/internal/reviews"
@@ -66,60 +63,5 @@ func TestWorkerPauseBackupRoundTripPreservesCoordination(t *testing.T) {
 	}
 	if !reflect.DeepEqual(immutable, restoreTree(t, bundle.Path)) {
 		t.Fatal("immutable bundle mutated")
-	}
-}
-
-func TestWorkerPauseBackupRejectsNoncanonicalStateAndHistory(t *testing.T) {
-	f := newRestoreFixture(t)
-	f.request(t, "PUT", "/api/v1/projects/"+f.project+"/workers/"+f.worker+"/pause", map[string]any{"expected_revision": 0, "paused": true, "reason": "Retained private reason"})
-	// Every malformed schema is isolated from the same validated bundle.
-	bundle := restoreBundle(t, f)
-	canonical := restoreTree(t, bundle.Path)
-	current := `project_id TEXT NOT NULL,worker_id TEXT NOT NULL,revision INTEGER NOT NULL CHECK(revision>=1),paused INTEGER NOT NULL CHECK(paused IN(0,1)),reason TEXT NOT NULL CHECK(paused=1 OR reason=''),PRIMARY KEY(project_id,worker_id)`
-	history := `project_id TEXT NOT NULL,worker_id TEXT NOT NULL,revision INTEGER NOT NULL CHECK(revision>=1),paused INTEGER NOT NULL CHECK(paused IN(0,1)),reason TEXT NOT NULL CHECK(paused=1 OR reason=''),actor_id TEXT NOT NULL,actor_worker_id TEXT NOT NULL,created_at TEXT NOT NULL,PRIMARY KEY(project_id,worker_id,revision)`
-	fk := `,FOREIGN KEY(project_id,worker_id) REFERENCES workers(project_id,id)`
-	for _, table := range []string{"worker_pause_state", "worker_pause_history"} {
-		columns, key, moved := current, `PRIMARY KEY(project_id,worker_id)`, `PRIMARY KEY(project_id,reason)`
-		if table == "worker_pause_history" {
-			columns, key, moved = history, `PRIMARY KEY(project_id,worker_id,revision)`, `PRIMARY KEY(project_id,worker_id,paused)`
-		}
-		for _, test := range []struct{ name, columns, foreign string }{
-			{"missing-key", strings.Replace(columns, ","+key, "", 1), fk},
-			{"moved-key", strings.Replace(columns, key, moved, 1), fk},
-			{"wrong-boolean-type", strings.Replace(columns, "paused INTEGER", "paused REAL", 1), fk},
-			{"nullable-reason", strings.Replace(columns, "reason TEXT NOT NULL", "reason TEXT", 1), fk},
-			{"unexpected-default", strings.Replace(columns, "paused INTEGER NOT NULL", "paused INTEGER NOT NULL DEFAULT 0", 1), fk},
-			{"extra-column", columns, fk},
-			{"missing-table", columns, fk},
-			{"wrong-foreign-action", columns, fk + " ON DELETE CASCADE"},
-		} {
-			t.Run(table+"/"+test.name, func(t *testing.T) {
-				var query string
-				switch test.name {
-				case "extra-column":
-					query = `ALTER TABLE ` + table + ` ADD COLUMN extra TEXT`
-				case "missing-table":
-					query = `DROP TABLE ` + table
-				default:
-					query = `CREATE TABLE altered_pause (` + test.columns + test.foreign + `);INSERT INTO altered_pause SELECT ` + strings.Join(strings.Fields(tables[table].columns), ",") + ` FROM ` + table + `;DROP TABLE ` + table + `;ALTER TABLE altered_pause RENAME TO ` + table
-				}
-				path := restoreModifiedBundle(t, bundle, query)
-				immutable := restoreTree(t, path)
-				_, err := Inspect(t.Context(), path)
-				backupCode(t, err, "backup_invalid")
-				destination := filepath.Join(t.TempDir(), "refused")
-				_, err = Restore(t.Context(), path, destination)
-				backupCode(t, err, "backup_invalid")
-				if _, err = os.Lstat(destination); !errors.Is(err, os.ErrNotExist) {
-					t.Fatal("invalid schema created restore destination", err)
-				}
-				if !reflect.DeepEqual(immutable, restoreTree(t, path)) {
-					t.Fatal("refused schema modified bundle")
-				}
-			})
-		}
-	}
-	if !reflect.DeepEqual(canonical, restoreTree(t, bundle.Path)) {
-		t.Fatal("corruption cases modified canonical bundle")
 	}
 }

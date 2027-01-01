@@ -16,9 +16,7 @@ func addManagedDisabledExtension(t *testing.T, f *restoreFixture) {
 	t.Helper()
 	// A separately owned component can be current for the daemon while the
 	// backup inventory has not yet learned how to preserve its schema.
-	if err := f.store.EnsureSchema(t.Context(), "coordination_extension", []string{
-		`CREATE TABLE coordination_extension(id TEXT PRIMARY KEY,body TEXT NOT NULL)`,
-	}); err != nil {
+	if _, err := f.store.DB().Exec(`CREATE TABLE coordination_extension(id TEXT PRIMARY KEY,body TEXT NOT NULL)`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.store.DB().Exec(`INSERT INTO coordination_extension VALUES('retained','unchanged')`); err != nil {

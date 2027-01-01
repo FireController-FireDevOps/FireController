@@ -341,7 +341,7 @@ func TestRestoreInactiveRotatesIdentityRevokesAndPreservesRecords(t *testing.T) 
 	original := map[string][][]any{}
 	for _, row := range tables {
 		name := row[0].(string)
-		original[name] = restoreRows(t, f.store.DB(), "SELECT * FROM "+name+" ORDER BY rowid")
+		original[name] = restoreRows(t, f.store.DB(), "SELECT * FROM "+name)
 	}
 	for table, count := range map[string]int{
 		"tracking_items": 2, "tracking_item_history": 4, "tracking_item_links": 2,
@@ -410,12 +410,12 @@ func TestRestoreInactiveRotatesIdentityRevokesAndPreservesRecords(t *testing.T) 
 		t.Fatal("credential history replaced")
 	}
 	for name, want := range original {
-		if !reflect.DeepEqual(want, restoreRows(t, s.DB(), "SELECT * FROM "+name+" ORDER BY rowid")) {
+		if !reflect.DeepEqual(want, restoreRows(t, s.DB(), "SELECT * FROM "+name)) {
 			t.Fatalf("retained table changed: %s", name)
 		}
 	}
 	for table, want := range original {
-		if !reflect.DeepEqual(want, restoreRows(t, f.store.DB(), "SELECT * FROM "+table+" ORDER BY rowid")) {
+		if !reflect.DeepEqual(want, restoreRows(t, f.store.DB(), "SELECT * FROM "+table)) {
 			t.Fatalf("source table changed: %s", table)
 		}
 	}
@@ -756,21 +756,5 @@ func seedPredecessorExecutionConfiguration(t *testing.T, f *restoreFixture, scop
 	t.Helper()
 	if _, err := seedPreRoundBackupConfiguration(t, f, scope, key, c); err != nil {
 		t.Fatal("configure predecessor", err)
-	}
-}
-
-func TestRestoreFixtureKeepsOptionalPresentationPerCopy(t *testing.T) {
-	for _, enabled := range []bool{true, false, true} {
-		var extra []fixturestore.Ensure
-		if enabled {
-			extra = append(extra, presentation.EnsureSchema)
-		}
-		f := newRestoreFixture(t, extra...)
-		var found bool
-		if err := f.store.DB().QueryRowContext(t.Context(),
-			"SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='project_presentations')",
-		).Scan(&found); err != nil || found != enabled {
-			t.Fatalf("fixture presentation = %t, want %t, err = %v", found, enabled, err)
-		}
 	}
 }

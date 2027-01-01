@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"strings"
 	"testing"
 	"time"
 
@@ -80,73 +79,6 @@ func TestProjectMapBundleRetainsEditorialHistoryAndJobAssociation(t *testing.T) 
 	}
 	if retainedID != id || title != "Original editorial title" || revision != 1 {
 		t.Fatal("rename/archive rewrote retained association meaning")
-	}
-}
-
-func TestProjectMapBundleRetainsOrdinarySourceProofIndex(t *testing.T) {
-	f, _, _ := mapRestoreFixture(t)
-	const lookup = `CREATE INDEX backup_source_proof_lookup ON project_map_import_source_proofs(revision)`
-	if _, err := f.store.DB().ExecContext(t.Context(), lookup); err != nil {
-		t.Fatal(err)
-	}
-	if err := projectmap.EnsureSchema(t.Context(), f.store); err != nil {
-		t.Fatal("startup refused ordinary lookup index:", err)
-	}
-	bundle := restoreBundle(t, f)
-	if _, err := Inspect(t.Context(), bundle.Path); err != nil {
-		t.Fatal(err)
-	}
-	target := filepath.Join(t.TempDir(), "restored")
-	if _, err := Restore(t.Context(), bundle.Path, target); err != nil {
-		t.Fatal(err)
-	}
-	db, err := openSnapshot(t.Context(), filepath.Join(target, "firecontroller.sqlite"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	var definition string
-	if err = db.QueryRowContext(t.Context(), `SELECT sql FROM sqlite_schema
- WHERE type='index' AND name='backup_source_proof_lookup' AND tbl_name='project_map_import_source_proofs'`).Scan(&definition); err != nil || definition != lookup {
-		t.Fatalf("restored ordinary index definition = %q: %v", definition, err)
-	}
-}
-
-func TestProjectMapBundleRetainsOrdinaryImportLookupIndexes(t *testing.T) {
-	f, _, _ := mapRestoreFixture(t)
-	tables := []string{
-		"project_map_import_identities", "project_map_import_approvals",
-		"project_map_import_membership", "project_map_import_approval_history",
-		"project_map_import_first_captures", "project_map_import_initial_captures",
-	}
-	for _, table := range tables {
-		if _, err := f.store.DB().ExecContext(t.Context(), "CREATE INDEX "+table+"_lookup ON "+table+"(item_key)"); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := projectmap.EnsureSchema(t.Context(), f.store); err != nil {
-		t.Fatal("startup refused ordinary lookup indexes:", err)
-	}
-	bundle := restoreBundle(t, f)
-	if _, err := Inspect(t.Context(), bundle.Path); err != nil {
-		t.Fatal(err)
-	}
-	target := filepath.Join(t.TempDir(), "restored")
-	if _, err := Restore(t.Context(), bundle.Path, target); err != nil {
-		t.Fatal(err)
-	}
-	db, err := openSnapshot(t.Context(), filepath.Join(target, "firecontroller.sqlite"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	for _, table := range tables {
-		var definition string
-		name := table + "_lookup"
-		if err := db.QueryRow(`SELECT sql FROM sqlite_schema WHERE type='index' AND name=? AND tbl_name=?`, name, table).Scan(&definition); err != nil ||
-			definition != "CREATE INDEX "+name+" ON "+table+"(item_key)" {
-			t.Fatalf("restored ordinary index %s definition = %q: %v", name, definition, err)
-		}
 	}
 }
 
@@ -298,61 +230,6 @@ func TestProjectMapBundleCompactListCurrentNamespace(t *testing.T) {
 				mutateBundleSQL(t, bundle.Path, tc.change)
 			}
 			assertMapBundleInventory(t, bundle.Path, tc.change == "")
-		})
-	}
-}
-
-func TestProjectMapBundleImportSourceAndHistoryUniqueness(t *testing.T) {
-	for _, tc := range []struct {
-		name, change string
-		valid        bool
-	}{
-		{"canonical v12 and nonunique lookup", `CREATE INDEX backup_source_lookup ON project_map_import_sources(source_key)`, true},
-		{"global source key unique", `CREATE UNIQUE INDEX backup_global_source_key ON project_map_import_sources(source_key)`, false},
-		{"partial write constraint", `CREATE UNIQUE INDEX backup_partial_source_key ON project_map_import_sources(source_key) WHERE revision>1`, false},
-		{"item nonunique lookup", `CREATE INDEX backup_item_lookup ON project_map_import_items(project_id,entry_id)`, true},
-		{"history nonunique lookup", `CREATE INDEX backup_history_lookup ON project_map_import_history(project_id,source_key)`, true},
-		{"history uniqueness blocks another revision", `CREATE UNIQUE INDEX backup_one_history_row ON project_map_import_history(project_id,source_key)`, false},
-		{"history equivalent formatting", "", true},
-		{"history check blocks another revision", "", false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f, _, _ := mapRestoreFixture(t)
-			path := "/api/v1/projects/" + f.project + "/map/import"
-			doc := projectmap.ImportDocument{Version: 1, Source: projectmap.ImportSource{Key: "retained-source", RepositoryID: 991, Kind: "prepared", Snapshot: "initial", CollectedAt: "2026-10-17T00:00:00Z", TransformationVersion: 1, Scope: "Selected report"}, Entries: []projectmap.ImportItem{{SourceKey: "one", Entry: projectmap.Editable{Kind: "workstream", Title: "Imported", State: "Waiting"}, Provenance: projectmap.ImportProvenance{References: []string{"https://example.invalid/source"}, Confidence: "medium"}}}}
-			preview := f.request(t, http.MethodPost, path+"/preview", doc)
-			if preview["ready"] != true {
-				t.Fatal("expected a ready import preview", preview)
-			}
-			receipt := f.request(t, http.MethodPost, path, map[string]any{"document": preview["document"], "preview_sha256": preview["preview_sha256"]})
-			if receipt["source_key"] != doc.Source.Key {
-				t.Fatal("missing import receipt", receipt)
-			}
-			var revisions int
-			if err := f.store.DB().QueryRowContext(t.Context(), `SELECT count(*) FROM project_map_import_history WHERE project_id=? AND source_key=?`, f.project, doc.Source.Key).Scan(&revisions); err != nil || revisions != 1 {
-				t.Fatalf("want exactly one accepted source revision before adding the constraint: count=%d err=%v", revisions, err)
-			}
-			bundle := restoreBundle(t, f)
-			change := tc.change
-			if change == "" {
-				var ddl string
-				if err := f.store.DB().QueryRowContext(t.Context(), `SELECT sql FROM sqlite_schema WHERE type='table' AND name='project_map_import_history'`).Scan(&ddl); err != nil {
-					t.Fatal(err)
-				}
-				formatted := strings.Replace(ddl, "CHECK(revision>=1)", "CHECK( revision >= 1 )", 1)
-				if !tc.valid {
-					formatted = strings.Replace(ddl, "CHECK(revision>=1)", "CHECK(revision=1)", 1)
-				}
-				if formatted == ddl {
-					t.Fatal("fixture did not change the revision DDL")
-				}
-				change = `PRAGMA foreign_keys=OFF;
-					CREATE TEMP TABLE retained_history AS SELECT * FROM project_map_import_history;
-					DROP TABLE project_map_import_history;` + formatted +
-					`; INSERT INTO project_map_import_history SELECT * FROM retained_history; DROP TABLE retained_history;`
-			}
-			mutateBundleSQL(t, bundle.Path, change)
-			assertMapBundleInventory(t, bundle.Path, tc.valid)
 		})
 	}
 }

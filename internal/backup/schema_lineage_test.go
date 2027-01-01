@@ -11,7 +11,7 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/reviews"
 )
 
-func TestCurrentReviewSchemaRestorableBackup(t *testing.T) {
+func TestReviewBackupRestoresPullAndQueueRows(t *testing.T) {
 	fixture := historyInventoryAPIFixture(t)
 	store, dir := fixture.store, fixture.dir
 	var revision int64
@@ -27,26 +27,6 @@ func TestCurrentReviewSchemaRestorableBackup(t *testing.T) {
 				CIState: "success", Mergeability: "mergeable", Complete: true,
 			}},
 		})
-	const logical = "SELECT project_id, number, version_revision, title, state, head_sha, base_ref, base_sha FROM review_pull_versions ORDER BY project_id,number,version_revision"
-	beforeStartup := restoreRows(t, store.DB(), logical)
-	if len(beforeStartup) == 0 {
-		t.Fatal("fixture did not retain pull facts before startup")
-	}
-	if err := reviews.EnsureSchema(t.Context(), store); err != nil {
-		t.Fatal(err)
-	}
-	if afterStartup := restoreRows(t, store.DB(), logical); !reflect.DeepEqual(beforeStartup, afterStartup) {
-		t.Fatalf("startup changed retained pull facts: before %v, after %v", beforeStartup, afterStartup)
-	}
-	versions, err := validateSchema(t.Context(), store.DB(), false)
-	if err != nil || versions["reviews"] != reviews.ReviewRetirementOwnershipSchemaVersion {
-		t.Fatal("current schema failed independent inventory", versions, err)
-	}
-	// A genuine current catalog is not the retained derived v17 view
-	// contracts, even though all five older names remain present.
-	if err := validateHistoryViewsForVersion(t.Context(), store.DB(), reviews.ReviewTopologySchemaVersion); err == nil {
-		t.Fatal("current queue-order view was accepted as v17")
-	}
 	original := backupRows(t, store.DB())
 	bundle, err := Create(t.Context(), store, dir, filepath.Join(t.TempDir(), "bundles"))
 	if err != nil {

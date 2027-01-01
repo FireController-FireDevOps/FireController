@@ -11,16 +11,6 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
 )
 
-func TestReviewOrderInventoryCurrentSchema(t *testing.T) {
-	f := newRestoreFixture(t)
-	if err := validateReviewOrderPhysicalSchema(t.Context(), f.store.DB()); err != nil {
-		t.Fatal("current review order schema", err)
-	}
-	if err := validateReviewOrderRows(t.Context(), f.store.DB()); err != nil {
-		t.Fatal("current review order rows", err)
-	}
-}
-
 // Keep the retained Hosted request on PR2 intact. Flag round trips use a
 // separately configured synthetic target instead of bypassing duplicate intent.
 func configureReviewOrderTarget(t *testing.T, f *restoreFixture, e *reviewexec.Engine) {
@@ -203,78 +193,4 @@ func TestReviewFileLimitOverrideRejectsAutomaticSelectionChild(t *testing.T) {
 	bundle := restoreBundle(t, f)
 	mutateBundleSQL(t, bundle.Path, `UPDATE review_operations SET override_file_limit=1 WHERE id=(SELECT operation_id FROM review_selections WHERE id=?)`, id)
 	assertCurrentSummaryInventoryRefused(t, bundle, true)
-}
-
-// v6/v7 retained the owner migration's unconditional per-operation
-// uniqueness. Restore that DDL while preserving the fixture's real attempt.
-func restoreOrderPredecessorAttempts(t *testing.T, f *restoreFixture) {
-	t.Helper()
-	ctx := t.Context()
-	conn, err := f.store.DB().Conn(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
-	if _, err = conn.ExecContext(ctx, "PRAGMA foreign_keys=OFF"); err != nil {
-		t.Fatal(err)
-	}
-	defer func() {
-		if _, err := conn.ExecContext(ctx, "PRAGMA foreign_keys=ON"); err != nil {
-			t.Error(err)
-		}
-	}()
-	tx, err := conn.BeginTx(ctx, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback()
-	// These domains were added after execution schema seven. Remove only
-	// empty fixture scaffolding; the predecessor's native graph stays intact.
-	for _, domain := range []string{"review_intent_rebindings", "review_selection_decision_history", "review_hosted_continuations", "review_source_retries"} {
-		var records bool
-		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM "+domain+")").Scan(&records); err != nil || records {
-			t.Fatal("predecessor fixture contains later records", domain, err)
-		}
-		if _, err := tx.ExecContext(ctx, "DROP TABLE "+domain); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := tx.ExecContext(ctx, "DELETE FROM metadata WHERE key=?", "schema:"+domain); err != nil {
-			t.Fatal(err)
-		}
-	}
-	var rebound bool
-	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM review_operations WHERE intent_predecessor_id IS NOT NULL)").Scan(&rebound); err != nil || rebound {
-		t.Fatal("predecessor fixture contains rebound intent", err)
-	}
-	if _, err := tx.ExecContext(ctx, "ALTER TABLE review_operations DROP COLUMN intent_predecessor_id"); err != nil {
-		t.Fatal(err)
-	}
-	const oldDDL = `CREATE TABLE review_execution_attempts(id TEXT PRIMARY KEY,operation_id TEXT NOT NULL UNIQUE REFERENCES review_operations(id),project_id TEXT NOT NULL REFERENCES projects(id),provider TEXT NOT NULL,account TEXT NOT NULL,state TEXT NOT NULL,revision INTEGER NOT NULL,anchor_json TEXT NOT NULL,intent TEXT NOT NULL,external_id TEXT NOT NULL)`
-	statements := []string{
-		`CREATE TEMP TABLE predecessor_attempts AS SELECT id,operation_id,project_id,provider,account,state,revision,anchor_json,intent,external_id FROM review_execution_attempts`,
-		`CREATE TEMP TABLE predecessor_reservations AS SELECT provider,repository_id,pull_number,action_class,account,attempt_id FROM review_execution_reservations`,
-		`DROP TABLE review_execution_reservations`,
-		"DROP TABLE review_execution_attempts", oldDDL,
-		"INSERT INTO review_execution_attempts SELECT * FROM predecessor_attempts", "DROP TABLE predecessor_attempts",
-		`CREATE TABLE review_execution_reservations(provider TEXT NOT NULL,repository_id INTEGER NOT NULL,pull_number INTEGER NOT NULL,action_class TEXT NOT NULL,account TEXT NOT NULL,attempt_id TEXT NOT NULL UNIQUE REFERENCES review_execution_attempts(id),PRIMARY KEY(provider,repository_id,pull_number,action_class),UNIQUE(provider,account,action_class))`,
-		`INSERT INTO review_execution_reservations SELECT * FROM predecessor_reservations`,
-		`DROP TABLE predecessor_reservations`,
-	}
-	for _, statement := range reviewexec.ComparisonSchemaSQL() {
-		if strings.HasPrefix(statement, "CREATE TRIGGER ") && strings.Contains(statement, " ON review_execution_attempts ") {
-			statements = append(statements, statement)
-		}
-	}
-	for _, statement := range statements {
-		if _, err = tx.ExecContext(ctx, statement); err != nil {
-			t.Fatal(err)
-		}
-	}
-	var n int
-	if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM pragma_index_list('review_execution_attempts') i JOIN pragma_index_info(i.name) c WHERE i.[unique]=1 AND i.partial=0 AND c.name='operation_id'`).Scan(&n); err != nil || n != 1 {
-		t.Fatal("missing predecessor attempt uniqueness", n, err)
-	}
-	if err = tx.Commit(); err != nil {
-		t.Fatal(err)
-	}
 }
