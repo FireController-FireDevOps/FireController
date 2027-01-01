@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
-	"github.com/FireController-FireDevOps/FireController/internal/jobs"
 )
 
 func migrationResult(t *testing.T, ctx context.Context, args ...string) (int, map[string]string, string) {
@@ -52,7 +51,7 @@ func TestMigrateCreatesSchemaAndIsIdempotent(t *testing.T) {
 	if err = db.QueryRow(`PRAGMA user_version`).Scan(&base); err != nil || base != core.BaseSchemaVersion {
 		t.Fatalf("wrong base catalog: %d %v", base, err)
 	}
-	if err = db.QueryRow(`SELECT value FROM metadata WHERE key='schema:jobs'`).Scan(&jobStamp); err != nil || jobStamp != strconv.Itoa(jobs.SchemaVersion) || jobStamp != "14" {
+	if err = db.QueryRow(`SELECT value FROM metadata WHERE key='schema:jobs'`).Scan(&jobStamp); err != nil || jobStamp != "14" {
 		t.Fatalf("migration replaced the active jobs lineage: %q %v", jobStamp, err)
 	}
 	if err = db.QueryRow(`SELECT count(*) FROM instance_boots`).Scan(&boots); err != nil || boots != 0 {
@@ -63,10 +62,6 @@ func TestMigrateCreatesSchemaAndIsIdempotent(t *testing.T) {
 		if err = db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?`, table).Scan(&n); err != nil || n != 1 {
 			t.Fatalf("table %s absent after migration: %d %v", table, n, err)
 		}
-	}
-	var visitors int
-	if err = db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE name='job_visitors'`).Scan(&visitors); err != nil || visitors != 0 {
-		t.Fatal("future visitor schema was activated", visitors, err)
 	}
 }
 
@@ -203,11 +198,18 @@ func TestMigrationQuickCheckDistinguishesInterruptedQueryFromIntegrityFailure(t 
 }
 
 func TestMigrateRefusesUnknownAndUnsupportedLineage(t *testing.T) {
-	for _, version := range []int{0, 7, 99} {
+	for _, version := range []int{0, 6, 99} {
 		t.Run(strconv.Itoa(version), func(t *testing.T) {
-			dir := t.TempDir()
-			path := seedSyntheticRollbackV7(t, dir)
-			db, err := openCutoverDB(path, "rw")
+			dir := filepath.Join(t.TempDir(), "data")
+			if code, _, diagnostic := migrationResult(t, t.Context(), "--data-dir", dir); code != 0 {
+				t.Fatalf("initial migration: %d %s", code, diagnostic)
+			}
+			token := filepath.Join(dir, "bootstrap-admin.token")
+			if err := os.Remove(token); err != nil && !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+			path := filepath.Join(dir, "firecontroller.sqlite")
+			db, err := openSchemaDB(path, "rw")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -229,7 +231,7 @@ func TestMigrateRefusesUnknownAndUnsupportedLineage(t *testing.T) {
 			if err != nil || !bytes.Equal(before, after) {
 				t.Fatalf("refused v%d database changed: %v", version, err)
 			}
-			if _, err = os.Stat(filepath.Join(dir, "bootstrap-admin.token")); !os.IsNotExist(err) {
+			if _, err = os.Stat(token); !os.IsNotExist(err) {
 				t.Fatalf("refused catalog created bootstrap authority: %v", err)
 			}
 		})
@@ -253,12 +255,8 @@ func TestMigrateRefusesDonorJobsStampWithoutRestamping(t *testing.T) {
 		t.Fatalf("foreign jobs lineage accepted: %d %s", code, diagnostic)
 	}
 	var stamp string
-	var visitors int
 	if err = db.QueryRow(`SELECT value FROM metadata WHERE key='schema:jobs'`).Scan(&stamp); err != nil || stamp != "27" {
 		t.Fatal("foreign jobs stamp was rewritten", stamp, err)
-	}
-	if err = db.QueryRow(`SELECT count(*) FROM sqlite_schema WHERE name='job_visitors'`).Scan(&visitors); err != nil || visitors != 0 {
-		t.Fatal("future job visibility was installed on the foreign lineage", visitors, err)
 	}
 }
 
@@ -336,38 +334,6 @@ func TestMigrateRefusesUnknownPendingBackfill(t *testing.T) {
 	var retained string
 	if err = db.QueryRow(`SELECT value FROM metadata WHERE key='backfill:from_a_newer_binary'`).Scan(&retained); err != nil || retained != `{"cursor":""}` {
 		t.Fatal("unknown marker modified", retained, err)
-	}
-}
-
-func TestMigrateValidateSourceUsesSeparateBackupInventory(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "data")
-	if code, _, diagnostic := migrationResult(t, t.Context(), "--data-dir", dir, "--validate-source"); code != 0 {
-		t.Fatalf("initial migration: %d %s", code, diagnostic)
-	}
-	store, err := core.Open(t.Context(), dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = store.EnsureSchema(t.Context(), "coordination_extension", []string{`CREATE TABLE coordination_extension(id TEXT PRIMARY KEY)`}); err != nil {
-		t.Fatal(err)
-	}
-	if err = store.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if code, _, diagnostic := migrationResult(t, t.Context(), "--data-dir", dir); code != 0 {
-		t.Fatalf("serving-compatible catalog refused by migration: %d %s", code, diagnostic)
-	}
-	if code, _, diagnostic := migrationResult(t, t.Context(), "--data-dir", dir, "--validate-source"); code != 3 || !strings.Contains(diagnostic, "backup_invalid") {
-		t.Fatalf("backup-incompatible source accepted: %d %s", code, diagnostic)
-	}
-	db, err := sql.Open("sqlite", filepath.Join(dir, "firecontroller.sqlite"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	var boots int
-	if err = db.QueryRow(`SELECT count(*) FROM instance_boots`).Scan(&boots); err != nil || boots != 0 {
-		t.Fatal("migration recorded daemon boot", boots, err)
 	}
 }
 

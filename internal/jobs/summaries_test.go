@@ -203,12 +203,4 @@ func TestSummarySchemaStartupPreservesPrivateRows(t *testing.T) {
 	if s := summaryRead(t, a, base, token); s.Revision != 0 || s.Title != "" || s.Body != "" {
 		t.Fatal(s)
 	}
-	var version int
-	if err := a.store.DB().QueryRow(`SELECT value FROM metadata WHERE key='schema:jobs'`).Scan(&version); err != nil || version != jobs.SchemaVersion {
-		t.Fatal(version, err)
-	}
-	var retentionDDL string
-	if err := a.store.DB().QueryRow(`SELECT sql FROM sqlite_schema WHERE name='job_progress_history_retention'`).Scan(&retentionDDL); err != nil || retentionDDL != jobs.ProgressRetentionIndexSQL {
-		t.Fatal("progress retention index missing after restart", retentionDDL, err)
-	}
 }

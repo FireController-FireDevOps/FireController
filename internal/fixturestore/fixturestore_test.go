@@ -44,6 +44,7 @@ func TestFixtureIdentityRequiresExactlyOneActiveBootstrapRow(t *testing.T) {
 			defer db.Close()
 			if _, err := db.Exec(`CREATE TABLE metadata(key TEXT PRIMARY KEY,value TEXT);
 				INSERT INTO metadata VALUES('instance_id','original'),('signing_key','original');
+				CREATE TABLE credential_dates(credential_id TEXT PRIMARY KEY);
 				CREATE TABLE credentials(id TEXT PRIMARY KEY,principal_id TEXT,token_sha256 TEXT,is_admin INTEGER,revoked INTEGER);` + tc.extra); err != nil {
 				t.Fatal(err)
 			}

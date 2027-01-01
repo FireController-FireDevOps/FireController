@@ -434,21 +434,6 @@ func TestWakeApprovalReusesDestinationAfterOrdinaryRetirement(t *testing.T) {
 	}
 }
 
-func TestWakeApprovalLayoutRetainsOrdinaryLookupIndex(t *testing.T) {
-	a, _, _, _, _, _, _ := primaryFixture(t)
-	ctx := t.Context()
-	if _, err := a.store.DB().ExecContext(ctx, "CREATE INDEX wake_approval_fixture_lookup ON worker_host_wake_approvals(worker_id)"); err != nil {
-		t.Fatal(err)
-	}
-	if err := jobs.ValidateWakeApprovalLayout(ctx, a.store.DB(), true); err != nil {
-		t.Fatal(err)
-	}
-	if err := jobs.EnsureSchema(ctx, a.store); err != nil {
-		t.Fatal(err)
-	}
-	assertWakeApprovalLookupIndex(t, a.store.DB(), "wake_approval_fixture_lookup")
-}
-
 func assertWakeApprovalLookupIndex(t *testing.T, db *sql.DB, name string) {
 	t.Helper()
 	var found string

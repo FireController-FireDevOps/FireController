@@ -126,7 +126,7 @@ func TestWritePreviewSetupDeadlineIsNotReaderAdmissionFailure(t *testing.T) {
 		defer original.Close()
 		var setup, reset int
 		u := databaseURL(path)
-		s.db = sql.OpenDB(schemaCommitReturnConnector{
+		s.db = sql.OpenDB(execHookConnector{
 			driver: original.Driver(), dsn: u.String(),
 			beforeExec: func(ctx context.Context, sql string) error {
 				switch sql {
@@ -152,8 +152,42 @@ func TestWritePreviewSetupDeadlineIsNotReaderAdmissionFailure(t *testing.T) {
 	})
 }
 
+// execHookConnector runs a hook before a statement reaches SQLite, so a test can
+// stop or count the connection's own PRAGMA and transaction steps.
+type execHookConnector struct {
+	driver     driver.Driver
+	dsn        string
+	beforeExec func(context.Context, string) error
+}
+
+func (c execHookConnector) Driver() driver.Driver { return c.driver }
+
+func (c execHookConnector) Connect(context.Context) (driver.Conn, error) {
+	conn, err := c.driver.Open(c.dsn)
+	if err != nil {
+		return nil, err
+	}
+	return execHookConn{conn, conn.(driver.ExecerContext), conn.(driver.QueryerContext), c.beforeExec}, nil
+}
+
+type execHookConn struct {
+	driver.Conn
+	driver.ExecerContext
+	driver.QueryerContext
+	beforeExec func(context.Context, string) error
+}
+
+func (c execHookConn) ExecContext(ctx context.Context, sql string, args []driver.NamedValue) (driver.Result, error) {
+	if c.beforeExec != nil {
+		if err := c.beforeExec(ctx, sql); err != nil {
+			return nil, err
+		}
+	}
+	return c.ExecerContext.ExecContext(ctx, sql, args)
+}
+
 type previewSetupReturnConnector struct {
-	schemaCommitReturnConnector
+	execHookConnector
 	setupFinished func(context.Context)
 	beforeBegin   func(context.Context) error
 	afterBegin    func(context.Context)
@@ -161,15 +195,15 @@ type previewSetupReturnConnector struct {
 }
 
 func (c previewSetupReturnConnector) Connect(ctx context.Context) (driver.Conn, error) {
-	conn, err := c.schemaCommitReturnConnector.Connect(ctx)
+	conn, err := c.execHookConnector.Connect(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return previewSetupReturnConn{conn.(schemaCommitReturnConn), c.setupFinished, c.beforeBegin, c.afterBegin, c.beforeQuery}, nil
+	return previewSetupReturnConn{conn.(execHookConn), c.setupFinished, c.beforeBegin, c.afterBegin, c.beforeQuery}, nil
 }
 
 type previewSetupReturnConn struct {
-	schemaCommitReturnConn
+	execHookConn
 	setupFinished func(context.Context)
 	beforeBegin   func(context.Context) error
 	afterBegin    func(context.Context)
@@ -177,7 +211,7 @@ type previewSetupReturnConn struct {
 }
 
 func (c previewSetupReturnConn) ExecContext(ctx context.Context, statement string, args []driver.NamedValue) (driver.Result, error) {
-	result, err := c.schemaCommitReturnConn.ExecContext(ctx, statement, args)
+	result, err := c.execHookConn.ExecContext(ctx, statement, args)
 	if err == nil && statement == "PRAGMA query_only=ON" && c.setupFinished != nil {
 		c.setupFinished(ctx)
 	}
@@ -210,7 +244,7 @@ func TestWritePreviewSetupCanSucceedAtDeadlineWithoutStartingBegin(t *testing.T)
 		u := databaseURL(path)
 		var setup, reset, begins int
 		s.db = sql.OpenDB(previewSetupReturnConnector{
-			schemaCommitReturnConnector: schemaCommitReturnConnector{
+			execHookConnector: execHookConnector{
 				driver: original.Driver(), dsn: u.String(),
 				beforeExec: func(_ context.Context, statement string) error {
 					if statement == "PRAGMA query_only=OFF" {
@@ -247,7 +281,7 @@ func TestWritePreviewBeginDeadlineFollowsPoolAdmission(t *testing.T) {
 		var begins int
 		u := databaseURL(path)
 		s.db = sql.OpenDB(previewSetupReturnConnector{
-			schemaCommitReturnConnector: schemaCommitReturnConnector{driver: original.Driver(), dsn: u.String()},
+			execHookConnector: execHookConnector{driver: original.Driver(), dsn: u.String()},
 			beforeBegin: func(ctx context.Context) error {
 				begins++
 				if begins == 1 {
@@ -290,7 +324,7 @@ func TestWritePreviewSuccessfulBeginReturningAfterDeadlineReleasesReader(t *test
 		var begins, queries int
 		u := databaseURL(path)
 		s.db = sql.OpenDB(previewSetupReturnConnector{
-			schemaCommitReturnConnector: schemaCommitReturnConnector{driver: original.Driver(), dsn: u.String()},
+			execHookConnector: execHookConnector{driver: original.Driver(), dsn: u.String()},
 			afterBegin: func(ctx context.Context) {
 				begins++
 				if begins == 1 {
@@ -340,7 +374,7 @@ func TestReadBeginDeadlineOnlyMarksStoreAdmissionFailure(t *testing.T) {
 				var begins int
 				u := databaseURL(path)
 				s.db = sql.OpenDB(previewSetupReturnConnector{
-					schemaCommitReturnConnector: schemaCommitReturnConnector{driver: original.Driver(), dsn: u.String()},
+					execHookConnector: execHookConnector{driver: original.Driver(), dsn: u.String()},
 					beforeBegin: func(ctx context.Context) error {
 						begins++
 						if begins == 1 {
@@ -417,7 +451,7 @@ func (c previewSetupReturnConn) QueryContext(ctx context.Context, statement stri
 			return nil, err
 		}
 	}
-	return c.schemaCommitReturnConn.QueryContext(ctx, statement, args)
+	return c.execHookConn.QueryContext(ctx, statement, args)
 }
 
 func TestGuardedReadAuthorizationCancellation(t *testing.T) {
@@ -438,7 +472,7 @@ func TestGuardedReadAuthorizationCancellation(t *testing.T) {
 					queried := false
 					u := databaseURL(path)
 					s.db = sql.OpenDB(previewSetupReturnConnector{
-						schemaCommitReturnConnector: schemaCommitReturnConnector{driver: original.Driver(), dsn: u.String()},
+						execHookConnector: execHookConnector{driver: original.Driver(), dsn: u.String()},
 						beforeQuery: func(ctx context.Context) error {
 							queried = true
 							switch stop {

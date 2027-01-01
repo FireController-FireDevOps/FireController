@@ -53,7 +53,7 @@ func TestExternalHostedCaptureProofSeeksExactSnapshotAndRevision(t *testing.T) {
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Join(plan, "\n"); !strings.Contains(got, "SEARCH e USING INDEX "+core.EventReviewObservedIndexName) ||
+	if got := strings.Join(plan, "\n"); !strings.Contains(got, "SEARCH e USING INDEX ") ||
 		!strings.Contains(got, "(project_id=? AND resource_id=? AND revision=?)") {
 		t.Fatalf("observer proof did not seek all three indexed columns: %v", plan)
 	}

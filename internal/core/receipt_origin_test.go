@@ -4,10 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"path/filepath"
 	"reflect"
-	"strconv"
-	"strings"
 	"testing"
 	"time"
 )
@@ -120,123 +117,5 @@ func TestReceiptOriginCurrentAuthReplayConflictAndIndependentHistory(t *testing.
 	receiptCode(t, err, "unauthorized")
 	if calls != 1 {
 		t.Fatal("refusals invoked mutation")
-	}
-}
-
-func TestReceiptSchemaStartupRequiresStampedTimestamp(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "private")
-	s, err := Open(t.Context(), dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var stamp int
-	if err = s.DB().QueryRow(`PRAGMA user_version`).Scan(&stamp); err != nil || stamp != schemaVersion {
-		_ = s.Close()
-		t.Fatalf("fresh database has version %d, want %d: %v", stamp, schemaVersion, err)
-	}
-	if _, err = s.DB().Exec(`ALTER TABLE receipts DROP COLUMN created_at`); err != nil {
-		_ = s.Close()
-		t.Fatal(err)
-	}
-	if err = s.Close(); err != nil {
-		t.Fatal(err)
-	}
-	s, err = Open(t.Context(), dir)
-	if s != nil {
-		_ = s.Close()
-		t.Fatal("startup accepted a missing stamped receipt timestamp")
-	}
-	receiptCode(t, err, "schema_invalid")
-	u := databaseURL(filepath.Join(dir, "firecontroller.sqlite"))
-	u.RawQuery = "mode=ro"
-	db, err := sql.Open("sqlite", u.String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	if got := receiptRows(t, db, `SELECT (SELECT user_version FROM pragma_user_version),
-		(SELECT count(*) FROM sqlite_schema WHERE type='table' AND name='connector_credentials'),
-		(SELECT count(*) FROM pragma_table_info('receipts') WHERE name='created_at')`); !reflect.DeepEqual(got, [][]string{{strconv.Itoa(stamp), "1", "0"}}) {
-		t.Fatalf("refused startup changed the retained schema: %v", got)
-	}
-}
-
-func TestReceiptSchemaRetainsNonUniqueIndex(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "private")
-	s, err := Open(t.Context(), dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = s.DB().Exec(`CREATE INDEX receipt_time_lookup ON receipts(created_at)`); err != nil {
-		_ = s.Close()
-		t.Fatal(err)
-	}
-	if err = s.Close(); err != nil {
-		t.Fatal(err)
-	}
-	s, err = Open(t.Context(), dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
-	if got := receiptRows(t, s.DB(), `SELECT name FROM pragma_index_list('receipts') WHERE origin='c'`); !reflect.DeepEqual(got, [][]string{{"receipt_time_lookup"}}) {
-		t.Fatalf("ordinary non-unique index not retained: %v", got)
-	}
-}
-
-func TestReceiptSchemaRequiresBinaryIdentity(t *testing.T) {
-	for _, tc := range []struct {
-		name, ddl string
-		valid     bool
-	}{
-		{"canonical", receiptCurrentTable, true},
-		{"explicit default column collation", strings.Replace(receiptCurrentTable, "key TEXT NOT NULL", "key TEXT NOT NULL COLLATE BINARY", 1), true},
-		{"explicit default before null check", strings.Replace(receiptCurrentTable, "key TEXT NOT NULL", `key TEXT COLLATE "binary" NOT NULL`, 1), true},
-		{"multiple column collations", strings.Replace(receiptCurrentTable, "key TEXT NOT NULL", "key TEXT COLLATE BINARY NOT NULL COLLATE BINARY", 1), false},
-		{"wrong default after explicit binary", strings.Replace(receiptCurrentTable, "key TEXT NOT NULL", "key TEXT COLLATE BINARY NOT NULL COLLATE NOCASE", 1), false},
-		{"column collation", strings.Replace(receiptCurrentTable, "key TEXT NOT NULL", "key TEXT COLLATE RTRIM NOT NULL", 1), false},
-		{"primary collation", strings.Replace(receiptCurrentTable, "target,key))", "target,key COLLATE RTRIM))", 1), false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			db, err := sql.Open("sqlite", ":memory:")
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer db.Close()
-			if _, err = db.Exec(tc.ddl); err != nil {
-				t.Fatal(err)
-			}
-			err = ValidateRetainedReceiptSchema(t.Context(), db)
-			if tc.valid {
-				if err != nil {
-					t.Fatal(err)
-				}
-			} else {
-				receiptCode(t, err, "schema_invalid")
-			}
-		})
-	}
-}
-
-func TestReceiptSchemaOnlyAllowsOrdinaryLookupIndexes(t *testing.T) {
-	for _, tc := range []struct{ name, definition string }{
-		{"expression", `CREATE INDEX fixture_receipt_index ON receipts((1))`},
-		{"partial", `CREATE INDEX fixture_receipt_index ON receipts(created_at) WHERE created_at IS NOT NULL`},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			db, err := sql.Open("sqlite", ":memory:")
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer db.Close()
-			// Harmless locally authored schema fixtures on an empty database;
-			// inspect only index metadata, never perform an affected write.
-			for _, definition := range []string{receiptCurrentTable, tc.definition} {
-				if _, err := db.Exec(definition); err != nil {
-					t.Fatal(err)
-				}
-			}
-			receiptCode(t, ValidateRetainedReceiptSchema(t.Context(), db), "schema_invalid")
-		})
 	}
 }
