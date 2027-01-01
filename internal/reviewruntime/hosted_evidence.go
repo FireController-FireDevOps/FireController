@@ -91,8 +91,21 @@ func RetainHosted(ctx context.Context, captures *HostedCaptureStore, engine *rev
 		}
 		return result, nil
 	}
+	// A review that could only be read in part must not count as finished:
+	// nothing here holds the merge for the findings that may be missing.
+	if inventory.FindingsMissing() {
+		result.publicationFinished = !inventory.Publication.FinishedAt.IsZero()
+		result.Reason = "finding_inventory_incomplete"
+		return result, nil
+	}
 	publication := inventory.Publication
-	if publication.StandingZero != nil {
+	var standingRun string
+	if standing := publication.StandingZero; standing != nil {
+		standingRun = standing.ProviderRunID
+	} else if info := publication.ReviewInfoSummary; info != nil {
+		standingRun = info.ProviderRunID
+	}
+	if standingRun != "" {
 		loadBaseline()
 		if baselineErr != nil || baselineReason != "" {
 			result.Reason = baselineReason
@@ -101,7 +114,7 @@ func RetainHosted(ctx context.Context, captures *HostedCaptureStore, engine *rev
 			}
 			return result, baselineErr
 		}
-		if !hostedStandingRunNew(baseline.Snapshot, retained.ProviderActor, publication.StandingZero.ProviderRunID) {
+		if !hostedStandingRunNew(baseline.Snapshot, retained.ProviderActor, standingRun) {
 			result.Reason = "standing_run_not_new"
 			return result, nil
 		}
@@ -129,37 +142,23 @@ func RetainHosted(ctx context.Context, captures *HostedCaptureStore, engine *rev
 	if submitted := publication.SubmittedReview; submitted != nil {
 		metadata.SubmittedReview = &reviewexec.HostedSubmittedReviewMetadata{ProviderRunID: submitted.ProviderRunID, AcknowledgementCommentID: submitted.Acknowledgement.ID}
 	}
-	finishedAt := publication.FinishedAt
-	seenReviewIDs := make(map[int64]bool, len(publication.Batches))
 	for _, batch := range publication.Batches {
 		metadata.ReviewIDs = append(metadata.ReviewIDs, batch.ID)
-		seenReviewIDs[batch.ID] = true
 	}
-	// The marked publication still owns comparison proof. Only retain extra
-	// provider/head/trigger-window eligible reviews that supplied decoded
-	// architecture findings, not every review observed in that window.
-	if publication.PublicationID != "" && publication.ProviderAttemptID != "" {
-		contributors := make(map[int64]bool)
-		for _, finding := range inventory.Findings {
-			if finding.Kind == "architecture" {
-				contributors[finding.ReviewID] = true
-			}
-		}
-		for _, eligible := range publication.EligibleReviews {
-			if contributors[eligible.ID] && !seenReviewIDs[eligible.ID] {
-				if !reviewprovider.HostedContributorComparisonCompatible(eligible.Body, anchor.CandidateSHA, base) {
-					result.Reason = "comparison_unproven"
-					return result, nil
-				}
-				metadata.ReviewIDs = append(metadata.ReviewIDs, eligible.ID)
-				seenReviewIDs[eligible.ID] = true
-				if eligible.SubmittedAt.After(finishedAt) {
-					finishedAt = eligible.SubmittedAt
-				}
-			}
+	finishedAt := publication.FinishedAt
+	findings := inventory.Findings
+	// Architecture findings from CodeRabbit's other reviews of this same
+	// comparison are a bonus: they can never make the primary result fail.
+	if attempt.State == "active" {
+		extra := reviewprovider.SameComparisonHostedArchitecture(inventory, anchor.CandidateSHA, base)
+		if len(extra.Findings) > 0 {
+			findings = append(append([]reviewprovider.HostedFinding{}, findings...), extra.Findings...)
+			metadata.ReviewIDs = append(metadata.ReviewIDs, extra.ReviewIDs...)
+			review.ReportedFindings = int64(len(findings))
+			finishedAt = extra.FinishedAt
 		}
 	}
-	for _, finding := range inventory.Findings {
+	for _, finding := range findings {
 		plain := reviewprovider.ParsedFinding{Title: finding.Title, Detail: finding.Detail, Severity: finding.Severity, Path: finding.Path}
 		if finding.StartLine != nil {
 			plain.StartLine = *finding.StartLine
@@ -179,6 +178,20 @@ func RetainHosted(ctx context.Context, captures *HostedCaptureStore, engine *rev
 	// Source-level finding bounds do not bound canonical JSON: HTML characters
 	// expand when encoded. Keep the raw journaled observation inspectable while
 	// leaving the unique final-evidence slot free if the ledger cannot hold it.
+	if len(findings) > len(inventory.Findings) && (len(canonical) > reviewexec.MaxEvidenceInputBytes || reviewexec.ValidateRetainedReviewCapture(input) != nil) {
+		// Supplementary rows must not make a previously valid primary
+		// result violate its canonical size or immutable ledger contract.
+		input.Review.Findings = input.Review.Findings[:len(inventory.Findings)]
+		input.Review.ReportedFindings = int64(len(inventory.Findings))
+		input.Hosted.Sources = input.Hosted.Sources[:len(inventory.Findings)]
+		input.Hosted.ReviewIDs = input.Hosted.ReviewIDs[:len(publication.Batches)]
+		input.FinishedAt = publication.FinishedAt.Format(time.RFC3339Nano)
+		canonical, err = json.Marshal(input)
+		if err != nil {
+			result.Reason = "evidence_unavailable"
+			return result, core.Fail("validation_failed", "The parsed review capture could not be encoded.", 400)
+		}
+	}
 	if len(canonical) > reviewexec.MaxEvidenceInputBytes {
 		result.Reason = "finding_inventory_limit"
 		return result, nil

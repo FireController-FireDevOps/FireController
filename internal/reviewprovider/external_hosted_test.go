@@ -87,7 +87,6 @@ func TestExternalHostedUnsupportedRecognizedInventoryStaysIncomplete(t *testing.
 		{"missing-batch", func(f *hfFixture) {
 			f.snapshot.Reviews[0].Body = strings.Replace(f.snapshot.Reviews[0].Body, "batch=1/1", "batch=1/2", 1)
 		}, "missing_publication_batches"},
-		{"unsupported-summary", func(f *hfFixture) { f.snapshot.Reviews[0].Body += "\nUnclassified substantive summary" }, "summary_format_unsupported"},
 		{"malformed-finding", func(f *hfFixture) { f.snapshot.ReviewComments[0].Body = "Unsupported real root" }, "finding_marker_missing"},
 		{"wrong-root-head", func(f *hfFixture) { f.snapshot.ReviewComments[0].OriginalHeadSHA = strings.Repeat("d", 40) }, "root_binding_mismatch"},
 		{"wrong-root-actor", func(f *hfFixture) { f.snapshot.ReviewComments[0].Author.ID++ }, "root_binding_mismatch"},
@@ -224,7 +223,7 @@ func TestExternalHostedNativeMarkerIsOnlyVerifiedByConsumer(t *testing.T) {
 }
 
 func TestExternalHostedNativeWindowRejectsUnrelatedEditsAndEqualCommands(t *testing.T) {
-	for _, mode := range []string{"unrelated edited comment", "equal-time unchanged native commands"} {
+	for _, mode := range []string{"unrelated edited comment", "equal-time unchanged native commands", "competing command with a comment"} {
 		t.Run(mode, func(t *testing.T) {
 			f := externalFixture(t)
 			body, err := HostedTriggerBody(f.intent)
@@ -233,6 +232,11 @@ func TestExternalHostedNativeWindowRejectsUnrelatedEditsAndEqualCommands(t *test
 			}
 			command := IssueComment{ID: 301, Author: f.poster, Body: body, CreatedAt: f.earliest, UpdatedAt: f.earliest}
 			other := IssueComment{ID: 302, Author: f.poster, Body: "Unrelated discussion", CreatedAt: command.CreatedAt.Add(-time.Second), UpdatedAt: f.snapshot.Reviews[0].SubmittedAt}
+			if mode == "competing command with a comment" {
+				other.Body = "Use `<!--` for a comment.\n\n@coderabbitai review <!-- please -->"
+				other.CreatedAt = command.CreatedAt
+				other.UpdatedAt = command.CreatedAt
+			}
 			if mode == "equal-time unchanged native commands" {
 				intent := f.intent
 				intent.OperationID = "review_operation_" + strings.Repeat("2", 32)

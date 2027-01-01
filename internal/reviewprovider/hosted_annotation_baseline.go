@@ -3,22 +3,41 @@ package reviewprovider
 import (
 	"reflect"
 	"regexp"
-	"strconv"
 	"strings"
 	"time"
 )
 
 var hostedAddressedRangeFooter = regexp.MustCompile(`^\n\n✅ Addressed in commits [a-f0-9]{7,40} to ([a-f0-9]{7,40})\n?$`)
+var hostedAnyAddressedFooter = regexp.MustCompile(`\n\n✅ Addressed in (?:commits? [a-f0-9]{7,40}(?: to [a-f0-9]{7,40})?|the latest update)\n?$`)
 var hostedAddressedFooter = regexp.MustCompile(`^\n\n✅ Addressed in commit ([a-f0-9]{7,40})\n?$`)
 
-// ExtractHostedFindingsWithBaseline preserves strict extraction except for
-// proven old-root fix annotations alongside independently complete inventory.
+// ExtractHostedFindingsWithBaseline permits only proven historical annotations
+// or positive submitted publication settlement alongside complete inventory.
+// A strictly attributed head-change refusal can settle without review credit.
 // Unrelated Bot reports use the canonical current-source actor policy.
 // The caller must independently bind baseline to its immutable complete
 // pre-POST capture and reject reused provider run UUIDs. Structural/timestamp
 // checks here alone establish neither that journal ownership nor coverage.
 func ExtractHostedFindingsWithBaseline(snapshot, baseline HostedPublicationSnapshot, intent HostedTriggerIntent, postingActor, providerActor Author, earliestPosting time.Time) (HostedFindingInventory, error) {
-	original, err := ExtractHostedFindings(snapshot, intent, postingActor, providerActor, earliestPosting)
+	return extractHostedFindingsWithBaseline(snapshot, baseline, intent, postingActor, providerActor, earliestPosting, nil)
+}
+
+// ExtractHostedFindingsWithBaselineAndCheck is ExtractHostedFindingsWithBaseline
+// with CodeRabbit's finished check run as the submitted review's finish proof
+// (see ExtractHostedFindingsWithCheck). Old-root annotations still need the
+// same baseline proof.
+func ExtractHostedFindingsWithBaselineAndCheck(snapshot, baseline HostedPublicationSnapshot, intent HostedTriggerIntent, postingActor, providerActor Author, earliestPosting time.Time, check HostedProviderCheck) (HostedFindingInventory, error) {
+	return extractHostedFindingsWithBaseline(snapshot, baseline, intent, postingActor, providerActor, earliestPosting, &check)
+}
+
+func extractHostedFindingsWithBaseline(snapshot, baseline HostedPublicationSnapshot, intent HostedTriggerIntent, postingActor, providerActor Author, earliestPosting time.Time, check *HostedProviderCheck) (HostedFindingInventory, error) {
+	extract := func(snapshot HostedPublicationSnapshot) (HostedFindingInventory, error) {
+		if check != nil {
+			return ExtractHostedFindingsWithCheck(snapshot, intent, postingActor, providerActor, earliestPosting, *check)
+		}
+		return ExtractHostedFindings(snapshot, intent, postingActor, providerActor, earliestPosting)
+	}
+	original, err := extract(snapshot)
 	if err != nil || original.Complete {
 		return original, err
 	}
@@ -28,6 +47,9 @@ func ExtractHostedFindingsWithBaseline(snapshot, baseline HostedPublicationSnaps
 		!hostedTriggerTime(baseline.ObservedAt) || !baseline.ObservedAt.Before(snapshot.ObservedAt) ||
 		!validPublicationSnapshot(snapshot) || !validPublicationSnapshot(baseline) {
 		return original, nil
+	}
+	if settled := extractHostedSettledSubmission(snapshot, baseline, original, intent, postingActor, providerActor); settled.Complete {
+		return settled, nil
 	}
 	oldRoots := make(map[int64]ReviewComment, len(baseline.ReviewComments))
 	for _, root := range baseline.ReviewComments {
@@ -69,16 +91,34 @@ func ExtractHostedFindingsWithBaseline(snapshot, baseline HostedPublicationSnaps
 	if lastOmitted.IsZero() {
 		return original, nil
 	}
-	fallback, fallbackErr := ExtractHostedFindings(projected, intent, postingActor, providerActor, earliestPosting)
-	outsideOnly := len(fallback.Findings) > 0 && len(fallback.Publication.Roots) == 0 && len(fallback.Publication.Batches) == 1
+	fallback, fallbackErr := extract(projected)
+	// A timestamped head-change refusal proves termination without findings.
+	// Ignore baseline-proven old annotations only through the refusal time.
+	if fallbackErr == nil && fallback.Publication.State == "failed" && fallback.Reason == "hosted_review_skipped" &&
+		!fallback.Publication.FinishedAt.IsZero() && !lastOmitted.After(fallback.Publication.FinishedAt) {
+		return fallback, nil
+	}
+	// An old annotation through submission can also accompany a finished
+	// review whose findings are unreadable. This never grants review credit.
+	if fallbackErr == nil && fallback.Publication.finishedWithoutInventory && len(fallback.Publication.Batches) == 1 &&
+		!lastOmitted.After(fallback.Publication.Batches[0].SubmittedAt) {
+		return fallback, nil
+	}
+	if fallbackErr == nil && !fallback.Complete {
+		fallback = extractHostedSettledSubmission(projected, baseline, fallback, intent, postingActor, providerActor)
+	}
+	summaryOnly := len(fallback.Findings) > 0 && len(fallback.Publication.Roots) == 0 && len(fallback.Publication.Batches) == 1
 	for _, finding := range fallback.Findings {
-		outsideOnly = outsideOnly && finding.Kind == "outside_diff"
+		summaryOnly = summaryOnly && (finding.Kind == "outside_diff" || finding.Kind == "additional")
 	}
 	// The strict resolver owns later-command attribution. Requiring every
 	// omitted edit no later than its finished acknowledgment keeps annotations
 	// inside that proven window without duplicating the closing-window logic.
 	positiveInline := len(fallback.Findings) > 0 && publicationInlineInventory(fallback.Publication)
-	if fallbackErr == nil && fallback.Complete && (fallback.Publication.StandingZero != nil || fallback.Publication.markedZero || outsideOnly || positiveInline) &&
+	// A submitted review is complete only when its roots match the count it
+	// states, if any.
+	positiveSubmitted := fallback.Publication.SubmittedReview != nil && len(fallback.Findings) > 0
+	if fallbackErr == nil && fallback.Complete && (fallback.Publication.StandingZero != nil || fallback.Publication.markedWithoutRoots || summaryOnly || positiveInline || positiveSubmitted) &&
 		!lastOmitted.After(fallback.Publication.FinishedAt) {
 		return fallback, nil
 	}
@@ -86,7 +126,9 @@ func ExtractHostedFindingsWithBaseline(snapshot, baseline HostedPublicationSnaps
 }
 
 func sameAnnotatedRoot(current, baseline ReviewComment, head string) bool {
-	suffix, ok := strings.CutPrefix(current.Body, baseline.Body)
+	// An earlier review may already have marked the root; the new mark replaces
+	// the old one.
+	suffix, ok := strings.CutPrefix(current.Body, hostedAnyAddressedFooter.ReplaceAllString(baseline.Body, ""))
 	footer := hostedAddressedFooter.FindStringSubmatch(suffix)
 	if footer == nil {
 		// A range footer is only a presentation annotation on an otherwise
@@ -101,10 +143,15 @@ func sameAnnotatedRoot(current, baseline ReviewComment, head string) bool {
 	if !ok || !latestUpdate && (footer == nil || !strings.HasPrefix(head, footer[1])) {
 		return false
 	}
-	// GitHub may remap commit_id when later fixes move a historical comment.
-	// original_commit_id and all original source/position fields stay exact.
+	// GitHub may remap commit_id when later fixes move a historical comment,
+	// and with a new commit_id the current line and start line too (FireMUD
+	// #3565). original_commit_id and all original source/position fields stay
+	// exact; a line move on the same commit_id is still a change.
 	if !validSHA(current.HeadSHA) || !validSHA(baseline.HeadSHA) {
 		return false
+	}
+	if current.HeadSHA != baseline.HeadSHA {
+		current.Line, current.StartLine = baseline.Line, baseline.StartLine
 	}
 	current.Body, current.UpdatedAt, current.HeadSHA = baseline.Body, baseline.UpdatedAt, baseline.HeadSHA
 	return reflect.DeepEqual(current, baseline)
@@ -117,11 +164,16 @@ func sameHistoricalAnnotationReview(baseline, current HostedReview) bool {
 	if reflect.DeepEqual(baseline, current) {
 		return true
 	}
-	count, ok := publicationRootCount(baseline.Body)
+	_, ok := publicationRootCount(baseline.Body)
 	if !ok || !publicationCountAbsent(HostedPublication{EligibleReviews: []HostedReview{current}}) {
 		return false
 	}
-	heading := "\n\n**Actionable comments posted: " + strconv.Itoa(count) + "**"
+	heading := ""
+	for _, line := range publicationVisibleLines(baseline.Body) {
+		if _, counted := publicationActionableCount(line); counted {
+			heading = "\n\n" + line
+		}
+	}
 	if strings.Count(baseline.Body, heading) != 1 || strings.Replace(baseline.Body, heading, "", 1) != current.Body {
 		return false
 	}
