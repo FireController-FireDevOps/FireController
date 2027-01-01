@@ -6,12 +6,13 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
-	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"net/http"
 	"net/url"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
 // Existing HTTP readers exercise the actual installed version-four schema.
@@ -80,7 +81,7 @@ func historyViewsFinding(t *testing.T, tx *sql.Tx, project, id string, revision 
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = tx.ExecContext(t.Context(), `INSERT INTO review_finding_versions VALUES(?,?,?,123,0,'finding-one',?,'accepted','Confirmed','Builder','2026-10-01T00:01:00Z',?,?,'2026-10-01T00:01:00Z','null','null')`, project, id, revision, revision, strings.Repeat("c", 40), proof)
+	_, err = tx.ExecContext(t.Context(), `INSERT INTO review_finding_versions VALUES(?,?,?,123,0,'finding-one',?,'accepted','Confirmed','Builder','2026-10-01T00:01:00Z',?,?,'2026-10-01T00:01:00Z','null','null','','')`, project, id, revision, revision, strings.Repeat("c", 40), proof)
 	if err != nil {
 		t.Fatal(err)
 	}

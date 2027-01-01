@@ -123,9 +123,6 @@ func TestDeliveryWorkerFrontHasCounterAndBoundedIndexSeek(t *testing.T) {
 
 func TestRunOrderBasisWriterProjectsCurrentWorkerPointer(t *testing.T) {
 	f, token, path := subagentFixture(t)
-	if err := f.store.EnsureSchema(t.Context(), RunOrderBasisDomain, RunOrderBasisSchemaSQL()); err != nil {
-		t.Fatal(err)
-	}
 	report := subagentRecord(t, f, token, path, "front-projection-current", subagentInput())
 	n, front, err := seekDeliveryWorkers(t.Context(), f.store.DB(), f.project, 7)
 	if err != nil || n != 1 || len(front) != 1 || front[0].id != report.ID {
@@ -139,9 +136,6 @@ func TestRunOrderBasisWriterProjectsCurrentWorkerPointer(t *testing.T) {
 func TestDeliveryRunBasisReplacementLeavesWorkerMembershipsAndEarlierCursor(t *testing.T) {
 	f, token, path := subagentFixture(t)
 	ctx := t.Context()
-	if err := f.store.EnsureSchema(ctx, RunOrderBasisDomain, RunOrderBasisSchemaSQL()); err != nil {
-		t.Fatal(err)
-	}
 	for i := 0; i < 50; i++ {
 		subagentRecord(t, f, token, path, fmt.Sprintf("basis-worker-%d", i), subagentInput())
 	}
@@ -239,9 +233,6 @@ func TestDeliveryRunBasisReplacementLeavesWorkerMembershipsAndEarlierCursor(t *t
 
 func TestRunOrderBasisCursorContinuesFromFullSuffixPageIntoChronologicalPrefix(t *testing.T) {
 	f, token, path := subagentFixture(t)
-	if err := f.store.EnsureSchema(t.Context(), RunOrderBasisDomain, RunOrderBasisSchemaSQL()); err != nil {
-		t.Fatal(err)
-	}
 	subagentRecord(t, f, token, path, "suffix-page-worker", subagentInput())
 	var pullBefore PullResponse
 	nativeRead(t, f, "/pulls/7", &pullBefore)
@@ -276,9 +267,6 @@ func TestRunOrderBasisCursorContinuesFromFullSuffixPageIntoChronologicalPrefix(t
 
 func TestRunOrderBasisPhysicalSuffixPageFiltersChannel(t *testing.T) {
 	f, token, path := subagentFixture(t)
-	if err := f.store.EnsureSchema(t.Context(), RunOrderBasisDomain, RunOrderBasisSchemaSQL()); err != nil {
-		t.Fatal(err)
-	}
 	subagentRecord(t, f, token, path, "filtered-suffix-worker", subagentInput())
 	var before PullResponse
 	nativeRead(t, f, "/pulls/7", &before)

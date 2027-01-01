@@ -7,7 +7,7 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
-func TestCurrentReviewsReadinessRequiresRetainedDeliveryQueueLinks(t *testing.T) {
+func TestDeliveryQueueReadinessRequiresRetainedLinks(t *testing.T) {
 	ctx := t.Context()
 	f := newAPIFixture(t)
 	if err := EnsureSchema(ctx, f.store); err != nil {
@@ -15,7 +15,7 @@ func TestCurrentReviewsReadinessRequiresRetainedDeliveryQueueLinks(t *testing.T)
 	}
 	f.observe(t, reviewRequest(0, []PullInput{samplePull(1, "Retained pull")}), "readiness-original")
 	f.observe(t, reviewRequest(1, []PullInput{samplePull(1, "Current pull")}), "readiness-current")
-	if err := EnsureSchema(ctx, f.store); err != nil {
+	if err := ValidateDeliveryQueueReadiness(ctx, f.store.DB()); err != nil {
 		t.Fatal("current linked workspace", err)
 	}
 	// Isolate the older observation, not the workspace head, to assert that
@@ -25,7 +25,7 @@ func TestCurrentReviewsReadinessRequiresRetainedDeliveryQueueLinks(t *testing.T)
  WHERE project_id=? AND revision=1)`, f.project, f.project); err != nil {
 		t.Fatal(err)
 	}
-	err := EnsureSchema(ctx, f.store)
+	err := ValidateDeliveryQueueReadiness(ctx, f.store.DB())
 	var failure *core.Error
 	if !errors.As(err, &failure) || failure.Code != "schema_unsupported" {
 		t.Fatalf("unlinked history must refuse current startup, got %v", err)

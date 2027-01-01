@@ -8,13 +8,14 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
 func subagentFixture(t *testing.T) (*apiFixture, string, string) {
@@ -324,60 +325,6 @@ func TestSubagentRecordPreservesCompletePRFacts(t *testing.T) {
 	var out PullResponse
 	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &out) != nil || !out.Pull.Complete || out.Pull.HeadSHA != p.HeadSHA || out.Pull.CIState != p.CIState {
 		t.Fatal("report replaced PR facts", w.Code, w.Body.String())
-	}
-}
-
-// removeFindingTextsForLegacyFixture rebuilds the version-thirteen copied-text
-// finding table from the split representation.
-func removeFindingTextsForLegacyFixture(t *testing.T, store *core.Store) {
-	t.Helper()
-	if _, err := store.DB().Exec(`DROP TABLE IF EXISTS review_topology_claims`); err != nil {
-		t.Fatal("review topology legacy fixture", err)
-	}
-	if _, err := store.DB().Exec(`DROP TABLE IF EXISTS review_size_completions`); err != nil {
-		t.Fatal("review size legacy fixture", err)
-	}
-	var split int
-	if err := store.DB().QueryRow("SELECT count(*) FROM sqlite_schema WHERE type='table' AND name='review_finding_texts'").Scan(&split); err != nil {
-		t.Fatal(err)
-	}
-	if split == 0 {
-		return
-	}
-	var legacy string
-	for _, statement := range HistorySchemaSQLV13() {
-		if strings.HasPrefix(statement, "CREATE TABLE review_finding_versions ") {
-			legacy = statement
-		}
-	}
-	for _, statement := range []string{`DROP VIEW review_findings`, `ALTER TABLE review_finding_versions RENAME TO split_review_finding_versions`, legacy,
-		`INSERT INTO review_finding_versions(project_id,run_id,run_version_revision,pull_number,position,source_finding_id,title,detail,severity,disposition,decision_reason,actor,decided_at,fix_sha,proof_note,resolved_at,route_json,operational_proof_json)
- SELECT f.project_id,f.run_id,f.run_version_revision,f.pull_number,f.position,f.source_finding_id,t.title,t.detail,t.severity,f.disposition,f.decision_reason,f.actor,f.decided_at,f.fix_sha,f.proof_note,f.resolved_at,f.route_json,f.operational_proof_json
- FROM split_review_finding_versions f JOIN review_finding_texts t ON t.project_id=f.project_id AND t.run_id=f.run_id AND t.source_finding_id=f.source_finding_id AND t.text_revision=f.text_revision ORDER BY f.rowid`,
-		`DROP TABLE split_review_finding_versions`, `DROP TABLE review_finding_texts`, HistoryReadViewSQLV13()["review_findings"]} {
-		if _, err := store.DB().Exec(statement); err != nil {
-			t.Fatal("finding text legacy fixture", err)
-		}
-	}
-}
-
-func removeOperationalProofForLegacyFixture(t *testing.T, store *core.Store) {
-	t.Helper()
-	removeFindingTextsForLegacyFixture(t, store)
-	for _, statement := range []string{`DROP VIEW review_findings`, `ALTER TABLE review_finding_versions DROP COLUMN operational_proof_json`, HistoryReadViewSQLV12()["review_findings"]} {
-		if _, err := store.DB().Exec(statement); err != nil {
-			t.Fatal(err)
-		}
-	}
-}
-
-func removeDeliverySelectionForLegacyFixture(t *testing.T, store *core.Store) {
-	t.Helper()
-	removeOperationalProofForLegacyFixture(t, store)
-	for _, statement := range []string{`DROP VIEW review_pulls`, HistoryReadViewSQLV10()["review_pulls"]} {
-		if _, err := store.DB().Exec(statement); err != nil {
-			t.Fatal(err)
-		}
 	}
 }
 

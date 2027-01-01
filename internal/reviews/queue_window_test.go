@@ -570,11 +570,7 @@ func TestQueueSortingRevisionInvalidatesPagination(t *testing.T) {
 		2: {HeadRepositoryID: 701, HeadRef: "two", DeliveryRef: "develop"},
 		3: {HeadRepositoryID: 701, HeadRef: "three", DeliveryRef: "develop"},
 	})
-	_, err := f.store.DB().Exec(`CREATE TABLE review_execution_config(project_id TEXT,revision INTEGER,body_json TEXT)`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = f.store.DB().Exec(`INSERT INTO review_execution_config VALUES(?,1,?)`, f.project, `{"queue":[3,1,2],"mode":"manual"}`)
+	_, err := f.store.DB().Exec(`INSERT INTO review_execution_config VALUES(?,1,?)`, f.project, `{"queue":[3,1,2],"mode":"manual"}`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -615,9 +611,6 @@ func TestQueueSortingRevisionInvalidatesPagination(t *testing.T) {
 func TestQueueSortingInvalidStoredConfigurationIsStorageError(t *testing.T) {
 	f := newAPIFixture(t)
 	f.observe(t, reviewRequest(0, []PullInput{samplePull(1, "one")}), "sorting-malformed")
-	if _, err := f.store.DB().Exec(`CREATE TABLE review_execution_config(project_id TEXT,revision INTEGER,body_json TEXT)`); err != nil {
-		t.Fatal(err)
-	}
 	for i, raw := range []string{`{`, `{"queue":[1],"mode":"unsupported"}`, `{"queue":[1,1],"mode":"manual"}`, `{"queue":null,"mode":"auto"}`} {
 		if _, err := f.store.DB().Exec(`DELETE FROM review_execution_config WHERE project_id=?`, f.project); err != nil {
 			t.Fatal(err)
@@ -649,8 +642,7 @@ func TestRecentMergeTiesRetainSnapshotOrderAcrossPages(t *testing.T) {
 	open.State = "open"
 	pulls = append(pulls, open)
 	f.observe(t, reviewRequest(0, pulls), "retained-order")
-	if _, err := f.store.DB().Exec(`CREATE TABLE review_execution_config(project_id TEXT,revision INTEGER,body_json TEXT);
-		INSERT INTO review_execution_config VALUES(?,1,?)`, f.project, `{"queue":[3,1,2,4],"mode":"manual"}`); err != nil {
+	if _, err := f.store.DB().Exec(`INSERT INTO review_execution_config VALUES(?,1,?)`, f.project, `{"queue":[3,1,2,4],"mode":"manual"}`); err != nil {
 		t.Fatal(err)
 	}
 	req := httptest.NewRequest(http.MethodGet, importBase(f)+"/queue?view=recent&limit=1", nil)
@@ -772,7 +764,7 @@ func TestReviewSizeWitnessTracksPinnedMembershipAndKnownZero(t *testing.T) {
 	if target.Runs[3].Finalized {
 		t.Fatal("an eligible run must be unfinalized in this fixture")
 	}
-	historyPhysicalExec(t, f, `CREATE TABLE project_presentations(project_id TEXT PRIMARY KEY,state_json TEXT NOT NULL);
+	historyPhysicalExec(t, f, `DROP TABLE IF EXISTS project_presentations; CREATE TABLE project_presentations(project_id TEXT PRIMARY KEY,state_json TEXT NOT NULL);
  INSERT INTO project_presentations VALUES(?, '{"suggested_max_pr_files":10}')`, f.project)
 	post := func(revision int64, queue []PullInput, retired bool) Receipt {
 		t.Helper()
@@ -903,7 +895,7 @@ func TestQueueSizingUsesDiffForExactEditedComparison(t *testing.T) {
 	p.Diff = &PullDiff{Files: 7}
 	draft := false
 	p.IsDraft = &draft
-	historyPhysicalExec(t, f, `CREATE TABLE project_presentations(project_id TEXT PRIMARY KEY,state_json TEXT NOT NULL);
+	historyPhysicalExec(t, f, `DROP TABLE IF EXISTS project_presentations; CREATE TABLE project_presentations(project_id TEXT PRIMARY KEY,state_json TEXT NOT NULL);
  INSERT INTO project_presentations VALUES(?, '{"suggested_max_pr_files":10}')`, f.project)
 	f.observe(t, reviewRequest(0, []PullInput{p}), "sized-comparison")
 	read := func() PullSummary {

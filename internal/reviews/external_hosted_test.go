@@ -6,12 +6,13 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
-	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 	"reflect"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 )

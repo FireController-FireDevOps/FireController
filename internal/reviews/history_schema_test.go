@@ -57,7 +57,7 @@ func historyPhysicalFixture(t *testing.T) *apiFixture {
 			pull = 2
 		}
 		historyPhysicalExec(t, f, `INSERT INTO review_finding_texts VALUES(?,'run-one','finding-one',?,'Title',?,'medium')`, f.project, version, fmt.Sprintf("Detail at version %d", version))
-		historyPhysicalExec(t, f, `INSERT INTO review_finding_versions VALUES(?,'run-one',?,?,0,'finding-one',?,'accepted','','','','','','','null','null')`, f.project, version, pull, version)
+		historyPhysicalExec(t, f, `INSERT INTO review_finding_versions VALUES(?,'run-one',?,?,0,'finding-one',?,'accepted','','','','','','','null','null','','')`, f.project, version, pull, version)
 	}
 	return f
 }
@@ -95,7 +95,7 @@ func TestHistoryPhysicalSchemaExactVersionsAndHistoricalMembership(t *testing.T)
 	f := historyPhysicalFixture(t)
 	historyPhysicalMemberships(t, f)
 	var schema string
-	if err := f.store.DB().QueryRow(`SELECT value FROM metadata WHERE key='schema:reviews'`).Scan(&schema); err != nil || schema != fmt.Sprint(ReviewRetirementOwnershipSchemaVersion) {
+	if err := f.store.DB().QueryRow(`SELECT value FROM metadata WHERE key='schema:reviews'`).Scan(&schema); err != nil || schema != "18" {
 		t.Fatal("physical declarations changed legacy schema version", schema, err)
 	}
 	var tables int
@@ -387,7 +387,7 @@ func TestReviewSnapshotReferenceIndexes(t *testing.T) {
 
 	f := newAPIFixture(t)
 
-	for key, want := range map[string]string{"schema:reviews": fmt.Sprint(ReviewRetirementOwnershipSchemaVersion), "schema:review_retention_indexes": "1"} {
+	for key, want := range map[string]string{"schema:reviews": "18", "schema:review_retention_indexes": "1"} {
 		var got string
 		if err := f.store.DB().QueryRowContext(t.Context(), `SELECT value FROM metadata WHERE key=?`, key).Scan(&got); err != nil || got != want {
 			t.Fatalf("%s = %q, want %q: %v", key, got, want, err)

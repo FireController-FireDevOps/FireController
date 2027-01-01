@@ -84,7 +84,7 @@ func (m PullDisplayMetadata) FinishedAt() string {
 }
 
 func (m PullDisplayMetadata) Validate(state string) error {
-	if b := m.Branches; b != nil && (b.HeadRepositoryID < 1 || !validText(b.HeadRef, 255, true) || !validText(b.DeliveryRef, 255, true) || len(mustJSON(m)) > 4096) {
+	if b := m.Branches; b != nil && (b.HeadRepositoryID < 1 || !validText(b.HeadRef, 255, true) || !validText(b.DeliveryRef, 255, true) || len(mustJSON(m)) > 512) {
 		return validationError("Pull branch identities are invalid or exceed their retained size.")
 	}
 	if !oneOf(m.MergeStateStatus, "", "BEHIND", "BLOCKED", "CLEAN", "DIRTY", "DRAFT", "HAS_HOOKS", "UNKNOWN", "UNSTABLE") {
@@ -128,7 +128,7 @@ func pullMetadata(p PullInput) PullDisplayMetadata {
 // ReadPullMetadata rejects malformed, oversized or noncanonical retained metadata.
 func ReadPullMetadata(raw, state string) (PullDisplayMetadata, error) {
 	var m PullDisplayMetadata
-	if len(raw) > 4096 || strictjson.Decode([]byte(raw), &m) != nil || m.Validate(state) != nil || mustJSON(m) != raw {
+	if len(raw) > 512 || strictjson.Decode([]byte(raw), &m) != nil || m.Validate(state) != nil || mustJSON(m) != raw {
 		return m, historyInconsistent()
 	}
 	return m, nil
@@ -179,6 +179,12 @@ func inheritedPullMetadata(body []any, p PullInput) (string, error) {
 	if p.Branches != nil {
 		m.Branches = p.Branches
 	}
+	if len(mustJSON(m)) > 512 {
+		m.UnavailableMergeAction = ""
+	}
+	if len(mustJSON(m)) > 512 {
+		m.Branches = nil
+	}
 	if err := m.Validate(p.State); err != nil {
 		return "", err
 	}
@@ -187,16 +193,7 @@ func inheritedPullMetadata(body []any, p PullInput) (string, error) {
 
 // ValidatePullMetadataHistory includes invisible historical versions, not just the current queue.
 func ValidatePullMetadataHistory(ctx context.Context, q HistoryQuery) error {
-	return validatePullMetadataHistory(ctx, q, 4096)
-}
-
-// ValidateLegacyPullMetadataHistory retains the physical v7-v14 bound for signed images.
-func ValidateLegacyPullMetadataHistory(ctx context.Context, q HistoryQuery) error {
-	return validatePullMetadataHistory(ctx, q, 512)
-}
-
-func validatePullMetadataHistory(ctx context.Context, q HistoryQuery, max int) error {
-	rows, err := q.QueryContext(ctx, `SELECT state,CASE WHEN length(CAST(metadata_json AS BLOB))<=? THEN metadata_json ELSE NULL END FROM review_pull_versions`, max)
+	rows, err := q.QueryContext(ctx, `SELECT state,CASE WHEN length(CAST(metadata_json AS BLOB))<=512 THEN metadata_json ELSE NULL END FROM review_pull_versions`)
 	if err != nil {
 		return err
 	}

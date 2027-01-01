@@ -12,9 +12,10 @@ import (
 	"strings"
 	"time"
 
+	"net/http"
+
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/publicsite"
-	"net/http"
 )
 
 var externalHostedIdentity = regexp.MustCompile(`^(?:run|publication):[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$`)

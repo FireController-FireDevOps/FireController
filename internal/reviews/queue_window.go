@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"errors"
+
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewsize"
 	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
@@ -53,7 +54,7 @@ func queueWindowAfter(view, after string, now time.Time) (queueWindowCursor, err
 	return value, nil
 }
 
-const compactQueueWindowSQL = `SELECT p.position,p.state,CASE WHEN length(CAST(p.metadata_json AS BLOB))<=4096 THEN p.metadata_json ELSE NULL END
+const compactQueueWindowSQL = `SELECT p.position,p.state,CASE WHEN length(CAST(p.metadata_json AS BLOB))<=512 THEN p.metadata_json ELSE NULL END
 	FROM ` + deliveryQueueFacts + ` p WHERE p.project_id=? AND p.snapshot_id=? AND NOT EXISTS (
 	SELECT 1 FROM review_retired_pulls retired WHERE retired.project_id=p.project_id AND retired.snapshot_id=p.snapshot_id AND retired.number=p.number)`
 

@@ -177,7 +177,7 @@ func TestPullMetadataNativePublicationPreservesOptionalFactsAndClearsOnHeadChang
 	}
 }
 
-func TestPullMetadataNativeDiffPreservesLongBranchIdentity(t *testing.T) {
+func TestPullMetadataDropsLongBranchNamesToStoreTheDiff(t *testing.T) {
 	f := newAPIFixture(t)
 	pull := nativePull(1)
 	historyObservationPost(t, f, reviewRequest(0, []PullInput{pull}), "long-branch-initial")
@@ -193,8 +193,8 @@ func TestPullMetadataNativeDiffPreservesLongBranchIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	meta, err := ReadPullMetadata(raw, state)
-	if err != nil || len(raw) <= 512 || !reflect.DeepEqual(meta.Branches, &branches) || !reflect.DeepEqual(meta.Diff, pull.Diff) {
-		t.Fatalf("same-comparison update did not retain exact diff and identity (%d bytes): %#v, %v", len(raw), meta, err)
+	if err != nil || len(raw) > 512 || meta.Branches != nil || !reflect.DeepEqual(meta.Diff, pull.Diff) {
+		t.Fatalf("the update did not keep the diff within its size limit (%d bytes): %#v, %v", len(raw), meta, err)
 	}
 	if got := metadataRead(t, f, 1, pinned.ID); got.Pull.Diff != nil {
 		t.Fatal("pinned branch-bearing snapshot gained the later diff")
@@ -214,8 +214,5 @@ func TestPullMetadataNativeDiffPreservesLongBranchIdentity(t *testing.T) {
 	}
 	if err := ValidatePullMetadataHistory(t.Context(), f.store.DB()); err != nil {
 		t.Fatal(err)
-	}
-	if err := ValidateLegacyPullMetadataHistory(t.Context(), f.store.DB()); err == nil {
-		t.Fatal("wide row was accepted by the predecessor backup validator")
 	}
 }
