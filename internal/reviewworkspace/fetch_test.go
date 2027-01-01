@@ -219,7 +219,9 @@ func TestFetchUsesFixedURLPinnedObjectsAndPrivateTokenEnvironment(t *testing.T) 
 			t.Fatalf("cache command omitted exact Git directory: %q", call)
 		}
 	}
-	if !equalStrings(suffixAfter(initCall, "init"), []string{"init", "--bare", "--template=", "--", filepath.Join(f.root, "repositories", "41.git")}) {
+	// The repository is built beside the cache, then renamed into place.
+	initArgs := suffixAfter(initCall, "init")
+	if len(initArgs) != 5 || !equalStrings(initArgs[:4], []string{"init", "--bare", "--template=", "--"}) || !strings.HasPrefix(initArgs[4], filepath.Join(f.root, ".cache-init-")) {
 		t.Fatalf("unexpected cache init args: %q", initCall)
 	}
 	want := []string{"fetch", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", "--", "https://github.com/owner/repo.git", f.candidate, f.base}

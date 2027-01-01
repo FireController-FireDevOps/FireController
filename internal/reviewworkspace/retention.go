@@ -41,15 +41,16 @@ func (m *Manager) pruneWithRename(ctx context.Context, disposable func(context.C
 	return removed, nil
 }
 
-// checkoutRenameRefusal is produced only after a verified local refusal. A
+// checkoutRefusal is produced only after a verified local refusal to rename or
+// remove one checkout. A
 // separate result slot keeps errors returned by callbacks fatal, even if they
 // return a previously reported local refusal.
-type checkoutRenameRefusal struct{ cause error }
+type checkoutRefusal struct{ cause error }
 
-func (e *checkoutRenameRefusal) Error() string { return "terminal checkout rename refused" }
-func (e *checkoutRenameRefusal) Unwrap() error { return e.cause }
+func (e *checkoutRefusal) Error() string { return "terminal checkout cleanup refused" }
+func (e *checkoutRefusal) Unwrap() error { return e.cause }
 
-func (m *Manager) pruneSweepWithRename(ctx context.Context, disposable func(context.Context, string) (bool, error), rename func(*os.Root, string, string) error) (int, *checkoutRenameRefusal, error) {
+func (m *Manager) pruneSweepWithRename(ctx context.Context, disposable func(context.Context, string) (bool, error), rename func(*os.Root, string, string) error) (int, *checkoutRefusal, error) {
 	if m.layout() != nil {
 		return 0, nil, errConfiguration
 	}
@@ -59,8 +60,16 @@ func (m *Manager) pruneSweepWithRename(ctx context.Context, disposable func(cont
 	}
 	defer root.Close()
 	removed := 0
-	var localRefusal *checkoutRenameRefusal
+	var localRefusal *checkoutRefusal
 	refusals := 0
+	// refuse reports whether this sweep met its limit of refused checkouts.
+	refuse := func(err error) bool {
+		if localRefusal == nil {
+			localRefusal = &checkoutRefusal{cause: err}
+		}
+		refusals++
+		return refusals == 16
+	}
 	// Resume a partially removed tree before admitting more cleanup work.
 	for _, resuming := range []bool{true, false} {
 		dir, err := root.Open(".")
@@ -108,11 +117,7 @@ func (m *Manager) pruneSweepWithRename(ctx context.Context, disposable func(cont
 						if !unchangedRenameRefusal(root, name, retired, before, err) {
 							return removed, nil, err
 						}
-						if localRefusal == nil {
-							localRefusal = &checkoutRenameRefusal{cause: err}
-						}
-						refusals++
-						if refusals == 16 {
+						if refuse(err) {
 							return removed, localRefusal, nil
 						}
 						continue
@@ -123,7 +128,15 @@ func (m *Manager) pruneSweepWithRename(ctx context.Context, disposable func(cont
 					return removed, nil, errVerification
 				}
 				if err := removeRetiredTree(ctx, root, retired, after); err != nil {
-					return removed, nil, err
+					// Retired trees come first in every sweep, so one that cannot
+					// be removed must not keep all the others on the disk.
+					if ctx.Err() != nil || !errors.Is(err, os.ErrPermission) {
+						return removed, nil, err
+					}
+					if refuse(err) {
+						return removed, localRefusal, nil
+					}
+					continue
 				}
 				removed++
 				if removed == 16 {

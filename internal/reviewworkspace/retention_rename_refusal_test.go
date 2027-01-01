@@ -98,7 +98,7 @@ func TestPruningMaintenanceRunsOnlyAfterNonfatalSweep(t *testing.T) {
 			renames := 0
 			authorized := 0
 			maintenanceCalled := false
-			prior := &checkoutRenameRefusal{cause: os.ErrPermission}
+			prior := &checkoutRefusal{cause: os.ErrPermission}
 			err := m.runPrunePass(pass, func(context.Context, string) (bool, error) {
 				authorized++
 				if authorized == 2 && tc.name == "marker returned by authorization callback" {
@@ -135,5 +135,40 @@ func TestPruningMaintenanceRunsOnlyAfterNonfatalSweep(t *testing.T) {
 				t.Fatal("lost original cleanup signal", err)
 			}
 		})
+	}
+}
+
+// Retired trees come first in every sweep, so one stuck tree must not stop the rest.
+func TestPruneContinuesPastARetiredTreeItCannotRemove(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("directory permissions do not refuse this user")
+	}
+	root := filepath.Join(t.TempDir(), "isolated")
+	workspaces := filepath.Join(root, "workspaces")
+	stuck := filepath.Join(workspaces, ".retired-review_attempt_"+strings.Repeat("1", 32))
+	locked := filepath.Join(stuck, "locked")
+	next := filepath.Join(workspaces, "review_attempt_"+strings.Repeat("2", 32))
+	for _, path := range []string{root, filepath.Join(root, "repositories"), workspaces, stuck, locked, next} {
+		if err := os.Mkdir(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(locked, "file"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(locked, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
+	m := &Manager{root: root}
+	n, err := m.Prune(t.Context(), func(context.Context, string) (bool, error) { return true, nil })
+	if n != 1 || !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("removed=%d err=%v", n, err)
+	}
+	if _, err := os.Lstat(next); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("a stuck tree stopped the next checkout's cleanup", err)
+	}
+	if _, err := os.Lstat(stuck); err != nil {
+		t.Fatal("the stuck tree vanished", err)
 	}
 }
