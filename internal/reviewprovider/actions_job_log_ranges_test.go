@@ -151,3 +151,54 @@ func TestJobLogRangeMustCoverTheRequest(t *testing.T) {
 		server.Close()
 	}
 }
+
+func TestJobLogChunkedRangeMustEndAtDeclaredByte(t *testing.T) {
+	for _, extra := range []string{"", "FAILURE: extra\n"} {
+		t.Run(map[bool]string{true: "overlong", false: "exact"}[extra != ""], func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Range", "bytes 0-2/3")
+				w.WriteHeader(http.StatusPartialContent)
+				_, _ = io.WriteString(w, "ok\n")
+				w.(http.Flusher).Flush()
+				_, _ = io.WriteString(w, extra)
+			}))
+			defer server.Close()
+			location, _ := url.Parse(server.URL)
+			check := func(name string, got ActionsJobLog, err error) {
+				t.Helper()
+				if extra != "" {
+					var bad *Error
+					if !errors.As(err, &bad) || bad.Code != "provider_invalid_response" || got.ScannedBytes != 0 || got.Failures != 0 {
+						t.Errorf("%s accepted an overlong range: %+v, %v", name, got, err)
+					}
+				} else if err != nil || got.TotalBytes != 3 || got.ScannedBytes != 3 || got.TotalLines != 1 || got.Failures != 0 {
+					t.Errorf("%s lost an exact range: %+v, %v", name, got, err)
+				}
+			}
+			got, err := readJobLogExcerpt(t.Context(), location)
+			check("excerpt", got, err)
+			got, err = readJobLogPage(t.Context(), location, 0)
+			check("page", got, err)
+			got, err = readJobLogExcerptFrom(t.Context(), location, 0)
+			check("resume", got, err)
+		})
+	}
+}
+
+func TestJobLogRejectsOverlongPrefixAfterValidTail(t *testing.T) {
+	read := func(_ context.Context, _ *url.URL, spec string) (*http.Response, int64, int64, error) {
+		start, text := int64(2), "\nend\n"
+		if strings.HasPrefix(spec, "bytes=0-") {
+			start, text = 0, "ok\nextra"
+		}
+		body := &jobLogRangeBody{ReadCloser: io.NopCloser(strings.NewReader(text)), left: 3}
+		if start != 0 {
+			body.left = 5
+		}
+		return &http.Response{StatusCode: http.StatusPartialContent, Body: body}, start, 7, nil
+	}
+	got, err := readJobLogExcerptWithRange(t.Context(), &url.URL{}, read)
+	if err == nil || len(got.Tail) != 0 {
+		t.Fatalf("overlong prefix: %+v, %v", got, err)
+	}
+}
