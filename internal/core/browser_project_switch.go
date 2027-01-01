@@ -185,6 +185,7 @@ func (s *Store) fitBrowserProjectGrants(cookieName string, claims browserSession
 		trial := claims
 		// Login resamples its signed expiry after the authorization read.
 		// Size the largest possible positive Unix-second representation.
+		trial.Deadline = math.MaxInt64
 		trial.ExpiresAt = math.MaxInt64
 		trial.SignInSubsecond = int32(time.Second)
 		trial.ProjectGrants = encodeBrowserProjectGrants(candidate)
@@ -219,7 +220,7 @@ func (s *Store) fitBrowserProjectGrants(cookieName string, claims browserSession
 func browserTargetScope(source Scope, claims browserSessionClaims, grant browserProjectGrant) Scope {
 	return Scope{PrincipalID: source.PrincipalID, ProjectID: grant.id, tokenHash: claims.CredentialHash,
 		instanceID: claims.InstanceID, readOnly: true, expiresAt: time.Unix(claims.ExpiresAt, 0),
-		sessionProject: grant.id, sessionManage: grant.presentation}
+		sessionFamily: claims.Family, sessionProject: grant.id, sessionManage: grant.presentation}
 }
 
 // browserLoginProjects projects the captured grants inside the bearer

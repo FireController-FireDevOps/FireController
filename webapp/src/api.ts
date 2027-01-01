@@ -92,6 +92,7 @@ import type { PresentationSnapshot, PresentationRevision, ProjectMetadataPage } 
 import {
   newSessionID,
   sessionExpiry,
+  validRenewalExpiry,
   sessionIdentity,
   sessionProjectIdentity,
   sessionSelector,
@@ -2674,7 +2675,7 @@ export class Api {
       const value = await readJson(response, budget.signal, browserProjectSessionBytes, assessmentJSON);
       if (
         !browserSessionView(value, selector, instance, this.projectId) ||
-        value.expires_at !== before.expires_at ||
+        !validRenewalExpiry(before.expires_at, value.expires_at) ||
         value.projects?.some((project) => !this.renewalProjectCeiling?.has(project.id))
       )
         throw new ApiError('invalid_response', 'The service returned an invalid browser session.');
@@ -2772,13 +2773,19 @@ export class Api {
     }
   }
 
+  // Explicit sign-out revokes every sign-in presented by this browser.
+  // Navigation and failed switches clean up only their own selector.
+  signOutBrowser(signal?: AbortSignal): Promise<void> {
+    return withBrowserCookieLock(signal, () => this.endBrowserSessionLocked(signal, true));
+  }
+
   endBrowserSession(signal?: AbortSignal, lease?: BrowserCookieLease): Promise<void> {
     if (!this.browserSessionID && !this.pendingBrowserSessionID && this.startingBrowserSessions === 0)
       return Promise.resolve();
     return withBrowserCookieLock(signal, () => this.endBrowserSessionLocked(signal), lease);
   }
 
-  private async endBrowserSessionLocked(signal?: AbortSignal): Promise<void> {
+  private async endBrowserSessionLocked(signal?: AbortSignal, allSessions = false): Promise<void> {
     const selector = this.browserSessionID ?? this.pendingBrowserSessionID;
     if (!selector) return;
     const budget = requestBudget([signal], 5000);
@@ -2792,7 +2799,7 @@ export class Api {
       const response = await fetch(urlFor(this.projectRoute('browser-session')), {
         method: 'DELETE',
         headers,
-        body: '{}',
+        body: allSessions ? JSON.stringify({ all_sessions: true }) : '{}',
         redirect: 'error',
         credentials: 'same-origin',
         cache: 'no-store',

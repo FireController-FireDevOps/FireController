@@ -65,7 +65,9 @@ func (a *api) deleteBrowserSession(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, err)
 		return
 	}
-	var body struct{}
+	var body struct {
+		AllSessions bool `json:"all_sessions"`
+	}
 	if err := core.ReadJSON(w, r, &body); err != nil {
 		core.WriteError(w, err)
 		return
@@ -74,6 +76,20 @@ func (a *api) deleteBrowserSession(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		core.WriteError(w, err)
 		return
+	}
+	// The sign-in is browser-wide: an explicit sign-out ends every tab's
+	// session, while a tab closing its own selector leaves the others.
+	if body.AllSessions {
+		expired, err := a.store.ExpireBrowserSessions(r)
+		if err != nil {
+			core.WriteError(w, err)
+			return
+		}
+		for _, other := range expired {
+			if other.Name != cookie.Name {
+				http.SetCookie(w, other)
+			}
+		}
 	}
 	http.SetCookie(w, cookie)
 	core.WriteJSON(w, 200, struct {

@@ -42,7 +42,7 @@ func (s *Store) browserCookieCandidates(r *http.Request) ([]browserCookieCandida
 			continue
 		}
 		var claims browserSessionClaims
-		if codec.Decode(cookie.Name, cookie.Value, &claims) != nil || claims.SessionID != id || claims.InstanceID != s.instanceID || claims.Picture || !browserSessionExpiryValid(claims.ExpiresAt, now) || claims.SignInSubsecond < 0 || claims.SignInSubsecond > int32(time.Second) {
+		if !s.decodeBrowserCookie(codec, cookie.Name, cookie.Value, &claims) || claims.SessionID != id || claims.InstanceID != s.instanceID || claims.Picture || !browserSessionExpiryValid(claims.ExpiresAt, now) || claims.SignInSubsecond < 0 || claims.SignInSubsecond > int32(time.Second) {
 			continue
 		}
 		if duplicate {
@@ -55,7 +55,7 @@ func (s *Store) browserCookieCandidates(r *http.Request) ([]browserCookieCandida
 }
 
 func compareBrowserCookieCandidates(a, b browserCookieCandidate) int {
-	if order := cmp.Compare(b.claims.ExpiresAt, a.claims.ExpiresAt); order != 0 {
+	if order := cmp.Compare(b.claims.Deadline, a.claims.Deadline); order != 0 {
 		return order
 	}
 	if order := cmp.Compare(b.claims.SignInSubsecond, a.claims.SignInSubsecond); order != 0 {
@@ -64,9 +64,9 @@ func compareBrowserCookieCandidates(a, b browserCookieCandidate) int {
 	return strings.Compare(a.id, b.id)
 }
 
-// Older cookies have no finer order within their signed expiry second.
+// Renewal moves the idle expiry. Only the original deadline orders sign-ins.
 func browserLoginOrderAmbiguous(a, b browserSessionClaims) bool {
-	return a.ExpiresAt == b.ExpiresAt && (a.SignInSubsecond == 0 || b.SignInSubsecond == 0 || a.SignInSubsecond == b.SignInSubsecond)
+	return a.Deadline == b.Deadline && (a.SignInSubsecond == 0 || b.SignInSubsecond == 0 || a.SignInSubsecond == b.SignInSubsecond)
 }
 
 // BrowserLogin is the verified browser-wide sign-in carried by this request's
@@ -88,7 +88,7 @@ func (s *Store) browserLogin(r *http.Request) (BrowserLogin, error) {
 	probes := 0
 	for _, candidate := range candidates {
 		if selected != nil {
-			if candidate.claims.ExpiresAt < selected.claims.ExpiresAt {
+			if candidate.claims.Deadline < selected.claims.Deadline {
 				break
 			}
 			if !browserLoginOrderAmbiguous(selected.claims, candidate.claims) {
@@ -141,4 +141,39 @@ func (s *Store) CurrentBrowserLogin(r *http.Request) (BrowserLogin, error) {
 		return BrowserLogin{}, Fail("unauthorized", "Use only the browser sign-in for this request.", 401)
 	}
 	return s.browserLogin(r)
+}
+
+// ExpireBrowserSessions ends every signed-in family presented by this browser.
+func (s *Store) ExpireBrowserSessions(r *http.Request) ([]*http.Cookie, error) {
+	families := map[string]int64{}
+	prefix := "__Host-fc-browser-"
+	if BrowserSessionLocalHTTP(r) {
+		prefix = "fc-local-browser-"
+	}
+	codec := s.browserSessionCodec().MaxAge(0)
+	seen := map[string]bool{}
+	var out []*http.Cookie
+	for _, cookie := range r.Cookies() {
+		if !strings.HasPrefix(cookie.Name, prefix) || len(cookie.Value) > 4096 {
+			continue
+		}
+
+		id := strings.TrimPrefix(cookie.Name, prefix)
+		var claims browserSessionClaims
+		// Signature validity, not expiry, proves ownership by this instance.
+		if !browserSessionID.MatchString(id) || !s.decodeBrowserCookie(codec, cookie.Name, cookie.Value, &claims) || claims.SessionID != id || claims.InstanceID != s.instanceID {
+			continue
+		}
+		if claims.Family != "" && claims.Deadline > time.Now().Unix() {
+			families[claims.Family] = claims.Deadline
+		}
+		if seen[cookie.Name] {
+			continue
+		}
+		seen[cookie.Name] = true
+		expired := browserSessionCookie(r, id)
+		expired.MaxAge, expired.Expires = -1, time.Unix(1, 0).UTC()
+		out = append(out, expired)
+	}
+	return out, s.revokeBrowserFamilies(r.Context(), families)
 }

@@ -25,6 +25,7 @@ type Scope struct {
 	allowArchived  bool
 	readOnly       bool
 	expiresAt      time.Time
+	sessionFamily  string
 	sessionProject string
 	sessionManage  bool
 	picture        bool

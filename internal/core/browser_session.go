@@ -18,7 +18,7 @@ import (
 )
 
 const (
-	browserSessionLifetime       = 24 * time.Hour
+	browserSessionLifetime       = 30 * 24 * time.Hour
 	browserSessionClockTolerance = 5 * time.Second
 	browserSessionEnvelopeAge    = int((browserSessionLifetime + browserSessionClockTolerance) / time.Second)
 )
@@ -35,16 +35,20 @@ func (browserProjectIdentityMatcher) MatchString(id string) bool { return ValidR
 
 var browserSessionIdentity browserProjectIdentityMatcher
 
+// Short private keys keep eight ordinary cookies within the 6 KiB header budget.
+// API response field names remain independent of this encrypted format.
 type browserSessionClaims struct {
-	SessionID      string `json:"session_id"`
-	InstanceID     string `json:"instance_id"`
-	ProjectID      string `json:"project_id"`
-	CredentialHash string `json:"credential_hash"`
-	ExpiresAt      int64  `json:"expires_at"`
+	Family         string `json:"f,omitempty"`
+	Deadline       int64  `json:"d,omitempty"`
+	SessionID      string `json:"s"`
+	InstanceID     string `json:"i"`
+	ProjectID      string `json:"p"`
+	CredentialHash string `json:"h"`
+	ExpiresAt      int64  `json:"e"`
 	// One-based subsecond of the initial sign-in; zero denotes an older cookie.
 	SignInSubsecond     int32  `json:"si,omitempty"`
-	AllowWrites         bool   `json:"allow_writes"`
-	CanEditPresentation bool   `json:"can_edit_presentation"`
+	AllowWrites         bool   `json:"a"`
+	CanEditPresentation bool   `json:"m"`
 	ProjectGrants       string `json:"ps,omitempty"`
 	// Picture marks a page picture session; WorkerID is its default worker.
 	Picture  bool   `json:"pic,omitempty"`
@@ -69,7 +73,7 @@ func (s *Store) browserSessionCodec() *securecookie.SecureCookie {
 		_, _ = mac.Write([]byte(purpose))
 		return mac.Sum(nil)
 	}
-	codec := securecookie.New(derive("firecontroller/browser-session/signing/v1"), derive("firecontroller/browser-session/encryption/v1"))
+	codec := securecookie.New(derive("firecontroller/browser-session/signing/v2"), derive("firecontroller/browser-session/encryption/v2"))
 	codec.SetSerializer(securecookie.JSONEncoder{})
 	// Renewal may preserve an absolute expiry just past a nominal lifetime
 	// after a small clock rollback. The signed expiry still caps every session.
@@ -175,7 +179,7 @@ func (s *Store) createBrowserSessionWithClock(r *http.Request, id string, allowW
 	if !ValidRetainedProjectID(scope.ProjectID) {
 		return BrowserSession{}, nil, Fail("validation_failed", "The project identity cannot be used for a browser session.", 400)
 	}
-	claims := browserSessionClaims{SessionID: id, InstanceID: s.instanceID, ProjectID: scope.ProjectID, CredentialHash: scope.tokenHash}
+	claims := browserSessionClaims{Family: NewID("family"), SessionID: id, InstanceID: s.instanceID, ProjectID: scope.ProjectID, CredentialHash: scope.tokenHash}
 	var projects *[]BrowserSessionProject
 	err = s.Read(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
 		var err error
@@ -201,6 +205,7 @@ func (s *Store) createBrowserSessionWithClock(r *http.Request, id string, allowW
 	signedAt := clock().UTC()
 	claims.SignInSubsecond = int32(signedAt.Nanosecond() + 1)
 	expires := signedAt.Truncate(time.Second).Add(browserSessionLifetime)
+	claims.Deadline = signedAt.Add(browserMaximumAge).Unix()
 	claims.ExpiresAt = expires.Unix()
 	cookie := browserSessionCookie(r, id)
 	cookie.Value, err = encodeBrowserSessionThroughExpiry(cookie.Name, claims, s.browserSessionCodec().Encode)
@@ -281,8 +286,9 @@ func (s *Store) renewBrowserSessionWithEncoder(r *http.Request, clock func() tim
 	if !browserSessionExpiryValid(claims.ExpiresAt, now) {
 		return BrowserSession{}, nil, Fail("unauthorized", "The browser session has expired; connect again.", 401)
 	}
-	// Only a new bearer exchange establishes a lifetime. Renewal replaces the
-	// selected cookie without changing the original signed deadline.
+	// Keep the original family deadline and never shorten an already valid
+	// expiry when the clock moves slightly backwards.
+	claims.ExpiresAt = min(claims.Deadline, max(claims.ExpiresAt, now.Add(browserSessionLifetime).Unix()))
 	expires := time.Unix(claims.ExpiresAt, 0).UTC()
 	cookie := browserSessionCookie(r, claims.SessionID)
 	cookie.Value, err = encodeBrowserSessionThroughExpiry(cookie.Name, claims, encode)
@@ -373,7 +379,7 @@ func (s *Store) browserScope(r *http.Request) (Scope, browserSessionClaims, erro
 		return Scope{}, browserSessionClaims{}, bad
 	}
 	var claims browserSessionClaims
-	if s.browserSessionCodec().Decode(cookie.Name, value, &claims) != nil || claims.SessionID != values[0] || claims.InstanceID != s.instanceID || !browserRouteIdentity.MatchString(claims.InstanceID) || !browserSessionIdentity.MatchString(claims.ProjectID) || !browserClaimsShape(claims, time.Now()) {
+	if !s.decodeBrowserCookie(s.browserSessionCodec(), cookie.Name, value, &claims) || claims.SessionID != values[0] || claims.InstanceID != s.instanceID || !browserRouteIdentity.MatchString(claims.InstanceID) || !browserSessionIdentity.MatchString(claims.ProjectID) || !browserClaimsShape(claims, time.Now()) {
 		return Scope{}, browserSessionClaims{}, bad
 	}
 	if !browserProjectGrantsValid(claims) {
@@ -428,7 +434,7 @@ func (s *Store) browserScope(r *http.Request) (Scope, browserSessionClaims, erro
 	if project != claims.ProjectID {
 		return Scope{}, browserSessionClaims{}, Fail("forbidden", "The browser session permits only its project reads.", 403)
 	}
-	scope := Scope{PrincipalID: principal, ProjectID: project, WorkerID: worker, tokenHash: claims.CredentialHash, instanceID: s.instanceID, readOnly: true, expiresAt: time.Unix(claims.ExpiresAt, 0), sessionProject: claims.ProjectID, sessionManage: claims.CanEditPresentation, picture: claims.Picture}
+	scope := Scope{PrincipalID: principal, ProjectID: project, WorkerID: worker, tokenHash: claims.CredentialHash, instanceID: s.instanceID, readOnly: true, expiresAt: time.Unix(claims.ExpiresAt, 0), sessionFamily: claims.Family, sessionProject: claims.ProjectID, sessionManage: claims.CanEditPresentation, picture: claims.Picture}
 	// Every read remains attenuated, including /instance and administrator
 	// credentials. Only these explicit mutation routes can widen to write.
 	permission := "read"

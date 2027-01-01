@@ -579,7 +579,7 @@ function PrivateApp() {
     setDisconnectBusy(true);
     setSwitchNotice('');
     try {
-      await live.api.endBrowserSession();
+      await live.api.signOutBrowser();
       if (current.current?.api === live.api) {
         clear('', false);
         navigate('/');
@@ -947,7 +947,7 @@ function Connect({
             />
             <span>Allow switching to my other authorized projects</span>
           </label>
-          <p className="field-note">Stay logged in for up to 24 hours. Disconnect to log out.</p>
+          <p className="field-note">Sign in again after 30 days away or 90 days from sign-in, whichever comes first.</p>
           <button className="primary" type="submit" disabled={busy}>
             {busy ? 'Connecting…' : 'Connect to project'}
           </button>

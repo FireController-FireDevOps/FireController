@@ -83,7 +83,7 @@ func resolveNativeBearer(ctx context.Context, q querier, digest string, checkOAu
 // their original static digest contract, not the native bearer resolver.
 func credentialForScope(ctx context.Context, q querier, scope Scope) (bearerCredential, error) {
 	if scope.nativeBearer == nil {
-		return currentCredential(ctx, q, scope.tokenHash)
+		return currentSessionCredential(ctx, q, scope.tokenHash, scope.sessionFamily)
 	}
 	expected := *scope.nativeBearer
 	actual, pin, err := resolveNativeBearer(ctx, q, expected.digest, expected.checkOAuth)

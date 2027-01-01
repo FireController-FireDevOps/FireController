@@ -46,14 +46,14 @@ func browserLoginCapabilities(t *testing.T, f *fixture, project, token, id, host
 		t.Fatal("session response shape mismatch")
 	}
 	expiry, err := time.Parse(time.RFC3339, v["expires_at"].(string))
-	if err != nil || time.Until(expiry) < 23*time.Hour || time.Until(expiry) > 24*time.Hour {
+	if err != nil || time.Until(expiry) < (30*24-1)*time.Hour || time.Until(expiry) > 30*24*time.Hour {
 		t.Fatal("session expiry invalid")
 	}
 	if strings.Contains(w.Body.String(), token) {
 		t.Fatal("session response exposed bearer")
 	}
 	cookies := w.Result().Cookies()
-	if len(cookies) != 1 || !cookies[0].HttpOnly || cookies[0].SameSite != http.SameSiteStrictMode || cookies[0].Path != "/" || cookies[0].Domain != "" || !cookies[0].Expires.Equal(expiry) || cookies[0].MaxAge < 23*60*60 || cookies[0].MaxAge > 24*60*60 || len(cookies[0].Value) > 4096 {
+	if len(cookies) != 1 || !cookies[0].HttpOnly || cookies[0].SameSite != http.SameSiteStrictMode || cookies[0].Path != "/" || cookies[0].Domain != "" || !cookies[0].Expires.Equal(expiry) || cookies[0].MaxAge < (30*24-1)*60*60 || cookies[0].MaxAge > 30*24*60*60 || len(cookies[0].Value) > 4096 {
 		t.Fatal("cookie flags invalid")
 	}
 	if strings.Contains(w.Body.String(), cookies[0].Value) {

@@ -2,7 +2,7 @@
 
 ## Selected behavior
 
-A valid private browser connection can renew its existing selected cookie through the explicit API without asking for the original API credential, but renewal retains the original signed expiry. A new connection issues a fresh cookie. At the original absolute deadline, the user must reconnect. See the [browser session API](local-api.md).
+A browser sign-in lasts for 30 days without use and at most 90 days from sign-in. Renewal moves the idle expiry forward without changing the original 90-day deadline. Switching projects retains both limits.
 
 `POST /api/v1/projects/{project_id}/browser-session/renew` takes exactly `{}` and the existing selector/cookie/instance binding. It requires an exact same-origin Origin, including rejecting a missing Origin, and current read authorization. It returns the existing six identity/capability fields and replaces only that session's cookie. It does not accept a bearer credential, change the selector, create another session, grant a new permission, write a domain record/receipt/event or contact a provider.
 
@@ -10,7 +10,7 @@ The browser validates the current session when resuming. It checks the device cl
 
 The [browser guide](browser-guide.md#connect-and-navigate) documents the per-tab binding and disconnect behavior.
 
-The renewed encrypted cookie retains the original write and administrator allowances; effective flags still intersect current grants. Cookie security and host binding remain unchanged. Revocation, project changes, mismatched instance/selector, tampering and expiry deny renewal. A later credential promotion cannot broaden the original session. Current authorization is checked again at renewal. Logout expires the selected cookie as before.
+The renewed encrypted cookie retains the original write and administrator allowances; effective flags still intersect current grants. Cookie security and host binding remain unchanged. Revocation, project changes, mismatched instance/selector, tampering and expiry deny renewal. A later credential promotion cannot broaden the original session. Current authorization is checked again at renewal. Leaving one project can clear its selector. Explicit sign-out ends every sign-in presented by the browser on the server before clearing cookies. A late renewal stays revoked. A different browser remains signed in.
 
 ## Proof boundary
 

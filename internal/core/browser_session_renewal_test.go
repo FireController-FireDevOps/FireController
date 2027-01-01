@@ -67,6 +67,7 @@ func TestBrowserSessionRenewalOriginalCapabilityCeilingAndCurrentGrants(t *testi
 				t.Fatal("initial capability pins do not match login authority")
 			}
 			original.ExpiresAt = time.Now().Add(time.Hour).Unix()
+			original.Deadline = original.ExpiresAt
 			cookie = renewalCookie(t, s, cookie, original)
 			if kind == "admin-demoted" {
 				_, err = s.DB().Exec(`UPDATE credentials SET is_admin=0 WHERE id='credential';UPDATE grants SET can_write=0 WHERE credential_id='credential'`)
@@ -302,7 +303,7 @@ func TestBrowserRenewalPreservesValidExpiryAcrossClockRollback(t *testing.T) {
 	expiry := time.Unix(renewalClaims(t, s, cookie).ExpiresAt, 0).UTC()
 	for _, offset := range []time.Duration{-3*time.Second + 250*time.Millisecond, 3*time.Second + 250*time.Millisecond} {
 		now := expiry.Add(-browserSessionLifetime + offset)
-		want := expiry
+		want := time.Unix(max(expiry.Unix(), now.Add(browserSessionLifetime).Unix()), 0).UTC()
 		out, renewed, err := s.renewBrowserSession(renewalCoreRequest(s, id, cookie), func() time.Time { return now })
 		if err != nil || renewed == nil {
 			t.Fatalf("renew with offset %v: %v", offset, err)
@@ -402,7 +403,7 @@ func TestBrowserRenewalValidatesFreshExpiryAfterEncoding(t *testing.T) {
 				}
 				return
 			}
-			want := existing.Expires
+			want := fixed.Add(browserSessionLifetime)
 			if err != nil || renewed == nil || out.ExpiresAt != want.Format(time.RFC3339) ||
 				!renewed.Expires.Equal(want) || renewalClaims(t, s, renewed).ExpiresAt != want.Unix() {
 				t.Fatalf("renewal did not confirm the same signed expiry after encoding: %v", err)

@@ -106,9 +106,22 @@ func TestBrowserSessionOldCookieCannotGainWriteCapability(t *testing.T) {
 	}
 	read := browserCoreRequest(s, id, &cookie)
 	read.URL.Path += "/browser-session"
+	_, err = s.CurrentBrowserSession(read)
+	browserCoreCode(t, err, "unauthorized")
+	_, err = s.Scope(browserCoreWriteRequest(s, id, &cookie), "write")
+	browserCoreCode(t, err, "unauthorized")
+
+	// A current sign-in without explicit capability fields remains read-only.
+	minimal := map[string]any{"s": claims.SessionID, "i": claims.InstanceID, "p": claims.ProjectID, "h": claims.CredentialHash, "e": claims.ExpiresAt, "d": claims.Deadline, "f": claims.Family}
+	cookie.Value, err = s.browserSessionCodec().Encode(cookie.Name, minimal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read = browserCoreRequest(s, id, &cookie)
+	read.URL.Path += "/browser-session"
 	current, err := s.CurrentBrowserSession(read)
 	if err != nil || current.AllowWrites || current.CanEditPresentation {
-		t.Fatal("old cookie gained capability", err)
+		t.Fatal("cookie without explicit capabilities gained authority", err)
 	}
 	_, err = s.Scope(browserCoreWriteRequest(s, id, &cookie), "write")
 	browserCoreCode(t, err, "forbidden")

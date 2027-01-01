@@ -94,15 +94,15 @@ func TestBrowserProjectSwitchOptInFrozenCredentialDiscoveryAndLegacyWire(t *test
 	if err := s.browserSessionCodec().Decode(legacyCookie.Name, legacyCookie.Value, &claimsWire); err != nil {
 		t.Fatal(err)
 	}
-	if got := slices.Sorted(maps.Keys(claimsWire)); !slices.Equal(got, []string{"allow_writes", "can_edit_presentation", "credential_hash", "expires_at", "instance_id", "project_id", "session_id", "si"}) {
+	if got := slices.Sorted(maps.Keys(claimsWire)); !slices.Equal(got, []string{"a", "d", "e", "f", "h", "i", "m", "p", "s", "si"}) {
 		t.Fatalf("opt-out encrypted keys changed: %v", got)
 	}
 	if si, ok := claimsWire["si"].(float64); !ok || si < 1 || si > 1_000_000_000 || si != float64(int32(si)) {
 		t.Fatal("new opt-out cookie lacks a valid signed sign-in subsecond")
 	}
 	// Model a retained cookie from before capabilities and sign-in ordering.
-	delete(claimsWire, "allow_writes")
-	delete(claimsWire, "can_edit_presentation")
+	delete(claimsWire, "a")
+	delete(claimsWire, "m")
 	delete(claimsWire, "si")
 	old := *legacyCookie
 	old.Value, err = s.browserSessionCodec().Encode(old.Name, claimsWire)

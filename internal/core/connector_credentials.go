@@ -141,18 +141,7 @@ func validBearerToken(token string) bool {
 }
 
 func currentCredential(ctx context.Context, q querier, hash string) (bearerCredential, error) {
-	var c bearerCredential
-	condition, arguments := credentialMatch(hash)
-	err := q.QueryRowContext(ctx, `SELECT c.id,c.principal_id,c.is_admin,
-		EXISTS(SELECT 1 FROM connector_credentials b WHERE b.credential_id=c.id)
-		FROM credentials c WHERE `+condition+` AND c.revoked=0`, arguments...).Scan(&c.id, &c.principal, &c.admin, &c.connector)
-	if errors.Is(err, sql.ErrNoRows) {
-		return bearerCredential{}, invalidBearer()
-	}
-	if err != nil {
-		return bearerCredential{}, storageError(err)
-	}
-	return c, nil
+	return currentSessionCredential(ctx, q, hash, "")
 }
 
 func currentConnectorAccess(ctx context.Context, q querier, c bearerCredential, project, worker string) (ConnectorBinding, error) {

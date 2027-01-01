@@ -109,7 +109,7 @@ func testBrowserSessionResponseCookies(t *testing.T, renew bool) {
 		cookies = append(cookies, c)
 	}
 	if renew {
-		// Give the replacement a shorter Max-Age at the same signed deadline.
+		// The renewed cookie advances its idle expiry by the elapsed time.
 		time.Sleep(2 * time.Second)
 		w, out := serve(t, a.renewBrowserSession, request(http.MethodPost, "source", "/renew", sourceID, `{}`, cookies...))
 		got := w.Result().Cookies()
@@ -119,9 +119,9 @@ func testBrowserSessionResponseCookies(t *testing.T, renew bool) {
 		if got[0].Value == source.Value {
 			t.Fatal("renewal must replace the cookie envelope")
 		}
-		if !got[0].Expires.Equal(source.Expires) || got[0].MaxAge != source.MaxAge-2 {
-			t.Fatalf("renewal changed the signed deadline or used the wrong remaining lifetime: expiry %s, Max-Age %d; want %s, %d",
-				got[0].Expires, got[0].MaxAge, source.Expires, source.MaxAge-2)
+		if !got[0].Expires.Equal(source.Expires.Add(2*time.Second)) || got[0].MaxAge != source.MaxAge {
+			t.Fatalf("renewal did not advance the idle expiry correctly: expiry %s, Max-Age %d; want %s, %d",
+				got[0].Expires, got[0].MaxAge, source.Expires.Add(2*time.Second), source.MaxAge)
 		}
 		checkCookie(t, got[0], out, sourceID, "source")
 	} else {
