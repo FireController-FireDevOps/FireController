@@ -106,6 +106,8 @@ class RolloutArgumentValidation(unittest.TestCase):
             (["--detach-coderabbit-mount", "", "--require-idle"], "exact volume name"),
             (["--drain-seconds", "3601"], "drain seconds"),
             (["--drain-seconds", "-1"], "drain seconds"),
+            (["--backup-keep", "0"], "managed backup count"),
+            (["--backup-keep", "1001"], "managed backup count"),
             (["--backup-max-bytes", "0"], "managed backup byte budget"),
             (["--backup-max-bytes", "-1"], "managed backup byte budget"),
             (["--backup-max-bytes", str((1 << 40) + 1)], "managed backup byte budget"),
@@ -176,6 +178,11 @@ class LocalImageStore(unittest.TestCase):
 
 
 class GoSDKDiscovery(unittest.TestCase):
+    def test_bundle_packaging_uses_named_executable(self):
+        with patch.object(deploy, "run") as run:
+            deploy.prepare_client_bundles(NEW, Path("unused"), {"go": "/sdk/bin/go1.27.5"}, ["linux-amd64"])
+            self.assertEqual(run.call_args.kwargs["env"]["FC_BUNDLE_GO"], "/sdk/bin/go1.27.5")
+
     def test_sdk_fallback_orders_release_components_and_preserves_precedence(self):
         with tempfile.TemporaryDirectory() as temporary:
             home = Path(temporary)
@@ -1552,10 +1559,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body.encode())
     def do_POST(self):
-        self.rfile.read(int(self.headers["Content-Length"]))
+        request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        session = request["session_id"]
         self.send_response(201)
-        self.send_header("Set-Cookie", "fc-local-browser-" + "a" * 32 + "=secret; Path=/; HttpOnly")
+        self.send_header("Set-Cookie", "fc-local-browser-" + session + "=secret; Path=/; HttpOnly")
         self.end_headers()
+        self.wfile.write(json.dumps(dict(request, project_id="project_1", instance_id="instance_1",
+                                         can_edit_presentation=False, expires_at="2030-01-01T00:00:00Z")).encode())
     def log_message(self, *_):
         pass
 server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
@@ -1643,13 +1653,23 @@ class TrialStart(unittest.TestCase):
                 patch.object(trial_start, "WALK", h.HERE.parent / "pageshot" / "walk.mjs"):
             return self.trial("works", "pages@sha256:1"), asked[0]
 
+    def test_browser_alarm_is_not_optional(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(trial_start, "remove_browser"), \
+                patch.object(trial_start, "WALK", h.HERE.parent / "pageshot" / "walk.mjs"), \
+                patch.object(trial_start.subprocess, "run", side_effect=TimeoutError("deadline")):
+            with self.assertRaisesRegex(TimeoutError, "deadline"):
+                trial_start.open_pages(Mock(base="http://localhost"), "instance", {}, "browser", Path(directory))
+
     def test_a_browser_opens_the_pages_and_a_broken_one_stops_the_deploy(self):
         answer = {"opened": 11, "not_opened": 0, "slow": [], "broken": []}
         result, asked = self.open_pages(answer)
         self.assertEqual((result["pages"]["state"], result["pages"]["opened"]), ("passed", 11))
         self.assertEqual([page["path"] for page in asked["pages"]][-2:],
                          ["/projects/project_1/reviews/pulls/7", "/projects/project_1/reviews/pulls/9"])
-        self.assertEqual(asked["pages"][0]["cookie"], {"name": "fc-local-browser-" + "a" * 32, "value": "secret"})
+        binding = asked["pages"][0]["binding"]
+        self.assertRegex(binding["sessionID"], r"^[0-9a-f]{32}$")
+        self.assertEqual(binding["projectID"], "project_1")
+        self.assertEqual(asked["pages"][0]["cookie"], {"name": "fc-local-browser-" + binding["sessionID"], "value": "secret"})
         broken = [{"path": "/projects/project_1/reviews/pulls/7", "faults": ["Unreadable answer: The service returned invalid JSON."]}]
         with self.assertRaisesRegex(trial_start.TrialError, "1 of 11 pages could not use .*pulls/7.*invalid JSON"):
             self.open_pages({**answer, "broken": broken})
@@ -1799,6 +1819,9 @@ class RestoreProofInstall(unittest.TestCase):
         scp = run.call_args_list[-2].args[0]
         self.assertIn(str(root / "restore-proof" / deploy.BATCH_QUEUE), scp)
         install = run.call_args.args[0][-1]
+        first_install = install.index("install -d")
+        self.assertLess(install.index("test -s /custom/operator-offsite-v1/google/offsite.json"), first_install)
+        self.assertLess(install.index("test -d /custom/operator-offsite-v1/google/state"), first_install)
         installed_dropin = "/etc/systemd/system/firecontroller-offsite-batch.service.d/" + deploy.BATCH_QUEUE
         self.assertLess(install.index(installed_dropin), install.index("systemctl daemon-reload"))
         key_dropin = "/etc/systemd/system/firecontroller-offsite-batch.service.d/" + deploy.BACKUP_KEY[1]
@@ -2347,7 +2370,7 @@ class DeploySettings(unittest.TestCase):
         saved = {name: getattr(h, name) for name in ("DATA_DB", "SNAPSHOTS", "WORK", "REPLAY_DIR", "HELPER_RELEASES", "PHASE_LOCK", "HELPER_ROOT",
                                                      "HELPER_LAUNCHER", "HELPER_SELECTOR", "DEPLOY_LOCK", "INSTANCE_FILE", "CREDENTIAL",
                                                      "URL", "KUBECTL_COMMAND", "NAMESPACE", "DEPLOYMENT", "KUBECTL", "KEEP_SNAPSHOTS",
-                                                     "HEALTH_HOST_FILES")}
+                                                     "HEALTH_HOST_FILES", "MERGE_GATE_HOST_FILES")}
         self.addCleanup(lambda: [setattr(h, name, value) for name, value in saved.items()])
         h.apply_settings({"data_root": "/srv/fc", "deploy_root": "/srv/deploy", "instance_file": "/srv/instance",
                           "url": "https://fc.example.net", "kubectl": ["kubectl", "--context", "x"], "namespace": "fc",

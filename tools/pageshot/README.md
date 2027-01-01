@@ -55,6 +55,10 @@ Then write `~/.config/firecontroller/page-shot/profiles.json`, also owner-only:
 
 ## Measuring website traffic
 
+On this stack Jobs is the start page. There is no separate Project tab yet.
+The disposable fixture commands below require the later `TestWebsiteTraffic`
+harness on develop. Running the test filter here will select no tests.
+
 Run one browser at a time through the shared queue. Start with a built daemon
 containing the web app. On Linux, from the checkout root, these commands run
 the disposable fixture and compare server time and allocations.
@@ -95,7 +99,7 @@ names. These overlap the totals. Check the errors array before using a row.
 First visits use fresh contexts with a session cookie, return visits reload
 in place and navigation uses one running tab. To resume cold and return reads
 from a particular page, set `FC_TRAFFIC_FROM=queue` or another page name.
-Detail pages need their corresponding list visit to discover a link. For a real-time dwell on a
+Resume at `pull` or `jobs` to discover a detail link. Starting at `review` or `job` is refused. For a real-time dwell on a
 particular page, set `FC_TRAFFIC_SECONDS=600` and `FC_TRAFFIC_PAGE=queue`
 (or another page name), without replay. Keep raw results outside Git.
 
@@ -114,7 +118,7 @@ same page with the previous build first. Both builds use the same loopback
 address and the current fixture API. Chromium decides which files it can
 reuse. A 390px viewport, fourfold CPU slowdown, 150ms network latency,
 1.6 Mbps down and 750 kbps up approximate a slow phone. This excludes real
-DNS and TLS setup. The rounds editor opens from the loaded queue.
+DNS and TLS setup. The read-only fixture skips the rounds editor when the queue has no edit controls.
 
 `timing.usefulMS` measures from navigation to the frame after the page first
 renders its own data, such as a populated job list or an empty Inbox message.

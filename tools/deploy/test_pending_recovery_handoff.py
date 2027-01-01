@@ -1,4 +1,5 @@
 """Offline tests for durable helper/controller identity across a guarded recovery."""
+import copy
 import json
 import os
 import tempfile
@@ -38,10 +39,12 @@ class PendingRecoveryHandoffTests(unittest.TestCase):
             self.selector, self.releases, prior["source"], old_image,
             next_generation["source"], next_generation["sha256"], image, **options)
 
-    def settle(self, observed, image, *, recover=False, ready=True):
+    def settle(self, observed, image, *, recover=False, ready=True, rollout_id=None):
         live = {"spec": {"template": {
             "metadata": {"annotations": {"firecontroller.dev/source-commit": observed["source"]}},
             "spec": {"containers": [{"name": "controller", "image": image}]}}}}
+        if rollout_id:
+            live["spec"]["template"]["metadata"]["annotations"]["firecontroller.dev/rollout-id"] = rollout_id
         problem = None if ready else host.DeployError("not ready")
         with patch.object(host, "fence_deployment", return_value=live) as fence, \
                 patch.object(host, "verify", side_effect=problem) as verify, \
@@ -65,6 +68,37 @@ class PendingRecoveryHandoffTests(unittest.TestCase):
             "candidate": self.c, "image": self.ic, "old_image": self.ib,
             "prior_controller": self.b,
         }))
+
+    def test_catalog_redeploy_requires_the_replacement_template(self):
+        for marker, expected in (("1" * 32, "prior"), ("2" * 32, "candidate")):
+            generations.write_record(self.selector, self.a)
+            intent = {"path": str(self.phase), "candidate": "e" * 64, "previous": None}
+            self.begin(self.a, self.ia, self.a, self.ia, rollout_id="2" * 32, catalog=intent)
+            with patch.object(host, "restore_review_catalog") as restore:
+                self.assertEqual(self.settle(self.a, self.ia, rollout_id=marker), expected)
+                self.assertEqual(restore.call_count, int(expected == "prior"))
+
+    def test_pending_replay_is_bound_to_the_selected_generation(self):
+        root = self.selector.parent
+        candidate, deployed = root / "candidate.json", root / "deployed.json"
+        with patch.object(host, "REPLAY_DIR", root):
+            for interrupted in (False, True):
+                deployed.write_text("old")
+                candidate.write_text("new")
+                generations.write_record(self.selector, self.a)
+                self.begin(self.a, self.ia, self.b, self.ib, replay_sha256=host.sha256(candidate))
+                if interrupted:
+                    host.keep_replay_results(root)
+                else:
+                    candidate.write_text("unrelated")
+                    with self.assertRaisesRegex(host.DeployError, "replay results"):
+                        self.settle(self.b, self.ib)
+                    self.assertIsNotNone(self.record()["pending"])
+                    self.assertEqual(deployed.read_text(), "old")
+                    candidate.write_text("new")
+                self.assertEqual(self.settle(self.b, self.ib), "candidate")
+                self.assertEqual(deployed.read_text(), "new")
+                self.assertFalse(candidate.exists())
 
     def test_nothing_pending_touches_nothing(self):
         generations.write_record(self.selector, self.a)
@@ -215,6 +249,8 @@ class FencedPriorRecoveryTest(unittest.TestCase):
                          "selector": {"matchLabels": {"app": "fixture"}}},
                 "status": {"observedGeneration": 8}}
         prior_template = template(generation_b, old_image)
+        expected_template = copy.deepcopy(prior_template)
+        expected_template["metadata"]["labels"].pop("pod-template-hash", None)
 
         def fence():
             events.append("fence")
@@ -258,7 +294,7 @@ class FencedPriorRecoveryTest(unittest.TestCase):
                 replacement = operations[1]
                 self.assertEqual((replacement["op"], replacement["path"]),
                                  ("replace", "/spec/template"))
-                self.assertEqual(replacement["value"], prior_template)
+                self.assertEqual(replacement["value"], expected_template)
                 self.assertNotIn("pod-template-hash", replacement["value"]["metadata"]["labels"])
                 events.append("restore-template")
             return SimpleNamespace(returncode=0)

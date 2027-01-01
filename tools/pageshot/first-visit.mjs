@@ -1,15 +1,14 @@
 // Disposable fixture only. Keep the browser cache enabled. In particular,
 // Playwright request routing would silently defeat the post-deploy measurement.
 const visibleContent = {
-  start: '[data-reading-region="delivery"][data-reading-ready="true"]',
-  project: '.project-now li a',
-  queue: '#review-queue-list .review-queue-row',
-  pull: '.review-detail-overview .review-queue-row',
-  review: '.review-run-heading',
-  jobs: '.job-rows .job-title',
-  job: '.job-page-heading h2',
-  workers: '.worker-chooser-name',
-  inbox: '.user-inbox .empty',
+  start: '.job-list .job-title',
+  queue: 'ul.review-queue > li[id^="review-queue-pr-"]',
+  pull: '.review-pull-facts',
+  review: '.review-run-summary',
+  jobs: '.job-list .job-title',
+  job: '.page-heading h2',
+  workers: '.worker-list .worker-detail-link',
+  inbox: '[data-reading-region="delivery"][data-reading-ready="true"]',
   health: '.health-board .health-note-line',
 };
 
