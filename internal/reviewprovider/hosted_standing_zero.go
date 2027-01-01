@@ -38,7 +38,8 @@ var standingIgnoredFile = regexp.MustCompile("^\\* `([^`]+)` is excluded by `[^`
 // excluded changed files: the coverage gains "pathFiltersExcludedFiles":true
 // and the Merge Risk label ends " · assessed changes only". The excluded files
 // are the ones Recent review info lists as ignored, so the pair is accepted
-// only together and only with a non-empty ignored list.
+// only together and only with a non-empty ignored list. The root layout's label
+// never carries the suffix (FireMUD #3691), so there the flag stands alone.
 var standingCoverage = regexp.MustCompile(`^<!-- final_review_risk_coverage:\{"sourceCommitId":"([a-f0-9]{40})","coveredCommitId":"([a-f0-9]{40})","kind":"reviewed"(,"pathFiltersExcludedFiles":true)?\} -->$`)
 var standingAckInvocation = regexp.MustCompile(`^<!-- CodeRabbit review command invocation: v2:[a-f0-9]{64} -->$`)
 var standingAvailability = regexp.MustCompile(`^\*\*Included review availability:\*\* This review used your included allowance\. Your plan provides up to [1-9][0-9]{0,4} included reviews? per hour; (0|[1-9][0-9]{0,4}) remain after this review\.$`)
@@ -83,7 +84,7 @@ func (p *standingRiskParser) line(line string, stack []string) (handled, ok bool
 	ancestry := strings.Join(stack, "/")
 	if strings.HasPrefix(line, "<!-- final_review_risk_coverage:") {
 		proof := standingCoverage.FindStringSubmatch(line)
-		if p.phase != 5 || ancestry != p.owner() || proof == nil || !strings.HasPrefix(proof[1], p.prefix) || proof[1] != proof[2] || (proof[3] != "") != p.assessedOnly {
+		if p.phase != 5 || ancestry != p.owner() || proof == nil || !strings.HasPrefix(proof[1], p.prefix) || proof[1] != proof[2] || !p.root && (proof[3] != "") != p.assessedOnly {
 			return false, false
 		}
 		p.coverage, p.phase = line, 6
