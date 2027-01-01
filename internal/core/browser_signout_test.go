@@ -133,6 +133,31 @@ func TestNewDatabaseRefusesOldBrowserCookies(t *testing.T) {
 	browserCoreCode(t, err, "unauthorized")
 }
 
+// Sessions now last longer than the day old cookies were promised.
+func TestOldBrowserCookiesEndADayAfterTheUpgrade(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, _, _ := streamFixture(t)
+		id, c := browserCoreSession(t, s)
+		s.browserCutover = time.Now().Unix()
+		old := *c
+		var err error
+		if old.Value, err = oldBrowserCodec(s).Encode(c.Name, map[string]any{
+			"session_id": id, "project_id": "project", "instance_id": s.InstanceID(),
+			"credential_hash": tokenHash("synthetic-core-stream-token-1234567"),
+			"expires_at":      time.Now().Add(25 * time.Hour).Unix(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(24*time.Hour - time.Second)
+		if _, err = s.CurrentBrowserSession(browserCoreRequest(s, id, &old)); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Second)
+		_, err = s.CurrentBrowserSession(browserCoreRequest(s, id, &old))
+		browserCoreCode(t, err, "unauthorized")
+	})
+}
+
 func TestBrowserSignOutRevokesOtherProjectWithoutItsCookie(t *testing.T) {
 	s := browserSwitchFixture(t)
 	id, next := strings.Repeat("a", 32), strings.Repeat("b", 32)

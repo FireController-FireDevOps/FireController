@@ -52,11 +52,11 @@ func TestBrowserSessionRenewalPublicCookieIsolationStrictnessAndNoEffects(t *tes
 				t.Fatal("renewal six-field response")
 			}
 			expires, err := time.Parse(time.RFC3339, v["expires_at"].(string))
-			if err != nil || expires.Before(before.Add(24*time.Hour)) || expires.After(time.Now().Add(24*time.Hour)) {
+			if err != nil || expires.Before(before.Add(30*24*time.Hour)) || expires.After(time.Now().Add(30*24*time.Hour)) {
 				t.Fatal("rolling lifetime", err)
 			}
 			cookies := w.Result().Cookies()
-			if len(cookies) != 1 || cookies[0].Name != cookie.Name || cookies[0].Name == second.Name || cookies[0].Secure != cookie.Secure || !cookies[0].HttpOnly || cookies[0].SameSite != http.SameSiteStrictMode || cookies[0].Path != "/" || cookies[0].Domain != "" || cookies[0].MaxAge != 86400 {
+			if len(cookies) != 1 || cookies[0].Name != cookie.Name || cookies[0].Name == second.Name || cookies[0].Secure != cookie.Secure || !cookies[0].HttpOnly || cookies[0].SameSite != http.SameSiteStrictMode || cookies[0].Path != "/" || cookies[0].Domain != "" || cookies[0].MaxAge != 30*86400 {
 				t.Fatal("renewal changed another tab or cookie security")
 			}
 			if strings.Contains(w.Body.String(), token) || strings.Contains(w.Body.String(), cookies[0].Value) {

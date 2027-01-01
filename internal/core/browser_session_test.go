@@ -100,7 +100,7 @@ func TestBrowserSessionRejectsInvalidClaimsAndTransport(t *testing.T) {
 	}
 	for name, change := range map[string]func(*browserSessionClaims){
 		"expired":  func(c *browserSessionClaims) { c.ExpiresAt = time.Now().Add(-time.Second).Unix() },
-		"future":   func(c *browserSessionClaims) { c.ExpiresAt = time.Now().Add(25 * time.Hour).Unix() },
+		"future":   func(c *browserSessionClaims) { c.ExpiresAt = time.Now().Add((30*24 + 1) * time.Hour).Unix() },
 		"nonce":    func(c *browserSessionClaims) { c.SessionID = strings.Repeat("b", 32) },
 		"instance": func(c *browserSessionClaims) { c.InstanceID = "instance_other" },
 		"project":  func(c *browserSessionClaims) { c.ProjectID = "bad/project" },
