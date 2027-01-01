@@ -13,9 +13,21 @@ case "${1:-}" in
         fi
         printf 'policy=%s\n' "$policy" >> "$GITHUB_OUTPUT"
         ;;
+    label)
+        # Read live: a rerun repeats the labels its event first carried.
+        full=false
+        for pause in 2 5 0; do
+            if labels="$(timeout 20s gh api "repos/$GH_REPO/issues/$PR_NUMBER/labels?per_page=100" --jq '.[].name')"; then
+                if grep -Fxq full-ci <<< "$labels"; then full=true; fi
+                break
+            fi
+            sleep "$pause"
+        done
+        printf 'full=%s\n' "$full" >> "$GITHUB_OUTPUT"
+        ;;
     race)
         mode=full
-        if [[ "$STACK_POLICY" == light ]]; then
+        if [[ "$STACK_POLICY" == light && "${FULL_LABEL:-false}" != true ]]; then
             mode=light
         elif [[ "$STACK_POLICY" == scoped ]]; then
             if [[ "$IS_DRAFT" == true ]]; then
