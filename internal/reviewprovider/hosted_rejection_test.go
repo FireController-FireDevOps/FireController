@@ -93,7 +93,7 @@ func TestHostedRateLimitedReplyDoesNotRequireBotReportBaseline(t *testing.T) {
 // CodeRabbit can refuse the trigger itself at the chat limit (#135, 8 Dec
 // 2026); the attempt must end instead of waiting for a review forever.
 func TestHostedChatLimitedTriggerIsTerminal(t *testing.T) {
-	for mode, want := range map[string]bool{"current": true, "other login": false, "before trigger": false, "review before reply": false, "later review": true, "wrong actor": false, "question refused": false, "question and trigger refused": true, "allowance question": true} {
+	for mode, want := range map[string]bool{"current": true, "other login": false, "before trigger": false, "review before reply": false, "later review": true, "wrong actor": false, "two separate questions refused": false, "later question only": true, "question refused": false, "question and trigger refused": true, "allowance question": true} {
 		t.Run(mode, func(t *testing.T) {
 			s, intent, poster, bot, earliest := standingTestFixture(t)
 			s.Reviews, s.ReviewComments = []HostedReview{}, []ReviewComment{}
@@ -115,13 +115,24 @@ func TestHostedChatLimitedTriggerIsTerminal(t *testing.T) {
 				s.Reviews = []HostedReview{{ID: 9001, Author: bot, HeadSHA: intent.HeadSHA, State: "commented", SubmittedAt: at, Body: "Reply in a routed thread"}}
 			case "wrong actor":
 				s.IssueComments[1].Author = poster
-			case "question refused", "question and trigger refused", "allowance question":
+			case "two separate questions refused", "later question only", "question refused", "question and trigger refused", "allowance question":
 				at := s.IssueComments[1].CreatedAt.Add(-time.Nanosecond)
 				question := IssueComment{ID: 9002, Author: poster, Body: "@coderabbitai explain this change", CreatedAt: at, UpdatedAt: at}
 				if mode == "allowance question" {
 					question.Body = "@coderabbitai rate limit"
 				}
-				s.IssueComments = append(s.IssueComments, question)
+				if mode != "later question only" {
+					s.IssueComments = append(s.IssueComments, question)
+				}
+				if mode == "two separate questions refused" || mode == "later question only" {
+					first := s.IssueComments[1]
+					second := first
+					second.ID, second.CreatedAt = 9003, first.CreatedAt.Add(2*time.Nanosecond)
+					second.UpdatedAt = second.CreatedAt
+					question.ID, question.CreatedAt = 9004, first.CreatedAt.Add(time.Nanosecond)
+					question.UpdatedAt = question.CreatedAt
+					s.IssueComments = append(s.IssueComments, second, question)
+				}
 				if mode == "question and trigger refused" {
 					second := s.IssueComments[1]
 					second.ID = 9003

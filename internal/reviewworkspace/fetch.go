@@ -60,6 +60,20 @@ func (m *Manager) Fetch(ctx context.Context, repositoryID int64, canonicalReposi
 			result = errors.Join(result, operationCtx.Err())
 		}
 	}()
+	if operationCtx.Err() != nil {
+		return errMaterialize
+	}
+	m.cacheMu.Lock()
+	m.fetchers++
+	if m.stopMaintenance != nil {
+		m.stopMaintenance(errCachesBusy)
+	}
+	m.cacheMu.Unlock()
+	defer func() {
+		m.cacheMu.Lock()
+		m.fetchers--
+		m.cacheMu.Unlock()
+	}()
 	select {
 	case m.fetchGate <- struct{}{}:
 		defer func() { <-m.fetchGate }()
@@ -277,7 +291,8 @@ func (m *Manager) fetchOutput(ctx context.Context, directory, token string, args
 func (m *Manager) gitOutput(ctx context.Context, directory, token string, extraEnv []string, args ...string) (string, error) {
 	commandCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	fixed := []string{"-c", "core.hooksPath=" + os.DevNull, "-c", "core.fsmonitor=false", "-c", "core.autocrlf=false", "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "credential.helper=", "-c", "http.followRedirects=false"}
+	// Keep even small downloads packed so pack-count maintenance sees them.
+	fixed := []string{"-c", "core.hooksPath=" + os.DevNull, "-c", "core.fsmonitor=false", "-c", "core.autocrlf=false", "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "credential.helper=", "-c", "http.followRedirects=false", "-c", "fetch.unpackLimit=1"}
 	command := exec.CommandContext(commandCtx, m.git, append(fixed, args...)...)
 	command.Dir = directory
 	command.Env = append(append(append([]string(nil), m.env...), extraEnv...), "GIT_NO_LAZY_FETCH=1")

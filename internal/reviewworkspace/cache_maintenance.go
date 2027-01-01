@@ -70,14 +70,33 @@ func (m *Manager) MaintainCaches(ctx context.Context, now time.Time) (int, error
 	return repacked, nil
 }
 
-// maintainCache repacks one due cache under the fetch gate.
-func (m *Manager) maintainCache(ctx context.Context, cache string, now time.Time) (bool, error) {
+// A fetch can interrupt a long repack. Keep the gate until Git and its
+// children have stopped, then let the scheduler retry at the next idle pass.
+func (m *Manager) maintainCache(ctx context.Context, cache string, now time.Time) (done bool, err error) {
+	m.cacheMu.Lock()
+	if m.fetchers != 0 {
+		m.cacheMu.Unlock()
+		return false, errCachesBusy
+	}
 	select {
 	case m.fetchGate <- struct{}{}:
-		defer func() { <-m.fetchGate }()
 	default:
-		return false, errCachesBusy // A fetch is running; the cache is not idle.
+		m.cacheMu.Unlock()
+		return false, errCachesBusy
 	}
+	ctx, cancel := context.WithCancelCause(ctx)
+	m.stopMaintenance = cancel
+	m.cacheMu.Unlock()
+	defer func() {
+		m.cacheMu.Lock()
+		m.stopMaintenance = nil
+		<-m.fetchGate
+		m.cacheMu.Unlock()
+		cancel(nil)
+		if errors.Is(context.Cause(ctx), errCachesBusy) && errors.Is(err, context.Canceled) {
+			err = errCachesBusy
+		}
+	}()
 	due, err := cacheMaintenanceDue(cache, now)
 	if err != nil || !due {
 		return false, err
@@ -113,7 +132,20 @@ func (m *Manager) workspacesPresent() (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return len(entries) > 0, nil
+	if len(entries) > 0 {
+		return true, nil
+	}
+	// Restacks also borrow objects through alternates, outside workspaces.
+	entries, err = os.ReadDir(m.root)
+	if err != nil {
+		return false, err
+	}
+	for _, entry := range entries {
+		if entry.IsDir() && strings.HasPrefix(entry.Name(), ".restack-") {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func cacheMaintenanceDue(cache string, now time.Time) (bool, error) {

@@ -1101,10 +1101,14 @@ printf '%%s' %q`, started, release, usageJSON("owner/repo", "owner", 1, 3, 0, 36
 
 func TestRefusedAllowanceWithdrawsOlderPermitsOfTheSameRepository(t *testing.T) {
 	positive := usageJSON("owner/repo", "owner", 1, 4, 0, 10)
-	for _, tc := range []struct{ name, answer, code string }{
-		{"exhausted", usageJSON("owner/repo", "owner", 0, 4, 5, 10), "rate_limited"},
-		{"billing active", strings.Replace(positive, `"usageBillingStatus":"inactive"`, `"usageBillingStatus":"active"`, 1), "usage_unavailable"},
-		{"billing active, quota unknown", `{"type":"status","phase":"usage","status":"partial","organization":"owner","includedReviews":{"state":"unavailable","reason":"lookup_failed"},"billingPeriod":{"state":"available","usageBillingStatus":"active"}}`, "usage_unavailable"},
+	for _, tc := range []struct {
+		name, answer, code string
+		exit               int
+	}{
+		{"exhausted", usageJSON("owner/repo", "owner", 0, 4, 5, 10), "rate_limited", 0},
+		{"billing active", strings.Replace(positive, `"usageBillingStatus":"inactive"`, `"usageBillingStatus":"active"`, 1), "usage_unavailable", 0},
+		{"billing active, quota unknown", `{"type":"status","phase":"usage","status":"partial","organization":"owner","includedReviews":{"state":"unavailable","reason":"lookup_failed"},"billingPeriod":{"state":"available","usageBillingStatus":"active"}}`, "usage_unavailable", 0},
+		{"billing active, quota unknown and exit one", `{"type":"status","phase":"usage","status":"partial","organization":"owner","includedReviews":{"state":"unavailable","reason":"lookup_failed"},"billingPeriod":{"state":"available","usageBillingStatus":"active"}}`, "usage_unavailable", 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newProcessFixture(t)
@@ -1116,7 +1120,7 @@ func TestRefusedAllowanceWithdrawsOlderPermitsOfTheSameRepository(t *testing.T) 
 				t.Fatal(err)
 			}
 			r := f.runner(t, fmt.Sprintf(`[ "$1" = usage ] || exit 99
-case "$PWD" in */attempt_2) printf '%%s' %q ;; *) printf '%%s' %q ;; esac`, tc.answer, positive))
+case "$PWD" in */attempt_2) printf '%%s' %q; exit %d ;; *) printf '%%s' %q ;; esac`, tc.answer, tc.exit, positive))
 			if _, err := r.Usage(t.Context(), f.workspace, "owner/repo", "owner"); err != nil {
 				t.Fatal(err)
 			}
@@ -1175,5 +1179,30 @@ esac`, usageJSON("owner/repo", "owner", 0, 4, 5, 10), started, release, usageJSO
 	}
 	if _, err := r.Review(t.Context(), f.workspace); !errorCode(err, "permit_required") {
 		t.Fatal("a review could start after the refusal", err)
+	}
+}
+
+func TestReviewPermitStillRevocableAtStart(t *testing.T) {
+	key := workspaceKey{repositoryCanonical: "owner/repo"}
+	now := time.Now()
+	for _, mode := range []string{"withdrawn", "replaced", "expired"} {
+		t.Run(mode, func(t *testing.T) {
+			permit := &usagePermit{workspace: key, issued: now}
+			r := Runner{now: func() time.Time { return now }, permits: map[workspaceKey]*usagePermit{key: permit}, usageGeneration: map[workspaceKey]uint64{key: 1}, refusedAt: map[string]uint64{}}
+			switch mode {
+			case "withdrawn":
+				r.dropOlderPermits(key, 2)
+			case "replaced":
+				r.permits[key] = &usagePermit{workspace: key, issued: now}
+			case "expired":
+				permit.issued = now.Add(-permitLifetime - time.Second)
+			}
+			if err := r.start(exec.Command("should-never-run"), permit); err != errPermitWithdrawn {
+				t.Fatal(err)
+			}
+			if (r.permits[key] != nil) != (mode == "replaced") {
+				t.Fatal("wrong remaining permit")
+			}
+		})
 	}
 }

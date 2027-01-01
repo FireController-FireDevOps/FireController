@@ -1191,3 +1191,33 @@ func TestUnavailableStatusAppIsLookedUpOnce(t *testing.T) {
 		t.Fatalf("%d statuses, %d lookups, %v", len(got.Statuses), lookups.Load(), err)
 	}
 }
+
+func TestSlowStatusAppLeavesTimeForRequiredReads(t *testing.T) {
+	status := ciStatusFixture(1)
+	status["creator"] = map[string]any{"login": "fixture-app[bot]", "type": "Bot"}
+	var lookedUp atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case ciStatusesPath:
+			_, _ = w.Write([]byte(ciJSON([]map[string]any{status})))
+		case "/apps/fixture-app":
+			lookedUp.Store(true)
+			select {
+			case <-r.Context().Done():
+			case <-time.After(2 * time.Second):
+				w.WriteHeader(http.StatusServiceUnavailable)
+			}
+		case ciSuitesPath:
+			_ = json.NewEncoder(w).Encode(ciSuiteCountFixture(1))
+		case ciChecksPath:
+			_, _ = w.Write([]byte(`{"total_count":0,"check_runs":[]}`))
+		}
+	}))
+	defer server.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	got, err := testGitHub(server, "synthetic").CIResults(WithGitHubDispatchBudget(ctx, t.Context()), "owner/repo", ciHead)
+	if !lookedUp.Load() || ctx.Err() != nil || err != nil || len(got.Statuses) != 1 || got.Statuses[0].AppID != 0 {
+		t.Fatalf("slow App lost status rows: %+v, %v, context %v", got, err, ctx.Err())
+	}
+}

@@ -648,7 +648,8 @@ func stitchJobLogBoundary(first [][]ActionsJobLogLine, head *ActionsJobLog, head
 }
 
 // readJobLogExcerptFrom continues an excerpt scan from a resume offset to the
-// end of the log, again stopping with a resume offset when time runs out.
+// end of the log. A ranged reply must prove the complete suffix. If storage
+// ignores the range, a partial prefix can still advance the resume offset.
 func readJobLogExcerptFrom(ctx context.Context, location *url.URL, from int64) (ActionsJobLog, error) {
 	// The byte before tells a whole line from a position inside one.
 	readStart := max(0, from-1)
