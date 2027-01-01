@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -107,6 +108,29 @@ func TestReadSavedRepliesReadsStatusesWithoutTheirApp(t *testing.T) {
 	}
 	kinds, err := ReadSavedReplies(t.Context(), path)
 	if err != nil || len(kinds) != 1 || kinds[0].Kind != "statuses" || kinds[0].Read != 1 {
+		t.Fatalf("%+v, %v", kinds, err)
+	}
+}
+
+func TestSavedReplyRefusesMalformedFirstPageWithNextLink(t *testing.T) {
+	g, err := NewGitHub("synthetic-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "saved.gob")
+	g.LoadConditional(path)
+	url := githubAPIURL + "/repos/owner/repo/actions/runs?head_sha=" + strings.Repeat("a", 40) + "&page=1&per_page=100"
+	req, err := http.NewRequest(http.MethodGet, url, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	headers := http.Header{"Etag": {`"saved"`}, "Link": {"<" + strings.Replace(url, "page=1&", "page=2&", 1) + `>; rel="next"`}}
+	g.rememberConditional(req, &http.Response{StatusCode: http.StatusOK, Header: headers}, []byte(`{"total_count":101,"workflow_runs":{}}`))
+	if err := g.SaveConditional(); err != nil {
+		t.Fatal(err)
+	}
+	kinds, err := ReadSavedReplies(t.Context(), path)
+	if err != nil || len(kinds) != 1 || kinds[0].Refused != 1 || kinds[0].Unsettled != 0 || kinds[0].First != req.URL.RequestURI() {
 		t.Fatalf("%+v, %v", kinds, err)
 	}
 }

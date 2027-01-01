@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -50,6 +51,11 @@ type Manager struct {
 	git       string
 	env       []string
 	fetchGate chan struct{}
+	// Register foreground interest before waiting for the gate, so another
+	// cache cannot start maintenance while a fetch waits for Git to exit.
+	cacheMu         sync.Mutex
+	fetchers        int
+	stopMaintenance context.CancelCauseFunc
 }
 
 // Workspace identifies the exact source and comparison prepared for an attempt.

@@ -446,6 +446,9 @@ func TestIsolatedHomeReportsALoginItCannotReadBack(t *testing.T) {
 func TestIsolatedHomesRefuseAParentStepInTheRoot(t *testing.T) {
 	f := newProcessFixture(t)
 	root := f.dir + "/link/../homes"
+	if _, err := New(f.manager, f.executable(t, "exit 0"), map[string]string{"HOME": root}, WithIsolatedHomes(filepath.Join(f.dir, "homes"))); !errorCode(err, "configuration_invalid") {
+		t.Fatal("a shared HOME with a parent step was accepted", err)
+	}
 	if _, err := New(f.manager, f.executable(t, "exit 0"), map[string]string{"HOME": f.dir}, WithIsolatedHomes(root)); !errorCode(err, "configuration_invalid") {
 		t.Fatal("a root with a parent step was accepted", err)
 	}
@@ -462,31 +465,45 @@ func TestUsageKeepsARetryAnsweredBeforeTheDeadline(t *testing.T) {
 		t.Fatal(err)
 	}
 	first, second := filepath.Join(f.dir, "first"), filepath.Join(f.dir, "second")
+	ready := filepath.Join(f.dir, "ready")
 	failed := `{"type":"status","phase":"usage","status":"unavailable","organization":"owner","includedReviews":{"state":"unavailable","reason":"lookup_failed"},"billingPeriod":{"state":"unavailable","reason":"lookup_failed"}}`
-	script := fmt.Sprintf(`if [ -e %q ]; then : > %q; printf '%%s' %q; exit 0; fi
-: > %q; printf '%%s' %q; exit 1`, first, second, usageJSON("owner/repo", "owner", 1, 3, 0, 3600000), first, failed)
+	script := fmt.Sprintf(`if [ -e %q ]; then : > %q; while [ ! -e %q ]; do sleep 0.01; done; printf '%%s' %q; exit 0; fi
+: > %q; printf '%%s' %q; exit 1`, first, second, ready, usageJSON("owner/repo", "owner", 1, 3, 0, 3600000), first, failed)
 	r, err := New(f.manager, f.executable(t, script), map[string]string{"HOME": shared}, WithIsolatedHomes(filepath.Join(f.dir, "homes")), WithUsageTimeout(5*time.Second))
 	if err != nil {
 		t.Fatal(err)
 	}
-	held := make(chan bool, 1)
+	var usage Usage
+	done := make(chan struct{})
 	go func() {
-		for started := time.Now(); time.Since(started) < 20*time.Second; {
-			if _, err := os.Stat(second); err == nil {
-				r.homeMu.Lock()
-				time.Sleep(5 * time.Second) // The check started earlier, so its deadline passes.
-				r.homeMu.Unlock()
-				held <- true
-				return
-			}
-			time.Sleep(time.Millisecond)
-		}
-		held <- false
+		defer close(done)
+		usage, err = r.Usage(t.Context(), f.workspace, "owner/repo", "owner")
 	}()
-	usage, err := r.Usage(t.Context(), f.workspace, "owner/repo", "owner")
-	if !<-held {
-		t.Fatal("the retry never ran")
+	for {
+		if _, statErr := os.Stat(second); statErr == nil {
+			break
+		}
+		select {
+		case <-done:
+			t.Fatal("the retry never ran", err)
+		case <-time.After(time.Millisecond):
+		}
 	}
+	func() {
+		r.homeMu.Lock()
+		defer r.homeMu.Unlock()
+		if err := os.WriteFile(ready, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		// The command budget started before the retry. Wait out that full
+		// budget after letting it finish, holding only the release lock.
+		select {
+		case <-done:
+			t.Fatal("usage returned before releasing the retry home")
+		case <-time.After(r.usageTimeout):
+		}
+	}()
+	<-done
 	if err != nil || usage.Remaining != 1 {
 		t.Fatal("an answer received in time was dropped", usage, err)
 	}
