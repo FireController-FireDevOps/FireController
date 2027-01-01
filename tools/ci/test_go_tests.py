@@ -793,7 +793,11 @@ func TestNew(t *testing.T) { t.Log("remainder case passed") }
         selector, checks = body.split("\n  static:\n", 1)
         self.assertEqual(selector.count("permissions:"), 1)
         self.assertIn("    permissions:\n      contents: read\n      actions: read\n      pull-requests: read\n    outputs:", selector)
-        self.assertEqual(checks.count("permissions:"), 2)
+        self.assertEqual(checks.count("permissions:"), 3)
+        # The one write is validate's Full CI report on the PR head.
+        validate = checks.split("\n  validate:\n", 1)[1]
+        self.assertIn("    permissions:\n      contents: read\n      statuses: write # Only the Full CI report on the PR head.\n    if:", validate)
+        self.assertEqual(re.findall(r"(?m)^\s+[\w-]+:\s*write\b.*$", workflow), ["      statuses: write # Only the Full CI report on the PR head."])
         for job in (linux, qualification):
             self.assertIn("    permissions:\n      contents: read\n      actions: read", job)
             self.assertIn("unless-source-failed.py", job)

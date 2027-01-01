@@ -68,27 +68,41 @@ func publicationChatLimited(snapshot HostedPublicationSnapshot, result HostedPub
 	// Match questions to refusals in time order. A later question cannot
 	// explain an earlier refusal. The first unmatched reply is the first
 	// point at which we can attribute a refusal to the review command.
-	var refusals, questions []time.Time
+	type refusal struct {
+		at        time.Time
+		addressed bool
+	}
+	var refusals []refusal
+	var own, other []time.Time
 	for _, comment := range snapshot.IssueComments {
-		if !inside(comment.CreatedAt) {
+		if !inside(comment.CreatedAt) || !inside(comment.UpdatedAt) {
 			continue
 		}
-		if !publicationActor(comment.Author, provider) {
-			if publicationChatRequest(comment.Body) {
-				questions = append(questions, comment.CreatedAt)
+		if publicationActor(comment.Author, provider) {
+			if chat, login, _ := hostedChatLimit(comment.Body, comment.CreatedAt); chat && (login == "" || strings.EqualFold(login, posting.Login)) {
+				refusals = append(refusals, refusal{comment.UpdatedAt, login != ""})
 			}
-			continue
-		}
-		if chat, login, _ := hostedChatLimit(comment.Body, comment.CreatedAt); chat && (login == "" || login == posting.Login) {
-			refusals = append(refusals, comment.CreatedAt)
+		} else if publicationChatRequest(comment.Body) {
+			if publicationActor(comment.Author, posting) {
+				own = append(own, comment.CreatedAt)
+			} else {
+				other = append(other, comment.CreatedAt)
+			}
 		}
 	}
-	slices.SortFunc(refusals, time.Time.Compare)
-	slices.SortFunc(questions, time.Time.Compare)
+	slices.SortFunc(refusals, func(a, b refusal) int { return a.at.Compare(b.at) })
+	slices.SortFunc(own, time.Time.Compare)
+	slices.SortFunc(other, time.Time.Compare)
 	var refusedAt time.Time
-	for i, reply := range refusals {
-		if i >= len(questions) || questions[i].After(reply) {
-			refusedAt = reply
+	for _, reply := range refusals {
+		// Preserve the poster's questions for replies naming that account
+		// whenever another question could explain an unnamed refusal.
+		if !reply.addressed && len(other) > 0 && !other[0].After(reply.at) {
+			other = other[1:]
+		} else if len(own) > 0 && !own[0].After(reply.at) {
+			own = own[1:]
+		} else {
+			refusedAt = reply.at
 			break
 		}
 	}
@@ -112,7 +126,8 @@ func publicationChatLimited(snapshot HostedPublicationSnapshot, result HostedPub
 // publicationChatRequest reports a comment that addresses CodeRabbit with
 // anything but the allowance question, which the chat limit never refuses.
 func publicationChatRequest(body string) bool {
-	for _, line := range publicationLines(body, true) {
+	// CodeRabbit counts mentions inside code formatting as chat too.
+	for line := range strings.SplitSeq(body, "\n") {
 		if _, request, found := strings.Cut(strings.ToLower(line), "@coderabbitai"); found && strings.Join(strings.Fields(request), " ") != "rate limit" {
 			return true
 		}

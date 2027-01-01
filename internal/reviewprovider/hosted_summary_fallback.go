@@ -287,6 +287,26 @@ func (f *summaryFallback) flush(last int) {
 	// The heading that ended the item may already have set the next severity.
 	severity := f.severity
 	f.severity = f.pendingSeverity
+	// Match the strict Additional reader's detail span. The group
+	// wrappers and publication footer are outside the item's identity.
+	if f.kind == "additional" {
+		for i := first + 1; i <= last; i++ {
+			l := f.lines[i]
+			if l.hidden || l.quote != f.lines[first].quote {
+				continue
+			}
+			if l.text == "<details>" || l.text == "<details open>" {
+				if end, ok := findingBlock(f.lines, i, l.quote); ok {
+					i = end
+					continue
+				}
+			}
+			if l.text == "</dd>" || l.text == "</dl>" || strings.HasPrefix(l.text, "</blockquote>") || l.text == "</details>" {
+				last = i - 1
+				break
+			}
+		}
+	}
 	f.emit(first, last, first, "")
 	f.severity = severity
 }
@@ -306,6 +326,29 @@ func (f *summaryFallback) emit(first, last, rangeLine int, fingerprint string) {
 		finding.Kind = "outside_diff"
 		f.actionableItem = false
 		f.actionableSeen++
+	}
+	if finding.Severity == "" && finding.Kind == "outside_diff" {
+		// The quoted item puts Markdown metadata immediately below its
+		// location, before the title and any nested examples.
+		for i := first; i < last; i++ {
+			l, next := f.lines[i], f.lines[i+1]
+			if l.hidden || l.quote != 1 {
+				continue
+			}
+			if strings.HasPrefix(l.text, "<summary>") && findingKnownNested(l.text) {
+				break
+			}
+			if !findingPathLocation.MatchString(l.text) {
+				continue
+			}
+			var fields findingFields
+			if !next.hidden && next.quote == l.quote {
+				if _, explicit := fields.metadata(next.text); explicit && !fields.severityConflict {
+					finding.Severity = fields.severity
+				}
+			}
+			break
+		}
 	}
 	if finding.Severity == "" {
 		// A compact item names its severity in its location line.

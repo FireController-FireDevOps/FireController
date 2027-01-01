@@ -12,6 +12,7 @@ const deadline = Date.now() + seconds * 1000;
 setTimeout(() => process.exit(3), (seconds + 40) * 1000).unref();
 
 const browser = await launch(["--disable-dev-shm-usage"]);
+console.log("walk-started");
 const broken = [];
 const slow = [];
 let opened = 0;

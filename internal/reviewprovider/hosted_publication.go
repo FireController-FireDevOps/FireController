@@ -140,7 +140,7 @@ func publicationLines(body string, commands bool) []string {
 				for n < len(trimmed) && trimmed[n] == fence {
 					n++
 				}
-				if n >= fenceLength && strings.TrimSpace(trimmed[n:]) == "" {
+				if n >= fenceLength && strings.Trim(trimmed[n:], " \t") == "" {
 					fence = 0
 				}
 			}
@@ -711,6 +711,9 @@ func publicationSplitActionableCount(snapshot HostedPublicationSnapshot, result 
 		batchIDs[review.ID] = true
 	}
 	for _, root := range snapshot.ReviewComments {
+		if root.CreatedAt.Before(result.Trigger.CreatedAt) && root.UpdatedAt.Before(result.Trigger.CreatedAt) {
+			continue
+		}
 		if root.InReplyToID == 0 && publicationActor(root.Author, provider) && root.OriginalHeadSHA == head && !batchIDs[root.ReviewID] {
 			return 0, false
 		}
