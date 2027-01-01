@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -59,6 +60,20 @@ func (m *Manager) Fetch(ctx context.Context, repositoryID int64, canonicalReposi
 			result = errors.Join(result, operationCtx.Err())
 		}
 	}()
+	if operationCtx.Err() != nil {
+		return errMaterialize
+	}
+	m.cacheMu.Lock()
+	m.fetchers++
+	if m.stopMaintenance != nil {
+		m.stopMaintenance(errCachesBusy)
+	}
+	m.cacheMu.Unlock()
+	defer func() {
+		m.cacheMu.Lock()
+		m.fetchers--
+		m.cacheMu.Unlock()
+	}()
 	select {
 	case m.fetchGate <- struct{}{}:
 		defer func() { <-m.fetchGate }()
@@ -105,11 +120,21 @@ func (m *Manager) Fetch(ctx context.Context, repositoryID int64, canonicalReposi
 	if !m.completeFetchObjects(operationCtx, cache, gitDir, candidateSHA, baseSHA) {
 		clearStoppedDownloads(cache)
 		remote := "https://github.com/" + canonicalRepository + ".git"
-		if _, err = m.fetchOutput(operationCtx, cache, token, gitDir, "fetch", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", "--", remote, candidateSHA, baseSHA); err != nil {
-			return errMaterialize
+		fetch := []string{gitDir, "fetch", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", "--", remote, candidateSHA, baseSHA}
+		if _, err = m.fetchOutput(operationCtx, cache, token, fetch...); err != nil {
+			// A download built on a missing file fails outright. An intact cache
+			// means the failure was GitHub's or the network's: do not repeat it.
+			if _, damaged := m.fetchOutput(operationCtx, cache, "", gitDir, "rev-list", "--objects", "--missing=error", "--quiet", "--all"); damaged == nil || operationCtx.Err() != nil {
+				return errMaterialize
+			}
 		}
-		if !m.completeFetchObjects(operationCtx, cache, gitDir, candidateSHA, baseSHA) {
-			return errMaterialize
+		if err != nil || !m.completeFetchObjects(operationCtx, cache, gitDir, candidateSHA, baseSHA) {
+			// Git told GitHub it already has history whose files are damaged or
+			// gone, so they were not sent. Download it all once instead.
+			fetch = slices.Insert(fetch, 2, "--refetch")
+			if _, err = m.fetchOutput(operationCtx, cache, token, fetch...); err != nil || !m.completeFetchObjects(operationCtx, cache, gitDir, candidateSHA, baseSHA) {
+				return errMaterialize
+			}
 		}
 	}
 	// Fixed private refs let a genuinely new pinned fetch negotiate retained
@@ -266,7 +291,8 @@ func (m *Manager) fetchOutput(ctx context.Context, directory, token string, args
 func (m *Manager) gitOutput(ctx context.Context, directory, token string, extraEnv []string, args ...string) (string, error) {
 	commandCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	fixed := []string{"-c", "core.hooksPath=" + os.DevNull, "-c", "core.fsmonitor=false", "-c", "core.autocrlf=false", "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "credential.helper=", "-c", "http.followRedirects=false"}
+	// Keep even small downloads packed so pack-count maintenance sees them.
+	fixed := []string{"-c", "core.hooksPath=" + os.DevNull, "-c", "core.fsmonitor=false", "-c", "core.autocrlf=false", "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "credential.helper=", "-c", "http.followRedirects=false", "-c", "fetch.unpackLimit=1"}
 	command := exec.CommandContext(commandCtx, m.git, append(fixed, args...)...)
 	command.Dir = directory
 	command.Env = append(append(append([]string(nil), m.env...), extraEnv...), "GIT_NO_LAZY_FETCH=1")

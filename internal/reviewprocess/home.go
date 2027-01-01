@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -31,6 +32,13 @@ func WithIsolatedHomes(root string) Option {
 	return func(r *Runner) error {
 		if !filepath.IsAbs(root) || r.home == "" {
 			return processError("configuration_invalid", false)
+		}
+		// Join cleans parent steps lexically. After a symlink that can select
+		// the wrong shared login or put a run outside its designated root.
+		for _, path := range []string{root, r.home} {
+			if slices.Contains(strings.Split(filepath.ToSlash(path), "/"), "..") {
+				return processError("configuration_invalid", false)
+			}
 		}
 		if err := os.MkdirAll(root, 0o700); err != nil {
 			return processError("configuration_invalid", false)
@@ -141,7 +149,12 @@ func (r *Runner) prepareHome() ([]string, func(clean, removable bool), error) {
 		}()
 		for _, name := range sharedHomeFiles {
 			data, err := readSmall(filepath.Join(h.dir, name))
-			if err != nil || len(data) == 0 || bytes.Equal(data, h.copied[name]) || strings.HasSuffix(name, ".json") && !loginStillHeld(h.copied[name], data) {
+			if err != nil {
+				// A run that never had this file has nothing to keep.
+				persistenceFailed = persistenceFailed || !errors.Is(err, fs.ErrNotExist)
+				continue
+			}
+			if len(data) == 0 || bytes.Equal(data, h.copied[name]) || strings.HasSuffix(name, ".json") && !loginStillHeld(h.copied[name], data) {
 				continue
 			}
 			target := filepath.Join(h.shared, name)
@@ -191,7 +204,9 @@ func (r *Runner) prepareHome() ([]string, func(clean, removable bool), error) {
 				}
 				continue
 			}
-			if !bytes.Equal(current, h.copied[name]) {
+			// A file that appeared during preparation was never copied, so it
+			// belongs to another writer even while it is still empty.
+			if original, copied := h.copied[name]; !copied || !bytes.Equal(current, original) {
 				continue
 			}
 			if err := writeAtomic(target, data); err != nil {
@@ -310,9 +325,21 @@ func loginStillHeld(copied, data []byte) bool {
 	if json.Unmarshal(copied, &previous) != nil {
 		return true // Nothing usable was there to protect.
 	}
+	return keepsFields(previous, next)
+}
+
+// keepsFields compares nested objects too: a credential may sit inside one.
+func keepsFields(previous, next map[string]any) bool {
 	for key, value := range previous {
-		if text, ok := value.(string); ok && text != "" {
-			if now, ok := next[key].(string); !ok || now == "" {
+		switch was := value.(type) {
+		case string:
+			if now, ok := next[key].(string); was != "" && (!ok || now == "") {
+				return false
+			}
+		case map[string]any:
+			// An absent or replaced object reads as empty, which loses its fields.
+			now, _ := next[key].(map[string]any)
+			if !keepsFields(was, now) {
 				return false
 			}
 		}

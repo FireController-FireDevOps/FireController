@@ -38,7 +38,8 @@ var sameMergeContents = struct {
 // a three-way merge has identical inputs. GitHub's compare names one merge base
 // even when crossed merges leave several, so a base that has commits the head
 // lacks must have exactly as many that the merge base lacks: then everything it
-// shares with the head is in that merge base's history. Anything else answers
+// shares with the head is in that merge base's history. When the head already
+// contains both bases, both merges are the head itself. Anything else answers
 // false. The answer for exact commits never changes, so it is remembered.
 func (g *GitHub) SameMergeContent(ctx context.Context, c CICandidate) (bool, error) {
 	if ctx == nil {
@@ -81,6 +82,10 @@ func (g *GitHub) SameMergeContent(ctx context.Context, c CICandidate) (bool, err
 	}
 	mergeBase := old.MergeBaseCommit.SHA
 	same := old.BaseCommit.Commit.Tree.SHA == live.BaseCommit.Commit.Tree.SHA && mergeBase == live.MergeBaseCommit.SHA
+	if old.BaseCommit.Commit.Tree.SHA == live.BaseCommit.Commit.Tree.SHA && mergeBase == m.MergeBaseParentSHA && live.MergeBaseCommit.SHA == m.LiveBaseSHA {
+		same = true
+		mergeBase = c.HeadSHA
+	}
 	for base, toHead := range map[string]githubCompareBases{m.MergeBaseParentSHA: old, m.LiveBaseSHA: live} {
 		if !same || base == mergeBase || mergeBase == c.HeadSHA {
 			continue // an end of the comparison is its only merge base

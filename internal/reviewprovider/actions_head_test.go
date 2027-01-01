@@ -277,6 +277,9 @@ func TestActionsRunsForHeadPaginationTotalAndWorkflowNumberConflicts(t *testing.
 			origin = server.URL
 			got, err := testGitHub(server, "").ActionsRunsForHead(t.Context(), "owner/repo", 20, headRunsSHA)
 			assertNoHeadRuns(t, got, err)
+			if mode == "total_drift" && !hasCode(err, "provider_inventory_incomplete") {
+				t.Fatal("a changed count is not a malformed answer", err)
+			}
 			if calls.Load() > 2 {
 				t.Fatal("failure retried or followed unrelated scope", calls.Load())
 			}
@@ -570,9 +573,11 @@ func TestActionsRunsForHeadAssociationOnlyOverlapDoesNotCorruptCountDrift(t *tes
 			})}}
 			got, err := g.ActionsRunsForHead(t.Context(), "owner/repo", 20, headRunsSHA)
 			assertNoHeadRuns(t, got, err)
-			// Develop rejects any duplicated run, so the association-only
-			// difference changes nothing either way.
-			want := "provider_invalid_response"
+			// A changed count explains a run that appears twice.
+			want := "provider_inventory_incomplete"
+			if mode == "unchanged count" {
+				want = "provider_invalid_response"
+			}
 			if typed, ok := err.(*Error); !ok || typed.Code != want {
 				t.Fatalf("got %v; want %s", err, want)
 			}

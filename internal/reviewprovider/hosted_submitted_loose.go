@@ -16,6 +16,7 @@ import (
 // ignored. Wording and block order are not facts and are ignored.
 
 var looseSelectedHeader = regexp.MustCompile(`Files selected for processing: (0|[1-9][0-9]{0,4})$`)
+var looseActionable = regexp.MustCompile(`^Actionable comments\b.*[0-9]`)
 var looseTag = regexp.MustCompile(`<[^<>]*>`)
 
 // parseSubmittedReviewLoose returns count -1 when the review states no
@@ -40,6 +41,14 @@ func parseSubmittedReviewLoose(body, head string) (run string, count int, select
 		return
 	}
 	headSeen, counts, ignored := false, 0, map[string]bool{}
+	// A paragraph can contain a soft-wrapped declaration. Only a supported
+	// single-line heading may supply the count. Check the remaining visible
+	// text with the same declaration grammar as additional-only reviews.
+	var paragraph strings.Builder
+	invalidCount := func() bool {
+		defer paragraph.Reset()
+		return paragraph.Len() > 0 && hasSubmittedActionableClaim(strings.ReplaceAll(paragraph.String(), "&amp;nbsp;", "&nbsp;"))
+	}
 	for i := 0; i < len(lines); i++ {
 		line := lines[i]
 		if line.hidden && !line.code && strings.Contains(line.text, "cr-comment") {
@@ -54,7 +63,7 @@ func parseSubmittedReviewLoose(body, head string) (run string, count int, select
 			if !valid {
 				return
 			}
-			if label := hostedComparisonLabel(nextFindingText(lines, i+1, end)); strings.HasPrefix(label, "prompt") || label == "example" {
+			if looseExample(lines, i, end) {
 				i = end
 				continue
 			}
@@ -81,39 +90,31 @@ func parseSubmittedReviewLoose(body, head string) (run string, count int, select
 			}
 			headSeen = true
 		}
-		if strings.Contains(line.text, "Actionable comments posted") {
-			read, ok := publicationActionableCount(line.text)
-			if !ok {
+		if read, valid := publicationActionableCount(line.text); valid && strings.Contains(line.text, "Actionable comments posted") {
+			if invalidCount() {
 				return "", -1, nil, false
 			}
 			count = read
 			counts++
+		} else if line.text == "" {
+			if invalidCount() {
+				return "", -1, nil, false
+			}
+		} else {
+			if hasBareSubmittedActionableLabel(line.text) || looseActionable.MatchString(looseRendered(line.text)) {
+				return "", -1, nil, false
+			}
+			paragraph.WriteString(line.text)
+			paragraph.WriteByte('\n')
 		}
 		if match := looseSelectedHeader.FindStringSubmatch(strings.TrimSpace(looseTag.ReplaceAllString(line.text, ""))); match != nil && strings.HasPrefix(line.text, "<summary>") {
 			if selected != nil {
 				return "", -1, nil, false
 			}
 			total, _ := strconv.Atoi(match[1])
-			end, valid := findingBlock(lines, i-1, 0)
-			if !valid || i == 0 || lines[i-1].text != "<details>" {
+			if selected = looseSelectedFiles(lines, i); total == 0 || len(selected) != total {
 				return "", -1, nil, false
 			}
-			selected = map[string]bool{}
-			for j := i + 1; j < end; j++ {
-				if lines[j].hidden {
-					continue
-				}
-				if path := standingFile.FindStringSubmatch(lines[j].text); path != nil {
-					if !validRepoPath(path[1]) || selected[path[1]] {
-						return "", -1, nil, false
-					}
-					selected[path[1]] = true
-				}
-			}
-			if total == 0 || len(selected) != total {
-				return "", -1, nil, false
-			}
-			i = end
 		}
 	}
 	// The review-status footer proves the body was not cut short; only a
@@ -129,7 +130,7 @@ func parseSubmittedReviewLoose(body, head string) (run string, count int, select
 			footer = false
 		}
 	}
-	if !footer || run == "" || !headSeen || selected == nil || counts > 1 || count > 200 {
+	if invalidCount() || !footer || run == "" || !headSeen || selected == nil || counts > 1 || count > 200 {
 		return "", -1, nil, false
 	}
 	for path := range ignored {
@@ -138,4 +139,48 @@ func parseSubmittedReviewLoose(body, head string) (run string, count int, select
 		}
 	}
 	return run, count, selected, true
+}
+
+// looseSelectedFiles reads the files listed under the summary at line i; nil
+// when the list cannot be read in full.
+func looseSelectedFiles(lines []findingLine, i int) map[string]bool {
+	if i == 0 || lines[i-1].text != "<details>" {
+		return nil
+	}
+	end, valid := findingBlock(lines, i-1, 0)
+	if !valid {
+		return nil
+	}
+	selected := map[string]bool{}
+	for j := i + 1; j < end; j++ {
+		if lines[j].hidden || lines[j].quote != 0 {
+			continue
+		}
+		if lines[j].text == "<details>" {
+			if nested, valid := findingBlock(lines, j, 0); valid && looseExample(lines, j, nested) {
+				j = nested
+				continue
+			}
+		}
+		if path := standingFile.FindStringSubmatch(lines[j].text); path != nil {
+			if !validRepoPath(path[1]) || selected[path[1]] {
+				return nil
+			}
+			selected[path[1]] = true
+		}
+	}
+	return selected
+}
+
+// looseExample reports a collapsed prompt or example, whose text states nothing
+// about the review.
+func looseExample(lines []findingLine, start, end int) bool {
+	label := hostedComparisonLabel(nextFindingText(lines, start+1, end))
+	return strings.HasPrefix(label, "prompt") || label == "example"
+}
+
+// looseRendered is a line's text without heading marks, emphasis and tags.
+func looseRendered(text string) string {
+	text = looseTag.ReplaceAllString(publicationHeadingMark.ReplaceAllString(text, ""), "")
+	return strings.Join(strings.Fields(strings.NewReplacer("*", "", "_", "").Replace(text)), " ")
 }

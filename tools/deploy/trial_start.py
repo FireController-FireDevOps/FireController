@@ -69,19 +69,28 @@ class Reader:
         self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
     def sign_in(self, project, instance):
-        """The browser cookie for one project, as {name, value}."""
-        body = json.dumps({"session_id": secrets.token_hex(16), "project_switching": True}).encode()
+        """Keep the session binding and cookie together for this project."""
+        session = secrets.token_hex(16)
+        body = json.dumps({"session_id": session, "allow_writes": False, "project_switching": False}).encode()
         request = urllib.request.Request(self.base + "/api/v1/projects/" + project + "/browser-session", data=body, headers={
             "Authorization": "Bearer " + self.token, "X-FC-Instance": instance, "Content-Type": "application/json"})
         try:
             with self.opener.open(request, timeout=READ_SECONDS) as response:
+                view = json.load(response)
+                if (not isinstance(view, dict) or view.get("session_id") != session
+                        or view.get("project_id") != project or view.get("instance_id") != instance
+                        or view.get("allow_writes") is not False or view.get("can_edit_presentation") is not False
+                        or not view.get("expires_at")):
+                    raise TrialError("the browser sign-in returned an unexpected session")
                 cookies = response.headers.get_all("Set-Cookie") or []
         except OSError as error:
             raise TrialError("the browser sign-in failed: %s" % error) from None
         for cookie in cookies:
             name, _, value = cookie.partition(";")[0].partition("=")
-            if name.startswith("fc-local-browser-"):
-                return {"name": name, "value": value}
+            if name == "fc-local-browser-" + session and value:
+                return {"cookie": {"name": name, "value": value},
+                        "binding": {"version": 1, "projectID": project, "instanceID": instance,
+                                    "sessionID": session, "expiresAt": view["expires_at"], "selectedworkerID": ""}}
         raise TrialError("the browser sign-in returned no cookie")
 
     def get(self, path):
@@ -126,13 +135,13 @@ def use(reader, instance, binding=None):
     return queues
 
 
-def pages_to_open(queues, cookies):
+def pages_to_open(queues, sessions):
     """Every project's main pages first, then the queues' PRs in turn."""
     home = "/projects/%s"
     paths = [(project, page) for project in queues for page in PROJECT_PAGES]
     paths += [(project, "/reviews/pulls/%d" % pulls[place]) for place in range(PULL_PAGES)
               for project, pulls in queues.items() if place < len(pulls)]
-    return [{"path": home % project + page, "cookie": cookies[project]} for project, page in paths]
+    return [{"path": home % project + page, **sessions[project]} for project, page in paths]
 
 
 def remove_browser():
@@ -143,9 +152,9 @@ def remove_browser():
 def open_pages(reader, instance, queues, image, data):
     """Open real pages in the page picture browser. A page that can't read an
     answer or crashes fails the trial; a browser that can't run does not."""
-    cookies = {project: reader.sign_in(project, instance) for project in queues}
+    sessions = {project: reader.sign_in(project, instance) for project in queues}
     request = data / "trial-pages.json"
-    request.write_text(json.dumps({"origin": reader.base, "seconds": PAGE_SECONDS, "pages": pages_to_open(queues, cookies)}))
+    request.write_text(json.dumps({"origin": reader.base, "seconds": PAGE_SECONDS, "pages": pages_to_open(queues, sessions)}))
     # The browser runs as another user; the folder above keeps others out.
     request.chmod(0o644)
     script = data / "trial-walk.mjs"
@@ -165,6 +174,8 @@ def open_pages(reader, instance, queues, image, data):
         if p.returncode != 0:
             raise ValueError("exit %d: %s" % (p.returncode, p.stderr.strip()[-300:]))
         result = json.loads(p.stdout.strip().splitlines()[-1])
+    except TimeoutError:
+        raise
     except (OSError, subprocess.SubprocessError, ValueError, IndexError) as error:
         return {"state": "not_run", "reason": str(error)}
     finally:

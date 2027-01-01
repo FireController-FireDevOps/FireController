@@ -505,7 +505,7 @@ func TestHostedPublicationCommandExamples(t *testing.T) {
 			t.Errorf("example became a command: %q", body)
 		}
 	}
-	for _, body := range []string{"`open @coderabbitai review now", "<!-- invisible\n--> @coderabbitai resume", "try `example` @coderabbitai review", "<!-- ` --> @coderabbitai review `", "```markdown <!--\ntext\n```\n@coderabbitai review"} {
+	for _, body := range []string{"`open @coderabbitai review now", "<!-- invisible\n--> @coderabbitai resume", "try `example` @coderabbitai review", "<!-- ` --> @coderabbitai review `", "```markdown <!--\ntext\n```\n@coderabbitai review", "```bad`info\n@coderabbitai review"} {
 		if !publicationHasReviewCommand(body) {
 			t.Errorf("missed command: %q", body)
 		}

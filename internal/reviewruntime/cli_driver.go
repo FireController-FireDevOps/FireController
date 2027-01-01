@@ -269,6 +269,10 @@ func (d *CLIDriver) Dispatch(ctx context.Context, operation reviewexec.Operation
 		<-startRetained
 	}
 	possibleStart := capture.Started
+	if capture.Started && executionErr != nil {
+		// Keep this with the raw capture, including across restart/replay.
+		capture.Interrupted = true
+	}
 	var processFailure *reviewprocess.Error
 	if errors.As(executionErr, &processFailure) && processFailure.OutcomeUnknown {
 		possibleStart = true
@@ -276,9 +280,7 @@ func (d *CLIDriver) Dispatch(ctx context.Context, operation reviewexec.Operation
 	// Local capture retention remains finite but survives caller cancellation.
 	retentionCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	// Any execution error means the runner could not prove a clean end, so
-	// output that looks complete earns no coverage credit.
-	retained, err := retainCLI(retentionCtx, d.captures, d.engine, d.manager, attempt, prepared.workspace, capture, started, finished, executionErr != nil)
+	retained, err := RetainCLI(retentionCtx, d.captures, d.engine, d.manager, attempt, prepared.workspace, capture, started, finished)
 	if err == nil {
 		_, err = d.engine.PublishEvidence(retentionCtx, operation.ProjectID, retained.Receipt.ID, nil)
 		// Authoritative retained evidence remains usable when current browser

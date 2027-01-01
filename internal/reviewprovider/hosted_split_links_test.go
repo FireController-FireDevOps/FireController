@@ -33,14 +33,18 @@ func TestHostedSplitFindingLinks(t *testing.T) {
 	if len(got.CoverageLimits) != 0 || got.Findings[1].ReviewID != 402 {
 		t.Fatalf("unexpected coverage or batch binding: %v", got.CoverageLimits)
 	}
+	plain := fmt.Sprintf(`<li><!-- actionable-inline:%064x --><a href="https://github.com/example/controller/pull/1#discussion_r1">Title</a></li>`+"\n", 1)
+	hfWant(t, split(t, plain+plain), true, 2)
+	hfWant(t, split(t, rows+"\n</ol>\nThe #finding- fragment names a finding.\n<ol>"), true, 2)
 	for name, bad := range map[string]string{
-		"joined extra":         rows + link(3),
-		"malformed extra":      rows + "\n" + strings.TrimSuffix(link(3), "</li>"),
-		"equal count wrong ID": link(3) + "\n" + link(1),
-		"duplicate":            link(1) + "\n" + link(1),
-		"missing":              link(1),
-		"wrong head":           strings.Replace(rows, strings.Repeat("a", 40), strings.Repeat("b", 40), 1),
-		"example":              link(1) + "\n```\n" + link(2) + "\n```",
+		"joined extra":             rows + link(3),
+		"malformed extra":          rows + "\n" + strings.TrimSuffix(link(3), "</li>"),
+		"unlinked with a lost row": plain + plain + strings.TrimSuffix(link(3), "</li>"),
+		"equal count wrong ID":     link(3) + "\n" + link(1),
+		"duplicate":                link(1) + "\n" + link(1),
+		"missing":                  link(1),
+		"wrong head":               strings.Replace(rows, strings.Repeat("a", 40), strings.Repeat("b", 40), 1),
+		"example":                  link(1) + "\n```\n" + link(2) + "\n```",
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := split(t, bad)

@@ -1,7 +1,6 @@
 package reviewprovider
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -455,6 +454,12 @@ func (g *GitHub) actionsJobPages(ctx context.Context, path, repository string, r
 	return nil, invalidResponse(false, http.StatusOK)
 }
 
+// emptySteps reports a steps array that is present and empty.
+func emptySteps(data json.RawMessage) bool {
+	var steps []json.RawMessage
+	return json.Unmarshal(data, &steps) == nil && steps != nil && len(steps) == 0
+}
+
 func normalizeActionsJob(raw githubActionsJob, repository string, run githubActionsRun, diagnostic bool) (ActionsJob, bool) {
 	raw.Name = boundedCheckName(raw.Name)
 	job := ActionsJob{ID: raw.ID, Name: raw.Name, HeadSHA: raw.HeadSHA, Status: raw.Status}
@@ -463,7 +468,7 @@ func normalizeActionsJob(raw githubActionsJob, repository string, run githubActi
 		return ActionsJob{}, false
 	}
 	job.Conclusion = conclusion
-	job.NoRunner = conclusion == "cancelled" && (raw.RunnerID == nil || *raw.RunnerID == 0) && string(bytes.TrimSpace(raw.Steps)) == "[]"
+	job.NoRunner = conclusion == "cancelled" && (raw.RunnerID == nil || *raw.RunnerID == 0) && emptySteps(raw.Steps)
 	if diagnostic {
 		if job.Name, valid = NormalizeActionsDiagnosticJobLabel(job.Name); !valid {
 			return ActionsJob{}, false

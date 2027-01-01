@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -148,7 +149,7 @@ func findingLines(body string) ([]findingLine, bool) {
 			for n < len(trimmed) && trimmed[n] == trimmed[0] {
 				n++
 			}
-			if n >= 3 {
+			if n >= 3 && fenceInfo(trimmed[0], trimmed[n:]) {
 				fence, fenceLength, fenceQuote = trimmed[0], n, quote
 				l.hidden, l.code = true, true
 			}
@@ -160,6 +161,28 @@ func findingLines(body string) ([]findingLine, bool) {
 		offset = next
 	}
 	return lines, fence == 0 && pre == 0 && !comment
+}
+
+// fenceInfo reports whether text may follow a code fence's opening marks. Text
+// with another backtick makes them inline code.
+func fenceInfo(mark byte, info string) bool {
+	return mark != '`' || !strings.Contains(info, "`")
+}
+
+// maxHostedTitleBytes is the longest title the evidence ledger keeps.
+const maxHostedTitleBytes = 500
+
+// shortTitle cuts a title that is too long and leaves room for an ellipsis.
+func shortTitle(title string, maxRunes, maxBytes int) (string, bool) {
+	runes := []rune(title)
+	if len(runes) <= maxRunes && len(title) <= maxBytes {
+		return title, false
+	}
+	runes = runes[:min(len(runes), maxRunes)]
+	for len(string(runes))+len("…") > maxBytes {
+		runes = runes[:len(runes)-1]
+	}
+	return string(runes), true
 }
 
 // hasFindingMarker reports whether a visible line carries a fingerprint
@@ -182,7 +205,8 @@ type findingDecoder struct {
 
 func (d *findingDecoder) fail(reason string) {
 	d.inventory.Complete = false
-	if d.inventory.Reason == "" {
+	// A size limit outranks other reasons: it never allows a partial import.
+	if d.inventory.Reason == "" || findingSizeLimitReason[reason] && !findingSizeLimitReason[d.inventory.Reason] {
 		d.inventory.Reason = reason
 	}
 }
@@ -218,7 +242,7 @@ func (d *findingDecoder) record(body string, start, end int, f HostedFinding) {
 	if f.Title == "" {
 		f.Title = f.SourceKey
 	}
-	if len(f.Title) > 500 {
+	if len(f.Title) > maxHostedTitleBytes {
 		d.fail("finding_title_limit")
 		return
 	}
@@ -424,7 +448,9 @@ func (root ReviewComment) inlineLines() (*int64, *int64) {
 
 func (d *findingDecoder) inline(root ReviewComment) {
 	lines, sound := findingLines(root.Body)
-	if !sound {
+	// A footer is only recognised outside code and comments, so whatever is
+	// left open then lies in the later edits below it.
+	if !sound && !slices.ContainsFunc(lines, func(l findingLine) bool { return l.footer }) {
 		d.fail("finding_format_unsupported")
 	}
 	fields := findingFields{}
@@ -947,7 +973,11 @@ func (d *findingDecoder) summary(review HostedReview, selected bool) {
 	// second reading.
 	if complete, reason := d.inventory.Complete, d.inventory.Reason; !complete {
 		d.inventory.Complete, d.inventory.Reason = true, ""
-		defer func() { d.inventory.Complete, d.inventory.Reason = false, reason }()
+		defer func() {
+			if !findingSizeLimitReason[d.inventory.Reason] {
+				d.inventory.Complete, d.inventory.Reason = false, reason
+			}
+		}()
 	}
 	found := len(d.inventory.Findings)
 	seen := make(map[string]bool, len(d.seen))
@@ -965,7 +995,7 @@ func (d *findingDecoder) summary(review HostedReview, selected bool) {
 	d.inventory.Findings = append([]HostedFinding(nil), strict.Findings[:found]...)
 	d.seen = seen
 	d.markedSummary(review)
-	if !d.inventory.Complete {
+	if !d.inventory.Complete && !findingSizeLimitReason[d.inventory.Reason] {
 		*d.inventory, d.seen = strict, strictSeen
 	}
 }

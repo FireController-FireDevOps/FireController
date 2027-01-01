@@ -99,6 +99,7 @@ func TestHostedRealReviewsSurviveLayoutChanges(t *testing.T) {
 				if where, ok := located[finding.Fingerprint]; !ok || where != hostedFindingLocation(finding) {
 					t.Fatalf("%s, %s: %s at %s, want %q", c.Source, name, finding.Fingerprint, hostedFindingLocation(finding), where)
 				}
+				delete(located, finding.Fingerprint) // each finding once
 			}
 		}
 	}
@@ -126,7 +127,7 @@ func TestHostedFindingTextNeverHidesFindings(t *testing.T) {
 			if !strings.Contains(f.Detail, "cr-comment:v1:"+key) {
 				key = f.Title // The fingerprint of an unmarked item is its text.
 			}
-			result[key] = strings.Join([]string{f.Kind, f.Title, f.Severity, hostedFindingLocation(f)}, "|")
+			result[key] += strings.Join([]string{f.Kind, f.Title, f.Severity, hostedFindingLocation(f)}, "|") + "\n"
 		}
 		return result
 	}
@@ -243,4 +244,78 @@ func layoutOnly(names ...string) map[string]bool {
 		set[name] = true
 	}
 	return set
+}
+
+// Facts that contradict the review's own claims refuse the lenient reading,
+// wherever they stand in the body.
+func TestLooseReviewRefusesContradictingFacts(t *testing.T) {
+	var body, head string
+	for _, c := range loadRealHostedCaptures(t) {
+		for _, review := range c.Snapshot.Reviews {
+			if _, _, selected, ok := parseSubmittedReviewLoose(review.Body, review.HeadSHA); ok && len(selected) > 1 {
+				body, head = review.Body, review.HeadSHA
+			}
+		}
+	}
+	at := regexp.MustCompile(`(?m)^<summary>.*Files selected for processing.*\n`).FindStringIndex(body)
+	if at == nil {
+		t.Fatal("no captured review with selected files")
+	}
+	insert := func(text string) string { return body[:at[1]] + text + body[at[1]:] }
+	file := standingFileLine(t, body[at[1]:])
+	for _, prose := range []string{"Preserve the Actionable comments posted label.", "Preserve the Actionable comments\nposted label."} {
+		if _, _, _, ok := parseSubmittedReviewLoose(insert(prose+"\n"), head); !ok {
+			t.Errorf("ordinary prose blocked review: %q", prose)
+		}
+	}
+	if _, _, _, ok := parseSubmittedReviewLoose(insert("\n\n"), head); !ok {
+		t.Fatal("the captured review no longer reads")
+	}
+	for name, changed := range map[string]string{
+		"another commit among the files": insert("- **Commit**: https://github.com/o/r/commit/" + strings.Repeat("0", 40) + "\n"),
+		"a count in other words":         strings.Replace(body, "\n", "\n**Actionable comments: 3**\n", 1),
+		"a count over three lines":       insert("**Actionable\ncomments\nposted: 3**\n"),
+		"count with HTML space":          insert("**Actionable&nbsp;comments posted: 3**\n"),
+		"quoted HTML space":              insert("**Actionable&amp;nbsp;comments posted: 3**\n"),
+		"a count over two lines":         strings.Replace(body, "\n", "\n**Actionable comments\nposted: 3**\n", 1),
+		"a count in formatted words":     strings.Replace(body, "\n", "\nActionable **comments** posted: 3\n", 1),
+		"a formatted count over lines":   strings.Replace(body, "\n", "\nActionable **comments**\nposted: 3\n", 1),
+		"one file only in an example":    body[:at[1]] + strings.Replace(body[at[1]:], file, "<details>\n<summary>Example</summary>\n\n"+file+"\n\n</details>", 1),
+		"one file only quoted":           body[:at[1]] + strings.Replace(body[at[1]:], file, "> "+file, 1),
+	} {
+		if _, _, _, ok := parseSubmittedReviewLoose(changed, head); ok {
+			t.Errorf("%s accepted", name)
+		}
+	}
+}
+
+func standingFileLine(t *testing.T, text string) string {
+	t.Helper()
+	for _, line := range strings.Split(text, "\n") {
+		if standingFile.MatchString(line) {
+			return line
+		}
+	}
+	t.Fatal("no selected file line")
+	return ""
+}
+
+// A location in a code example is not the finding's own.
+func TestFindingProseLeavesOutCodeExamples(t *testing.T) {
+	lines, _ := findingLines("Broken.\n\n<!-- <code>hidden.go</code>, lines <code>2</code> -->\n```html\n<code>example.go</code>, lines <code>1</code>\n```\n\n<code>real.go</code>, lines <code>7</code>\n")
+	if loc := fallbackHTMLLocation.FindStringSubmatch(findingProse(lines)); loc == nil || loc[1] != "real.go" {
+		t.Fatal(loc)
+	}
+}
+
+// The heading that ends a grouped item names the next group's severity.
+func TestGroupedItemKeepsItsOwnSeverity(t *testing.T) {
+	result := HostedFindingInventory{Complete: true}
+	d := findingDecoder{inventory: &result, seen: map[string]bool{}}
+	f := summaryFallback{d: &d, review: HostedReview{ID: 1, Body: "`3-4`: **Broken.** See `other.go:18`.\n"}, kind: "additional", path: "a.go", declared: map[string]int{}, decoded: map[string]int{}, pendingSeverity: "high", severity: "low"}
+	f.lines, _ = findingLines(f.review.Body)
+	f.flush(0)
+	if len(result.Findings) != 1 || result.Findings[0].Severity != "high" || result.Findings[0].Path != "a.go" || f.severity != "low" {
+		t.Fatalf("%+v, next %s", result, f.severity)
+	}
 }

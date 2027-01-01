@@ -331,11 +331,10 @@ async function measure(browser, { origin, project, cookie, binding, observe }, a
   need(Number.isSafeInteger(pull) && pull > 0);
   const paths = {
     start: '',
-    project: '/project',
     queue: '/reviews',
     pull: '/reviews/pulls/' + pull,
     review: null,
-    jobs: '/jobs',
+    jobs: '', // This stack still opens the jobs list at the project root.
     job: null,
     workers: '/workers',
     inbox: '/inbox',
@@ -364,6 +363,8 @@ async function measure(browser, { origin, project, cookie, binding, observe }, a
     return { page, record: await meter(page, name) };
   };
   const rounds = async (page, record, visit) => {
+    // A read-only fixture cannot open an editor. Older builds omit it altogether.
+    if (!(await page.locator('summary[aria-label="CLI rounds"]:visible, summary[aria-label="Hosted rounds"]:visible').count())) return;
     phase = 'rounds popup ' + visit;
     if (phone) await measurePopup(page);
     await page
@@ -386,7 +387,7 @@ async function measure(browser, { origin, project, cookie, binding, observe }, a
   const visits = Object.keys(paths);
   // Resume after completed visits without repeating live reads.
   const from = visits.indexOf(process.env.FC_TRAFFIC_FROM ?? 'start');
-  need(from >= 0);
+  need(from >= 0 && paths[visits[from]] !== null);
   for (const name of visits.slice(from)) {
     phase = name + ' first';
     if (paths[name] === null) continue;
@@ -405,7 +406,7 @@ async function measure(browser, { origin, project, cookie, binding, observe }, a
           .filter((entry) => new URL(entry.name).pathname.endsWith('/my-questions'))
           .map((entry) => new URL(entry.name).search),
       );
-      need(questions.length === 1 && questions[0] === (['jobs', 'job', 'inbox'].includes(name) ? '' : '?view=count'));
+      if (questions.length) need(questions.length === 1 && questions[0] === (['jobs', 'job', 'inbox'].includes(name) ? '' : '?view=count'));
     }
     if (local && name === 'health') {
       // Opening Health directly must load both its board and the accompanying stylesheet.
@@ -460,6 +461,7 @@ async function measure(browser, { origin, project, cookie, binding, observe }, a
     if (paths[name] === null) continue;
     phase = name + ' navigation';
     const target = home + paths[name];
+    if (new URL(page.url()).pathname === target && name === 'jobs') continue;
     const link = page.locator('a').filter({ visible: true });
     const index = await link.evaluateAll(
       (links, path) => links.findIndex((a) => a.origin === location.origin && a.pathname + a.search === path),

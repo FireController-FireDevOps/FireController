@@ -103,11 +103,14 @@ func publicationLines(body string, commands bool) []string {
 		if !strings.HasPrefix(trimmed, "```") && !strings.HasPrefix(trimmed, "~~~") {
 			return false
 		}
-		fence = trimmed[0]
-		fenceLength = 3
-		for fenceLength < len(trimmed) && trimmed[fenceLength] == fence {
-			fenceLength++
+		n := 3
+		for n < len(trimmed) && trimmed[n] == trimmed[0] {
+			n++
 		}
+		if !fenceInfo(trimmed[0], trimmed[n:]) {
+			return false
+		}
+		fence, fenceLength = trimmed[0], n
 		return true
 	}
 	updateDepth := func(text string) bool {
@@ -641,6 +644,8 @@ func publicationClosingTime(snapshot HostedPublicationSnapshot, trigger HostedTr
 // actionable-inline annotation. Never follow the link or use it as scope proof.
 var publicationInlineLink = regexp.MustCompile(`^<li><a href="https://app\.coderabbit\.ai/change-stack/[^"#<>]+/commits/([a-f0-9]{40})/runs/[^"#<>]+#finding-([a-f0-9]{24})">.+</a><!-- actionable-inline:[a-f0-9]{64} --></li>$`)
 
+var publicationFindingLink = regexp.MustCompile(`href="[^"<>]*#finding-`)
+
 // publicationSplitActionableCount proves the root count of a publication in
 // CodeRabbit's actionable-findings layout, which has no count heading, also
 // when it is split over several batches. The first batch lists every
@@ -665,7 +670,7 @@ func publicationSplitActionableCount(snapshot HostedPublicationSnapshot, result 
 			layout = true
 		}
 		// An extra malformed or joined row must not disappear from the list.
-		linkCount += strings.Count(line.text, "#finding-")
+		linkCount += len(publicationFindingLink.FindAllString(line.text, -1))
 		if fallbackActionableInline.MatchString(line.text) {
 			listed++
 		} else if link := publicationInlineLink.FindStringSubmatch(line.text); link != nil {
@@ -698,7 +703,7 @@ func publicationSplitActionableCount(snapshot HostedPublicationSnapshot, result 
 			}
 			delete(linked, finding.Fingerprint)
 		}
-	} else if !hostedInlineCountMatches(result.Roots, listed) {
+	} else if linkCount != 0 || !hostedInlineCountMatches(result.Roots, listed) {
 		return 0, false
 	}
 	batchIDs := map[int64]bool{}

@@ -521,7 +521,7 @@ func (d *findingDecoder) recordRaw(raw rawFinding) bool {
 		f.Path, f.Side = raw.root.Path, raw.root.Side
 		f.StartLine, f.EndLine = raw.root.inlineLines()
 	} else {
-		loc := fallbackHTMLLocation.FindStringSubmatch(raw.text)
+		loc := fallbackHTMLLocation.FindStringSubmatch(findingProse(lines))
 		for _, l := range lines {
 			if m := findingPathLocation.FindStringSubmatch(l.text); m != nil && loc == nil && !l.hidden {
 				loc = m

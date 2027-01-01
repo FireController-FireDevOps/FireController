@@ -157,10 +157,11 @@ func (g *GitHub) actionsHeadRuns(ctx context.Context, path, repository string, r
 			return nil, err
 		}
 		budget.items += len(envelope.Runs)
-		if envelope.Runs == nil || len(envelope.Runs) > githubPageSize || budget.items > githubMaxItems || envelope.Total < 0 || envelope.Total > githubMaxItems || total >= 0 && total != envelope.Total {
+		if envelope.Runs == nil || len(envelope.Runs) > githubPageSize || budget.items > githubMaxItems || envelope.Total < 0 || envelope.Total > githubMaxItems {
 			return nil, invalidResponse(false, http.StatusOK)
 		}
-		if envelope.Total >= 1000 {
+		// A run that starts between two pages changes the count.
+		if envelope.Total >= 1000 || total >= 0 && total != envelope.Total {
 			return nil, ciInventoryIncomplete()
 		}
 		total = envelope.Total

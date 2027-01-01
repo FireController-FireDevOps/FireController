@@ -155,6 +155,19 @@ func (g *GitHub) Pull(ctx context.Context, repository string, number int64) (Pul
 	return pull, err
 }
 
+// PullWithTerminalTime also returns when a finished PR was merged or closed,
+// from the same response. It is empty for an open PR or an unknown time.
+func (g *GitHub) PullWithTerminalTime(ctx context.Context, repository string, number int64) (Pull, string, error) {
+	pull, err := g.Pull(ctx, repository, number)
+	if err != nil {
+		return Pull{}, "", err
+	}
+	if pull.Merged {
+		return pull, pull.MergedAt, nil
+	}
+	return pull, pull.ClosedAt, nil
+}
+
 // PullWithRepository returns the validated base repository identity from the
 // same GitHub response as the PR metadata.
 func (g *GitHub) PullWithRepository(ctx context.Context, repository string, number int64) (Pull, Repository, error) {
@@ -1203,7 +1216,10 @@ func normalizePull(raw githubPull, expectedNumber int64) (Pull, error) {
 	}
 	closedAt := ""
 	if raw.ClosedAt != nil && raw.State == "closed" && !raw.Merged {
-		closedAt = *raw.ClosedAt
+		// Optional display and notice evidence: an unusable time is dropped.
+		if at, err := time.Parse(time.RFC3339Nano, *raw.ClosedAt); err == nil && !at.IsZero() && len(*raw.ClosedAt) <= 64 {
+			closedAt = *raw.ClosedAt
+		}
 	}
 	if (raw.Additions == nil) != (raw.Deletions == nil) {
 		return Pull{}, errors.New("GitHub pull request metadata is incomplete.")

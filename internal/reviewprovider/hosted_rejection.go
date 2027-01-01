@@ -1,6 +1,10 @@
 package reviewprovider
 
-import "time"
+import (
+	"slices"
+	"strings"
+	"time"
+)
 
 // The complete snapshot and exact original trigger are already validated by
 // ResolveHostedPublication. A rejection proves no completed review or credit.
@@ -61,13 +65,31 @@ func publicationChatLimited(snapshot HostedPublicationSnapshot, result HostedPub
 	inside := func(at time.Time) bool {
 		return at.After(result.Trigger.CreatedAt) && (closing.IsZero() || at.Before(closing))
 	}
-	var refusedAt time.Time
+	// Match questions to refusals in time order. A later question cannot
+	// explain an earlier refusal. The first unmatched reply is the first
+	// point at which we can attribute a refusal to the review command.
+	var refusals, questions []time.Time
 	for _, comment := range snapshot.IssueComments {
-		if !publicationActor(comment.Author, provider) || !inside(comment.CreatedAt) {
+		if !inside(comment.CreatedAt) {
 			continue
 		}
-		if chat, login, _ := hostedChatLimit(comment.Body, comment.CreatedAt); chat && (login == "" || login == posting.Login) && (refusedAt.IsZero() || comment.CreatedAt.Before(refusedAt)) {
-			refusedAt = comment.CreatedAt
+		if !publicationActor(comment.Author, provider) {
+			if publicationChatRequest(comment.Body) {
+				questions = append(questions, comment.CreatedAt)
+			}
+			continue
+		}
+		if chat, login, _ := hostedChatLimit(comment.Body, comment.CreatedAt); chat && (login == "" || login == posting.Login) {
+			refusals = append(refusals, comment.CreatedAt)
+		}
+	}
+	slices.SortFunc(refusals, time.Time.Compare)
+	slices.SortFunc(questions, time.Time.Compare)
+	var refusedAt time.Time
+	for i, reply := range refusals {
+		if i >= len(questions) || questions[i].After(reply) {
+			refusedAt = reply
+			break
 		}
 	}
 	if refusedAt.IsZero() {
@@ -85,4 +107,15 @@ func publicationChatLimited(snapshot HostedPublicationSnapshot, result HostedPub
 		}
 	}
 	return true
+}
+
+// publicationChatRequest reports a comment that addresses CodeRabbit with
+// anything but the allowance question, which the chat limit never refuses.
+func publicationChatRequest(body string) bool {
+	for _, line := range publicationLines(body, true) {
+		if _, request, found := strings.Cut(strings.ToLower(line), "@coderabbitai"); found && strings.Join(strings.Fields(request), " ") != "rate limit" {
+			return true
+		}
+	}
+	return false
 }

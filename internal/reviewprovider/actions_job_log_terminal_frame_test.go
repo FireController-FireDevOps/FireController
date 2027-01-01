@@ -22,7 +22,7 @@ func TestScanTerminalJobLogExcerpt(t *testing.T) {
 		{"above cap", fmt.Sprintf("bytes 4-%d/%d", jobLogStreamLimit+4, jobLogStreamLimit+5), "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := scanTerminalJobLogExcerpt(strings.NewReader(tc.body), tc.frame, 4)
+			got, err := scanTerminalJobLogExcerpt(strings.NewReader(tc.body), tc.frame, 4, false)
 			if tc.ok {
 				if err != nil || len(got.Tail) != 1 || got.Tail[0].Text != "done" ||
 					got.TotalBytes != 4+int64(len(tc.body)) || got.ResumeOffset != -1 {

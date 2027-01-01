@@ -27,6 +27,8 @@ const standingArchitectureStatus = "Architecture findings still apply to this re
 
 var architectureReviewHeader = regexp.MustCompile(`^### Architecture review \(([1-9][0-9]{0,2})\)$`)
 var architectureRowBadge = regexp.MustCompile(`^<sub><picture>.*alt="(Trivial|Minor|Major|Critical)".*</picture></sub> (.+)$`)
+var architectureExampleTag = regexp.MustCompile(`(?i)</?(?:pre|code|blockquote)(?:[ \t>]|$)`)
+var architectureFence = regexp.MustCompile("^(?:`{3,}|~{3,})")
 var architectureStandingItem = regexp.MustCompile(`^- \*\*(Trivial|Minor|Major|Critical) · ([a-z][a-z -]{0,40}) · ([a-z][a-z -]{0,40}):\*\* (.+)$`)
 
 var architectureRiskLabel = regexp.MustCompile(`^<summary><strong>Security architecture risk:</strong> <strong>` + standingPicture + ` (?:Minimal|Low|Moderate|High|Critical)</strong> · up to <code>([a-f0-9]{5})</code>(?: · Partial coverage)?</summary>$`)
@@ -35,17 +37,17 @@ var architectureRiskLabel = regexp.MustCompile(`^<summary><strong>Security archi
 // label in a standing summary.
 func architectureRiskHead(body string) (string, bool) {
 	head, found := "", 0
-	for _, raw := range strings.Split(body, "\n") {
-		line := strings.TrimSuffix(raw, "\r")
-		if strings.Contains(line, "Security architecture risk:</strong>") {
-			m := architectureRiskLabel.FindStringSubmatch(line)
+	lines, sound := findingLines(body)
+	for _, l := range lines {
+		if !l.hidden && l.quote == 0 && strings.Contains(l.text, "Security architecture risk:</strong>") {
+			m := architectureRiskLabel.FindStringSubmatch(l.text)
 			if m == nil {
 				return "", false
 			}
 			head, found = m[1], found+1
 		}
 	}
-	return head, found == 1
+	return head, sound && found == 1
 }
 
 // mergeRiskPresent reports whether a summary carries any part of CodeRabbit's
@@ -327,8 +329,8 @@ func listedArchitectureRows(body string) ([]ArchitectureFinding, bool) {
 }
 
 // withoutInlineArchitectureContext removes each inline item's Architecture
-// context block. sound is false unless every block sits under the Inline
-// Comments heading and holds exactly one complete row.
+// context block. sound is false unless every block sits in the Inline Comments
+// section and holds exactly one complete row.
 func withoutInlineArchitectureContext(body string) (string, bool) {
 	inline := strings.Index(body, "#### Inline Comments")
 	var out strings.Builder
@@ -340,7 +342,7 @@ func withoutInlineArchitectureContext(body string) (string, bool) {
 		}
 		at := found[0]
 		end := strings.Index(body[at:], "</details>")
-		if inline < 0 || at < inline || end < 0 {
+		if inline < 0 || at < inline || end < 0 || strings.Contains(body[inline+1:max(at, inline+1)], "\n#### ") {
 			return "", false
 		}
 		block := body[at : at+end]
@@ -356,16 +358,33 @@ func withoutInlineArchitectureContext(body string) (string, bool) {
 // legacyArchitectureRows reads the architecture rows of a review body. ok is false
 // when a declared count disagrees with its rows or a row cannot be read.
 func legacyArchitectureRows(body string) (rows []ArchitectureFinding, ok bool) {
-	declared, inRow, fence := -1, false, false
+	declared, inRow, fence := -1, false, ""
+	exampleDepth := 0
 	var row []string
 	for _, raw := range strings.Split(body, "\n") {
 		line := strings.TrimSuffix(raw, "\r")
 		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, "```") {
-			fence = !fence
-			continue
+		// Code inside a row is part of what the finding says.
+		code := fence != ""
+		if !code {
+			code = exampleDepth > 0
+			for _, tag := range architectureExampleTag.FindAllString(trimmed, -1) {
+				if strings.HasPrefix(tag, "</") {
+					exampleDepth = max(0, exampleDepth-1)
+				} else {
+					exampleDepth++
+				}
+			}
 		}
-		if fence {
+		if marks := architectureFence.FindString(trimmed); !code {
+			fence, code = marks, marks != ""
+		} else if fence != "" && strings.HasPrefix(marks, fence) && marks == trimmed {
+			fence = ""
+		}
+		if code {
+			if inRow {
+				row = append(row, strings.TrimRight(line, " \t"))
+			}
 			continue
 		}
 		switch {
@@ -401,7 +420,7 @@ func legacyArchitectureRows(body string) (rows []ArchitectureFinding, ok bool) {
 			}
 		}
 	}
-	if inRow || fence || declared < 0 && len(rows) > 0 || declared >= 0 && declared != len(rows) {
+	if inRow || fence != "" || declared < 0 && len(rows) > 0 || declared >= 0 && declared != len(rows) {
 		return nil, false
 	}
 	return rows, true
@@ -429,6 +448,9 @@ func standingArchitecture(body string) (items []ArchitectureFinding, present, ok
 			}
 			listed, inList = true, true
 		case !inList:
+			if listed && architectureStandingItem.MatchString(line) {
+				return nil, true, false // a finding after the list ended
+			}
 		case line == "":
 			// A Markdown list can have blank lines between bullets.
 			gap = len(items) > 0
@@ -453,10 +475,11 @@ func standingArchitecture(body string) (items []ArchitectureFinding, present, ok
 // architectureFinding turns one architecture finding into an inventory entry.
 func architectureHostedFinding(f ArchitectureFinding, reviewID int64) HostedFinding {
 	title, _, _ := strings.Cut(f.Text, "\n")
-	if runes := []rune(title); len(runes) > 200 {
-		title = string(runes[:200]) + "…"
+	const label = "Architecture: "
+	if short, cut := shortTitle(title, 200, maxHostedTitleBytes-len(label)); cut {
+		title = short + "…"
 	}
-	return HostedFinding{Kind: architectureFindingKind, ReviewID: reviewID, Fingerprint: architectureFingerprint(f), Title: "Architecture: " + title, Severity: findingSeverity(f.Severity)}
+	return HostedFinding{Kind: architectureFindingKind, ReviewID: reviewID, Fingerprint: architectureFingerprint(f), Title: label + title, Severity: findingSeverity(f.Severity)}
 }
 
 // recordArchitecture adds one architecture finding. A finding repeated in two
