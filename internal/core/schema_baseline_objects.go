@@ -7,13 +7,13 @@ import (
 	"sync"
 )
 
-// SchemaObject is one row of sqlite_schema, without its storage page.
-type SchemaObject struct {
+// catalogObject is one row of sqlite_schema, without its storage page.
+type catalogObject struct {
 	Type, Name, Table string
 	SQL               sql.NullString
 }
 
-var baselineObjects = sync.OnceValues(func() (map[string]SchemaObject, error) {
+var baselineObjects = sync.OnceValues(func() (map[string]catalogObject, error) {
 	db, err := sql.Open("sqlite", "file:baseline?mode=memory")
 	if err != nil {
 		return nil, err
@@ -35,15 +35,15 @@ var baselineObjects = sync.OnceValues(func() (map[string]SchemaObject, error) {
 // ReadSchemaObjects returns every schema object of a database by name.
 func ReadSchemaObjects(ctx context.Context, q interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
-}) (map[string]SchemaObject, error) {
+}) (map[string]catalogObject, error) {
 	rows, err := q.QueryContext(ctx, `SELECT type,name,tbl_name,sql FROM sqlite_schema LIMIT 4097`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	objects := map[string]SchemaObject{}
+	objects := map[string]catalogObject{}
 	for rows.Next() {
-		var o SchemaObject
+		var o catalogObject
 		if err = rows.Scan(&o.Type, &o.Name, &o.Table, &o.SQL); err != nil {
 			return nil, err
 		}
