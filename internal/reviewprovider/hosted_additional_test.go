@@ -228,3 +228,22 @@ func TestHostedOmittedCountMixedInlineAndAdditional(t *testing.T) {
 		t.Fatal("mixed positive inventory lost original categories", got)
 	}
 }
+
+// The fallback reader keeps what an earlier file group still owes, and never
+// calls a review complete after a block that stays open.
+func TestHostedAdditionalFallbackKeepsUnreadGroups(t *testing.T) {
+	item := hfAdditionalItem("24-24", "Keep this.")
+	group := hfAdditionalGroup("source/file.go", "24-24", 1, item)
+	for name, tc := range map[string]struct {
+		summary  string
+		complete bool
+	}{
+		"read in full": {"A new banner.\n\n" + hfAdditionalCategory(1, group), true},
+		"empty group":  {"A new banner.\n\n" + hfAdditionalCategory(1, hfAdditionalGroup("source/missing.go", "1-2", 2), group), false},
+		"open block":   {"A new banner.\n\n" + hfAdditionalCategory(1, group) + "\n\n<pre>\nopen", false},
+	} {
+		if got := hfNew(t, []string{hfInline(1)}, tc.summary).extract(t); got.Complete != tc.complete {
+			t.Errorf("%s: complete=%v %s, %d findings", name, got.Complete, got.Reason, len(got.Findings))
+		}
+	}
+}

@@ -11,7 +11,7 @@ import (
 // 23 Dec 2026, #228: GitHub kept a test merge on the stack parent after the PR
 // moved onto main, whose merge commit had the same tree. The content proof
 // accepts only identical base trees with the same single merge base for the
-// head. The counts are the ones GitHub gave for #228.
+// head, or with both bases already in the head. The counts are the ones GitHub gave for #228.
 func TestSameMergeContentNeedsSameTreeAndMergeBase(t *testing.T) {
 	head, old, live, merge := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40), strings.Repeat("d", 40)
 	tree, fork := strings.Repeat("e", 40), strings.Repeat("f", 40)
@@ -49,6 +49,13 @@ func TestSameMergeContentNeedsSameTreeAndMergeBase(t *testing.T) {
 			r[old+"..."+head], r[live+"..."+head] = compare(old, tree, fork, 9, 2), compare(live, tree, fork, 9, 3)
 			r[fork+"..."+old], r[fork+"..."+live] = compare(fork, tree, fork, 2, 0), compare(fork, tree, fork, 3, 0)
 		}, 4, true, false},
+		// Both bases are already in the head, whatever lies between them.
+		"head contains both bases": {func(r map[string]string) {
+			r[live+"..."+head] = compare(live, tree, live, 8, 0)
+		}, 2, true, false},
+		"head contains both bases, different trees": {func(r map[string]string) {
+			r[live+"..."+head] = compare(live, strings.Repeat("1", 40), live, 8, 0)
+		}, 2, false, false},
 		"unreadable count": {func(r map[string]string) { delete(r, old+"..."+live) }, 0, false, true},
 		"incomplete count": {func(r map[string]string) {
 			r[old+"..."+live] = strings.Replace(r[old+"..."+live], `"ahead_by":1,`, "", 1)

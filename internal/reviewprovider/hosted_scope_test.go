@@ -204,6 +204,11 @@ func TestHostedComparisonOnlyRecognizedMetadataAncestorsCanProveScope(t *testing
 		}
 	}
 	conflict := hostedScopeDeclaration(merge, head)
+	for _, space := range []string{" ", "  ", "\t"} {
+		if _, ok := ResolveHostedComparison(hostedScopePublication(header+"\n"+strings.Replace(conflict, "Reviewing ", "Reviewing"+space, 1)), head, parent, merge); ok {
+			t.Fatalf("conflicting declaration with %q accepted", space)
+		}
+	}
 	sameLine := "<details><summary>Illustration</summary><blockquote>\n" + conflict + "\n</blockquote></details><details><summary><em>ℹ️ Review info</em></summary><details><summary>📥 Commits</summary>\n" + header + "\n</details></details>"
 	if base, ok := ResolveHostedComparison(hostedScopePublication(sameLine), head, parent, merge); !ok || base != parent {
 		t.Fatal("same-line close/open scope order changed declaration authority")

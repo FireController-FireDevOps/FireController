@@ -704,11 +704,19 @@ func outcomeUnknown(err error) bool {
 	return errors.As(err, &typed) && typed.OutcomeUnknown
 }
 
-func ownedDescendantRunning(pid int) bool {
+func ownedDescendantRunning(t *testing.T, pid int) bool {
+	t.Helper()
 	// A zombie has exited; only its system parent can reap it. Do not mistake
 	// a defunct adopted worker for execution that survived cancellation.
 	output, err := exec.Command("ps", "-o", "stat=", "-p", strconv.Itoa(pid)).Output()
-	return err == nil && strings.TrimSpace(string(output)) != "" && !strings.HasPrefix(strings.TrimSpace(string(output)), "Z")
+	stat := strings.TrimSpace(string(output))
+	var exit *exec.ExitError
+	if err != nil && !(errors.As(err, &exit) && exit.ExitCode() == 1 && stat == "" && len(exit.Stderr) == 0) {
+		// Only ps's own "no such process" answer shows that it is gone.
+		t.Errorf("cannot observe descendant %d: %v", pid, err)
+		return true
+	}
+	return stat != "" && !strings.HasPrefix(stat, "Z")
 }
 
 func readOwnedDescendantPID(t *testing.T, path string) int {
@@ -719,7 +727,7 @@ func readOwnedDescendantPID(t *testing.T, path string) int {
 		pid, parseErr := strconv.Atoi(strings.TrimSpace(string(raw)))
 		if err == nil && parseErr == nil && pid > 1 && pid != os.Getpid() {
 			t.Cleanup(func() {
-				if ownedDescendantRunning(pid) {
+				if ownedDescendantRunning(t, pid) {
 					// Safety cleanup on failure only, never the success condition.
 					if process, err := os.FindProcess(pid); err == nil {
 						_ = process.Kill()
@@ -739,7 +747,7 @@ func assertOwnedDescendantExited(t *testing.T, pid int) {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		if !ownedDescendantRunning(pid) {
+		if !ownedDescendantRunning(t, pid) {
 			return
 		}
 		time.Sleep(10 * time.Millisecond)
@@ -817,7 +825,7 @@ fi`, usageJSON("owner/repo", "owner", 1, 1, 1, 1), body))
 				t.Fatal("interrupted review was falsely completed", result.err)
 			}
 			assertOwnedDescendantExited(t, pid)
-			if !ownedDescendantRunning(unrelated.Process.Pid) {
+			if !ownedDescendantRunning(t, unrelated.Process.Pid) {
 				t.Fatal("review cleanup killed an unrelated sibling process")
 			}
 			if _, err := r.Review(t.Context(), f.workspace); !errorCode(err, "permit_required") {
@@ -1088,5 +1096,113 @@ printf '%%s' %q`, started, release, usageJSON("owner/repo", "owner", 1, 3, 0, 36
 	}
 	if capture, err := r.Review(ctx, f.workspace); !errorCode(err, "permit_required") || capture.Started {
 		t.Fatalf("review permit was reusable: %+v %v", capture, err)
+	}
+}
+
+func TestRefusedAllowanceWithdrawsOlderPermitsOfTheSameRepository(t *testing.T) {
+	positive := usageJSON("owner/repo", "owner", 1, 4, 0, 10)
+	for _, tc := range []struct {
+		name, answer, code string
+		exit               int
+	}{
+		{"exhausted", usageJSON("owner/repo", "owner", 0, 4, 5, 10), "rate_limited", 0},
+		{"billing active", strings.Replace(positive, `"usageBillingStatus":"inactive"`, `"usageBillingStatus":"active"`, 1), "usage_unavailable", 0},
+		{"billing active, quota unknown", `{"type":"status","phase":"usage","status":"partial","organization":"owner","includedReviews":{"state":"unavailable","reason":"lookup_failed"},"billingPeriod":{"state":"available","usageBillingStatus":"active"}}`, "usage_unavailable", 0},
+		{"billing active, quota unknown and exit one", `{"type":"status","phase":"usage","status":"partial","organization":"owner","includedReviews":{"state":"unavailable","reason":"lookup_failed"},"billingPeriod":{"state":"available","usageBillingStatus":"active"}}`, "usage_unavailable", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newProcessFixture(t)
+			other, err := f.manager.Prepare(t.Context(), 991, "attempt_2", f.candidate, f.base)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if other, err = f.manager.BindRepository(t.Context(), other, "owner/repo"); err != nil {
+				t.Fatal(err)
+			}
+			r := f.runner(t, fmt.Sprintf(`[ "$1" = usage ] || exit 99
+case "$PWD" in */attempt_2) printf '%%s' %q; exit %d ;; *) printf '%%s' %q ;; esac`, tc.answer, tc.exit, positive))
+			if _, err := r.Usage(t.Context(), f.workspace, "owner/repo", "owner"); err != nil {
+				t.Fatal(err)
+			}
+			unrelated := workspaceKey{directory: "separate", repositoryCanonical: "owner/another"}
+			r.permits[unrelated] = &usagePermit{workspace: unrelated, issued: r.now()}
+			if _, err := r.Usage(t.Context(), other, "owner/repo", "owner"); !errorCode(err, tc.code) {
+				t.Fatal("refusal not reported", err)
+			}
+			if capture, err := r.Review(t.Context(), f.workspace); !errorCode(err, "permit_required") || capture.Started {
+				t.Fatal("a review started on a permit older than the refusal", err)
+			}
+			if r.permits[unrelated] == nil {
+				t.Fatal("another repository lost its permit")
+			}
+		})
+	}
+}
+
+func TestRefusedAllowanceStopsAnEarlierCheckStillBeingAnswered(t *testing.T) {
+	f := newProcessFixture(t)
+	other, err := f.manager.Prepare(t.Context(), 991, "attempt_2", f.candidate, f.base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if other, err = f.manager.BindRepository(t.Context(), other, "owner/repo"); err != nil {
+		t.Fatal(err)
+	}
+	signals := t.TempDir()
+	started, release := filepath.Join(signals, "started"), filepath.Join(signals, "release")
+	r := f.runner(t, fmt.Sprintf(`case "$PWD" in
+*/attempt_2) printf '%%s' %q ;;
+*) : > %q; while [ ! -e %q ]; do sleep 0.01; done; printf '%%s' %q ;;
+esac`, usageJSON("owner/repo", "owner", 0, 4, 5, 10), started, release, usageJSON("owner/repo", "owner", 1, 4, 0, 10)))
+	earlier := make(chan error, 1)
+	go func() {
+		_, err := r.Usage(t.Context(), f.workspace, "owner/repo", "owner")
+		earlier <- err
+	}()
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		if _, err := os.Stat(started); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the earlier check never started")
+		}
+	}
+	_, refused := r.Usage(t.Context(), other, "owner/repo", "owner")
+	if err := os.WriteFile(release, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !errorCode(refused, "rate_limited") {
+		t.Fatal("refusal not reported", refused)
+	}
+	if err := <-earlier; !errorCode(err, "usage_unavailable") {
+		t.Fatal("an answer older than the refusal issued a permit", err)
+	}
+	if _, err := r.Review(t.Context(), f.workspace); !errorCode(err, "permit_required") {
+		t.Fatal("a review could start after the refusal", err)
+	}
+}
+
+func TestReviewPermitStillRevocableAtStart(t *testing.T) {
+	key := workspaceKey{repositoryCanonical: "owner/repo"}
+	now := time.Now()
+	for _, mode := range []string{"withdrawn", "replaced", "expired"} {
+		t.Run(mode, func(t *testing.T) {
+			permit := &usagePermit{workspace: key, issued: now}
+			r := Runner{now: func() time.Time { return now }, permits: map[workspaceKey]*usagePermit{key: permit}, usageGeneration: map[workspaceKey]uint64{key: 1}, refusedAt: map[string]uint64{}}
+			switch mode {
+			case "withdrawn":
+				r.dropOlderPermits(key, 2)
+			case "replaced":
+				r.permits[key] = &usagePermit{workspace: key, issued: now}
+			case "expired":
+				permit.issued = now.Add(-permitLifetime - time.Second)
+			}
+			if err := r.start(exec.Command("should-never-run"), permit); err != errPermitWithdrawn {
+				t.Fatal(err)
+			}
+			if (r.permits[key] != nil) != (mode == "replaced") {
+				t.Fatal("wrong remaining permit")
+			}
+		})
 	}
 }

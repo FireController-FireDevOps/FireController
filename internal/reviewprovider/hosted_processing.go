@@ -35,7 +35,7 @@ func processingSection(body string) ([]string, bool) {
 	if end <= start || start > 0 && body[start-1] != '\n' || end > 0 && body[end-1] != '\n' {
 		return nil, false
 	}
-	prefix := hostedComparisonScanner{}
+	prefix := hostedComparisonScanner{visibilityOnly: true}
 	if !prefix.body(body[:start]) {
 		return nil, false
 	}
@@ -61,6 +61,16 @@ func processingSection(body string) ([]string, bool) {
 		lines = append(lines, line)
 	}
 	return lines, true
+}
+
+// Markdown angle-wrapped destinations are allowed; HTML and comments are not.
+func visibleHostedConfigurationValue(value string) bool {
+	for _, tok := range hostedComparisonTokens.FindAllString(value, -1) {
+		if tok == "<!--" || tok == "-->" || hostedComparisonTag.MatchString(tok) {
+			return false
+		}
+	}
+	return true
 }
 
 func parseHostedProcessing(body string) (run, head string, ok bool) {
@@ -95,7 +105,10 @@ func parseHostedProcessing(body string) (run, head string, ok bool) {
 			return "", "", false
 		}
 		value := strings.TrimPrefix(lines[p.at], prefix)
-		if !validPlainText(value, 1000) || strings.TrimSpace(value) == "" {
+		// Configuration values cannot change the visibility of the run
+		// identity or comparison that follows this block.
+		if !validPlainText(value, 1000) || strings.TrimSpace(value) == "" ||
+			!visibleHostedConfigurationValue(value) {
 			return "", "", false
 		}
 		switch prefix {
@@ -166,10 +179,15 @@ func ExtractHostedProcessing(snapshot, baseline HostedPublicationSnapshot, inten
 	if err != nil {
 		return nil, err
 	}
-	// GitHub command timestamps have second precision. The runtime separately
-	// binds this baseline to the exact local pre-POST boundary; a baseline read
-	// earlier within the command's second is not evidence of a late baseline.
-	if trigger.State != "adopted" || !snapshot.Complete || !baseline.Complete || snapshot.IssueComments == nil || baseline.IssueComments == nil || snapshot.Reviews == nil || baseline.Reviews == nil || snapshot.ReviewComments == nil || baseline.ReviewComments == nil || !hostedTriggerTime(baseline.ObservedAt) || !validPublicationSnapshot(snapshot) || !validPublicationSnapshot(baseline) || baseline.ObservedAt.Truncate(time.Second).After(trigger.CreatedAt) {
+	// GitHub command timestamps have second precision and can trail the
+	// local posting boundary within RecoverHostedTrigger's supported skew.
+	// The runtime independently binds this baseline to the exact local
+	// pre-POST boundary; comparing the two clocks must not undo that proof.
+	baselineCutoff := trigger.CreatedAt
+	if postingSecond := earliestPosting.Truncate(time.Second); postingSecond.After(baselineCutoff) {
+		baselineCutoff = postingSecond
+	}
+	if trigger.State != "adopted" || !snapshot.Complete || !baseline.Complete || snapshot.IssueComments == nil || baseline.IssueComments == nil || snapshot.Reviews == nil || baseline.Reviews == nil || snapshot.ReviewComments == nil || baseline.ReviewComments == nil || !hostedTriggerTime(baseline.ObservedAt) || !validPublicationSnapshot(snapshot) || !validPublicationSnapshot(baseline) || baseline.ObservedAt.Truncate(time.Second).After(baselineCutoff) {
 		return nil, nil
 	}
 	closing := publicationClosingTime(snapshot, trigger, postingActor, providerActor)
@@ -200,7 +218,9 @@ func ExtractHostedProcessing(snapshot, baseline HostedPublicationSnapshot, inten
 				return nil, nil
 			}
 			if old.ID == comment.ID {
-				if old.CreatedAt != comment.CreatedAt || !old.UpdatedAt.Before(trigger.CreatedAt) {
+				// A bound pre-POST snapshot can contain an edit stamped in
+				// the same second as the adjusted pre-POST cutoff.
+				if !old.CreatedAt.Equal(comment.CreatedAt) || old.UpdatedAt.After(baselineCutoff) {
 					return nil, nil
 				}
 				prior = true

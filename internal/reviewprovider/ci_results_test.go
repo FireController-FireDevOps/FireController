@@ -90,7 +90,11 @@ func TestStatusAppDelayedNotFoundCannotOverwritePositive(t *testing.T) {
 		id, err := g.statusAppID(t.Context(), "fixture-app", &actionsBudget{})
 		done <- result{id, err}
 	}()
-	<-first
+	select {
+	case <-first:
+	case early := <-done:
+		t.Fatalf("the lookup ended before it reached the server: %+v", early)
+	}
 	id, err := g.statusAppID(t.Context(), "fixture-app", &actionsBudget{})
 	close(release)
 	late := <-done
@@ -1131,4 +1135,89 @@ func TestCIResultsPaginationRejectsEncodedHeadAlias(t *testing.T) {
 	origin = server.URL
 	got, err := testGitHub(server, "").CIResults(t.Context(), "owner/repo", ciHead)
 	assertNoCIInventory(t, got, err)
+}
+
+// The App behind a status is extra proof. Without it that status earns no App
+// credit, but the results GitHub did give must not disappear.
+func TestUnavailableStatusAppKeepsTheResults(t *testing.T) {
+	status := ciStatusFixture(1)
+	status["creator"] = map[string]any{"login": "fixture-app[bot]", "type": "Bot"}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case ciStatusesPath:
+			_, _ = w.Write([]byte(ciJSON([]map[string]any{status})))
+		case "/apps/fixture-app":
+			w.WriteHeader(http.StatusServiceUnavailable)
+		case ciSuitesPath:
+			_ = json.NewEncoder(w).Encode(ciSuiteCountFixture(1))
+		case ciChecksPath:
+			_, _ = w.Write([]byte(`{"total_count":0,"check_runs":[]}`))
+		}
+	}))
+	defer server.Close()
+	g := testGitHub(server, "synthetic")
+	for name, read := range map[string]func(context.Context, string, string) (CIResultInventory, error){"results": g.CIResults, "statuses": g.CIStatuses} {
+		if got, err := read(t.Context(), "owner/repo", ciHead); err != nil || len(got.Statuses) != 1 || got.Statuses[0].AppID != 0 {
+			t.Errorf("%s: %+v, %v", name, got, err)
+		}
+	}
+}
+
+// Statuses of one unavailable App must not repeat its lookup until the page
+// budget, which the final suite count needs, is used up.
+func TestUnavailableStatusAppIsLookedUpOnce(t *testing.T) {
+	rows := make([]map[string]any, 100)
+	for i := range rows {
+		rows[i] = ciStatusFixture(int64(i + 1))
+		rows[i]["creator"] = map[string]any{"login": "fixture-app[bot]", "type": "Bot"}
+	}
+	var lookups atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case ciStatusesPath:
+			_, _ = w.Write([]byte(ciJSON(rows)))
+		case "/apps/fixture-app":
+			lookups.Add(1)
+			w.WriteHeader(http.StatusServiceUnavailable)
+		case ciSuitesPath:
+			_ = json.NewEncoder(w).Encode(ciSuiteCountFixture(1))
+		case ciChecksPath:
+			_, _ = w.Write([]byte(`{"total_count":0,"check_runs":[]}`))
+		}
+	}))
+	defer server.Close()
+	got, err := testGitHub(server, "synthetic").CIResults(t.Context(), "owner/repo", ciHead)
+	if err != nil || len(got.Statuses) != 100 || lookups.Load() != 1 {
+		t.Fatalf("%d statuses, %d lookups, %v", len(got.Statuses), lookups.Load(), err)
+	}
+}
+
+func TestSlowStatusAppLeavesTimeForRequiredReads(t *testing.T) {
+	status := ciStatusFixture(1)
+	status["creator"] = map[string]any{"login": "fixture-app[bot]", "type": "Bot"}
+	var lookedUp atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case ciStatusesPath:
+			_, _ = w.Write([]byte(ciJSON([]map[string]any{status})))
+		case "/apps/fixture-app":
+			lookedUp.Store(true)
+			select {
+			case <-r.Context().Done():
+			case <-time.After(2 * time.Second):
+				w.WriteHeader(http.StatusServiceUnavailable)
+			}
+		case ciSuitesPath:
+			_ = json.NewEncoder(w).Encode(ciSuiteCountFixture(1))
+		case ciChecksPath:
+			_, _ = w.Write([]byte(`{"total_count":0,"check_runs":[]}`))
+		}
+	}))
+	defer server.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	got, err := testGitHub(server, "synthetic").CIResults(WithGitHubDispatchBudget(ctx, t.Context()), "owner/repo", ciHead)
+	if !lookedUp.Load() || ctx.Err() != nil || err != nil || len(got.Statuses) != 1 || got.Statuses[0].AppID != 0 {
+		t.Fatalf("slow App lost status rows: %+v, %v, context %v", got, err, ctx.Err())
+	}
 }

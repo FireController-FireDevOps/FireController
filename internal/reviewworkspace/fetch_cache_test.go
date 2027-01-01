@@ -78,8 +78,12 @@ with open(%q,'a') as out:out.write(json.dumps(record)+'\n')
 if 'fetch' in a:
  if %s:sys.exit(93)
  i=a.index('fetch')
+ if a[i+1]=='--refetch':i+=1
  if a[i+1:i+6]!=['--no-tags','--no-recurse-submodules','--no-write-fetch-head','--','https://github.com/owner/repo.git']:sys.exit(94)
  a[i+5]=%q
+ if os.getenv('TEST_LOOSE_FETCH'):
+  pos=a.index('fetch')
+  a[pos:pos]=['-c','fetch.unpackLimit=1000']
  a=['-c','protocol.file.allow=always']+a
 os.execv(%q,[%q]+a)
 `, python, git, log, map[bool]string{true: "True", false: "False"}[rejectNetwork], source, git, git)
@@ -95,7 +99,6 @@ os.execv(%q,[%q]+a)
 	if err := os.Chmod(cache, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	fetchFixtureGit(t, dir, "--git-dir="+cache, "config", "fetch.unpackLimit", "1")
 	if provisionLocal {
 		if err := os.CopyFS(filepath.Join(cache, "objects"), os.DirFS(filepath.Join(source, ".git", "objects"))); err != nil {
 			t.Fatal(err)
@@ -177,6 +180,75 @@ func TestQuietClosureDetectsMissingReachableBlobAndFetchFailsClosed(t *testing.T
 	}
 	if got := fetchFixtureGit(t, f.source, "--git-dir="+f.cache, "for-each-ref", "--format=%(refname)"); got != "" {
 		t.Fatal("unverified objects gained cache pins")
+	}
+}
+
+// Git tells the remote it has every pinned commit, so an ordinary fetch never
+// brings back a file that a damaged cache lost from one.
+func TestFetchRepairsAPinnedCacheThatLostAFile(t *testing.T) {
+	f := realFetch(t, false, true)
+	fetch := func() error {
+		return f.manager.Fetch(t.Context(), 77, "owner/repo", f.candidate, f.base, "")
+	}
+	if err := fetch(); err != nil {
+		t.Fatal(err)
+	}
+	blob := fetchFixtureGit(t, f.source, "rev-parse", "HEAD:source.txt")
+	if err := os.Remove(filepath.Join(f.cache, "objects", blob[:2], blob[2:])); err != nil {
+		t.Fatal(err)
+	}
+	if err := fetch(); err != nil {
+		t.Fatal("a cache missing one file was not repaired", err)
+	}
+	if calls := f.fetchCalls(t); len(calls) != 2 || suffixAfter(calls[0].Args, "fetch")[1] == "--refetch" || suffixAfter(calls[1].Args, "fetch")[1] != "--refetch" {
+		t.Fatalf("want one ordinary fetch, then one full download: %v", calls)
+	}
+}
+
+// GitHub sends a changed file as a difference from the version the cache claims
+// to hold, so a download can fail outright when that version is the lost file.
+func TestFetchRepairsACacheThatLostTheFileADownloadBuildsOn(t *testing.T) {
+	f := realFetch(t, false, false)
+	path := filepath.Join(f.source, "source.txt")
+	var text strings.Builder
+	for i := range 2000 {
+		fmt.Fprintf(&text, "line %d %x\n", i, i*i*7919)
+	}
+	commit := func(content string) string {
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		fetchFixtureGit(t, f.source, "commit", "--quiet", "-am", "large file")
+		return fetchFixtureGit(t, f.source, "rev-parse", "HEAD")
+	}
+	first := commit(text.String())
+	// Reproduce an older cache with loose objects so one file can be
+	// removed without also damaging its commit.
+	f.manager.env = append(f.manager.env, "TEST_LOOSE_FETCH=1")
+	if err := f.manager.Fetch(t.Context(), 77, "owner/repo", first, f.base, ""); err != nil {
+		t.Fatal(err)
+	}
+	blob := fetchFixtureGit(t, f.source, "rev-parse", first+":source.txt")
+	if err := os.Remove(filepath.Join(f.cache, "objects", blob[:2], blob[2:])); err != nil {
+		t.Fatal(err)
+	}
+	next := commit(text.String() + "one more line\n")
+	if err := f.manager.Fetch(t.Context(), 77, "owner/repo", next, f.base, ""); err != nil {
+		t.Fatal("a failed download on a damaged cache was not repaired", err)
+	}
+	calls := f.fetchCalls(t)
+	if len(calls) != 3 || suffixAfter(calls[1].Args, "fetch")[1] == "--refetch" || suffixAfter(calls[2].Args, "fetch")[1] != "--refetch" {
+		t.Fatalf("want one ordinary fetch, then one full download: %v", calls)
+	}
+}
+
+func TestFetchDoesNotRepeatAFailedDownloadOnAnIntactCache(t *testing.T) {
+	f := realFetch(t, true, false)
+	if err := f.manager.Fetch(t.Context(), 77, "owner/repo", f.candidate, f.base, ""); !errors.Is(err, errMaterialize) {
+		t.Fatal("failed download accepted", err)
+	}
+	if calls := f.fetchCalls(t); len(calls) != 1 {
+		t.Fatalf("a failed download was repeated: %v", calls)
 	}
 }
 
