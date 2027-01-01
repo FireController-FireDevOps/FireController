@@ -26,6 +26,14 @@ type CapturedCLI struct {
 // source-mismatched results remain inspectable without completed coverage.
 // This is a trusted in-process boundary, never a client evidence-upload API.
 func RetainCLI(ctx context.Context, captures *CaptureStore, engine *reviewexec.Engine, manager *reviewworkspace.Manager, attempt reviewexec.Attempt, workspace reviewworkspace.Workspace, capture reviewprocess.Capture, started, finished time.Time) (CapturedCLI, error) {
+	return retainCLI(ctx, captures, engine, manager, attempt, workspace, capture, started, finished, false)
+}
+
+// retainCLI with interrupted set keeps the capture but never credits it: a
+// run the runner could not see through to a clean end (cancellation, a
+// deadline, unproven process-group exit) can print output that looks
+// complete. It stays inspectable as uncertain execution_interrupted evidence.
+func retainCLI(ctx context.Context, captures *CaptureStore, engine *reviewexec.Engine, manager *reviewworkspace.Manager, attempt reviewexec.Attempt, workspace reviewworkspace.Workspace, capture reviewprocess.Capture, started, finished time.Time, interrupted bool) (CapturedCLI, error) {
 	if captures == nil || engine == nil || manager == nil || attempt.Anchor == nil {
 		return CapturedCLI{}, core.Fail("validation_failed", "Use the admitted attempt and its owned review workspace.", 400)
 	}
@@ -49,7 +57,7 @@ func RetainCLI(ctx context.Context, captures *CaptureStore, engine *reviewexec.E
 	}
 	if !capture.Started {
 		review.Outcome, review.Complete, reason = "failed", false, "process_not_started"
-	} else if capture.Interrupted {
+	} else if interrupted {
 		review.Outcome, review.Complete, reason = "uncertain", false, "execution_interrupted"
 	}
 	exitUnproven := capture.Started && review.Outcome == "completed" && !capture.Exited

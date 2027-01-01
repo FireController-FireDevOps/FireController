@@ -18,7 +18,7 @@ import (
 const (
 	journalEntries = 512
 	journalBases   = 100
-	journalLimit   = journalEntries * (journalBases*65 + 200)
+	journalLimit   = journalEntries * (journalBases*65 + 200 + 2*githubStatusDescriptionLimit)
 )
 
 var journalExternalID = regexp.MustCompile(`^fc-(?:merge-v(?:1:[1-9][0-9]{0,18}:[1-9][0-9]{0,9}|2:[1-9][0-9]{0,18})|head-v1:[1-9][0-9]{0,18}):([a-f0-9]{40})$`)
@@ -28,6 +28,8 @@ type journalEntry struct {
 	SHA        string
 	ExternalID string
 	Basis      string
+	// Summary of the approval last sent, which tells it from an earlier one.
+	Summary string `json:",omitempty"`
 }
 
 // ownerOnly reports a file no other account can use. Windows has no such mode
@@ -66,7 +68,7 @@ func NewReconciler(path string, repositoryID int64) (*Reconciler, error) {
 		if len(match) != 2 || row.SHA != match[1] || !validJournalBasis(row.Basis) || r.ledger[row.SHA].ExternalID != "" {
 			return nil, errors.New("merge gate revocation journal is invalid")
 		}
-		r.ledger[row.SHA] = Check{SHA: row.SHA, ExternalID: row.ExternalID}
+		r.ledger[row.SHA] = Check{SHA: row.SHA, ExternalID: row.ExternalID, Summary: row.Summary}
 		r.bases[row.SHA] = row.Basis
 	}
 	r.recovered = len(rows) != 0
@@ -94,18 +96,23 @@ func validJournalBasis(basis string) bool {
 }
 
 func (r *Reconciler) remember(check Check, basis string) error {
-	old := r.ledger[check.SHA]
-	if old.ExternalID == check.ExternalID && r.bases[check.SHA] == basis {
+	old, known := r.ledger[check.SHA]
+	same := known && old.ExternalID == check.ExternalID && r.bases[check.SHA] == basis
+	if same && old.Summary == check.Summary {
 		return nil
 	}
-	if !validJournalBasis(basis) || old.ExternalID != "" || len(r.ledger) >= journalEntries {
+	if !validJournalBasis(basis) || !same && (known || len(r.ledger) >= journalEntries) {
 		return errors.New("merge gate revocation journal capacity or identity conflict")
 	}
 	r.ledger[check.SHA] = check
 	r.bases[check.SHA] = basis
 	if err := r.save(); err != nil {
-		delete(r.ledger, check.SHA)
-		delete(r.bases, check.SHA)
+		if same {
+			r.ledger[check.SHA] = old
+		} else {
+			delete(r.ledger, check.SHA)
+			delete(r.bases, check.SHA)
+		}
 		return err
 	}
 	return nil
@@ -117,7 +124,7 @@ func (r *Reconciler) save() error {
 	}
 	rows := make([]journalEntry, 0, len(r.ledger))
 	for _, check := range r.ledger {
-		rows = append(rows, journalEntry{check.SHA, check.ExternalID, r.bases[check.SHA]})
+		rows = append(rows, journalEntry{check.SHA, check.ExternalID, r.bases[check.SHA], check.Summary})
 	}
 	dir := filepath.Dir(r.journal)
 	f, err := os.CreateTemp(dir, ".merge-gate-*")
