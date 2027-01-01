@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient, type QueryKey, type UseQueryOptions } from '@tanstack/react-query';
 import { ApiError } from './api';
 import { terminalBrowserSession } from './browser-session';
+import { notifyReadingNavigation } from './reading-position';
 import { TryAgain } from './recovery-notice';
 import type { Page } from './types';
 
@@ -126,7 +127,15 @@ export function LoadMore({ read, label }: { read: PagesRead; label: string }) {
         </p>
       ) : (
         more && (
-          <button type="button" aria-disabled={read.isFetching} onClick={read.more}>
+          <button
+            type="button"
+            aria-disabled={read.isFetching}
+            onClick={() => {
+              // A link may still be holding its target in place. The reader has moved on.
+              notifyReadingNavigation();
+              read.more();
+            }}
+          >
             {read.loadingMore ? 'Loading more…' : `Load more ${label}`}
           </button>
         )
