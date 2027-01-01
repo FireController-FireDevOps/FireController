@@ -29,28 +29,7 @@ const Domain = "operator_variables"
 // value of a variable is its highest retained revision; a NULL value records
 // an unset. Instance-wide rows use the empty project identity.
 func EnsureSchema(ctx context.Context, store *core.Store) error {
-	return store.EnsureCurrentSchema(ctx, Domain, 1, currentSchema, matchSchemaDDL, nil)
-}
-
-var currentSchema = []core.SchemaObject{
-	{Type: "table", Name: "operator_variable_history", Table: "operator_variable_history", SQL: `CREATE TABLE operator_variable_history (
- project_id TEXT NOT NULL,
- key TEXT NOT NULL,
- revision INTEGER NOT NULL CHECK(revision>=1),
- value TEXT,
- actor_id TEXT NOT NULL,
- created_at TEXT NOT NULL,
- PRIMARY KEY(project_id,key,revision)
- )`},
-}
-
-func matchSchemaDDL(actual, expected string) bool {
-	return actual == expected
-}
-
-// SchemaSQL returns the exact storage layout used by startup and backup.
-func SchemaSQL() []string {
-	return []string{currentSchema[0].SQL}
+	return store.EnsureSchema(ctx, Domain)
 }
 
 // Variable is one effective value after resolving a project override over the

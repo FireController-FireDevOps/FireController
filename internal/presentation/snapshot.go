@@ -5,8 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"strconv"
-
-	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
 // ValidateSnapshot checks all retained presentation bindings in the caller's
@@ -17,12 +15,6 @@ func ValidateSnapshot(ctx context.Context, tx *sql.Tx) error {
 		return err
 	}
 	if schema != strconv.Itoa(SchemaVersion) {
-		return unavailable()
-	}
-	if err := core.ValidateWorkerDisplayOrderIndex(ctx, tx, true); err != nil {
-		if contextErr := ctx.Err(); contextErr != nil {
-			return contextErr
-		}
 		return unavailable()
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT project_id FROM project_presentations ORDER BY project_id`)

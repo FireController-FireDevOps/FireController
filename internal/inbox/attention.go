@@ -39,10 +39,6 @@ type Attention struct {
 const PendingAttentionVisibilitySQL = `(m.origin_kind<>'controller' OR NOT EXISTS(
  SELECT 1 FROM inbox_attention a WHERE a.project_id=m.project_id AND a.message_id=m.id AND a.inactive=1))`
 
-// AttentionObservationIndexSQL bounds the lookup of a retained native source
-// observation by its snapshot identity, independent of unrelated event history.
-const AttentionObservationIndexSQL = `CREATE INDEX inbox_attention_observed_snapshot ON events(project_id,resource_id,revision) WHERE event_type='review.observed'`
-
 // PublishControllerAttention publishes the same durable notice and updates the
 // pending projection in its producer's transaction.
 // A generic Hosted stop whose recipient already got the capture notice for the

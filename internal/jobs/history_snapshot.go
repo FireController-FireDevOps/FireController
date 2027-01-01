@@ -30,14 +30,6 @@ func fitsRetainedHistoryState(stateBytes, projectBytes int) bool {
 
 const installedV7ProgressBoundary = "jobs:installed_v7_progress_through_sequence"
 
-// The installed typed-blocker migration kept the original progress archive
-// and wrote a separate blocker-clear entry without a new job revision.
-func RecordInstalledV7ProgressBoundary(ctx context.Context, tx *sql.Tx) error {
-	_, err := tx.ExecContext(ctx, `INSERT INTO metadata(key,value) VALUES(?,CAST(
-	 COALESCE((SELECT seq FROM sqlite_sequence WHERE name='job_progress_history'),0) AS TEXT))`, installedV7ProgressBoundary)
-	return err
-}
-
 func readInstalledV7ProgressBoundary(ctx context.Context, q historySnapshotReader) (int64, error) {
 	var raw string
 	var last int64

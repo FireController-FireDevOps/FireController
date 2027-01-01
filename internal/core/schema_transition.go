@@ -1,9 +1,6 @@
 package core
 
 import (
-	"context"
-	"database/sql"
-
 	"maps"
 	"strings"
 )
@@ -496,53 +493,3 @@ const (
 	// EventAssignmentIndexName is the index assignment replay reads through.
 	EventAssignmentIndexName = "events_assignment_recipient_sequence"
 )
-
-// The methods here let packages that still pass their own table definitions and
-// layout checks start on the one-step database. databaseSchema already created
-// the tables, and MatchesBaselineSchema checks all of them at once, so only the
-// domain's version is checked. They go when those packages drop the leftovers.
-
-// SchemaObject is one table, index or trigger a package still declares.
-type SchemaObject struct{ Type, Name, Table, SQL string }
-
-// EnsureSchemaVersion checks the domain's version; the rest is ignored.
-func (s *Store) EnsureSchemaVersion(ctx context.Context, domain string, _ int, _ []string, _ func(context.Context, *sql.Conn) error) error {
-	return s.EnsureSchema(ctx, domain)
-}
-
-// EnsureCurrentSchema checks the domain's version; the rest is ignored.
-func (s *Store) EnsureCurrentSchema(ctx context.Context, domain string, _ int, _ []SchemaObject, _ func(string, string) bool, _ func(context.Context, *sql.Conn) error) error {
-	return s.EnsureSchema(ctx, domain)
-}
-
-// EnsureCurrentSchemaWithInstall checks the domain's version; the rest is ignored.
-func (s *Store) EnsureCurrentSchemaWithInstall(ctx context.Context, domain string, _ int, _ []SchemaObject, _ func(string, string) bool, _, _ func(context.Context, *sql.Conn) error) error {
-	return s.EnsureSchema(ctx, domain)
-}
-
-// ValidateSchemaObjects accepts everything: the whole layout was compared already.
-func ValidateSchemaObjects(context.Context, interface {
-	QueryRowContext(context.Context, string, ...any) *sql.Row
-}, string, []SchemaObject, func(string, string) bool) error {
-	return nil
-}
-
-// OAuthSchemaInstalled is always true: every database has the sign-in tables.
-func OAuthSchemaInstalled(context.Context, interface {
-	QueryRowContext(context.Context, string, ...any) *sql.Row
-}) (bool, error) {
-	return true, nil
-}
-
-// EventJobReadyIndexName names the index that finds a job's latest ready event.
-const EventJobReadyIndexName = "events_job_ready_resource_sequence"
-
-// PresentationWorkerDisplayNameIndexSQL is the index that sorts workers by name.
-const PresentationWorkerDisplayNameIndexSQL = `CREATE INDEX workers_project_display_name ON workers(project_id,lower(name),id)`
-
-// ValidateWorkerDisplayOrderIndex accepts everything: the whole layout was compared already.
-func ValidateWorkerDisplayOrderIndex(context.Context, interface {
-	QueryRowContext(context.Context, string, ...any) *sql.Row
-}, bool) error {
-	return nil
-}

@@ -177,7 +177,7 @@ func reportIssue(store *core.Store) http.HandlerFunc {
 		}
 		subject = short(subject, 160)
 		partition, identity := healthidentity.Report(scope.ProjectID, worker, kind, body.Reference)
-		raw, err := store.Mutate(r.Context(), scope, core.Mutation{Operation: reportOperation, Target: worker + ":" + kind, Key: key, Request: body, Authorize: func(ctx context.Context, tx *sql.Tx) error {
+		raw, err := store.Mutate(r.Context(), scope, core.Mutation{Operation: "instance.health.report", Target: worker + ":" + kind, Key: key, Request: body, Authorize: func(ctx context.Context, tx *sql.Tx) error {
 			if worker == scope.WorkerID {
 				return nil
 			}

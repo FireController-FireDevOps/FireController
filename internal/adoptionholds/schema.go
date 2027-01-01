@@ -30,5 +30,5 @@ func SchemaSQL() []string {
 }
 
 func EnsureSchema(ctx context.Context, store *core.Store) error {
-	return store.EnsureSchemaVersion(ctx, "review_adoption_obligations", 2, SchemaSQL(), nil)
+	return store.EnsureSchema(ctx, "review_adoption_obligations")
 }

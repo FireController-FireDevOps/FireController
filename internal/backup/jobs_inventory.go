@@ -159,7 +159,7 @@ func validateJobsOwnedRows(ctx context.Context, tx *sql.Tx) error {
 	if err := validateJobChangeEntries(ctx, tx); err != nil {
 		return err
 	}
-	if err := jobs.ValidateTypedWaitAuditSnapshot(ctx, tx, true); err != nil {
+	if err := jobs.ValidateTypedWaitAuditSnapshot(ctx, tx); err != nil {
 		return jobsInventoryReadError(ctx, err)
 	}
 	return nil

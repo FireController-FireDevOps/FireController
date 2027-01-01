@@ -13,52 +13,14 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
 
-// The Jobs-owned side table is linked to the exact retained audit event.
-// No job history or public event projection includes its reason.
-const typedWaitAuditV1Schema = `CREATE TABLE job_typed_wait_audit_v1 (
-	event_sequence INTEGER PRIMARY KEY REFERENCES events(sequence) ON DELETE CASCADE,
-	reason BLOB NOT NULL CHECK(typeof(reason)='blob' AND length(reason) BETWEEN 1 AND 4096)
-)`
-
+// The side table is linked to the exact retained audit event. No job history
+// or public event projection includes its reason.
 const TypedWaitAuditDomain = "job_typed_wait_audit"
-const TypedWaitAuditSchemaVersion = 1
-const TypedWaitAuditTable = "job_typed_wait_audit_v1"
-
-var typedWaitAuditObjects = []core.SchemaObject{
-	{Type: "table", Name: TypedWaitAuditTable, Table: TypedWaitAuditTable, SQL: typedWaitAuditV1Schema},
-}
-
-// EnsureTypedWaitAuditSchema provisions the additive domain during exclusive
-// Jobs startup. Inactive backup inventory never invokes this installer.
-func EnsureTypedWaitAuditSchema(ctx context.Context, store *core.Store) error {
-	return store.EnsureCurrentSchema(ctx, TypedWaitAuditDomain, TypedWaitAuditSchemaVersion, typedWaitAuditObjects, matchJobsDDL,
-		func(ctx context.Context, conn *sql.Conn) error { return validateTypedWaitAuditV1(ctx, conn) })
-}
-
-func TypedWaitAuditSchemaSQL() []string { return []string{typedWaitAuditV1Schema} }
 
 // ValidateTypedWaitAuditSnapshot is for inactive backup inventory only. It
-// never surfaces reason bytes and never upgrades a predecessor snapshot.
-func ValidateTypedWaitAuditSnapshot(ctx context.Context, q interface {
-	typedWaitAuditQuery
-	QueryRowContext(context.Context, string, ...any) *sql.Row
-}, installed bool) error {
-	if installed {
-		return validateTypedWaitAuditV1(ctx, q)
-	}
-	var marker bool
-	err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM events
- WHERE event_type='job.blocker_cleared' AND
- CASE WHEN typeof(payload_json)='text' AND octet_length(payload_json)<=?*octet_length('a')
-           AND json_valid(payload_json) THEN json_type(payload_json,'$.reason_storage') IS NOT NULL ELSE 0 END
-)`, core.MaxEventPayloadBytes).Scan(&marker)
-	if err != nil {
-		return err
-	}
-	if marker {
-		return errTypedWaitAuditV1
-	}
-	return nil
+// never surfaces reason bytes.
+func ValidateTypedWaitAuditSnapshot(ctx context.Context, q typedWaitAuditQuery) error {
+	return validateTypedWaitAuditV1(ctx, q)
 }
 
 const waitAuditKind = "job.blocker_cleared"

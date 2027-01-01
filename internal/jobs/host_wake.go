@@ -34,7 +34,7 @@ func hostWakeCutoff(now time.Time) string {
 
 // Startup installs this exact partial index before serving requests. Pin it so
 // replay and exact revalidation cannot choose a repeated project-wide scan.
-const hostWakeNoNewerReady = `NOT EXISTS (SELECT 1 FROM events newer INDEXED BY ` + core.EventJobReadyIndexName + ` WHERE newer.project_id=e.project_id
+const hostWakeNoNewerReady = `NOT EXISTS (SELECT 1 FROM events newer INDEXED BY events_job_ready_resource_sequence WHERE newer.project_id=e.project_id
         AND newer.resource_id=e.resource_id AND newer.event_type='job.ready' AND newer.sequence>e.sequence)`
 
 const hostWakeLiveEvent = ` AND (e.event_type='message.sent' AND EXISTS (

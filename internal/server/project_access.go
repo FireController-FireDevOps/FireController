@@ -128,14 +128,7 @@ func (a *api) listCredentials(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		oauthInstalled, err := core.OAuthSchemaInstalled(ctx, tx)
-		if err != nil {
-			return err
-		}
-		oauthClient := "''"
-		if oauthInstalled {
-			oauthClient = `COALESCE((SELECT oc.client_name FROM oauth_grants o JOIN oauth_clients oc ON oc.client_id=o.client_id WHERE o.credential_id=c.id AND o.revoked=0 LIMIT 1),'')`
-		}
+		const oauthClient = `COALESCE((SELECT oc.client_name FROM oauth_grants o JOIN oauth_clients oc ON oc.client_id=o.client_id WHERE o.credential_id=c.id AND o.revoked=0 LIMIT 1),'')`
 		rows, err := tx.QueryContext(ctx, `SELECT c.id,g.can_read,g.can_write,g.can_manage,
 			EXISTS(SELECT 1 FROM connector_credentials b WHERE b.credential_id=c.id),`+oauthClient+`,
 			COALESCE((SELECT l.label FROM credential_labels l WHERE l.credential_id=c.id),'')
