@@ -23,6 +23,22 @@
   margin-left: 6px;
   vertical-align: middle;
 }
+/* Map states may contain existing prose, so reserve a wrapping row of its own. */
+.landing-state {
+  min-width: 0;
+  color: var(--landing-soft);
+  font-size: var(--text-m);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.landing .landing-state > .chip {
+  display: inline-block;
+  box-sizing: border-box;
+  max-width: 100%;
+  margin-left: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 
 /* One dark panel: the goal, the numbers, the road there and the last weeks. */
 .landing-goal {
@@ -50,6 +66,10 @@
   max-width: 18ch;
   margin: 6px 0 12px;
   font-size: clamp(2rem, 4.4vw, 3.4rem);
+}
+.landing .landing-goal .landing-state {
+  margin-bottom: 10px;
+  color: #f6e4de;
 }
 .landing-goal .editorial-markdown {
   max-width: 66ch;
@@ -295,10 +315,15 @@
 .landing :is(.landing-areas, .landing-pieces) h4 {
   font-size: 1.15rem;
   letter-spacing: -0.02em;
+  overflow-wrap: anywhere;
 }
 .landing-count {
   color: var(--landing-soft);
   font-size: var(--text-m);
+}
+.landing .landing-areas .landing-state {
+  grid-column: 1 / -1;
+  margin-top: 6px;
 }
 .landing-count strong {
   color: var(--landing-accent);
@@ -341,6 +366,9 @@
   align-items: baseline;
   justify-content: space-between;
   gap: 12px;
+}
+.landing-pieces header > h4 {
+  min-width: 0;
 }
 .landing-pieces header > span {
   flex: none;

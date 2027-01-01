@@ -222,11 +222,11 @@ func projectMapDefinitions() []definition {
 		properties := schema["properties"].(map[string]any)
 		for name, description := range map[string]string{
 			"description": "Optional purpose and high-level context; detailed execution belongs in linked jobs.",
-			"state":       "Optional short project-level state; omit when narrative or phases already suffice.",
+			"state":       "Optional status label (one to three words); put detail in description. Omit if narrative or phases suffice.",
 			"where":       "Optional current high-level position; omit facts already covered by description or linked jobs.",
 			"next":        "Optional next project milestone; avoid copying job steps or checklist text.",
 			"trigger":     "Optional return-point reconsideration condition; actionable reminders belong in notes or jobs.",
-			"placement":   "Shows a workstream at the top of the Project page. goal: where the project is heading, one per project. piece: a big piece of work. area: a part of the project and how far along it is. Phase states are then fixed: done, now, next or later for a goal or piece, with an optional short note after \": \"; not started, partly built, proven or finished for an area. state shows as a label, such as Draft.",
+			"placement":   "Shows a workstream at the top of the Project page. goal: where the project is heading, one per project. piece: a big piece of work. area: a part of the project and how far along it is. Phase states are then fixed: done, now, next or later for a goal or piece, with an optional short note after \": \"; not started, partly built, proven or finished for an area. Entry state is a one-to-three-word label, such as Draft; put detail in description.",
 			"phases":      "Optional named milestones; operational steps belong in job checklists. Retain existing phase IDs.",
 		} {
 			properties[name].(map[string]any)["description"] = description
