@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
@@ -568,6 +569,50 @@ func TestGitHubAppRecoversFromASuccessThatNeverLanded(t *testing.T) {
 	}
 	if err := client.app.Publish(t.Context(), "owner/repo", success); err != nil || current.State != "success" {
 		t.Fatal("the lost success still blocks approval", err, current)
+	}
+}
+
+// A success sent just before a restart can land after the next process's first
+// pass, so a journaled approval GitHub does not show yet keeps its wait.
+func TestGitHubAppKeepsWaitingForALostSuccessAfterARestart(t *testing.T) {
+	gate, err := NewReconciler(filepath.Join(t.TempDir(), "gate.json"), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	success := comparisonCheck(1, githubTestSHA)
+	success.Conclusion = "success"
+	if err := gate.remember(success, strings.Repeat("a", 64)); err != nil {
+		t.Fatal(err)
+	}
+	held := comparisonCheck(1, githubTestSHA)
+	held.Summary = "Held"
+	current, writes := githubTestStatus(comparisonCheck(1, githubTestSHA)), 0
+	client := newGitHubTestFixture(t, func(request *http.Request) (*http.Response, error) {
+		if request.Method == http.MethodGet {
+			return githubTestInventory(t, current), nil
+		}
+		writes++
+		var posted statusPayload
+		readGitHubTestRequest(t, request, &posted)
+		current = githubStatus{statusPayload: posted, ID: 130, Creator: githubTestActor}
+		return githubTestResponse(t, http.StatusCreated, current), nil
+	})
+	client.app.Recover("Owner/Repo", gate)
+	if err := client.app.Publish(t.Context(), "owner/repo", held); err == nil || writes != 0 {
+		t.Fatal("posted a hold that the lost success could still replace", err, writes)
+	}
+	landed := githubTestStatus(success)
+	landed.ID, current = 120, landed
+	if err := client.app.Publish(t.Context(), "owner/repo", held); err != nil || current.State != "pending" {
+		t.Fatal("a success GitHub shows was not taken back", err, current)
+	}
+
+	// One that never landed stops blocking after the same limit.
+	current, writes = githubTestStatus(comparisonCheck(1, githubTestSHA)), 0
+	client.app.Recover("owner/repo", gate)
+	client.now = client.now.Add(unknownWriteLimit)
+	if err := client.app.Publish(t.Context(), "owner/repo", held); err != nil || writes != 1 {
+		t.Fatal("the wait outlived its limit", err, writes)
 	}
 }
 

@@ -36,11 +36,16 @@ func TestImportedMessagesStayMarkedAndKept(t *testing.T) {
 		if len(items) != want {
 			t.Fatalf("%s: want %d messages, got %d", where, want, len(items))
 		}
+		seen := map[string]bool{}
 		for _, item := range items {
 			var id string
 			if err := json.Unmarshal(item["id"], &id); err != nil {
 				t.Fatal(err)
 			}
+			if seen[id] {
+				t.Fatalf("%s: message %s is listed twice", where, id)
+			}
+			seen[id] = true
 			value, present := item["historical_import"]
 			if mark, known := marked[id]; !known || present != mark || present && string(value) != "true" {
 				t.Fatalf("%s: wrong mark on %s: %s", where, id, value)
