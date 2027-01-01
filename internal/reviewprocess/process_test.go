@@ -1101,10 +1101,14 @@ printf '%%s' %q`, started, release, usageJSON("owner/repo", "owner", 1, 3, 0, 36
 
 func TestRefusedAllowanceWithdrawsOlderPermitsOfTheSameRepository(t *testing.T) {
 	positive := usageJSON("owner/repo", "owner", 1, 4, 0, 10)
-	for _, tc := range []struct{ name, answer, code string }{
-		{"exhausted", usageJSON("owner/repo", "owner", 0, 4, 5, 10), "rate_limited"},
-		{"billing active", strings.Replace(positive, `"usageBillingStatus":"inactive"`, `"usageBillingStatus":"active"`, 1), "usage_unavailable"},
-		{"billing active, quota unknown", `{"type":"status","phase":"usage","status":"partial","organization":"owner","includedReviews":{"state":"unavailable","reason":"lookup_failed"},"billingPeriod":{"state":"available","usageBillingStatus":"active"}}`, "usage_unavailable"},
+	for _, tc := range []struct {
+		name, answer, code string
+		exit               int
+	}{
+		{"exhausted", usageJSON("owner/repo", "owner", 0, 4, 5, 10), "rate_limited", 0},
+		{"billing active", strings.Replace(positive, `"usageBillingStatus":"inactive"`, `"usageBillingStatus":"active"`, 1), "usage_unavailable", 0},
+		{"billing active, quota unknown", `{"type":"status","phase":"usage","status":"partial","organization":"owner","includedReviews":{"state":"unavailable","reason":"lookup_failed"},"billingPeriod":{"state":"available","usageBillingStatus":"active"}}`, "usage_unavailable", 0},
+		{"billing active, quota unknown and exit one", `{"type":"status","phase":"usage","status":"partial","organization":"owner","includedReviews":{"state":"unavailable","reason":"lookup_failed"},"billingPeriod":{"state":"available","usageBillingStatus":"active"}}`, "usage_unavailable", 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newProcessFixture(t)
@@ -1116,7 +1120,7 @@ func TestRefusedAllowanceWithdrawsOlderPermitsOfTheSameRepository(t *testing.T) 
 				t.Fatal(err)
 			}
 			r := f.runner(t, fmt.Sprintf(`[ "$1" = usage ] || exit 99
-case "$PWD" in */attempt_2) printf '%%s' %q ;; *) printf '%%s' %q ;; esac`, tc.answer, positive))
+case "$PWD" in */attempt_2) printf '%%s' %q; exit %d ;; *) printf '%%s' %q ;; esac`, tc.answer, tc.exit, positive))
 			if _, err := r.Usage(t.Context(), f.workspace, "owner/repo", "owner"); err != nil {
 				t.Fatal(err)
 			}

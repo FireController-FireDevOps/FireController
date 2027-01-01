@@ -298,10 +298,15 @@ func (r *Runner) readUsage(ctx context.Context, workspace reviewworkspace.Worksp
 		if errors.Is(err, errUsageLookupFailed) {
 			return Usage{}, &Error{Code: "usage_unavailable", FailureStage: FailureStageLookupFailed}
 		}
+		// A partial report may exit 1. It cannot grant a permit, but an
+		// explicit billing refusal still withdraws earlier permits.
+		var refusal *Error
+		if errors.As(err, &refusal) && refusal.billingActive {
+			return Usage{}, &Error{Code: "usage_unavailable", FailureStage: FailureStageResponseUnproven, billingActive: true}
+		}
 		if result.capture.ExitCode == 0 {
 			if err != nil {
-				var refusal *Error
-				return Usage{}, &Error{Code: "usage_unavailable", FailureStage: FailureStageResponseUnproven, billingActive: errors.As(err, &refusal) && refusal.billingActive}
+				return Usage{}, &Error{Code: "usage_unavailable", FailureStage: FailureStageResponseUnproven}
 			}
 			return usage, nil
 		}
