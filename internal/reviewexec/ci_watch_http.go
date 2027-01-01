@@ -214,7 +214,7 @@ func (e *Engine) ciWatchHTTP(w http.ResponseWriter, r *http.Request) {
 		pulls := map[int64]gateHoldPull{}
 		for _, item := range result.Targets {
 			if slices.ContainsFunc(item.Checks, func(c SourceCIContext) bool { return gateUnsettled(c.Context, c.State) }) {
-				pulls[item.PullNumber] = gateHoldPull{base: item.BaseRef, delivery: item.GateRef}
+				pulls[item.PullNumber] = gateHoldPull{head: item.ObservedHeadSHA, base: item.BaseRef, delivery: item.GateRef}
 			}
 		}
 		holds := e.readMergeGateHolds(r.Context(), scope, pulls)

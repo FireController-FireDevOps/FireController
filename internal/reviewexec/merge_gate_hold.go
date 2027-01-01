@@ -1,6 +1,7 @@
 package reviewexec
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -57,11 +58,12 @@ func MergeGateHoldText(reasons []string) (text string, failed bool) {
 // Phrases shown when the gate has no review reason to hold the PR.
 const (
 	mergeGateHoldUnqueued = "not on the review queue, so the merge gate does not assess it"
-	mergeGateHoldNextPass = "review work is settled; the merge gate posts on its next pass (every 3 minutes) once the other required checks pass"
+	mergeGateHoldNextPass = "review work is settled. Check the gate status on GitHub's test merge. The gate normally rechecks every 3 minutes."
 )
 
 // gateHoldPull is the comparison a gate hold explains.
 type gateHoldPull struct {
+	head string
 	base string
 	// delivery is the repository's default branch, the only one the gate
 	// covers. Empty means the reader does not know it.
@@ -72,6 +74,22 @@ type gateHoldPull struct {
 // it covers only PRs based on the default branch.
 func mergeGateHoldStacked(base, delivery string) string {
 	return fmt.Sprintf("the merge gate only assesses PRs based on %s, and this one is based on %s: once the PRs below it have merged, change its base to %s", delivery, base, delivery)
+}
+
+// lastGateHold describes a previous decision, never a fresh CI verdict.
+// A push or retarget makes that explanation irrelevant.
+func (e *Engine) lastGateHold(project string, number int64, pull gateHoldPull) string {
+	e.mergeGates.mu.Lock()
+	defer e.mergeGates.mu.Unlock()
+	watch := e.mergeGates.projects[project]
+	if watch == nil || pull.head == "" || pull.base == "" {
+		return ""
+	}
+	state := watch.states[number]
+	if state.Approved || state.Head != pull.head || state.Base != pull.base {
+		return ""
+	}
+	return cmp.Or(state.Refused, state.Holding)
 }
 
 // mergeGateHold says why the gate has not passed a PR, from the same base and
@@ -102,10 +120,13 @@ func (e *Engine) mergeGateHold(ctx context.Context, tx *sql.Tx, project string, 
 		}
 		return stacked, nil
 	}
-	if text == "" {
-		return mergeGateHoldNextPass, nil
+	if text != "" {
+		return "held: " + text, nil
 	}
-	return "held: " + text, nil
+	if reason := e.lastGateHold(project, number, pull); reason != "" {
+		return "last merge gate check: " + reason, nil
+	}
+	return mergeGateHoldNextPass, nil
 }
 
 // storedDeliveryBranch reads the default branch kept with the PR's last source
