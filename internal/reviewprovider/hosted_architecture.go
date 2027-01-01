@@ -27,6 +27,7 @@ const standingArchitectureStatus = "Architecture findings still apply to this re
 
 var architectureReviewHeader = regexp.MustCompile(`^### Architecture review \(([1-9][0-9]{0,2})\)$`)
 var architectureRowBadge = regexp.MustCompile(`^<sub><picture>.*alt="(Trivial|Minor|Major|Critical)".*</picture></sub> (.+)$`)
+var architectureExampleTag = regexp.MustCompile(`(?i)</?(?:pre|code|blockquote)(?:[ \t>]|$)`)
 var architectureFence = regexp.MustCompile("^(?:`{3,}|~{3,})")
 var architectureStandingItem = regexp.MustCompile(`^- \*\*(Trivial|Minor|Major|Critical) · ([a-z][a-z -]{0,40}) · ([a-z][a-z -]{0,40}):\*\* (.+)$`)
 
@@ -358,15 +359,26 @@ func withoutInlineArchitectureContext(body string) (string, bool) {
 // when a declared count disagrees with its rows or a row cannot be read.
 func legacyArchitectureRows(body string) (rows []ArchitectureFinding, ok bool) {
 	declared, inRow, fence := -1, false, ""
+	exampleDepth := 0
 	var row []string
 	for _, raw := range strings.Split(body, "\n") {
 		line := strings.TrimSuffix(raw, "\r")
 		trimmed := strings.TrimSpace(line)
 		// Code inside a row is part of what the finding says.
 		code := fence != ""
+		if !code {
+			code = exampleDepth > 0
+			for _, tag := range architectureExampleTag.FindAllString(trimmed, -1) {
+				if strings.HasPrefix(tag, "</") {
+					exampleDepth = max(0, exampleDepth-1)
+				} else {
+					exampleDepth++
+				}
+			}
+		}
 		if marks := architectureFence.FindString(trimmed); !code {
 			fence, code = marks, marks != ""
-		} else if strings.HasPrefix(marks, fence) && marks == trimmed {
+		} else if fence != "" && strings.HasPrefix(marks, fence) && marks == trimmed {
 			fence = ""
 		}
 		if code {
