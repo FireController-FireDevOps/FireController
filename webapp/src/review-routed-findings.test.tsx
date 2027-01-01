@@ -228,7 +228,7 @@ describe('current routed findings', () => {
     expect(html).toContain('aria-expanded="false"');
     expect(html).not.toContain('Finding details and proof');
     expect(html).not.toContain('→');
-    expect(html).toContain('>Load more routed findings</button>');
+    expect(html).toMatch(/aria-disabled="false"[^>]*>Load more routed findings<\/button>/u);
     expect(html).not.toMatch(/snapshot=|review_route_|review_evidence_|original bytes|<pre/);
     expect(f.api.reviewRoute).not.toHaveBeenCalled();
     expect(f.api.reviewObligation).not.toHaveBeenCalled();

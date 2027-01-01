@@ -168,7 +168,7 @@ describe('Opt-in health issue browser', () => {
     });
     expect(html).toContain(`/health/${open.id}?status=resolved`);
     expect(html).not.toContain('Resolve issue');
-    expect(html).not.toContain('Loading more');
+    expect(html).toMatch(/aria-disabled="false"[^>]*>Load more health issues</u);
   });
 
   it('preserves next on a filtered-empty page without surfacing the associated issue', () => {
@@ -185,7 +185,7 @@ describe('Opt-in health issue browser', () => {
     expect(html).toContain('No open issues.');
     expect(html).not.toContain(open.id);
     expect(html).toContain('>Load more health issues</button>');
-    expect(html).not.toContain('Loading more');
+    expect(html).toMatch(/aria-disabled="false"[^>]*>Load more health issues</u);
   });
 
   it('pages platform faults from any project, and nothing without access', () => {
