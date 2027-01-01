@@ -26,9 +26,15 @@ function groupWaits(jobs: DeliveryJob[]) {
 
 function waitLabel(wait: DeliveryWait) {
   switch (wait.kind) {
+    case 'job_changed':
+      return 'Waiting for a change to ' + wait.label;
     case 'job':
     case 'person':
       return wait.label;
+    case 'date':
+      return 'Waiting for a date';
+    case 'codex_usage':
+      return 'Waiting for Codex usage for ' + wait.label;
     case 'command':
       return 'Commands running';
     case 'ci':

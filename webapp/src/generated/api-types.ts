@@ -137,6 +137,7 @@ export interface JobBlocker {
   id: string;
   kind: string;
   job_id?: string;
+  since_revision?: number;
   pull_number?: number;
   worker_id?: string;
   text?: string;
@@ -1864,7 +1865,7 @@ export const apiShapes = {
   InboxPage: { items: '[]@InboxItem', cursor: '?s', has_more: 'b' },
   InboxSnapshot: { inbox: '@InboxPage', event_cursor: 's' },
   Job: { id: 's', project_id: 's', title: 's', brief: 's', worker_id: 's', status: 's', revision: 'i', created_at: 's', updated_at: 's', progress: '@JobProgress', checklist: '@JobChecklistSummary', notes: '@NotePage', blockers: '[]@JobBlocker', quiet_timeout_seconds: 'i', created_by: '?@JobWriter', instructions_by: '?@JobWriter', questions: '?[]@JobQuestion', files: '?[]@JobFile', finish: '?@JobFinish', work: '?@JobWork', summary_revision: '?i', asked_by: '?@QuestionUser', show_visitors: '?b' },
-  JobBlocker: { id: 's', kind: 's', job_id: '?s', pull_number: '?i', worker_id: '?s', text: '?s', command_id: '?s', host: '?s', until: '?s' },
+  JobBlocker: { id: 's', kind: 's', job_id: '?s', since_revision: '?i', pull_number: '?i', worker_id: '?s', text: '?s', command_id: '?s', host: '?s', until: '?s' },
   JobChange: { job_id: 's', title: 's', body: 's', at: 's', at_is_latest_possible_start: '?b', size: '?s' },
   JobChanges: { project_id: 's', days: 'i', items: '[]@JobChange', truncated: '?b' },
   JobCheck: { matches: 'b', note: 's', worker_id: 's', same_worker: 'b', created_at: 's' },

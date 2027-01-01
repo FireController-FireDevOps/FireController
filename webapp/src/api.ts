@@ -886,14 +886,17 @@ function validDelivery(value: unknown, project: string, options: DeliveryOptions
           job.waits.length > 41 ||
           !job.waits.every((w) => {
             switch (w.kind) {
+              case 'job_changed':
               case 'job':
                 return retainedJobID(w.target) && displayName(w.label);
               case 'person':
+              case 'codex_usage':
                 return retainedPrimaryID(w.target) && displayName(w.label);
               case 'ci':
               case 'pr_merged':
                 return /^[1-9]\d{0,9}$/u.test(w.target);
               case 'text':
+              case 'date':
               case 'command':
                 return !w.target && !w.label;
               default:

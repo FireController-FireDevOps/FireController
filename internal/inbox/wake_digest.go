@@ -25,7 +25,16 @@ const wakeForwarded = `EXISTS (
  SELECT 1 FROM events WHERE project_id=m.project_id AND resource_id=m.id AND ` + forwardingEvent + `)`
 
 const wakeActive = `((coalesce(a.inactive,0)=0 AND coalesce(c.inactive,0)=0) OR ` + wakeForwarded + `)`
-const wakeAudible = ` AND (coalesce(c.quiet,0)=0 OR ` + wakeForwarded + `)`
+
+// An unread job notice remains readable. If a hold interrupted its reminder
+// clock, let the job's next scheduled delivery re-enable inbox wakes. Using
+// wall time here would trigger a backlog wake as soon as usage returns.
+const wakeAudible = ` AND (coalesce(c.quiet,0)=0 OR ` + wakeForwarded + `)
+ AND (coalesce(a.kind,'')<>'health' OR NOT EXISTS(
+ SELECT 1 FROM instance_health_issues i JOIN job_usage_holds h ON h.project_id=i.project_id
+ AND h.job_id=substr(i.subject,length(i.project_id)+2)
+ WHERE i.id=a.operation_id AND i.project_id=m.project_id AND i.kind IN ('job_quiet','job_blocked')
+ AND h.until_unix>h.started_unix AND h.until_unix>unixepoch(substr(max(i.notified_at,i.last_reminder_at),1,19))))`
 
 const wakeDigestRepeatLimit = 3
 

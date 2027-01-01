@@ -43,6 +43,7 @@ func TestJobDependenciesCLITransport(t *testing.T) {
 		{"omitted", []string{"--next", "Continue"}, `{"expected_revision":7,"progress":{"next":"Continue"}}`},
 		{"job", []string{"--add-blocker", `{"kind":"job","job_id":"job-first"}`}, `{"expected_revision":7,"add_blocker":{"kind":"job","job_id":"job-first"}}`},
 		{"ci", []string{`--add-blocker={"kind":"ci","pull_number":42}`}, `{"expected_revision":7,"add_blocker":{"kind":"ci","pull_number":42}}`},
+		{"date", []string{"--status", "parked", "--add-blocker", `{"kind":"date","until":"2027-01-01T12:34:56Z"}`}, `{"expected_revision":7,"status":"parked","add_blocker":{"kind":"date","until":"2027-01-01T12:34:56Z"}}`},
 		{"clear", []string{"--clear-blocker", "blocker-one", "--clear-reason", "Yes"}, `{"expected_revision":7,"clear_blocker":{"id":"blocker-one","reason":"Yes"}}`},
 		{"quiet", []string{"--quiet-timeout-seconds", "3600", "--evidence", "proof:one"}, `{"expected_revision":7,"quiet_timeout_seconds":3600,"progress":{"evidence":["proof:one"]}}`},
 		{"done when", []string{"--done-when", "People use it", "--needs-check", "true"}, `{"expected_revision":7,"done_when":"People use it","needs_check":true}`},

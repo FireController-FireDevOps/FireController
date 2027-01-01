@@ -272,6 +272,16 @@ func insertJob(ctx context.Context, tx *sql.Tx, scope core.Scope, req createRequ
 		created.Brief, created.WorkerID, created.Status, now, now); err != nil {
 		return receipt{}, err
 	}
+	if created.WorkerID != "" {
+		if err := core.RefreshJobUsage(ctx, tx, created.ProjectID, created.ID, time.Now()); err != nil {
+			return receipt{}, err
+		}
+	}
+	if created.Status == "parked" {
+		if err := parkedWaitChanged(ctx, tx, created, nil, nil, time.Now()); err != nil {
+			return receipt{}, err
+		}
+	}
 	if err := seedEmptyProgress(ctx, tx, created); err != nil {
 		return receipt{}, err
 	}
@@ -737,6 +747,9 @@ func applyJobChange(ctx context.Context, tx *sql.Tx, scope core.Scope, jobID str
 		return receipt{}, err
 	}
 	finalClear := len(before) > 0 && len(entries) == 0
+	if next.Status != "parked" && next.Status != "completed" && len(entries) > 0 && entries[0].Kind == jobblocker.Idea {
+		return receipt{}, invalidBlocker("Clear the idea when starting the job.")
+	}
 	if next.Status == "active" && len(entries) > 0 {
 		next.Status = "blocked"
 	} else if finalClear && req.Status == nil && next.Status == "blocked" {
@@ -887,12 +900,27 @@ func applyJobChange(ctx context.Context, tx *sql.Tx, scope core.Scope, jobID str
 			return receipt{}, err
 		}
 	}
+	if (current.Status == "parked" || next.Status == "parked") && (next.Status != current.Status || len(before) != len(entries)) {
+		if err := parkedWaitChanged(ctx, tx, next, entries, resolution, changedAt); err != nil {
+			return receipt{}, err
+		}
+	}
 	if finalClear && next.Status == "active" && !told {
 		if err := recordUnblockMessage(ctx, tx, scope, next, resolution); err != nil {
 			return receipt{}, err
 		}
 	} else if resolution != nil && next.Status == "blocked" {
 		if err := recordCommandEnded(ctx, tx, scope, next, resolution); err != nil {
+			return receipt{}, err
+		}
+	}
+	// Track the new worker and any named waits before opening a notice.
+	if next.Status == "completed" {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM job_usage_holds WHERE project_id=? AND job_id=?`, scope.ProjectID, jobID); err != nil {
+			return receipt{}, err
+		}
+	} else if current.WorkerID != next.WorkerID || current.Status != next.Status || len(before) != len(entries) {
+		if err := core.RefreshJobUsage(ctx, tx, scope.ProjectID, jobID, changedAt); err != nil {
 			return receipt{}, err
 		}
 	}

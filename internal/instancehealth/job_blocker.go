@@ -35,8 +35,14 @@ func UpdateJobBlocker(ctx context.Context, tx *sql.Tx, scope core.Scope, job str
 	if err != nil || owner == "" {
 		return err
 	}
-	return observe(ctx, tx, operators{}, time.Now(), observation{
-		kind: jobBlockedKind, subject: subject, severity: "warning",
+	now := time.Now()
+	held, err := jobHeld(ctx, tx, scope.ProjectID, job, now)
+	if err != nil {
+		return err
+	}
+	return observe(ctx, tx, operators{}, now, observation{
+		deferOpeningNotice: held,
+		kind:               jobBlockedKind, subject: subject, severity: "warning",
 		detail:  fmt.Sprintf("Job %s needs help. Read its current blocker with job_read (CLI: fc jobs read %s).", job, job),
 		project: scope.ProjectID, recipient: owner, excludedWorker: scope.WorkerID,
 	})
@@ -77,4 +83,18 @@ func refreshJobBlockerOwner(ctx context.Context, tx *sql.Tx, issue *Issue, at st
 	}
 	issue.Recipient = owner
 	return err
+}
+
+func jobHeld(ctx context.Context, tx *sql.Tx, project, job string, now time.Time) (bool, error) {
+	var held bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM job_usage_holds WHERE project_id=? AND job_id=? AND until_unix>?)`, project, job, now.Unix()).Scan(&held)
+	return held, err
+}
+
+// Use the real delivery time as the lower bound. Earlier pauses must not
+// lengthen later reminders, and the delivery history must stay accurate.
+func jobUsageDelay(ctx context.Context, tx *sql.Tx, project, job string, since int64) (time.Duration, error) {
+	var seconds int64
+	err := tx.QueryRowContext(ctx, `SELECT coalesce(sum(until_unix-max(started_unix,?3)),0) FROM job_usage_holds WHERE project_id=?1 AND job_id=?2 AND until_unix>?3`, project, job, since).Scan(&seconds)
+	return time.Duration(seconds) * time.Second, err
 }

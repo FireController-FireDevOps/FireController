@@ -23,8 +23,8 @@ import (
 var managementSQL = presentation.WorkerOrderCTE + `,
  work AS MATERIALIZED (
  SELECT j.id,j.worker_id,j.status,
- (` + jobblocker.StandingWaitSQL + ` OR (j.status<>'parked' AND ` + jobblocker.LiveWaitSQL + `)) AS waiting,
- (?3 >= ` + jobblocker.QuietSinceSQL + ` + coalesce(nullif(c.quiet_timeout_seconds,0),?4)) AS quiet
+ ((j.status='active' AND ?3<` + jobblocker.HoldUntilSQL + `) OR ` + jobblocker.StandingWaitSQL + ` OR (j.status<>'parked' AND ` + jobblocker.LiveWaitSQL + `)) AS waiting,
+ (?3 >= ` + jobblocker.QuietSinceSQL + ` + ` + jobblocker.QuietDelaySQL + ` + coalesce(nullif(c.quiet_timeout_seconds,0),?4)) AS quiet
  FROM jobs j LEFT JOIN job_wait_clocks c ON c.project_id=j.project_id AND c.job_id=j.id
  WHERE j.project_id=?2 AND j.status<>'completed'
  ),

@@ -32,7 +32,7 @@ The reasons for dropping a job are `redundant`, `replaced` (with `replaced_by`, 
 `result` has two parts, written once at the end by the worker that finishes the job:
 
 - `delivered`: what there is now that there wasn't before.
-- `how_checked`: how the worker knows it works. It can be left out, and the job then shows "No check recorded".
+- `how_checked`: For a feature or setting, where did you see it switched on and working in use? Describe what you tried and what happened there. Keep the job open until you have seen it. Small fixes can still omit this field and show "No check recorded".
 
 `delivered` is needed to finish a job as done. A job that finished without a check says so. Reopening a finished job clears its result and check, and keeps "Done when".
 

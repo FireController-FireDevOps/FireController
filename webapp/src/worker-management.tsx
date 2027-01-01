@@ -25,7 +25,11 @@ const WaitNames: Record<string, string> = {
   pr_merged: 'PR merge',
   ci: 'CI',
   command: 'command',
+  date: 'date',
+  codex_usage: 'Codex usage',
+  idea: 'idea',
   job: 'job',
+  job_changed: 'job update',
   text: 'reply',
   person: 'person',
 };

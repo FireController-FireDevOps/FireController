@@ -204,33 +204,66 @@ func (c *CommandDeadlines) Run(ctx context.Context) <-chan struct{} {
 	return done
 }
 
-// Settle ends every wait whose time limit has passed, each in its own write.
+// Settle checks deadlines and fresh Codex readings before sending one grouped
+// notice per recipient. Each clear still goes through the regular job edit.
 func (c *CommandDeadlines) Settle(ctx context.Context) error {
-	type wait struct{ project, id string }
+	type wait struct{ project, id, kind, worker string }
 	var due []wait
-	now := c.now().Unix()
+	now := c.now()
+	ready := func(ctx context.Context, tx *sql.Tx, w wait) bool {
+		if w.kind != "codex_usage" {
+			return true
+		}
+		r := core.WorkerComputer(ctx, tx, w.project, w.worker)
+		return r.FreshUsage(now) && !r.Codex.Held
+	}
 	err := c.store.BackgroundRead(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		due = nil
-		rows, err := tx.QueryContext(ctx, `SELECT b.project_id,b.id`+liveCommandWaits+` AND b.deadline_unix<=? ORDER BY b.deadline_unix,b.project_id,b.id LIMIT ?`, now, commandWaitPage)
+		rows, err := tx.QueryContext(ctx, `SELECT b.project_id,b.id,b.kind,b.target_worker FROM job_typed_blockers b
+   JOIN jobs j ON j.project_id=b.project_id AND j.id=b.job_id
+   WHERE b.kind IN ('command','date','job_changed','codex_usage') AND (b.kind IN ('command','date') AND b.deadline_unix<=? OR b.kind='codex_usage'
+      OR b.kind='job_changed' AND EXISTS(SELECT 1 FROM jobs t WHERE t.project_id=b.project_id AND t.id=b.target_job AND t.revision>b.since_revision))
+   AND j.status<>'completed' AND NOT EXISTS(SELECT 1 FROM project_archives a WHERE a.project_id=b.project_id)
+   ORDER BY b.deadline_unix,b.project_id,b.id`, now.Unix())
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
 		for rows.Next() {
 			var w wait
-			if err := rows.Scan(&w.project, &w.id); err != nil {
+			if err := rows.Scan(&w.project, &w.id, &w.kind, &w.worker); err != nil {
 				return err
 			}
-			due = append(due, w)
+			if ready(ctx, tx, w) {
+				due = append(due, w)
+			}
+			if len(due) == commandWaitPage {
+				break
+			}
 		}
 		return rows.Err()
 	})
-	failures := []error{err}
+	if err != nil {
+		return err
+	}
+	var failures []error
 	for _, w := range due {
 		failures = append(failures, c.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
+			if !ready(ctx, tx, w) {
+				return nil
+			}
 			scope := core.Scope{ProjectID: w.project, PrincipalID: "service-job-blockers"}
-			return settleJobBlockers(ctx, tx, scope, c.config, "kind='command' AND id=?", []any{w.id}, commandTimeLimit, "The time limit passed with no report.")
+			outcome, evidence := commandTimeLimit, "The time limit passed with no report."
+			switch w.kind {
+			case "job_changed":
+				outcome, evidence = "job_changed", "The watched job has a new revision."
+			case "date":
+				outcome, evidence = "date_reached", "The date arrived."
+			case "codex_usage":
+				outcome, evidence = "usage_available", "The computer reports Codex usage is available."
+			}
+			return settleJobBlockers(ctx, tx, scope, c.config, "kind=? AND id=?", []any{w.kind, w.id}, outcome, evidence)
 		}))
 	}
-	return errors.Join(failures...)
+	return errors.Join(append(failures, c.notifyParked(ctx, now))...)
 }

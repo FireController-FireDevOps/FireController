@@ -46,10 +46,17 @@ func (u CodexUsage) Valid() bool {
 	return true
 }
 
+// FreshUsage checks the reading and the reporting helper independently.
+// Expiring a hold does not prove that Codex has usage again.
+func (r Record) FreshUsage(now time.Time) bool {
+	u := r.Codex
+	return u != nil && u.Valid() && r.State != Off && r.State != Quiet && !now.Before(r.Seen) && now.Before(r.Seen.Add(QuietAfter)) && now.Unix() >= u.Sampled && now.Unix() < u.Sampled+20*60
+}
+
 // HoldUntil is when the evidence expires, not a promise of recovery.
 func (r Record) HoldUntil(now time.Time) int64 {
 	u := r.Codex
-	if u == nil || !u.Held || !u.Reached || !u.Valid() || r.State == Off || r.State == Quiet || now.Before(r.Seen) || now.Unix() < u.Sampled {
+	if !r.FreshUsage(now) || !u.Held {
 		return 0
 	}
 	until := min(r.Seen.Add(QuietAfter).Unix(), u.Sampled+20*60)

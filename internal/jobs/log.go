@@ -175,12 +175,20 @@ func movesLogged(current, next job, req editRequest, before, after []jobblocker.
 
 func waitText(wait jobblocker.Entry) string {
 	switch wait.Kind {
+	case jobblocker.Changed:
+		return "Job " + wait.JobID + " to change after revision " + strconv.FormatInt(wait.SinceRevision, 10)
 	case jobblocker.Job:
 		return "Job " + wait.JobID
 	case jobblocker.PRMerged:
 		return "PR #" + strconv.FormatInt(wait.PullNumber, 10) + " to merge"
 	case jobblocker.CI:
 		return "Required CI on PR #" + strconv.FormatInt(wait.PullNumber, 10)
+	case jobblocker.Date:
+		return "Until " + wait.Until
+	case jobblocker.Codex:
+		return "Codex usage for " + wait.WorkerID
+	case jobblocker.Idea:
+		return "Idea"
 	case jobblocker.Command:
 		return "Command " + wait.CommandID + " on " + wait.Host + ": " + wait.Text
 	}
