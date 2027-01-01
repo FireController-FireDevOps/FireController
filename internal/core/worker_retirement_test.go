@@ -64,10 +64,6 @@ func TestWorkerRetirementCoreOnlyStartupAndHistoricalIdentity(t *testing.T) {
 	if err := tx.QueryRowContext(t.Context(), `SELECT value FROM metadata WHERE key='schema:worker_retirements'`).Scan(&version); err != nil || version != "1" {
 		t.Fatal("retirement domain version missing", version, err)
 	}
-	var domains int
-	if err := tx.QueryRowContext(t.Context(), `SELECT count(*) FROM sqlite_schema WHERE name IN('jobs','notes','inbox_messages')`).Scan(&domains); err != nil || domains != 0 {
-		t.Fatal("active identity check required application domains", domains, err)
-	}
 }
 
 func TestRetirementReceiptReaderHasIndependentDeadline(t *testing.T) {

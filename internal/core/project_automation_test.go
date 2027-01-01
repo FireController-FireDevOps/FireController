@@ -218,10 +218,10 @@ func TestProjectAutomationScopeReauthorizesAtNormalStoreBoundaries(t *testing.T)
 		{`UPDATE grants SET can_write=0,can_manage=0 WHERE credential_id='credential'`, `UPDATE grants SET can_write=1,can_manage=1 WHERE credential_id='credential'`, "forbidden"},
 		{`UPDATE credentials SET revoked=1 WHERE id='credential'`, `UPDATE credentials SET revoked=0 WHERE id='credential'`, "unauthorized"},
 		{`DELETE FROM grants WHERE credential_id='credential';
-			UPDATE credentials SET id='replacement' WHERE id='credential';
+			DELETE FROM credential_dates; UPDATE credentials SET id='replacement' WHERE id='credential';
 			INSERT INTO grants(credential_id,project_id,can_read,can_write,can_manage) VALUES('replacement','project',1,1,1)`,
 			`DELETE FROM grants WHERE credential_id='replacement';
-			UPDATE credentials SET id='credential' WHERE id='replacement';
+			DELETE FROM credential_dates; UPDATE credentials SET id='credential' WHERE id='replacement';
 			INSERT INTO grants(credential_id,project_id,can_read,can_write,can_manage) VALUES('credential','project',1,1,1)`, "forbidden"},
 
 		{`INSERT INTO worker_retirements VALUES('project','worker','2026-11-01T00:00:00Z','synthetic-actor')`, `DELETE FROM worker_retirements WHERE project_id='project' AND worker_id='worker'`, "worker_retired"},

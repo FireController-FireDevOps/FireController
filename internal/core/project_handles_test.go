@@ -61,8 +61,7 @@ func TestProjectHandleAssignmentExplicitAndAutomaticCollisions(t *testing.T) {
 	}
 	_, err = assign("project_four", "reserved")
 	assertHandleConflict(err)
-	if _, err = s.DB().Exec(`CREATE TABLE project_publications(project_id TEXT PRIMARY KEY REFERENCES projects(id),slug TEXT NOT NULL UNIQUE,enabled INTEGER NOT NULL CHECK(enabled IN (0,1)));
-		INSERT INTO project_publications(project_id,slug,enabled) VALUES('project_one','reserved-pub',1);
+	if _, err = s.DB().Exec(`INSERT INTO project_publications(project_id,revision,slug,enabled,manifest_json,round_salt,generation,public_revision,public_updated_at,refresh_error) VALUES('project_one',1,'reserved-pub',1,'{}','salt','generation',0,'','');
 		INSERT INTO projects(id,name,github_repository_id,repository) VALUES('project_five','Reserved Pub',6,'owner/six')`); err != nil {
 		t.Fatal(err)
 	}

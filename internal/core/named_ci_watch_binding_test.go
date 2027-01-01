@@ -167,11 +167,11 @@ func TestNamedCIWatchBindingV8PreservesExplicitProjectAndWorker(t *testing.T) {
 	if err := s.DB().QueryRow("SELECT count(*) FROM synthetic_completion_notice WHERE stamp=?", *settled.SettledAt).Scan(&count); err != nil || count != 1 {
 		t.Fatalf("notification did not preserve the exact receipt timestamp: %d %v", count, err)
 	}
-	multiConnectorExec(t, s, `INSERT INTO worker_pause_state VALUES(?, 'worker', 1, 1)`, p)
+	multiConnectorExec(t, s, `INSERT INTO worker_pause_state VALUES(?, 'worker', 1, 1, 'paused')`, p)
 	if _, err := s.PreflightNamedCIWatchEnrollment(ctx, scope, pin); err == nil {
 		t.Fatal("temporarily paused worker passed preflight")
 	}
-	multiConnectorExec(t, s, `UPDATE worker_pause_state SET revision=2,paused=0 WHERE project_id=? AND worker_id='worker'`, p)
+	multiConnectorExec(t, s, `UPDATE worker_pause_state SET revision=2,paused=0,reason='' WHERE project_id=? AND worker_id='worker'`, p)
 	if _, err := s.ReadNamedCIWatchStatus(ctx, scope, id, pin); err == nil {
 		t.Fatal("pause/unpause epoch retained old consent")
 	}

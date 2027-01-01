@@ -334,6 +334,13 @@ func commitAssignmentEvent(t *testing.T, s *Store, scope Scope, recipient, key s
 
 func commitAssignmentChange(t *testing.T, s *Store, scope Scope, eventType, recipient, key string, rollback bool) {
 	t.Helper()
+	// These events have no job behind them, so they can only be events from
+	// before attribution. The jobs tests cover attributed ones.
+	if _, err := s.DB().ExecContext(t.Context(), `DROP TRIGGER IF EXISTS job_assignment_provenance_event;
+		DROP TABLE IF EXISTS job_assignment_provenance; DROP TABLE IF EXISTS job_assignment_cutover;
+		DELETE FROM metadata WHERE key='schema:job_assignment_provenance'`); err != nil {
+		t.Fatal(err)
+	}
 	rolledBack := errors.New("synthetic rollback")
 	_, err := s.Mutate(t.Context(), scope, Mutation{Operation: "test.assignment", Target: key, Key: key, Request: key}, func(ctx context.Context, tx *sql.Tx) (any, error) {
 		if err := AppendEvent(ctx, tx, scope, eventType, key, 2, map[string]string{"recipient_worker_id": recipient, "sender_worker_id": "dispatcher"}); err != nil {
