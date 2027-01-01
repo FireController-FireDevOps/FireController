@@ -208,6 +208,33 @@ class RestoreProofLocalIO(unittest.TestCase):
                     restore_proof.check_database(path)
                 db.close.assert_called_once_with()
 
+    def test_check_database_accepts_valid_empty_jobs_without_writes(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "fresh.sqlite"
+            db = sqlite3.connect(path)
+            try:
+                db.executescript("""
+                    CREATE TABLE jobs (id PRIMARY KEY, title, status, updated_at);
+                    CREATE TABLE grants (id);
+                    CREATE TABLE review_operations (id, state, updated_at);
+                    CREATE TABLE job_refs (job_id REFERENCES jobs(id));
+                """)
+            finally:
+                db.close()
+            original = path.read_bytes()
+            restore_proof.check_database(path)
+            self.assertEqual(path.read_bytes(), original)
+            # Empty jobs is allowed; a broken foreign-key reference still is not.
+            db = sqlite3.connect(path)
+            try:
+                db.execute("PRAGMA foreign_keys=OFF")
+                db.execute("INSERT INTO job_refs VALUES ('missing')")
+                db.commit()
+            finally:
+                db.close()
+            with self.assertRaisesRegex(restore_proof.Failure, "^foreign_key_check_failed$"):
+                restore_proof.check_database(path)
+
     def test_check_database_opens_legitimate_escaped_local_path_read_only(self):
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary) / "local #1?"
@@ -531,10 +558,10 @@ class RestoreProofScratchCleanup(unittest.TestCase):
         self.previous = {"instance_id": INSTANCE, "last_success_at": "2026-12-06T00:00:00Z", "bundle_bytes": 5}
         self.mirror.write_text(json.dumps(self.previous))
 
-    def run_proof(self, fetch_attempts="2"):
+    def run_proof(self, fetch_attempts="2", install_handler=None):
         output = io.StringIO()
         with (patch.dict(os.environ, {"INVOCATION_ID": INVOCATION_ID}),
-              patch.object(restore_proof.signal, "signal"), redirect_stdout(output)):
+              patch.object(restore_proof.signal, "signal", side_effect=install_handler), redirect_stdout(output)):
             status = restore_proof.main(self.arguments(3, 4, fetch_attempts))
         return status, json.loads(output.getvalue())
 
@@ -543,6 +570,55 @@ class RestoreProofScratchCleanup(unittest.TestCase):
                 "--custody-acquired-at", "2026-12-07T00:00:00Z", "--attempt-deadline-at", "2026-12-07T02:00:00Z",
                 "--config", str(self.config), "--work", str(self.work),
                 "--mirror", str(self.mirror), "--fetch-attempts", fetch_attempts]
+
+    def test_sigint_during_retry_sleep_publishes_failed_mirror_and_protects_cleanup(self):
+        handlers = {}
+        clear = restore_proof.clear_scratch
+        write = restore_proof.write_mirror
+
+        def install(sig, handler):
+            self.assertIn(sig, (signal.SIGTERM, signal.SIGINT))
+            handlers[sig] = handler
+
+        def send(sig):
+            if callable(handlers[sig]):
+                handlers[sig](sig, None)
+
+        def failed_fetch(*_args, **_kwargs):
+            (next(self.work.iterdir()) / "scratch-data").write_bytes(b"inert fixture")
+            raise restore_proof.Failure("synthetic_fetch_failed")
+
+        def interrupt_sleep(_seconds):
+            send(signal.SIGINT)
+            self.fail("SIGINT did not interrupt retry sleep")
+
+        def repeated_signals():
+            for sig in (signal.SIGINT, signal.SIGTERM):
+                self.assertEqual(handlers[sig], signal.SIG_IGN)
+                send(sig)
+
+        def observe_cleanup(path):
+            if Path(path).name.startswith("run-"):
+                repeated_signals()
+            clear(path)
+
+        def observe_mirror(path, uid, body):
+            if body["state"] != "running":
+                repeated_signals()
+            write(path, uid, body)
+
+        with (patch.object(restore_proof, "fcd", side_effect=failed_fetch),
+              patch.object(restore_proof.time, "sleep", side_effect=interrupt_sleep),
+              patch.object(restore_proof, "clear_scratch", side_effect=observe_cleanup),
+              patch.object(restore_proof, "write_mirror", side_effect=observe_mirror)):
+            status, report = self.run_proof(install_handler=install)
+        self.assertEqual((status, report["state"], report["reason"]), (1, "failed", "proof_interrupted"))
+        mirror = json.loads(self.mirror.read_text())
+        self.assertEqual((mirror["state"], mirror["reason"]), ("failed", "proof_interrupted"))
+        self.assertEqual(mirror["completed_at"], mirror["observed_at"])
+        self.assertEqual(mirror["last_success_at"], self.previous["last_success_at"])
+        self.assertEqual(mirror["bundle_bytes"], self.previous["bundle_bytes"])
+        self.assertEqual(list(self.work.iterdir()), [])
 
     def assert_cleanup_failure(self, status, report):
         self.assertEqual(status, 1)
