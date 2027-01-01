@@ -200,7 +200,7 @@ function providerTags(text: string, comment?: (start: number) => number, from = 
   return tags;
 }
 
-type Edit = { start: number; end: number; text: string };
+type Edit = { start: number; end: number; text: string; after?: (offset: number) => void };
 
 class Edits {
   private items: Edit[] = [];
@@ -210,8 +210,8 @@ class Edits {
     if (coverageLength !== undefined) this.coverage = new Int32Array(coverageLength + 2);
   }
 
-  add(start: number, end: number, text = '') {
-    this.items.push({ start, end, text });
+  add(start: number, end: number, text = '', after?: Edit['after']) {
+    this.items.push({ start, end, text, after });
     if (this.coverage && end > start) {
       this.adjustCoverage(start, 1);
       this.adjustCoverage(end, -1);
@@ -234,9 +234,12 @@ class Edits {
     const sorted = [...this.items].sort((a, b) => a.start - b.start || b.end - a.end);
     const parts: string[] = [];
     let from = 0;
+    let shift = 0;
     for (const item of sorted) {
       if (item.start < from) continue;
       parts.push(source.slice(from, item.start), item.text);
+      shift += item.text.length - (item.end - item.start);
+      item.after?.(item.end + shift);
       from = item.end;
     }
     parts.push(source.slice(from));
@@ -269,7 +272,7 @@ function htmlCodeValue(body: string, references: Map<string, string>): string {
 // is unwrapped here, to the Markdown its other findings use.
 const htmlItem = /^\s*<li><div>/u;
 const htmlItemTag =
-  /<pre><code(?: class="language-([\w-]+)")?>([\s\S]*?)<\/code><\/pre>|<a href="([^"<>\s]+)">([^<>]*)<\/a>|<(\/?)(ol|ul|li|div|p|hr|details|summary)>/gu;
+  /<pre><code(?: class="language-([\w-]+)")?>([\s\S]*?)<\/code><\/pre>|<a href="([^"<>\s]+)">([^<>]*)<\/a>|<(\/?)(ol|ul|li|div|p|hr|details|summary)>|<(ol|ul|li)(?=[ \t])/gu;
 
 // Markdown escapes literal punctuation when preceded by an odd backslash run.
 function escapedMarker(text: string, at: number): boolean {
@@ -358,45 +361,57 @@ function renderBlocks(blocks: ItemBlock[], depth = 0): string {
   return out;
 }
 
-// Only strip list attributes in an ordinary, flat prose wrapper. Creating a
-// Markdown item also creates a new scope for headings and disclosures. Leave
-// mixed content to the existing cleanup, including its exact omission bounds.
-// Use the parser's complete tag spans, never a search for the next ">".
-function plainListLayout({ text, inline }: FindingSource): string {
-  if (!htmlItem.test(text) || !/<(?:ul|ol|li)\s/u.test(text) || inline.code.length) return text;
-  const edits = new Edits();
-  let offset = 0;
-  let list = '';
-  const plain = /^[\p{L}\p{N}][\p{L}\p{M}\p{N} ,.:;!?'-]*$/u;
-  for (const { start, end, root } of inline.html) {
-    const prose = text.slice(offset, start).trim();
-    if (!root || (prose && (!plain.test(prose) || technicalHeading(prose)))) return text;
-    const tag = text.slice(start, end);
-    const name = /^<(ol|ul|li)(?=[ \t>])/u.exec(tag)?.[1];
-    if (name) {
-      if (name !== 'li') {
-        if (list) return text;
-        list = name;
-      }
-      if (tag !== `<${name}>`) {
-        // The existing renderer numbers items from one in source order.
-        if (!list || tag.endsWith('/>') || tag.includes('\n') || /\s(?:start|value|reversed)\b/iu.test(tag))
-          return text;
-        edits.add(start, end, `<${name}>`);
-      }
-    } else if (list && tag === `</${list}>`) list = '';
-    else if (!/^<(?:\/?div|\/li)>$/u.test(tag)) return text;
-    offset = end;
-  }
-  return list || text.slice(offset).trim() ? text : edits.apply(text);
+// An item marker changes the scope of technical headings. Only move a
+// single line of ordinary prose into that scope.
+function plainItemText(value: string): boolean {
+  return /^[\p{L}\p{N}][\p{L}\p{M}\p{N} ,.:;!?'-]*$/u.test(value) && !technicalHeading(value);
 }
 
-function unwrapHTMLItem(text: string): string {
+// Use only complete parser spans in flat lists of prose and simple inline
+// code. A mixed wrapper keeps its existing cleanup and omission boundaries.
+// A list with custom numbering stays intact: Markdown would renumber it.
+function plainListLayout(text: string, inline: Outline) {
+  if (!/<(?:ul|ol|li)\s/u.test(text) || inline.code.length) return;
+  const layout = new Map<number, { end: number; preserve?: boolean }>();
+  let offset = 0;
+  let list: { name: string; start: number; numbered: boolean } | undefined;
+  let code = false;
+  for (const { start, end, root } of inline.html) {
+    const prose = text.slice(offset, start).trim();
+    if (!root || (prose && !plainItemText(prose))) return;
+    const tag = text.slice(start, end);
+    const name = /^<(ol|ul|li)(?=[ \t>])/u.exec(tag)?.[1];
+    if (code) {
+      if (tag !== '</code>' || !prose || text.slice(offset, start).includes('\n')) return;
+      code = false;
+    } else if (list && tag === '<code>') code = true;
+    else if (name) {
+      if (name !== 'li') {
+        if (list) return;
+        list = { name, start, numbered: false };
+      }
+      if (tag !== `<${name}>`) {
+        if (!list || tag.endsWith('/>') || tag.includes('\n')) return;
+        if (/\s(?:start|value|reversed)\b/iu.test(tag)) list.numbered = true;
+        layout.set(start, { end });
+      }
+    } else if (list && tag === `</${list.name}>`) {
+      if (list.numbered) layout.set(list.start, { end, preserve: true });
+      list = undefined;
+    } else if (!/^<(?:\/?div|\/li)>$/u.test(tag)) return;
+    offset = end;
+  }
+  if (!list && !code && !text.slice(offset).trim()) return layout;
+}
+
+function unwrapHTMLItem(text: string, original: FindingSource): string {
   if (!htmlItem.test(text)) return text;
+  const inline = text === original.text ? original.inline : outline(text);
+  const { code, html } = inline;
+  const layout = plainListLayout(text, inline);
   // An indented code block can have exactly the provider wrapper's spelling.
   // Keep it literal instead of treating its first line as raw HTML.
   const beginning = text.search(/\S/u);
-  const { code, html } = outline(text);
   const tags = new Set(html.map(({ start }) => start));
   if (code.some(({ start, end }) => start <= beginning && beginning < end)) return text;
   const bodyStart = text.match(/^\s*<li>/u)![0].length;
@@ -449,9 +464,15 @@ function unwrapHTMLItem(text: string): string {
       scan = at + 1;
       continue;
     }
-    const [tag, language, body, href, label, slash, name] = match;
+    const [tag, language, body, href, label, slash, bare, attributed] = match;
+    const span = layout?.get(at);
+    if (attributed && !span) {
+      scan = at + 1;
+      continue;
+    }
+    const name = bare ?? attributed;
     append(from, at);
-    from = scan = at + tag.length;
+    from = scan = span?.end ?? at + tag.length;
     // What looked like Markdown code inside HTML code is part of it, even if it
     // seemed to run on past the end.
     for (; nextCode < code.length && code[nextCode].start < from; nextCode++)
@@ -467,7 +488,9 @@ function unwrapHTMLItem(text: string): string {
       continue;
     }
     flush();
-    if (body !== undefined) {
+    if (span?.preserve) {
+      current().push({ kind: 'text', text: text.slice(at, from) });
+    } else if (body !== undefined) {
       const lines = fencedLines(decodeReferences(body, references).replace(/\n$/u, ''), language);
       current().push({ kind: 'code', text: lines.join('\n') });
     } else if (name === 'ol' || name === 'ul') {
@@ -594,7 +617,11 @@ function removeComments({ text, blocks: shape, inline }: FindingSource) {
 
 // Removes decoration and (for the rationale) technical disclosures and code
 // blocks, and unwraps provider HTML. Edits touch only raw HTML and code blocks.
-function cleanHTML({ text, inline: shape, blocks: full }: FindingSource, compact: boolean): string {
+function cleanHTML(
+  { text, inline: shape, blocks: full }: FindingSource,
+  compact: boolean,
+  markers: Map<number, string>,
+): string {
   const mask = masked(text, shape.code);
   const edits = new Edits(text.length);
   const tags: ProviderTag[] = [];
@@ -709,7 +736,18 @@ function cleanHTML({ text, inline: shape, blocks: full }: FindingSource, compact
       const markerOnly = scope !== undefined && markerPrefix.test(text.slice(start, tag.start));
       const prefix = markerOnly ? text.slice(start, tag.start) : '';
       const separator = emptyQuote.test(prefix) ? prefix.trimEnd() + (text[end] === '\n' ? '' : '\n') : '\n\n';
-      edits.add(markerOnly ? start : tag.start, end, separator);
+      // Keep the original omission. Only restore a leading item marker
+      // after the surviving line has passed title and section cleanup.
+      // A skipped overlapping edit must not leave a stray marker.
+      let after: Edit['after'];
+      if (scope && markerOnly && scope.start >= start && /^ *(?:[-+*]|\d{1,9}[.)]) +$/u.test(prefix)) {
+        const tail = text.slice(end, scope.end);
+        if (plainItemText(tail.trim())) {
+          const skip = tail.search(/\S/u);
+          after = (offset) => markers.set(offset + skip, prefix);
+        }
+      }
+      edits.add(markerOnly ? start : tag.start, end, separator, after);
       disclosures.set(tag.start, end);
     }
     // Code blocks stay in the full text only. Their quote and list markers
@@ -944,7 +982,8 @@ function markerOnlyLine(line: string): boolean {
 // a line inside code is never touched, and a technical section ends with its
 // quote or list item or at a heading of the same or a higher level.
 function cleanedLines(source: FindingSource, title: string, compact: boolean): string {
-  const text = cleanHTML(source, compact);
+  const markers = new Map<number, string>();
+  const text = cleanHTML(source, compact, markers);
   const shape = text === source.text ? source.inline : outline(text);
   const lines = text.split('\n');
   // Parser ranges arrive in source order. Advance only once per range,
@@ -986,8 +1025,11 @@ function cleanedLines(source: FindingSource, title: string, compact: boolean): s
       ? label.replace(/[ \t]+#+$/u, '')
       : label;
   };
+  let offset = 0;
   for (const [index, line] of lines.entries()) {
     const number = index + 1;
+    const marker = markers.size ? markers.get(offset + line.search(/\S/u)) : undefined;
+    offset += line.length + 1;
     if (number <= skipThrough) continue;
     while (nextCode < shape.code.length && shape.code[nextCode].startLine <= number) {
       const range = shape.code[nextCode++];
@@ -1040,7 +1082,7 @@ function cleanedLines(source: FindingSource, title: string, compact: boolean): s
         }
       }
     }
-    result.push({ line, code: false });
+    result.push({ line: marker ? marker + line.trimStart() : line, code: false });
   }
   // Keep an empty quote line only where it separates two lines at its depth or deeper.
   let next = '';
@@ -1250,7 +1292,7 @@ export function reviewProviderText(detail: string, title: string): ReviewProvide
   try {
     const original = findingSource(plain.replace(/\r\n?/gu, '\n'));
     const { text: uncommented, restore } = removeComments(original);
-    const text = unwrapHTMLItem(uncommented === original.text ? plainListLayout(original) : uncommented);
+    const text = unwrapHTMLItem(uncommented, original);
     const source = text === original.text ? original : findingSource(text);
     const boundedTitle = title.slice(0, providerDisplayLimit);
     const full = restore(cleanedLines(source, boundedTitle, false));
