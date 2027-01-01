@@ -252,6 +252,21 @@ class ValidateCiTests(unittest.TestCase):
         self.assertIsNone(report(RACE_MODE="full", JOB_STATUS="cancelled"))
         self.assertEqual(report(DOCS_ONLY="true"), "success")
 
+    def test_full_ci_status_retries_the_read_that_keeps_a_full_verdict(self):
+        merge = "a" * 40
+        for failures, reads, posts in ((2, 3, 0), (3, 3, 1)):
+            with self.subTest(failures=failures):
+                gh = (f'case "$*" in *POST*) exit 0 ;; esac\n[ "$(grep -vc POST "$CALLS")" -gt {failures} ] || exit 1\n'
+                      f'echo "success Full checks passed on merge {merge}"')
+                _, calls, _ = self.script(
+                    GATE.with_name("full-ci-status.sh"), gh=gh, GITHUB_SHA=merge, PR_HEAD="b" * 40,
+                    RACE_MODE="light", DOCS_ONLY="false", JOB_STATUS="success", STACK_PR="true",
+                    GITHUB_SERVER_URL="https://github.com", GITHUB_RUN_ID="12", GITHUB_RUN_ATTEMPT="1")
+                sent = [call for call in calls if "POST" in call]
+                self.assertEqual((len(calls) - len(sent), len(sent)), (reads, posts))
+                # An unreadable status still asks for the full run.
+                self.assertTrue(all("state=pending" in call for call in sent))
+
     def test_full_ci_status_that_github_refuses_only_warns(self):
         _, calls, output = self.script(
             GATE.with_name("full-ci-status.sh"), gh="exit 1", GITHUB_SHA="a" * 40, PR_HEAD="b" * 40,
