@@ -717,12 +717,12 @@ func TestActionsRunAttemptMarksJobsWithoutAMachine(t *testing.T) {
 	}
 }
 
-// GitHub's own replies for FireMUD jobs on 23 Dec 2026: success, failure,
+// Jobs shaped like GitHub's replies, with invented values: success, failure,
 // cancelled on a machine, cancelled before any machine and skipped. The last
 // two carry null runner fields, which once made every run with such a job
 // unreadable.
-func TestActionsJobsReadGitHubRealReplies(t *testing.T) {
-	data, err := os.ReadFile("testdata/github-actions-jobs-2026-12-23.json")
+func TestActionsJobsReadGitHubReplyShapes(t *testing.T) {
+	data, err := os.ReadFile("testdata/github-actions-jobs.json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -740,7 +740,7 @@ func TestActionsJobsReadGitHubRealReplies(t *testing.T) {
 		if raw.RunAttempt != nil {
 			run.RunAttempt = *raw.RunAttempt
 		}
-		job, ok := normalizeActionsJob(raw, "benhook1013/FireMUD", run, false)
+		job, ok := normalizeActionsJob(raw, "owner/repo", run, false)
 		if !ok {
 			t.Fatalf("job %d (%s) refused", raw.ID, *raw.Conclusion)
 		}

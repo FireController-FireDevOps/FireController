@@ -153,7 +153,7 @@ func logStorage(t *testing.T, log string, slowHead bool) (*GitHub, func()) {
 			http.Redirect(w, r, server.URL+"/storage/job-logs.txt", http.StatusFound)
 		case "/storage/job-logs.txt":
 			if slowHead && strings.HasPrefix(r.Header.Get("Range"), "bytes=0-") {
-				w.Header().Set("Content-Range", fmt.Sprintf("bytes 0-%d/%d", len(log)/2, len(log)))
+				w.Header().Set("Content-Range", fmt.Sprintf("bytes %s/%d", strings.TrimPrefix(r.Header.Get("Range"), "bytes="), len(log)))
 				w.WriteHeader(http.StatusPartialContent)
 				_, _ = w.Write([]byte(log[:1000]))
 				w.(http.Flusher).Flush()
@@ -331,7 +331,7 @@ func TestReadActionsJobLogDoesNotDoubleCountTailWhenPrefixRangeIsIgnored(t *test
 			}
 			if err != nil || got.Failures != 2 || got.TotalLines != 5 ||
 				got.ScannedBytes != int64(len(contents)) || got.ResumeOffset != -1 ||
-				len(got.Tail) != 2 || got.Tail[0].Offset != tailFirst {
+				len(got.Tail) != 5 || got.Tail[0].Offset != 0 || got.Tail[3].Offset != tailFirst {
 				t.Fatalf("invalid disjoint summary: %+v, %v", got, err)
 			}
 		})

@@ -259,5 +259,8 @@ func (g *GitHub) confirmScheduleRepository(ctx context.Context, repository strin
 	if err != nil || !strings.EqualFold(resolved.FullName, repository) {
 		return invalidResponse(false, http.StatusOK)
 	}
+	if ctx.Err() != nil {
+		return providerTransportError(ctx, nil, false)
+	}
 	return nil
 }
