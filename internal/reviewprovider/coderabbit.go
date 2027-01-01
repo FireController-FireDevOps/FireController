@@ -51,9 +51,9 @@ const MaxFindingDetailBytes = 1 << 20
 
 const (
 	cliCaptureMax = 16 << 20
-	// One line holds a whole finding. JSON escapes its newlines and quotes with
-	// a second byte and can write a two or three byte character as six.
-	cliLineMax          = 3*MaxFindingDetailBytes + 256<<10
+	// One line holds a whole finding. JSON may encode even one ASCII
+	// byte as six bytes (for example, \u0061).
+	cliLineMax          = 6*MaxFindingDetailBytes + 256<<10
 	cliEventsMax        = 4096
 	cliFindingMax       = 100
 	cliReviewedFilesMax = 10000
