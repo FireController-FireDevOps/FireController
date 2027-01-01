@@ -32,7 +32,8 @@ const (
 	githubOrigin      = "https://api.github.com"
 	githubCallTimeout = 5 * time.Second
 	githubBodyLimit   = 4 << 20
-	maxUnknownWrites  = 128
+	// Room for what four projects' journals recover, and the usual lost writes.
+	maxUnknownWrites = 4*journalEntries + 128
 	// GitHub gives up on a request after ten seconds, so a write it still does
 	// not show after this long never happened.
 	unknownWriteLimit            = 2 * time.Minute
@@ -75,9 +76,6 @@ type GitHubApp struct {
 	credentials   map[string]installationCredential
 	actor         statusCreator
 	unknownWrites map[string]unknownWrite
-	// recovered: a success for this commit may still have been on its way when
-	// the last process ended, until this time.
-	recovered map[string]time.Time
 }
 
 type unknownWrite struct {
@@ -127,16 +125,17 @@ func NewGitHubApp(appID int64, installations map[string]int64, privateKeyPEM []b
 		slot:          make(chan struct{}, 1),
 		credentials:   make(map[string]installationCredential),
 		unknownWrites: make(map[string]unknownWrite),
-		recovered:     make(map[string]time.Time),
 	}, nil
 }
 
 // Recover keeps the wait for unconfirmed successes across a restart. Each
 // approval in the gate's journal may have been sent just before the last
-// process ended.
+// process ended, and counts as landed only once GitHub shows that exact status.
 func (a *GitHubApp) Recover(repo string, gate *Reconciler) {
-	for sha := range gate.ledger {
-		a.recovered[strings.ToLower(repo)+"/"+sha] = a.now().Add(unknownWriteLimit)
+	repo = strings.ToLower(repo)
+	for sha, check := range gate.ledger {
+		check.Conclusion = "success"
+		a.unknownWrites[repo+"/"+sha] = unknownWrite{githubStatusPayload(repo, check), a.now()}
 	}
 }
 
@@ -193,7 +192,30 @@ func (a *GitHubApp) Publish(ctx context.Context, repo string, check Check) error
 	if err != nil {
 		return err
 	}
-	if current.ID != 0 && !a.ownsStatus(current, desired) && !a.ownsComparisonToReplace(repo, check, current) {
+	owned := current.ID == 0 || a.ownsStatus(current, desired) || a.ownsComparisonToReplace(repo, check, current)
+	if unknown, ok := a.unknownWrites[key]; ok {
+		landed := current.ID != 0 && current.statusPayload == unknown.statusPayload && current.Creator == a.actor
+		tooLate := !a.now().Before(unknown.sent.Add(unknownWriteLimit))
+		switch {
+		case landed || tooLate || unknown.State != "success" && desired.State != "success":
+			// Repeating a blocking state after a fresh ownership read is safe.
+			delete(a.unknownWrites, key)
+		case owned && desired.State == "success" && current.statusPayload == desired:
+			return nil
+		default:
+			// The lost write can still replace whatever is here, so nothing
+			// counts as done: not a hold, and not somebody else's status. An
+			// approval GitHub still shows is taken down meanwhile.
+			unconfirmed := errors.New("GitHub merge gate status publication is still unconfirmed")
+			if owned && current.State == "success" && desired.State != "success" {
+				err := a.postStatus(ctx, endpoint, key, check.SHA, desired)
+				a.unknownWrites[key] = unknown
+				return errors.Join(unconfirmed, err)
+			}
+			return unconfirmed
+		}
+	}
+	if !owned {
 		// A former synthetic comparison may later appear as a PR head. Its
 		// already-revoked App status supplies the same blocking fallback. A
 		// head about to be approved takes the claim over while it is blocking.
@@ -208,23 +230,6 @@ func (a *GitHubApp) Publish(ctx context.Context, repo string, check Check) error
 		default:
 			return errors.New("GitHub merge gate context is owned by a different status claim")
 		}
-	}
-	if until, ok := a.recovered[key]; ok {
-		if current.State != "success" && a.now().Before(until) {
-			return errors.New("GitHub merge gate status from before the restart is still unconfirmed")
-		}
-		delete(a.recovered, key)
-	}
-	if unknown, ok := a.unknownWrites[key]; ok {
-		if current.ID == 0 || current.statusPayload != unknown.statusPayload {
-			// Repeating a blocking state after a fresh ownership read is safe.
-			// Repeating or proceeding past an unconfirmed success is not, until
-			// it is too late for that write to land.
-			if (unknown.State == "success" || desired.State == "success") && a.now().Before(unknown.sent.Add(unknownWriteLimit)) {
-				return errors.New("GitHub merge gate status publication is still unconfirmed")
-			}
-		}
-		delete(a.unknownWrites, key)
 	}
 	if current.ID == 0 && check.OnlyExisting || current.statusPayload == desired {
 		return nil

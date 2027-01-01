@@ -616,6 +616,77 @@ func TestGitHubAppKeepsWaitingForALostSuccessAfterARestart(t *testing.T) {
 	}
 }
 
+// Until a lost success can no longer land, nothing else on its commit proves
+// that it's gone, and the journal must keep the approval.
+func TestGitHubAppKeepsALostSuccessUntilItCannotLand(t *testing.T) {
+	head := headCheck(5, githubTestSHA)
+	head.OnlyExisting, head.Conclusion, head.Summary = false, "success", "Approved again"
+	earlier := head
+	earlier.Summary = "Approved"
+	foreign := githubTestStatus(head)
+	foreign.Creator = statusCreator{ID: 9, Login: "someone", Type: "User"}
+	for _, test := range []struct {
+		name, left string
+		shown      githubStatus
+	}{
+		{"an earlier approval", "pending", githubTestStatus(earlier)},
+		{"the comparison's old hold", "pending", githubTestStatus(Check{SHA: githubTestSHA, ExternalID: "comparison-5", Summary: "Waiting"})},
+		{"another account's status", "success", foreign},
+	} {
+		for _, restarted := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, restarted %t", test.name, restarted), func(t *testing.T) {
+				current, lose := githubTestStatus(headCheck(5, githubTestSHA)), true
+				client := newGitHubTestFixture(t, func(request *http.Request) (*http.Response, error) {
+					if request.Method == http.MethodGet {
+						return githubTestInventory(t, current), nil
+					}
+					if lose {
+						return nil, errors.New("connection lost")
+					}
+					var posted statusPayload
+					readGitHubTestRequest(t, request, &posted)
+					current = githubStatus{statusPayload: posted, ID: current.ID + 1, Creator: githubTestActor}
+					return githubTestResponse(t, http.StatusCreated, current), nil
+				})
+				path := filepath.Join(t.TempDir(), "gate.json")
+				gate, err := NewReconciler(path, 5)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, check := range []Check{earlier, head} {
+					if err := gate.remember(check, strings.Repeat("a", 64)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if client.app.Publish(t.Context(), "owner/repo", head) == nil {
+					t.Fatal("accepted a lost success")
+				}
+				if restarted {
+					if gate, err = NewReconciler(path, 5); err != nil {
+						t.Fatal(err)
+					}
+					client.app.unknownWrites = make(map[string]unknownWrite)
+					client.app.Recover("Owner/Repo", gate)
+				}
+				current, lose = test.shown, false
+				for range 2 {
+					if gate.Revoke(t.Context(), client.app, "owner/repo") == nil || len(gate.ledger) != 1 {
+						t.Fatal("forgot a success that can still land")
+					}
+				}
+				if current.State != test.left {
+					t.Fatalf("GitHub was left at %s, want %s", current.State, test.left)
+				}
+				// It lands after all.
+				current = githubTestStatus(head)
+				if err := gate.Revoke(t.Context(), client.app, "owner/repo"); err != nil || current.State != "pending" || len(gate.ledger) != 0 {
+					t.Fatal("the late success was not taken back", err, current)
+				}
+			})
+		}
+	}
+}
+
 func TestGitHubAppLostHoldsLeaveRoomForRevocations(t *testing.T) {
 	check := Check{SHA: githubTestSHA, ExternalID: "comparison-5", Conclusion: "success", Summary: "Approved"}
 	current := githubTestStatus(check)
