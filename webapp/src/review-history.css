@@ -709,16 +709,21 @@ button.review-history-toggle {
 .review-score-bar {
   display: flex;
   flex-direction: column-reverse;
-  gap: 1px;
+  gap: 0;
   width: 72%;
   max-width: 34px;
-  min-height: 3px;
+  min-height: 0;
   border-radius: 3px 3px 0 0;
   overflow: hidden;
 }
 .review-score-bar i {
   flex: 0 0 0;
-  min-height: 1px;
+  min-height: 0;
+}
+/* Paint the separator inside the upper segment, without changing either segment's height.
+   Keep it translucent so even a one-point segment retains its colour. */
+.review-score-bar i + i {
+  box-shadow: inset 0 -1px 0 color-mix(in srgb, var(--score-bed) 55%, transparent);
 }
 .review-score-plot svg {
   position: absolute;
