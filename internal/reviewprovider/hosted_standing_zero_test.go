@@ -1112,6 +1112,11 @@ func TestHostedStandingZeroPathFilteredRootCoverage(t *testing.T) {
 			if zero := got.Publication.StandingZero; ignored && (zero == nil || zero.HeadSHA != intent.HeadSHA || zero.IgnoredFiles != 1) {
 				t.Fatalf("standing zero: %+v", zero)
 			}
+			// After an operator gives the request up, the observer imports this.
+			runs, err := DiscoverExternalHosted(s, bot)
+			if err != nil || (len(runs) == 1 && runs[0].Inventory.Complete && runs[0].HeadSHA == intent.HeadSHA) != ignored {
+				t.Fatalf("observer runs: %+v, %v", runs, err)
+			}
 		})
 	}
 }
