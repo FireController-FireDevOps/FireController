@@ -38,9 +38,9 @@ import {
 } from './review-progress';
 import { refreshEvery, retryOverloaded } from './read-retry';
 import { ReadFailure, SaveFailure, TryAgain } from './recovery-notice';
-import { DetailGap } from './detail-separator';
+import { DetailGap, DetailJoin } from './detail-separator';
 import { NumberField } from './number-field';
-import { exactTime } from './relative-time';
+import { exactTime, RelativeTime } from './relative-time';
 import { Popup, type PopupProps } from './popup';
 
 export const reviewSchedulingKey = (key: readonly string[]) => [...key, 'review-scheduling'];
@@ -363,19 +363,23 @@ export function ReviewPullSchedulingControl({ number }: { number: number }) {
   return (
     <div className="review-pull-scheduling">
       {value?.paused && (
-        <span
-          className="review-scheduling-warning"
-          title={value.reason || 'New Hosted and CLI reviews are paused; issued reviews keep collecting.'}
-        >
-          Reviews paused{value.reason && <span className="review-pause-reason">: {value.reason}</span>}
-        </span>
+        <div className="review-scheduling-warning">
+          <DetailJoin parts={['Reviews paused', value.updated_at && <RelativeTime value={value.updated_at} />]} />
+          {value.reason && <span className="review-pause-reason">{value.reason}</span>}
+          {value.actor_id && (
+            <details className="review-pause-account">
+              <summary>Paused by</summary>
+              {value.actor_id}
+            </details>
+          )}
+        </div>
       )}
       {!value?.paused && hostedOff && (
         <span
           className="review-scheduling-warning"
           title="Set for the whole project: new automatic Hosted reviews are paused."
         >
-          Hosted paused<span className="review-pause-reason">: project setting</span>
+          Hosted paused<span className="review-pause-reason">Project setting</span>
         </span>
       )}
       {writer && (

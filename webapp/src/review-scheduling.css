@@ -14,12 +14,15 @@
   font-weight: 600;
 }
 .review-pause-reason {
-  display: inline-block;
-  max-width: 240px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  vertical-align: bottom;
-  white-space: nowrap;
+  display: block;
+  font-weight: 400;
+}
+.review-pause-account {
+  color: var(--fc-surface_muted, #666874);
+  font-weight: 400;
+}
+.review-pause-account > summary {
+  cursor: pointer;
 }
 .review-scheduling-menu {
   position: relative;

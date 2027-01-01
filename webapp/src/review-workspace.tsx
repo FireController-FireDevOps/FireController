@@ -3044,7 +3044,8 @@ function ReviewLane({
     <span className="review-lane-current-state" aria-label={`${channel} current review state`}>
       {paused && (
         <ReviewLaneDetailsBadge channel={channel} text="Paused">
-          <span>{pauseReason || 'New reviews are paused for this PR.'} Issued reviews keep collecting.</span>
+          <span>{pauseReason || 'New reviews are paused for this PR.'}</span>
+          <span>Issued reviews keep collecting.</span>
         </ReviewLaneDetailsBadge>
       )}
       {placed && (

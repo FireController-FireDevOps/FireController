@@ -50,13 +50,14 @@ func TestRolesRouteMessagesAndSurviveRetirement(t *testing.T) {
 	if first["recipient_worker_id"] != f.recipient {
 		t.Fatal("role address did not reach its holder", first)
 	}
-	// The old names are refused with the new one, and nothing is sent or set.
-	for _, old := range []string{"project", "role:contact"} {
-		if got := send(old, "to-"+old, http.StatusBadRequest); !strings.Contains(fmt.Sprint(got), `send to "coordinator"`) {
-			t.Fatal("old address did not name the new one", old, got)
-		}
+	// Neither old address is an alias for the coordinator. Contact is an ordinary role.
+	send("project", "to-project", http.StatusNotFound)
+	send("role:contact", "to-vacant-contact", http.StatusConflict)
+	contact := f.create(f.path(f.a, "workers"), map[string]any{"name": "Contact"}, "")
+	set("contact", contact, 0, "contact-1", http.StatusOK)
+	if got := send("role:contact", "to-contact", http.StatusCreated); got["recipient_worker_id"] != contact {
+		t.Fatal("contact did not reach its own holder", got)
 	}
-	set("contact", f.recipient, 0, "old-role", http.StatusBadRequest)
 	if got := send(f.recipient, "to-worker", http.StatusCreated); got["recipient_worker_id"] != nil {
 		t.Fatal("direct send named a resolved worker", got)
 	}
