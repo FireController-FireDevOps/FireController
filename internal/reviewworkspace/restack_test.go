@@ -10,6 +10,13 @@ import (
 	"time"
 )
 
+func restackGitEnv() []string {
+	return []string{"PATH=" + os.Getenv("PATH"), "SystemRoot=" + os.Getenv("SystemRoot"),
+		"GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_CONFIG_NOSYSTEM=1",
+		"GIT_AUTHOR_NAME=Agent", "GIT_AUTHOR_EMAIL=agent@example.test",
+		"GIT_COMMITTER_NAME=Agent", "GIT_COMMITTER_EMAIL=agent@example.test"}
+}
+
 type restackFixture struct {
 	t      *testing.T
 	origin string // bare "GitHub" repository the PR branches live in
@@ -20,7 +27,7 @@ func (r restackFixture) git(dir string, args ...string) string {
 	r.t.Helper()
 	command := exec.Command("git", args...)
 	command.Dir = dir
-	command.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1", "GIT_AUTHOR_NAME=Agent", "GIT_AUTHOR_EMAIL=agent@example.test", "GIT_COMMITTER_NAME=Agent", "GIT_COMMITTER_EMAIL=agent@example.test")
+	command.Env = restackGitEnv()
 	out, err := command.CombinedOutput()
 	if err != nil {
 		r.t.Fatalf("git %v: %v\n%s", args, err, out)
@@ -173,6 +180,8 @@ func TestRestackMergesARewrittenParent(t *testing.T) {
 // (#163 lost three commits to a rebase on 12 Dec 2026, and #140's rebase
 // replayed old commits into conflicts its merges had already resolved).
 func TestRestackMergesTheParentIntoABranchKeptCurrentByMerges(t *testing.T) {
+	// Git launched by a hook may inherit another checkout's index.
+	t.Setenv("GIT_INDEX_FILE", filepath.Join(t.TempDir(), "absent", "index"))
 	r := newRestackRepo(t)
 	r.commit("shared.txt", "base\n")
 	r.git(r.work, "checkout", "-q", "-b", "parent")
@@ -185,7 +194,7 @@ func TestRestackMergesTheParentIntoABranchKeptCurrentByMerges(t *testing.T) {
 	// Same isolated identity as r.git: on a runner with no global git
 	// identity a bare merge refuses before writing MERGE_MSG.
 	merge := exec.Command("git", "-C", r.work, "merge", "-q", clash)
-	merge.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1", "GIT_AUTHOR_NAME=Agent", "GIT_AUTHOR_EMAIL=agent@example.test", "GIT_COMMITTER_NAME=Agent", "GIT_COMMITTER_EMAIL=agent@example.test")
+	merge.Env = restackGitEnv()
 	if out, err := merge.CombinedOutput(); err == nil || !strings.Contains(string(out), "CONFLICT") {
 		t.Fatalf("fixture merge should conflict: %v\n%s", err, out)
 	}

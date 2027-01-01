@@ -150,13 +150,17 @@ func TestReviewFileCountRejectsMalformedOrForeignOutputAndFinalWorkspaceChanges(
 	}{
 		{"unterminated", "source.txt", false},
 		{"missing_all", "", false},
+		{"missing_deletion", "source.txt\x00", false},
+		{"missing_status_deletion", "M\x00source.txt\x00", false},
+		{"bad_score", "R049\x00base-only.txt\x00source.txt\x00", false},
+		{"duplicate", "M\x00source.txt\x00D\x00source.txt\x00", false},
 		{"empty_path", "\x00", false},
 		{"nonportable", "bad\\name\x00", false},
 		{"foreign", "not-in-raw-list\x00", false},
 		{"too_many_logical", "source.txt\x00base-only.txt\x00.gitignore\x00", false},
 		{"count_bound", strings.Repeat("source.txt\x00", 10001), false},
 		{"output_bound", strings.Repeat("a", (8<<20)+1), false},
-		{"final_workspace", "source.txt\x00base-only.txt\x00", true},
+		{"final_workspace", "M\x00source.txt\x00D\x00base-only.txt\x00", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := prepare(t, f, "count_"+tc.name)

@@ -81,6 +81,9 @@ if 'fetch' in a:
  if a[i+1]=='--refetch':i+=1
  if a[i+1:i+6]!=['--no-tags','--no-recurse-submodules','--no-write-fetch-head','--','https://github.com/owner/repo.git']:sys.exit(94)
  a[i+5]=%q
+ if os.getenv('TEST_LOOSE_FETCH'):
+  pos=a.index('fetch')
+  a[pos:pos]=['-c','fetch.unpackLimit=1000']
  a=['-c','protocol.file.allow=always']+a
 os.execv(%q,[%q]+a)
 `, python, git, log, map[bool]string{true: "True", false: "False"}[rejectNetwork], source, git, git)
@@ -96,7 +99,6 @@ os.execv(%q,[%q]+a)
 	if err := os.Chmod(cache, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	fetchFixtureGit(t, dir, "--git-dir="+cache, "config", "fetch.unpackLimit", "1")
 	if provisionLocal {
 		if err := os.CopyFS(filepath.Join(cache, "objects"), os.DirFS(filepath.Join(source, ".git", "objects"))); err != nil {
 			t.Fatal(err)
@@ -220,8 +222,9 @@ func TestFetchRepairsACacheThatLostTheFileADownloadBuildsOn(t *testing.T) {
 		return fetchFixtureGit(t, f.source, "rev-parse", "HEAD")
 	}
 	first := commit(text.String())
-	gitDir := "--git-dir=" + f.cache
-	fetchFixtureGit(t, f.source, gitDir, "config", "fetch.unpackLimit", "1000")
+	// Reproduce an older cache with loose objects so one file can be
+	// removed without also damaging its commit.
+	f.manager.env = append(f.manager.env, "TEST_LOOSE_FETCH=1")
 	if err := f.manager.Fetch(t.Context(), 77, "owner/repo", first, f.base, ""); err != nil {
 		t.Fatal(err)
 	}

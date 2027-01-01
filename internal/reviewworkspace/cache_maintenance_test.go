@@ -99,3 +99,56 @@ func TestMaintainCachesKeepsWhatALiveWorkspaceBorrows(t *testing.T) {
 	}
 	git("cat-file", "-e", borrowed+"^{tree}")
 }
+
+func TestForegroundFetchInterruptsCacheRepack(t *testing.T) {
+	f := realFetch(t, true, true)
+	marker := filepath.Join(t.TempDir(), "repacking")
+	wrapper := filepath.Join(t.TempDir(), "git")
+	// Hold only the background repack. The warm fetch should not have to
+	// wait for the maintenance deadline or try the network.
+	script := fmt.Sprintf(`#!%s
+import os,sys,time
+if 'repack' in sys.argv:
+ open(%q,'w').close()
+ time.sleep(20)
+os.execv(%q,sys.argv)
+`, f.python, marker, f.manager.git)
+	if err := os.WriteFile(wrapper, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	f.manager.git = wrapper
+	for i := 0; i <= cacheMaintenancePacks; i++ {
+		if err := os.WriteFile(filepath.Join(f.cache, "objects", "pack", fmt.Sprintf("test-%d.pack", i)), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { _, err := f.manager.MaintainCaches(ctx, time.Now()); done <- err }()
+	for {
+		if _, err := os.Stat(marker); err == nil {
+			break
+		}
+		select {
+		case err := <-done:
+			t.Fatal("maintenance stopped before repacking", err)
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+	err := f.manager.Fetch(WithFetchBudget(ctx, 3*time.Second), 77, "owner/repo", f.candidate, f.base, "")
+	cancel()
+	if result := <-done; err != nil || !errors.Is(result, errCachesBusy) {
+		t.Fatal("fetch did not take precedence", err, result)
+	}
+}
+
+func TestRestackScratchBorrowsCacheObjects(t *testing.T) {
+	f := realFetch(t, true, true)
+	if _, err := os.MkdirTemp(f.manager.root, ".restack-"); err != nil {
+		t.Fatal(err)
+	}
+	if present, err := f.manager.workspacesPresent(); err != nil || !present {
+		t.Fatal("restack borrower missed", err)
+	}
+}
