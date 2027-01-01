@@ -142,8 +142,8 @@ func emitOperationHelp(operation string, stdout, stderr io.Writer) int {
 		semantics = "Explicitly select at most one review. Expected PR is an assertion, never a forced target. Wait 0-900 seconds, default two. Preserve the exact key and arguments after uncertain output. Terminal holds do not resume automatically."
 	}
 	if operation == "request" {
-		usage = "<bound launcher> reviews request PR --channel cli|hosted --head SHA --expect-config N --key KEY [--wait-seconds N]"
-		semantics = "Use the full 40-character lowercase hexadecimal head SHA. A queued receipt confirms acceptance only. Keep the original key and arguments if the outcome is unclear."
+		usage = "<bound launcher> reviews request PR --channel cli|hosted --head SHA --expect-config N --key KEY [--wait-seconds N] [--out-of-order] [--override-file-limit]"
+		semantics = "Use the full 40-character lowercase hexadecimal head SHA. A queued receipt confirms acceptance only. Keep the original key and arguments if the outcome is unclear. --out-of-order skips only the checks on earlier PRs in the stack. --override-file-limit skips only the project's optional file limit. Each applies to this request alone; every other check stays."
 	}
 	if operation == "start" || operation == "request" || operation == "operation" {
 		semantics += " A CLI quota wait or Hosted cooldown can keep the same accepted operation for automatic rechecks of the original comparison. It does not authorize another CLI PR or round."

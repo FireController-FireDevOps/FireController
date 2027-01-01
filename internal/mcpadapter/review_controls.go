@@ -218,14 +218,20 @@ func reviewControlArguments(name string, data json.RawMessage) (arguments, error
 		return args, nil
 	case "review_request":
 		var in struct {
-			Key      string `json:"idempotency_key"`
-			Revision *int64 `json:"expected_configuration_revision"`
-			Number   *int64 `json:"pull_number"`
-			Channel  string `json:"channel"`
-			Head     string `json:"head_sha"`
-			Wait     *int   `json:"wait_seconds,omitempty"`
+			Key               string `json:"idempotency_key"`
+			Revision          *int64 `json:"expected_configuration_revision"`
+			Number            *int64 `json:"pull_number"`
+			Channel           string `json:"channel"`
+			Head              string `json:"head_sha"`
+			Wait              *int   `json:"wait_seconds,omitempty"`
+			AllowOutOfOrder   *bool  `json:"allow_out_of_order,omitempty"`
+			OverrideFileLimit *bool  `json:"override_file_limit,omitempty"`
 		}
 		if strictjson.Decode(data, &in) != nil || in.Revision == nil || in.Number == nil || !validKey(in.Key) {
+			return args, invalidArguments()
+		}
+		var fields map[string]json.RawMessage
+		if json.Unmarshal(data, &fields) != nil || fields["allow_out_of_order"] != nil && in.AllowOutOfOrder == nil || fields["override_file_limit"] != nil && in.OverrideFileLimit == nil {
 			return args, invalidArguments()
 		}
 		args.reviewSourceWait = 2
@@ -239,7 +245,7 @@ func reviewControlArguments(name string, data json.RawMessage) (arguments, error
 		if err := invalidCommitSHA("head_sha", in.Head); err != nil {
 			return args, err
 		}
-		args.reviewRequest = client.ReviewRequest{ExpectedConfigurationRevision: *in.Revision, PullNumber: *in.Number, Channel: in.Channel, HeadSHA: in.Head}
+		args.reviewRequest = client.ReviewRequest{ExpectedConfigurationRevision: *in.Revision, PullNumber: *in.Number, Channel: in.Channel, HeadSHA: in.Head, AllowOutOfOrder: in.AllowOutOfOrder != nil && *in.AllowOutOfOrder, OverrideFileLimit: in.OverrideFileLimit != nil && *in.OverrideFileLimit}
 		if client.ValidateReviewRequest(args.reviewRequest) != nil {
 			return args, invalidArguments()
 		}
@@ -372,6 +378,8 @@ func reviewExecutionDefinitions() []definition {
 			"pull_number":                     map[string]any{"type": "integer", "minimum": 1, "maximum": 2147483647},
 			"channel":                         map[string]any{"type": "string", "enum": []string{"cli", "hosted"}},
 			"head_sha":                        map[string]any{"type": "string", "pattern": "^[a-f0-9]{40}$"},
+			"override_file_limit":             map[string]any{"type": "boolean", "default": false, "description": "Deliberately exceed only the optional project file ceiling for this exact review. Does not bypass provider restrictions, source validation, queue order, findings or review allowances."},
+			"allow_out_of_order":              map[string]any{"type": "boolean", "default": false, "description": "Skip only the checks on earlier PRs in the stack for this exact target. Queue priority, comparison and all the target's own checks still apply."},
 			"wait_seconds":                    map[string]any{"type": "integer", "minimum": 0, "maximum": maxToolWaitSeconds, "default": 2, "description": "Wait quietly for a terminal result; zero detaches immediately. MCP applies at most 90 seconds and reports wait_capped for a longer request. Changing this preference never starts another review."},
 		}, "idempotency_key", "expected_configuration_revision", "pull_number", "channel", "head_sha")},
 	}

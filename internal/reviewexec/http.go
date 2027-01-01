@@ -1,6 +1,7 @@
 package reviewexec
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -72,7 +73,7 @@ func (e *Engine) Register(mux apiroutes.Registrar) {
 }
 
 func (e *Engine) configureHTTP(w http.ResponseWriter, r *http.Request) {
-	scope, err := e.store.AdminScope(r)
+	scope, err := apiroutes.Authorize(e.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -112,11 +113,23 @@ func reviewRequestResponseDeadline(now time.Time, waitSeconds int) time.Time {
 	return now.Add(writerAdmission + writerWork + time.Duration(waitSeconds)*time.Second + finalRead + responseWrite)
 }
 
+// explicitFlag reads an optional JSON boolean. Null is refused, so a caller
+// can't think it chose something it didn't.
+func explicitFlag(raw json.RawMessage) (value, ok bool) {
+	switch string(bytes.TrimSpace(raw)) {
+	case "true":
+		return true, true
+	case "", "false":
+		return false, true
+	}
+	return false, false
+}
+
 func (e *Engine) enqueueHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Add("Vary", operationWaitHeader)
 	w.Header().Add("Vary", operationSourceRetryHeader)
 	w.Header().Add("Vary", "Prefer")
-	scope, err := e.store.Scope(r, "write")
+	scope, err := apiroutes.Authorize(e.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -136,11 +149,25 @@ func (e *Engine) enqueueHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	var request Request
-	if err := core.ReadJSON(w, r, &request); err != nil {
+	var wire struct {
+		ExpectedConfigurationRevision int64           `json:"expected_configuration_revision"`
+		PullNumber                    int64           `json:"pull_number"`
+		Channel                       string          `json:"channel"`
+		HeadSHA                       string          `json:"head_sha"`
+		AllowOutOfOrder               json.RawMessage `json:"allow_out_of_order,omitempty"`
+		OverrideFileLimit             json.RawMessage `json:"override_file_limit,omitempty"`
+	}
+	if err := core.ReadJSON(w, r, &wire); err != nil {
 		core.WriteError(w, err)
 		return
 	}
+	outOfOrder, orderOK := explicitFlag(wire.AllowOutOfOrder)
+	overLimit, limitOK := explicitFlag(wire.OverrideFileLimit)
+	if !orderOK || !limitOK {
+		core.WriteError(w, invalid())
+		return
+	}
+	request := Request{ExpectedConfigurationRevision: wire.ExpectedConfigurationRevision, PullNumber: wire.PullNumber, Channel: wire.Channel, HeadSHA: wire.HeadSHA, AllowOutOfOrder: outOfOrder, OverrideFileLimit: overLimit}
 	key, err := core.IdempotencyKey(r, "idempotency_key_required")
 	if err != nil {
 		core.WriteError(w, err)
@@ -196,7 +223,7 @@ func (e *Engine) readOperationHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Add("Vary", operationSourceRetryHeader)
 	w.Header().Add("Vary", "X-FC-Hosted-Observer")
 	w.Header().Add("Vary", "Prefer")
-	scope, err := e.store.Scope(r, "read")
+	scope, err := apiroutes.Authorize(e.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -234,7 +261,7 @@ func (e *Engine) readOperationHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (e *Engine) readExecutionConfigurationHTTP(w http.ResponseWriter, r *http.Request) {
-	scope, err := e.store.Scope(r, "read")
+	scope, err := apiroutes.Authorize(e.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return

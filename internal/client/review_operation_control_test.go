@@ -232,7 +232,7 @@ func TestReviewOperationRetainedOverrideFlagsWire(t *testing.T) {
 				if route == "read" {
 					got, err = c.ReviewOperation(t.Context(), executionOperationID)
 				} else {
-					result, e := c.RequestReview(t.Context(), "retained-flags", client.ReviewRequest{ExpectedConfigurationRevision: 1, PullNumber: 2, Channel: "cli", HeadSHA: operation.HeadSHA}, 0)
+					result, e := c.RequestReview(t.Context(), "retained-flags", client.ReviewRequest{ExpectedConfigurationRevision: 1, PullNumber: 2, Channel: "cli", HeadSHA: operation.HeadSHA, AllowOutOfOrder: test.allow, OverrideFileLimit: test.override}, 0)
 					err = e
 					if result.Operation != nil {
 						got = *result.Operation
