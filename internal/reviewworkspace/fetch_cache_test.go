@@ -203,6 +203,52 @@ func TestFetchRepairsAPinnedCacheThatLostAFile(t *testing.T) {
 	}
 }
 
+// GitHub sends a changed file as a difference from the version the cache claims
+// to hold, so a download can fail outright when that version is the lost file.
+func TestFetchRepairsACacheThatLostTheFileADownloadBuildsOn(t *testing.T) {
+	f := realFetch(t, false, false)
+	path := filepath.Join(f.source, "source.txt")
+	var text strings.Builder
+	for i := range 2000 {
+		fmt.Fprintf(&text, "line %d %x\n", i, i*i*7919)
+	}
+	commit := func(content string) string {
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		fetchFixtureGit(t, f.source, "commit", "--quiet", "-am", "large file")
+		return fetchFixtureGit(t, f.source, "rev-parse", "HEAD")
+	}
+	first := commit(text.String())
+	gitDir := "--git-dir=" + f.cache
+	fetchFixtureGit(t, f.source, gitDir, "config", "fetch.unpackLimit", "1000")
+	if err := f.manager.Fetch(t.Context(), 77, "owner/repo", first, f.base, ""); err != nil {
+		t.Fatal(err)
+	}
+	blob := fetchFixtureGit(t, f.source, "rev-parse", first+":source.txt")
+	if err := os.Remove(filepath.Join(f.cache, "objects", blob[:2], blob[2:])); err != nil {
+		t.Fatal(err)
+	}
+	next := commit(text.String() + "one more line\n")
+	if err := f.manager.Fetch(t.Context(), 77, "owner/repo", next, f.base, ""); err != nil {
+		t.Fatal("a failed download on a damaged cache was not repaired", err)
+	}
+	calls := f.fetchCalls(t)
+	if len(calls) != 3 || suffixAfter(calls[1].Args, "fetch")[1] == "--refetch" || suffixAfter(calls[2].Args, "fetch")[1] != "--refetch" {
+		t.Fatalf("want one ordinary fetch, then one full download: %v", calls)
+	}
+}
+
+func TestFetchDoesNotRepeatAFailedDownloadOnAnIntactCache(t *testing.T) {
+	f := realFetch(t, true, false)
+	if err := f.manager.Fetch(t.Context(), 77, "owner/repo", f.candidate, f.base, ""); !errors.Is(err, errMaterialize) {
+		t.Fatal("failed download accepted", err)
+	}
+	if calls := f.fetchCalls(t); len(calls) != 1 {
+		t.Fatalf("a failed download was repeated: %v", calls)
+	}
+}
+
 func TestQuietClosureRejectsMissingBlobOnlyOnDivergentBase(t *testing.T) {
 	f := realFetch(t, true, false)
 	ctx := t.Context()
