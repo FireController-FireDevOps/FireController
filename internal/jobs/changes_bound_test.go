@@ -61,11 +61,11 @@ func TestBoundedChangesReadMatchesLegacyPrefixAndValidatesDiscardedRows(t *testi
 		if i%2 == 0 {
 			at = at.In(time.FixedZone("fixture", 13*60*60))
 		}
-		exec("INSERT INTO job_change_entries VALUES(?,?,?,?,?,?,?,?)", "project_one", "job_one", fmt.Sprintf("Title %03d", i), "body", i+1, i+1, at.Format(time.RFC3339Nano), i%2)
+		exec("INSERT INTO job_change_entries(project_id,job_id,title,body,first_revision,last_revision,original_at,at_is_latest_possible_start) VALUES(?,?,?,?,?,?,?,?)", "project_one", "job_one", fmt.Sprintf("Title %03d", i), "body", i+1, i+1, at.Format(time.RFC3339Nano), i%2)
 	}
 	// SQL's coarse epoch prefilter includes this row; Go must reject its
 	// timestamp relative to the exact nanosecond lower bound.
-	exec("INSERT INTO job_change_entries VALUES(?,?,?,?,?,?,?,?)", "project_one", "job_one", "Before cutoff", "body", 451, 451, since.Add(-time.Nanosecond).Format(time.RFC3339Nano), 0)
+	exec("INSERT INTO job_change_entries(project_id,job_id,title,body,first_revision,last_revision,original_at,at_is_latest_possible_start) VALUES(?,?,?,?,?,?,?,?)", "project_one", "job_one", "Before cutoff", "body", 451, 451, since.Add(-time.Nanosecond).Format(time.RFC3339Nano), 0)
 	all, err := ReadChanges(t.Context(), tx, "project_one", since)
 	if err != nil || len(all) != 450 {
 		t.Fatalf("unbounded count=%d err=%v", len(all), err)
@@ -79,7 +79,7 @@ func TestBoundedChangesReadMatchesLegacyPrefixAndValidatesDiscardedRows(t *testi
 	}
 	// The reader cannot turn an invalid older candidate into a successful list
 	// merely because it already has more than 300 newer candidates.
-	exec("INSERT INTO job_change_entries VALUES(?,?,?,?,?,?,?,?)", "project_one", "job_one", "Invalid old", "body", 452, 452, "not a time", 0)
+	exec("INSERT INTO job_change_entries(project_id,job_id,title,body,first_revision,last_revision,original_at,at_is_latest_possible_start) VALUES(?,?,?,?,?,?,?,?)", "project_one", "job_one", "Invalid old", "body", 452, 452, "not a time", 0)
 	if _, err = readChanges(t.Context(), tx, "project_one", since, maxChanges+1); err == nil {
 		t.Fatal("bounded read ignored malformed candidate")
 	}

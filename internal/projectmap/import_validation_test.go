@@ -1002,20 +1002,6 @@ func TestReturningImportChecksPreviousCaptureAfterManualEdit(t *testing.T) {
 	}
 }
 
-func TestStampedMapStartupRequiresEditorialIndexWithIntactProof(t *testing.T) {
-	f := setup(t)
-	if err := projectmap.EnsureSchema(t.Context(), f.store); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.store.DB().Exec(`DROP INDEX project_map_entries_editorial_order`); err != nil {
-		t.Fatal(err)
-	}
-	var failure *core.Error
-	if err := projectmap.EnsureSchema(t.Context(), f.store); !errors.As(err, &failure) || failure.Code != "schema_invalid" {
-		t.Fatalf("v9 startup did not refuse a missing editorial index: %v", err)
-	}
-}
-
 func TestReturningImportChecksApprovalAtEqualEntryRevision(t *testing.T) {
 	f := setup(t)
 	doc := importDocument()

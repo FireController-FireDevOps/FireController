@@ -15,6 +15,7 @@ import (
 
 	"github.com/FireController-FireDevOps/FireController/internal/backup"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/fixturestore"
 	"github.com/FireController-FireDevOps/FireController/internal/inbox"
 	"github.com/FireController-FireDevOps/FireController/internal/jobs"
 )
@@ -1675,10 +1676,7 @@ func TestInboxSnapshotLegacyTransferSenderAgreementAndSelfSuppression(t *testing
 			t.Fatal(err)
 		}
 	}
-	exec("DROP TRIGGER job_assignment_provenance_event; DROP TABLE job_assignment_provenance; DROP TABLE job_assignment_cutover; DELETE FROM metadata WHERE key='schema:job_assignment_provenance'")
-	if err := jobs.EnsureSchema(t.Context(), f.store); err != nil {
-		t.Fatal(err)
-	}
+	fixturestore.BeforeAssignmentSenders(t, f.store)()
 	var count int
 	if err := db.QueryRow("SELECT count(*) FROM job_assignment_provenance").Scan(&count); err != nil || count != 0 {
 		t.Fatalf("cutover fabricated legacy provenance: %d, %v", count, err)

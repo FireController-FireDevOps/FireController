@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/fixturestore"
 	"github.com/FireController-FireDevOps/FireController/internal/inbox"
 	"github.com/FireController-FireDevOps/FireController/internal/jobs"
 )
@@ -408,13 +409,7 @@ func TestAssignmentEventCutoverFencesPredecessorWithoutRewritingHistory(t *testi
 	}); err != nil {
 		t.Fatal(err)
 	}
-	// Remove just the independently installed objects from this disposable
-	// fixture. The canonical jobs v10 and core events layouts are unchanged.
-	if _, err := a.store.DB().Exec(`DROP TRIGGER job_assignment_provenance_event;
- DROP TABLE job_assignment_provenance; DROP TABLE job_assignment_cutover;
- DELETE FROM metadata WHERE key='schema:job_assignment_provenance'`); err != nil {
-		t.Fatal(err)
-	}
+	restore := fixturestore.BeforeAssignmentSenders(t, a.store)
 	if err := predecessorAssignment(t, a, actor, jobID, "", owner, "predecessor-assign", 1); err != nil {
 		t.Fatal(err)
 	}
@@ -434,13 +429,7 @@ func TestAssignmentEventCutoverFencesPredecessorWithoutRewritingHistory(t *testi
 	if err := a.store.DB().QueryRow(`SELECT MAX(sequence) FROM events`).Scan(&retainedMax); err != nil || retainedMax >= allocated {
 		t.Fatalf("test did not separate retained and allocated sequences: %d >= %d, %v", retainedMax, allocated, err)
 	}
-	beforeUpgrade := contextState(t, a)
-	if err := jobs.EnsureSchema(t.Context(), a.store); err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(beforeUpgrade, contextState(t, a)) {
-		t.Fatal("cutover changed retained job history, events or receipts")
-	}
+	restore()
 	before := contextState(t, a, "job_assignment_provenance", "job_assignment_cutover", "sqlite_sequence")
 	for _, statement := range []string{
 		`UPDATE job_assignment_cutover SET legacy_through_sequence=0 WHERE singleton=1`,

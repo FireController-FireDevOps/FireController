@@ -78,7 +78,7 @@ func (f *fixture) importStateFor(t *testing.T) map[string]string {
 	tables.Close()
 	state := map[string]string{}
 	for _, name := range names {
-		rows, err := f.store.DB().Query(`SELECT * FROM "` + strings.ReplaceAll(name, `"`, `""`) + `" ORDER BY rowid`)
+		rows, err := f.store.DB().Query(`SELECT * FROM "` + strings.ReplaceAll(name, `"`, `""`) + `"`)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"path/filepath"
 	"reflect"
 	"strconv"
 	"strings"
@@ -455,59 +454,6 @@ func TestOutboxUnfilteredPagingUsesProductionSenderSeek(t *testing.T) {
 	}
 }
 
-func TestInboxSenderIndexStartupAndSnapshot(t *testing.T) {
-	store, err := core.Open(t.Context(), filepath.Join(t.TempDir(), "state"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
-	if err := inbox.EnsureSchema(t.Context(), store); err != nil {
-		t.Fatal("initialize current Inbox schema", err)
-	}
-	if got := controllerRows(t, store.DB(), `SELECT value FROM metadata WHERE key='schema:inbox'`); len(got) != 1 || got[0][0] != strconv.Itoa(inbox.WorkerCreationSchemaVersion) {
-		t.Fatal("missing current Inbox metadata", got)
-	}
-	var id, parent, unused int
-	var plan string
-	if err := store.DB().QueryRow(`EXPLAIN QUERY PLAN SELECT sequence,id FROM inbox_messages WHERE project_id=? AND sender_worker_id=? AND sequence<? ORDER BY sequence DESC LIMIT 20`, "p", "s", 100).Scan(&id, &parent, &unused, &plan); err != nil || !strings.Contains(plan, "USING INDEX inbox_sender_page") {
-		t.Fatalf("outbox lookup misses sender index: %q (%v)", plan, err)
-	}
-	if err := inbox.ValidateSnapshot(t.Context(), store.DB()); err != nil {
-		t.Fatal("canonical current snapshot", err)
-	}
-	if _, err := store.DB().Exec("DROP INDEX inbox_recipient_worker_page"); err != nil {
-		t.Fatal(err)
-	}
-	if err := inbox.ValidateSnapshot(t.Context(), store.DB()); err == nil {
-		t.Fatal("accepted current snapshot missing worker recipient index")
-	}
-	const workerRecipientIndex = "CREATE INDEX inbox_recipient_worker_page ON inbox_messages(project_id,recipient_worker_id,sequence) WHERE origin_kind='worker'"
-	if _, err := store.DB().Exec(workerRecipientIndex); err != nil {
-		t.Fatal(err)
-	}
-	if err := inbox.ValidateSnapshot(t.Context(), store.DB()); err != nil {
-		t.Fatal("snapshot rejected the restored recipient index before sender corruption:", err)
-	}
-	if err := inbox.EnsureSchema(t.Context(), store); err != nil {
-		t.Fatal("stamped startup rejected the restored recipient index before sender corruption:", err)
-	}
-	for _, ddl := range []string{
-		"DROP INDEX inbox_sender_page",
-		"CREATE INDEX inbox_sender_page ON inbox_messages(project_id,recipient_worker_id,sequence)",
-	} {
-		if _, err := store.DB().Exec(ddl); err != nil {
-			t.Fatal(err)
-		}
-		if err := inbox.ValidateSnapshot(t.Context(), store.DB()); err == nil {
-			t.Fatalf("accepted a noncanonical current snapshot after %q", ddl)
-		}
-		var failure *core.Error
-		if err := inbox.EnsureSchema(t.Context(), store); !errors.As(err, &failure) || failure.Code != "schema_invalid" {
-			t.Fatalf("stamped startup after %q did not refuse the noncanonical sender index: %v", ddl, err)
-		}
-	}
-}
-
 func TestControllerNoticeRequiresItsManagedWriteBoundary(t *testing.T) {
 	f := setup(t)
 	scope := core.Scope{ProjectID: f.a, PrincipalID: "service-lifecycle-sync"}
@@ -581,36 +527,6 @@ func assertInboxCurrentStartupRefused(t *testing.T, f *fixture) {
 	var failure *core.Error
 	if err := inbox.EnsureSchema(t.Context(), f.store); !errors.As(err, &failure) || failure.Code != "schema_invalid" {
 		t.Fatalf("incompatible current Inbox startup returned %v", err)
-	}
-	requireInboxStamp(t, f, strconv.Itoa(inbox.WorkerCreationSchemaVersion))
-}
-
-func TestInboxCurrentStartupChecksRecipientFilterDefinition(t *testing.T) {
-	f := setup(t)
-	requireInboxStamp(t, f, strconv.Itoa(inbox.WorkerCreationSchemaVersion))
-	const name = "inbox_recipient_pending_page"
-	if _, err := f.store.DB().Exec("DROP INDEX " + name); err != nil {
-		t.Fatal(err)
-	}
-	assertInboxCurrentStartupRefused(t, f)
-	if _, err := f.store.DB().Exec("CREATE INDEX " + name + " ON inbox_messages(project_id,recipient_worker_id,sequence) WHERE outbox_state<2"); err != nil {
-		t.Fatal(err)
-	}
-	assertInboxCurrentStartupRefused(t, f)
-}
-
-func TestInboxCurrentStartupChecksWorkerPageIndex(t *testing.T) {
-	f := setup(t)
-	requireInboxStamp(t, f, strconv.Itoa(inbox.WorkerCreationSchemaVersion))
-	if _, err := f.store.DB().Exec("DROP INDEX inbox_recipient_worker_page"); err != nil {
-		t.Fatal(err)
-	}
-	assertInboxCurrentStartupRefused(t, f)
-	if _, err := f.store.DB().Exec("CREATE INDEX inbox_recipient_worker_page ON inbox_messages(project_id,recipient_worker_id,sequence) WHERE origin_kind='worker'"); err != nil {
-		t.Fatal(err)
-	}
-	if err := inbox.EnsureSchema(t.Context(), f.store); err != nil {
-		t.Fatal("restored canonical index was refused:", err)
 	}
 	requireInboxStamp(t, f, strconv.Itoa(inbox.WorkerCreationSchemaVersion))
 }

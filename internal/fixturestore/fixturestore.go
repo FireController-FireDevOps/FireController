@@ -196,3 +196,33 @@ func SchemaSQL(t testing.TB, names ...string) string {
 	}
 	return statements.String()
 }
+
+// BeforeAssignmentSenders takes away the tables that prove who assigned a job,
+// so that a test can write the events a database kept from before them. The
+// function it returns puts the tables back, with everything written so far
+// counted as older than them.
+func BeforeAssignmentSenders(t testing.TB, store *core.Store) (restore func()) {
+	t.Helper()
+	exec := func(statement string) {
+		t.Helper()
+		if _, err := store.DB().ExecContext(t.Context(), statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var version string
+	if err := store.DB().QueryRowContext(t.Context(), `SELECT value FROM metadata WHERE key='schema:job_assignment_provenance'`).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	exec(`DROP TRIGGER job_assignment_provenance_event;
+		DROP TABLE job_assignment_provenance; DROP TABLE job_assignment_cutover;
+		DELETE FROM metadata WHERE key='schema:job_assignment_provenance'`)
+	return func() {
+		t.Helper()
+		exec(SchemaSQL(t, "job_assignment_cutover", "job_assignment_provenance"))
+		exec(`INSERT INTO job_assignment_cutover(singleton,legacy_through_sequence)
+			VALUES(1,COALESCE((SELECT seq FROM sqlite_sequence WHERE name='events'),0))`)
+		exec(SchemaSQL(t, "job_assignment_cutover_insert", "job_assignment_cutover_update", "job_assignment_cutover_delete",
+			"job_assignment_provenance_update", "job_assignment_provenance_event"))
+		exec(`INSERT INTO metadata(key,value) VALUES('schema:job_assignment_provenance','` + version + `')`)
+	}
+}

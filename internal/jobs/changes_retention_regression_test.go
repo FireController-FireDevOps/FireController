@@ -62,7 +62,7 @@ func TestChangesRetentionDurableDateAndWithdrawal(t *testing.T) {
 			if err := reviews.EnsureSchema(t.Context(), a.store); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := a.store.DB().Exec("CREATE TABLE review_selection_decision_history(sequence INTEGER PRIMARY KEY,last_seen_at TEXT NOT NULL)"); err != nil {
+			if _, err := a.store.DB().Exec("DROP TABLE IF EXISTS review_selection_decision_history; CREATE TABLE review_selection_decision_history(sequence INTEGER PRIMARY KEY,last_seen_at TEXT NOT NULL)"); err != nil {
 				t.Fatal(err)
 			}
 			cfg := retention.Config{PhaseLease: lease, ReviewHistory: 365 * 24 * time.Hour, JobHistory: 24 * time.Hour, Diagnostics: 365 * 24 * time.Hour}
@@ -118,7 +118,7 @@ func TestChangesRetentionDurableDateAndWithdrawal(t *testing.T) {
 	}
 }
 
-func TestChangesUnknownUpgradeDatePersistsUntilClearAndRestart(t *testing.T) {
+func TestChangesUnknownDatePersistsUntilClearAndRestart(t *testing.T) {
 	a, project, token, worker, path := progressFixture(t)
 	job := strings.TrimPrefix(path, "/api/v1/projects/"+project+"/jobs/")
 	now := time.Now().UTC().Truncate(time.Second)
@@ -140,7 +140,10 @@ func TestChangesUnknownUpgradeDatePersistsUntilClearAndRestart(t *testing.T) {
 	if _, err := a.store.DB().Exec("DELETE FROM job_summary_history WHERE project_id=? AND job_id=? AND revision=2", project, job); err != nil {
 		t.Fatal(err)
 	}
-	upgradeChangeFixture(t, a, project)
+	// The note's date is only the latest it can be.
+	if _, err := a.store.DB().Exec("UPDATE job_change_entries SET original_at=?,at_is_latest_possible_start=1 WHERE project_id=? AND job_id=?", at(-2*time.Hour), project, job); err != nil {
+		t.Fatal(err)
+	}
 	read := func() []jobs.Change {
 		t.Helper()
 		r := a.call("GET", "/api/v1/projects/"+project+"/changes?days=30", token, "", nil)

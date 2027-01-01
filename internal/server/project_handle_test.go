@@ -77,20 +77,7 @@ func TestAuthenticatedEnabledPublicationSlugResolution(t *testing.T) {
 	second := require(t, request(f.handler, "POST", "/api/v1/projects", f.admin, "publication-alias-two", "", `{"name":"Second","repository":"owner/two","handle":"second"}`), 200)
 	firstID := first["id"].(string)
 	secondID := second["id"].(string)
-	if _, err := f.store.DB().Exec(`CREATE TABLE project_publications (
- project_id TEXT PRIMARY KEY NOT NULL,
- revision INTEGER NOT NULL,
- slug TEXT NOT NULL UNIQUE,
- enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),
- manifest_json TEXT NOT NULL,
- round_salt TEXT NOT NULL,
- generation TEXT NOT NULL,
- public_revision INTEGER NOT NULL,
- public_updated_at TEXT NOT NULL,
- refresh_error TEXT NOT NULL,
- FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
- );
- INSERT INTO project_publications(project_id,revision,slug,enabled,manifest_json,round_salt,generation,public_revision,public_updated_at,refresh_error)
+	if _, err := f.store.DB().Exec(`INSERT INTO project_publications(project_id,revision,slug,enabled,manifest_json,round_salt,generation,public_revision,public_updated_at,refresh_error)
  VALUES(?,1,'first-public',1,'{}','salt','generation',1,'2026-10-20T00:00:00Z',''),
        (?,1,'second-disabled',0,'{}','salt','generation',1,'2026-10-20T00:00:00Z','')`, firstID, secondID); err != nil {
 		t.Fatal(err)

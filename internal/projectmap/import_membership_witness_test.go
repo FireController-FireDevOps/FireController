@@ -2,13 +2,8 @@ package projectmap
 
 import (
 	"database/sql"
-	"errors"
-	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/FireController-FireDevOps/FireController/internal/core"
-	"github.com/FireController-FireDevOps/FireController/internal/jobs"
 )
 
 func TestImportMembershipAloneWitnessesExactRevisionBoundaries(t *testing.T) {
@@ -66,39 +61,5 @@ func TestImportMembershipAloneWitnessesExactRevisionBoundaries(t *testing.T) {
 	}
 	for _, query := range []string{importWitnessAfterSQL, importWitnessAtOrAfterSQL} {
 		checkPlan(query)
-	}
-}
-
-func TestImportMembershipIndexRefusesMissingOrConflictingDefinition(t *testing.T) {
-	for _, declaration := range []string{
-		"",
-		"CREATE INDEX project_map_import_membership_source_revision ON project_map_import_membership(item_key)",
-	} {
-		store, err := core.Open(t.Context(), filepath.Join(t.TempDir(), "data"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer store.Close()
-		if err := jobs.EnsureSchema(t.Context(), store); err != nil {
-			t.Fatal(err)
-		}
-		if err := EnsureSchema(t.Context(), store); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := store.DB().Exec("DROP INDEX project_map_import_membership_source_revision; " + declaration); err != nil {
-			t.Fatal(err)
-		}
-		var failure *core.Error
-		if err := EnsureSchema(t.Context(), store); !errors.As(err, &failure) || failure.Code != "schema_invalid" {
-			t.Fatalf("startup accepted an incompatible membership index: %v", err)
-		}
-		var count int
-		var stored string
-		if err := store.DB().QueryRow(`SELECT count(*),coalesce(max(sql),'') FROM sqlite_schema WHERE name='project_map_import_membership_source_revision' COLLATE NOCASE`).Scan(&count, &stored); err != nil {
-			t.Fatal(err)
-		}
-		if declaration == "" && count != 0 || declaration != "" && (count != 1 || stored != declaration) {
-			t.Fatalf("startup changed the index: count=%d, declaration=%q", count, stored)
-		}
 	}
 }

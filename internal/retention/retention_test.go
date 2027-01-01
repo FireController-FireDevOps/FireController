@@ -62,9 +62,11 @@ func TestRetentionFirstAndRepeatCadence(t *testing.T) {
 				// Omitting the diagnostics table produces a genuine failed phase
 				// that still completes and records a report.
 				if !tc.failPass {
-					if _, err = store.DB().Exec(`CREATE TABLE review_selection_decision_history(sequence INTEGER PRIMARY KEY,last_seen_at TEXT NOT NULL)`); err != nil {
+					if _, err = store.DB().Exec(`DROP TABLE IF EXISTS review_selection_decision_history; CREATE TABLE review_selection_decision_history(sequence INTEGER PRIMARY KEY,last_seen_at TEXT NOT NULL)`); err != nil {
 						t.Fatal(err)
 					}
+				} else if _, err = store.DB().Exec(`DROP TABLE review_selection_decision_history`); err != nil {
+					t.Fatal(err)
 				}
 				var release func()
 				if tc.busySkips > 0 {
@@ -241,7 +243,7 @@ func TestRetentionDiagnosticsExactCutoffAndDryRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer store.Close()
-	if _, err = store.DB().Exec(`CREATE TABLE review_selection_decision_history(sequence INTEGER PRIMARY KEY,last_seen_at TEXT NOT NULL)`); err != nil {
+	if _, err = store.DB().Exec(`DROP TABLE IF EXISTS review_selection_decision_history; CREATE TABLE review_selection_decision_history(sequence INTEGER PRIMARY KEY,last_seen_at TEXT NOT NULL)`); err != nil {
 		t.Fatal(err)
 	}
 	base := time.Date(2026, 11, 19, 0, 0, 0, 0, time.UTC)
@@ -515,9 +517,9 @@ func TestPositiveProjectionDryCountsActiveQueueLinks(t *testing.T) {
 	put(`INSERT INTO review_snapshots VALUES
  ('p',?,1,1,'fixture',?,?,printf('%064d',1)),('p',?,2,1,'fixture',?,?,printf('%064d',2))`, first, at, at, second, at, at)
 	put("INSERT INTO review_workspace VALUES('p',2,?)", second)
-	if err := reviews.EnsureActiveQueueProjectionSchema(ctx, store); err != nil {
-		t.Fatal(err)
-	}
+	put("INSERT INTO review_active_queue_versions(project_id,id,member_count) VALUES('p',printf('%064d',0),0)")
+	put(`INSERT INTO review_active_queue_snapshots(project_id,snapshot_id,version_id,snapshot_revision)
+ VALUES('p',?,printf('%064d',0),1),('p',?,printf('%064d',0),2)`, first, second)
 	dry := &pass{store: store, dryRun: true, deleted: map[string]int64{}}
 	if err := pruneReviewProjections(ctx, dry, "p", 2); err != nil || dry.deleted["review_active_queue_projection"] != 1 {
 		t.Fatalf("estimate must count only the below-floor link: counts=%v err=%v", dry.deleted, err)
@@ -537,7 +539,7 @@ func TestPositiveDiagnosticRetentionPastProtectedPage(t *testing.T) {
 	defer store.Close()
 	cutoff := time.Date(2026, 10, 20, 0, 0, 0, 0, time.UTC)
 	cutoffLocal := time.FixedZone("behind", -2*60*60)
-	if _, err := store.DB().ExecContext(ctx, `CREATE TABLE review_selection_decision_history(sequence INTEGER PRIMARY KEY,last_seen_at TEXT NOT NULL);
+	if _, err := store.DB().ExecContext(ctx, `DROP TABLE IF EXISTS review_selection_decision_history; CREATE TABLE review_selection_decision_history(sequence INTEGER PRIMARY KEY,last_seen_at TEXT NOT NULL);
  WITH RECURSIVE recent(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM recent WHERE n<?)
  INSERT INTO review_selection_decision_history(sequence,last_seen_at) SELECT n,? FROM recent`, BatchRows+1, cutoff.Add(time.Nanosecond).In(cutoffLocal).Format(time.RFC3339Nano)); err != nil {
 		t.Fatal(err)

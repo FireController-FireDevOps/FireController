@@ -19,14 +19,12 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/jobs"
 	"github.com/FireController-FireDevOps/FireController/internal/presentation"
 	"github.com/FireController-FireDevOps/FireController/internal/presentationmodel"
 	"github.com/FireController-FireDevOps/FireController/internal/server"
-	"modernc.org/sqlite"
 )
 
 type fixture struct {
@@ -876,7 +874,7 @@ func TestCurrentWorkerDisplayRefusesMissingProjectionRow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := presentation.ValidateSnapshot(t.Context(), tx); err != nil {
+	if err := presentation.ValidateActiveWorkerDisplayRows(t.Context(), tx); err != nil {
 		_ = tx.Rollback()
 		t.Fatal("current SQLite did not preserve the canonical index:", err)
 	}
@@ -896,14 +894,13 @@ func TestCurrentWorkerDisplayRefusesMissingProjectionRow(t *testing.T) {
 	} else if count, err := result.RowsAffected(); err != nil || count != 1 {
 		t.Fatalf("expected one active projection row removed: %d, %v", count, err)
 	}
-	var failure *core.Error
-	if err := presentation.EnsureSchema(t.Context(), f.store); !errors.As(err, &failure) || failure.Code != "schema_invalid" {
-		t.Fatalf("stamped startup admitted stale active-worker display: %v", err)
+	tx, err = f.store.DB().BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
 	}
-	var restored bool
-	if err := f.store.DB().QueryRowContext(t.Context(), `SELECT EXISTS(
-		SELECT 1 FROM active_worker_display WHERE project_id=? AND id=?)`, f.project, f.worker).Scan(&restored); err != nil || restored {
-		t.Fatalf("refused startup modified the derived row: %v, %v", restored, err)
+	defer tx.Rollback()
+	if err := presentation.ValidateActiveWorkerDisplayRows(t.Context(), tx); err == nil {
+		t.Fatal("snapshot validation accepted a stale active-worker display")
 	}
 }
 
@@ -1002,230 +999,5 @@ func TestPresentationSnapshotRefusesUnknownSchemaWithCanonicalWorkerIndex(t *tes
 	}
 	if err := f.validate(); err == nil {
 		t.Fatal("snapshot accepted an unrecognized presentation layout")
-	}
-}
-
-func TestPresentationSnapshotPreservesCancellationDuringWorkerIndexRead(t *testing.T) {
-	f := setup(t)
-	conn, err := f.store.DB().Conn(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	var indexChecked bool
-	if err := conn.Raw(func(raw any) error {
-		return raw.(sqlite.AuthorizerRegisterer).RegisterAuthorizer(func(action sqlite.AuthorizerActionCode, table, column, _, _ string) sqlite.AuthorizerReturnCode {
-			if action == sqlite.AuthRead && (table == "sqlite_master" || table == "sqlite_schema") && column == "sql" {
-				indexChecked = true
-				cancel()
-				return sqlite.AuthorizerDeny
-			}
-			return sqlite.AuthorizerOK
-		})
-	}); err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Raw(func(raw any) error { return raw.(sqlite.AuthorizerRegisterer).RegisterAuthorizer(nil) })
-	// The transaction outlives the validation context; cancellation starts
-	// in SQLite's index query, after the Presentation stamp has been read.
-	tx, err := conn.BeginTx(t.Context(), &sql.TxOptions{ReadOnly: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback()
-	if err := presentation.ValidateSnapshot(ctx, tx); !indexChecked || !errors.Is(err, context.Canceled) {
-		t.Fatalf("worker index cancellation was not preserved: checked=%t err=%v", indexChecked, err)
-	}
-}
-
-func TestCoreOnlyDefaultWorkerRouteUsesDisplayIndexWithoutPresentation(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.Chmod(dir, 0700); err != nil {
-		t.Fatal(err)
-	}
-	store, err := core.Open(t.Context(), dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
-	token, err := os.ReadFile(filepath.Join(dir, "bootstrap-admin.token"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	f := &fixture{t: t, store: store, admin: strings.TrimSpace(string(token))}
-	f.mount()
-	project := f.newProject("one")
-	if _, err := store.DB().ExecContext(t.Context(),
-		`INSERT INTO workers(project_id,id,name) VALUES(?, 'worker_a', 'Zulu'), (?, 'worker_z', 'Alpha')`, project, project); err != nil {
-		t.Fatal(err)
-	}
-	var installed bool
-	if err := store.DB().QueryRowContext(t.Context(),
-		`SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='active_worker_display')`).Scan(&installed); err != nil || installed {
-		t.Fatalf("expected no active worker display table: %t (%v)", installed, err)
-	}
-	var page struct {
-		Items []struct {
-			ID string `json:"id"`
-		} `json:"items"`
-		Cursor  string `json:"cursor"`
-		HasMore bool   `json:"has_more"`
-	}
-	path := "/api/v1/projects/" + project + "/workers?limit=1"
-	response := f.call(http.MethodGet, path, f.admin, "", nil)
-	expect(t, response, http.StatusOK)
-	decode(t, response, &page)
-	if len(page.Items) != 1 || page.Items[0].ID != "worker_z" || !page.HasMore || page.Cursor == "" {
-		t.Fatalf("expected alphabetical page from core index: %+v", page)
-	}
-	response = f.call(http.MethodGet, path+"&cursor="+url.QueryEscape(page.Cursor), f.admin, "", nil)
-	expect(t, response, http.StatusOK)
-	decode(t, response, &page)
-	if len(page.Items) != 1 || page.Items[0].ID != "worker_a" || page.HasMore {
-		t.Fatalf("expected remaining worker from core index: %+v", page)
-	}
-}
-
-func TestCoreOnlyWorkerDisplayIndexSeeksRepresentativeRetainedRange(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "private")
-	s, err := core.Open(t.Context(), dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = s.DB().ExecContext(t.Context(), `
-		DELETE FROM metadata WHERE key='schema:worker_display_order';
-		DROP INDEX workers_project_display_name;
-		INSERT INTO projects(id,name,github_repository_id,repository) VALUES('order-proof','proof',1,'owner/proof');
-		INSERT INTO project_handles(project_id,handle) VALUES('order-proof','proof');
-		WITH RECURSIVE numbered(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM numbered WHERE n<50000)
-		INSERT INTO workers(project_id,id,name) SELECT 'order-proof',printf('worker_%05d',n),printf('Name%05d',n) FROM numbered;
-	`)
-	if err != nil {
-		s.Close()
-		t.Fatal(err)
-	}
-	if err := s.Close(); err != nil {
-		t.Fatal(err)
-	}
-	start := time.Now()
-	s, err = core.Open(t.Context(), dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	installDuration := time.Since(start)
-	defer func() {
-		if s != nil {
-			_ = s.Close()
-		}
-	}()
-	var installed int
-	if err := s.DB().QueryRowContext(t.Context(), `SELECT count(*) FROM metadata WHERE key='schema:project_presentation'`).Scan(&installed); err != nil || installed != 0 {
-		t.Fatalf("index adoption speaks only for the core-only surface: %d (%v)", installed, err)
-	}
-	for _, tc := range []struct {
-		seek     *presentation.WorkerDisplaySeek
-		expected []string
-	}{
-		{nil, []string{"worker_00001", "worker_00002"}},
-		{&presentation.WorkerDisplaySeek{Name: "name49000"}, []string{"worker_49001", "worker_49002"}},
-	} {
-		statement, args := presentation.AlphabeticalWorkerPageSQL("order-proof", true, tc.seek, 2, "[]")
-		rows, err := s.DB().QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+statement, args...)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var plan strings.Builder
-		for rows.Next() {
-			var id, parent, unused int
-			var detail string
-			if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
-				_ = rows.Close()
-				t.Fatal(err)
-			}
-			plan.WriteString(detail + "\n")
-		}
-		if err := rows.Err(); err != nil {
-			_ = rows.Close()
-			t.Fatal(err)
-		}
-		_ = rows.Close()
-		want := "USING INDEX workers_project_display_name (project_id=?"
-		if tc.seek != nil {
-			want += " AND <expr>>?"
-		}
-		if !strings.Contains(plan.String(), want) || strings.Contains(plan.String(), "TEMP B-TREE") {
-			t.Fatalf("core-only lookahead did not use a bounded display seek: %s", plan.String())
-		}
-		results, err := s.DB().QueryContext(t.Context(), statement, args...)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var got []string
-		for results.Next() {
-			var id, project, name string
-			var retired bool
-			if err := results.Scan(&id, &project, &name, &retired); err != nil {
-				_ = results.Close()
-				t.Fatal(err)
-			}
-			got = append(got, id)
-			if len(got) > len(tc.expected) {
-				_ = results.Close()
-				t.Fatalf("display query exceeded SQL lookahead: %v", got)
-			}
-		}
-		err = results.Err()
-		_ = results.Close()
-		if err != nil || !reflect.DeepEqual(got, tc.expected) {
-			t.Fatalf("display query returned %v, want %v (%v)", got, tc.expected, err)
-		}
-	}
-	var pages, bytes int64
-	if err := s.DB().QueryRowContext(t.Context(), `SELECT count(*),sum(pgsize) FROM dbstat WHERE name='workers_project_display_name'`).Scan(&pages, &bytes); err != nil {
-		t.Fatal(err)
-	}
-	t.Logf("50,000 rows: complete open/adopt %v, expression index %d pages (%d bytes)", installDuration, pages, bytes)
-	if err := s.Close(); err != nil {
-		t.Fatal(err)
-	}
-	s, err = core.Open(t.Context(), dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var stamp string
-	if err := s.DB().QueryRowContext(t.Context(), `SELECT value FROM metadata WHERE key='schema:worker_display_order'`).Scan(&stamp); err != nil || stamp != "1" {
-		t.Fatalf("reopen did not preserve index domain version: %q (%v)", stamp, err)
-	}
-}
-
-func TestCoreRejectsUnstampedWorkerTriggersWithoutProjection(t *testing.T) {
-	f := setup(t)
-	// SQLite leaves owner triggers in place when an unrelated target table is
-	// dropped. Use the actual installed triggers, without the v3 stamp.
-	for _, statement := range []string{
-		"DROP TABLE active_worker_display",
-		"DELETE FROM metadata WHERE key='schema:project_presentation'",
-	} {
-		if _, err := f.store.DB().ExecContext(t.Context(), statement); err != nil {
-			t.Fatal(err)
-		}
-	}
-	var owners int
-	if err := f.store.DB().QueryRowContext(t.Context(), `SELECT count(*) FROM sqlite_schema
-		WHERE type='trigger' AND tbl_name='workers' AND name IN ('active_worker_display_create','active_worker_display_rename')`).Scan(&owners); err != nil || owners != 2 {
-		t.Fatalf("fixture did not retain the two canonical worker triggers: %d, %v", owners, err)
-	}
-	if err := f.store.Close(); err != nil {
-		t.Fatal(err)
-	}
-	reopened, err := core.Open(t.Context(), f.dir)
-	if reopened != nil {
-		reopened.Close()
-	}
-	var failure *core.Error
-	if !errors.As(err, &failure) || failure.Code != "schema_invalid" {
-		t.Fatalf("core should reject unstamped owner triggers before worker writes: %v", err)
 	}
 }

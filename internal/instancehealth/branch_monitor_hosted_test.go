@@ -154,7 +154,10 @@ func TestClearanceOnlySelectionHasIndependentStorageDiagnostic(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer store.Close()
-	// With no health schema the local clearance query cannot select a page.
+	// Without its table the local clearance query cannot select a page.
+	if _, err := store.DB().ExecContext(ctx, "DROP TABLE instance_health_issues"); err != nil {
+		t.Fatal(err)
+	}
 	push := NewPusher("https://unused.invalid/synthetic", &http.Client{Transport: syntheticHealthPushTransport(func(*http.Request) (*http.Response, error) {
 		t.Error("a failed clearance query must not send")
 		return nil, errors.New("unexpected synthetic send")
