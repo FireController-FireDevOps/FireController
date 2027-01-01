@@ -402,7 +402,9 @@ func fallbackSentence(text string) string {
 		text = text[:end+1]
 	}
 	if short, cut := shortTitle(text, 200, maxHostedTitleBytes); cut {
-		text = strings.TrimSpace(short) + "…"
+		// The ellipsis counts towards the 200 characters here.
+		runes := []rune(short)
+		text = strings.TrimSpace(string(runes[:min(len(runes), 199)])) + "…"
 	}
 	return text
 }
