@@ -131,6 +131,23 @@ func (f processFixture) runnerExecutable(t *testing.T, executable string) *Runne
 	return r
 }
 
+// fixtureShellQuote renders a literal argument to the fake POSIX shell only.
+func fixtureShellQuote(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'"
+}
+
+func TestFixtureShellQuote(t *testing.T) {
+	for value, want := range map[string]string{
+		"":            "''",
+		"two words":   "'two words'",
+		"Ben's notes": "'Ben'\\''s notes'",
+	} {
+		if got := fixtureShellQuote(value); got != want {
+			t.Fatalf("fixture literal mismatch: %q != %q", got, want)
+		}
+	}
+}
+
 func usageJSON(repository, organization string, remaining, limit, full, rolling int64) string {
 	return fmt.Sprintf(`{"type":"status","phase":"usage","status":"complete","organization":%q,"includedReviews":{"state":"available","repository":%q,"remaining":%d,"limit":%d,"fullCapacityInMs":%d,"rollingWindowMs":%d},"billingPeriod":{"state":"available","usageBillingStatus":"inactive"}}`, organization, repository, remaining, limit, full, rolling)
 }
@@ -139,9 +156,9 @@ func TestUsageAndReviewUseExactCommandsAndClosedEnvironment(t *testing.T) {
 	f := newProcessFixture(t)
 	log := filepath.Join(f.dir, "invocations.log")
 	envLog := filepath.Join(f.dir, "auth-env.log")
-	script := fmt.Sprintf(`printf '%%s\n' "$PWD" "$@" >> %q
-printf '%%s|%%s' "${GITHUB_TOKEN-unset}" "$HOME" >> %q
-if [ "$1" = usage ]; then printf '%%s' %q; else printf 'raw review capture'; printf 'private diagnostic' >&2; exit 7; fi`, log, envLog, usageJSON("owner/repo", "owner", 4, 5, 12000, 3600000))
+	script := fmt.Sprintf(`printf '%%s\n' "$PWD" "$@" >> %s
+printf '%%s|%%s' "${GITHUB_TOKEN-unset}" "$HOME" >> %s
+if [ "$1" = usage ]; then printf '%%s' %s; else printf 'raw review capture'; printf 'private diagnostic' >&2; exit 7; fi`, fixtureShellQuote(log), fixtureShellQuote(envLog), fixtureShellQuote(usageJSON("owner/repo", "owner", 4, 5, 12000, 3600000)))
 	r := f.runner(t, script)
 	u, err := r.Usage(context.Background(), f.workspace, "owner/repo", "owner")
 	if err != nil {
@@ -255,8 +272,8 @@ func TestUsageRetriesOnlyReportedProviderLookupFailure(t *testing.T) {
 			f := newProcessFixture(t)
 			log := filepath.Join(f.dir, "usage-invocations")
 			r := f.runner(t, fmt.Sprintf(`if [ "$1" != usage ]; then printf 'review'; exit 0; fi
-if [ -f %q ]; then printf '%%s\n' "$*" >> %q; printf '%%s' %q; exit 0; fi
-printf '%%s\n' "$*" >> %q; printf '%%s' %q; exit %d`, log, log, test.second, log, test.first, test.code))
+if [ -f %s ]; then printf '%%s\n' "$*" >> %s; printf '%%s' %s; exit 0; fi
+printf '%%s\n' "$*" >> %s; printf '%%s' %s; exit %d`, fixtureShellQuote(log), fixtureShellQuote(log), fixtureShellQuote(test.second), fixtureShellQuote(log), fixtureShellQuote(test.first), test.code))
 			got, err := r.Usage(t.Context(), f.workspace, "owner/repo", "owner")
 			if test.stage == "" {
 				if err != nil || got.Remaining != 1 {
@@ -365,7 +382,7 @@ func TestUsageDeadlineDuringLookupRetryWaitIsTimeout(t *testing.T) {
 	const unavailable = `{"type":"status","phase":"usage","status":"unavailable","organization":"owner","includedReviews":{"state":"unavailable","reason":"lookup_failed","remaining":null},"billingPeriod":{"state":"unavailable","reason":"lookup_failed","usageBillingStatus":null}}`
 	f := newProcessFixture(t)
 	log := filepath.Join(f.dir, "usage-invocations")
-	r := f.runner(t, fmt.Sprintf("printf '%%s\\n' \"$*\" >> %q; printf '%%s' %q; exit 1", log, unavailable))
+	r := f.runner(t, fmt.Sprintf("printf '%%s\\n' \"$*\" >> %s; printf '%%s' %s; exit 1", fixtureShellQuote(log), fixtureShellQuote(unavailable)))
 	r.usageTimeout = 600 * time.Millisecond
 	got, err := r.Usage(t.Context(), f.workspace, "owner/repo", "owner")
 	var failure *Error
@@ -418,7 +435,7 @@ func TestUnsafeBillingRefreshClearsPermitWithoutReview(t *testing.T) {
 	f := newProcessFixture(t)
 	usageFile := filepath.Join(f.dir, "usage.json")
 	count := filepath.Join(f.dir, "review.count")
-	r := f.runner(t, fmt.Sprintf(`if [ "$1" = usage ]; then cat %q; else echo review >> %q; fi`, usageFile, count))
+	r := f.runner(t, fmt.Sprintf(`if [ "$1" = usage ]; then cat %s; else echo review >> %s; fi`, fixtureShellQuote(usageFile), fixtureShellQuote(count)))
 	valid := usageJSON("owner/repo", "owner", 1, 3, 0, 3600000)
 	for _, unsafe := range []string{
 		strings.Replace(valid, `"usageBillingStatus":"inactive"`, `"usageBillingStatus":"active"`, 1),
@@ -459,7 +476,7 @@ func TestUnsafeBillingRefreshClearsPermitWithoutReview(t *testing.T) {
 
 func TestZeroIncludedUsageIsExplicitRateLimited(t *testing.T) {
 	f := newProcessFixture(t)
-	r := f.runner(t, fmt.Sprintf(`printf '%%s' %q`, usageJSON("owner/repo", "owner", 0, 5, 0, 1)))
+	r := f.runner(t, fmt.Sprintf(`printf '%%s' %s`, fixtureShellQuote(usageJSON("owner/repo", "owner", 0, 5, 0, 1))))
 	if got, err := r.Usage(context.Background(), f.workspace, "owner/repo", "owner"); !errorCode(err, "rate_limited") || got.Remaining != 0 || got.Limit != 5 || got.FullCapacityInMS != 0 || got.RollingWindowMS != 1 {
 		t.Fatalf("zero allowance result: %v", err)
 	}
@@ -471,7 +488,7 @@ func TestZeroIncludedUsageIsExplicitRateLimited(t *testing.T) {
 func TestUsageMustAuthorizeOneExactFreshWorkspaceReview(t *testing.T) {
 	f := newProcessFixture(t)
 	count := filepath.Join(f.dir, "review.count")
-	script := fmt.Sprintf(`if [ "$1" = usage ]; then echo usage >> %q; printf '%%s' %q; else echo review >> %q; printf ok; fi`, count, usageJSON("owner/repo", "owner", 1, 1, 1, 1), count)
+	script := fmt.Sprintf(`if [ "$1" = usage ]; then echo usage >> %s; printf '%%s' %s; else echo review >> %s; printf ok; fi`, fixtureShellQuote(count), fixtureShellQuote(usageJSON("owner/repo", "owner", 1, 1, 1, 1)), fixtureShellQuote(count))
 	r := f.runner(t, script)
 	if _, err := r.Review(context.Background(), f.workspace); !errorCode(err, "permit_required") {
 		t.Fatalf("review without usage ran: %v", err)
@@ -511,7 +528,7 @@ func TestUsageMustAuthorizeOneExactFreshWorkspaceReview(t *testing.T) {
 func TestUsagePermitExpiresAndInvalidConstructorFieldsAreRejected(t *testing.T) {
 	f := newProcessFixture(t)
 	count := filepath.Join(f.dir, "review.count")
-	r := f.runner(t, fmt.Sprintf(`if [ "$1" = usage ]; then printf '%%s' %q; else echo review >> %q; fi`, usageJSON("owner/repo", "owner", 1, 1, 1, 1), count))
+	r := f.runner(t, fmt.Sprintf(`if [ "$1" = usage ]; then printf '%%s' %s; else echo review >> %s; fi`, fixtureShellQuote(usageJSON("owner/repo", "owner", 1, 1, 1, 1)), fixtureShellQuote(count)))
 	clock := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	r.now = func() time.Time { return clock }
 	if _, err := r.Usage(context.Background(), f.workspace, "owner/repo", "owner"); err != nil {
@@ -535,7 +552,7 @@ func TestUsagePermitExpiresAndInvalidConstructorFieldsAreRejected(t *testing.T) 
 func TestConcurrentReviewsConsumePermitExactlyOnce(t *testing.T) {
 	f := newProcessFixture(t)
 	count := filepath.Join(f.dir, "review.count")
-	r := f.runner(t, fmt.Sprintf(`if [ "$1" = usage ]; then printf '%%s' %q; else echo started >> %q; sleep 0.2; printf complete; fi`, usageJSON("owner/repo", "owner", 1, 1, 1, 1), count))
+	r := f.runner(t, fmt.Sprintf(`if [ "$1" = usage ]; then printf '%%s' %s; else echo started >> %s; sleep 0.2; printf complete; fi`, fixtureShellQuote(usageJSON("owner/repo", "owner", 1, 1, 1, 1)), fixtureShellQuote(count)))
 	if _, err := r.Usage(context.Background(), f.workspace, "owner/repo", "owner"); err != nil {
 		t.Fatal(err)
 	}
@@ -570,7 +587,7 @@ func TestConcurrentReviewsConsumePermitExactlyOnce(t *testing.T) {
 func TestReviewCancellationAndOutputBoundsAreUnknownAfterStart(t *testing.T) {
 	f := newProcessFixture(t)
 	started := filepath.Join(f.dir, "started")
-	r := f.runner(t, fmt.Sprintf(`if [ "$1" = usage ]; then printf '%%s' %q; else touch %q; sleep 30; fi`, usageJSON("owner/repo", "owner", 1, 1, 1, 1), started))
+	r := f.runner(t, fmt.Sprintf(`if [ "$1" = usage ]; then printf '%%s' %s; else touch %s; sleep 30; fi`, fixtureShellQuote(usageJSON("owner/repo", "owner", 1, 1, 1, 1)), fixtureShellQuote(started)))
 	if _, err := r.Usage(context.Background(), f.workspace, "owner/repo", "owner"); err != nil {
 		t.Fatal(err)
 	}
@@ -600,7 +617,7 @@ func TestReviewCancellationAndOutputBoundsAreUnknownAfterStart(t *testing.T) {
 
 	f2 := newProcessFixture(t)
 	big := strings.Repeat("x", maxReviewOutput+1)
-	r2 := f2.runner(t, fmt.Sprintf(`if [ "$1" = usage ]; then printf '%%s' %q; else printf '%%s' %q; fi`, usageJSON("owner/repo", "owner", 1, 1, 1, 1), big))
+	r2 := f2.runner(t, fmt.Sprintf(`if [ "$1" = usage ]; then printf '%%s' %s; else printf '%%s' %s; fi`, fixtureShellQuote(usageJSON("owner/repo", "owner", 1, 1, 1, 1)), fixtureShellQuote(big)))
 	if _, err := r2.Usage(context.Background(), f2.workspace, "owner/repo", "owner"); err != nil {
 		t.Fatal(err)
 	}
@@ -659,7 +676,7 @@ time.sleep(30)
 
 func TestReviewSourceChangeRetainsCaptureAndDescendantPipeIsBounded(t *testing.T) {
 	f := newProcessFixture(t)
-	r := f.runner(t, fmt.Sprintf(`if [ "$1" = usage ]; then printf '%%s' %q; else printf 'captured'; printf 'tamper\n' > source.txt; exit 9; fi`, usageJSON("owner/repo", "owner", 1, 1, 1, 1)))
+	r := f.runner(t, fmt.Sprintf(`if [ "$1" = usage ]; then printf '%%s' %s; else printf 'captured'; printf 'tamper\n' > source.txt; exit 9; fi`, fixtureShellQuote(usageJSON("owner/repo", "owner", 1, 1, 1, 1))))
 	if _, err := r.Usage(context.Background(), f.workspace, "owner/repo", "owner"); err != nil {
 		t.Fatal(err)
 	}
@@ -670,7 +687,7 @@ func TestReviewSourceChangeRetainsCaptureAndDescendantPipeIsBounded(t *testing.T
 
 	f2 := newProcessFixture(t)
 	pidFile := filepath.Join(f2.dir, "descendant.pid")
-	r2 := f2.runner(t, fmt.Sprintf(`if [ "$1" = usage ]; then printf '%%s' %q; else sleep 30 & echo $! > %q; exit 0; fi`, usageJSON("owner/repo", "owner", 1, 1, 1, 1), pidFile))
+	r2 := f2.runner(t, fmt.Sprintf(`if [ "$1" = usage ]; then printf '%%s' %s; else sleep 30 & echo $! > %s; exit 0; fi`, fixtureShellQuote(usageJSON("owner/repo", "owner", 1, 1, 1, 1)), fixtureShellQuote(pidFile)))
 	if _, err := r2.Usage(context.Background(), f2.workspace, "owner/repo", "owner"); err != nil {
 		t.Fatal(err)
 	}
@@ -685,7 +702,7 @@ func TestReviewSourceChangeRetainsCaptureAndDescendantPipeIsBounded(t *testing.T
 func TestReviewStderrLimitIsApplied(t *testing.T) {
 	f := newProcessFixture(t)
 	tooMuch := strings.Repeat("e", maxErrorOutput+1)
-	r := f.runner(t, fmt.Sprintf(`if [ "$1" = usage ]; then printf '%%s' %q; else printf '%%s' %q >&2; fi`, usageJSON("owner/repo", "owner", 1, 1, 1, 1), tooMuch))
+	r := f.runner(t, fmt.Sprintf(`if [ "$1" = usage ]; then printf '%%s' %s; else printf '%%s' %s >&2; fi`, fixtureShellQuote(usageJSON("owner/repo", "owner", 1, 1, 1, 1)), fixtureShellQuote(tooMuch)))
 	if _, err := r.Usage(context.Background(), f.workspace, "owner/repo", "owner"); err != nil {
 		t.Fatal(err)
 	}
@@ -776,8 +793,8 @@ func TestReviewOwnedProcessGroupStopsWorkersAcrossExitModes(t *testing.T) {
 			// This worker inherits the owned group, but closes all capture pipes.
 			// The wrapper's ordinary exit must still terminate it.
 			body := fmt.Sprintf(`sleep 30 </dev/null >/dev/null 2>&1 &
-echo $! > %q
-`, pidFile)
+echo $! > %s
+`, fixtureShellQuote(pidFile))
 			switch mode {
 			case "wrapper-exit":
 				body += "printf 'wrapper capture'; exit 0"
@@ -786,9 +803,9 @@ echo $! > %q
 			default:
 				body += "wait"
 			}
-			r := f.runner(t, fmt.Sprintf(`if [ "$1" = usage ]; then printf '%%s' %q; else
+			r := f.runner(t, fmt.Sprintf(`if [ "$1" = usage ]; then printf '%%s' %s; else
 %s
-fi`, usageJSON("owner/repo", "owner", 1, 1, 1, 1), body))
+fi`, fixtureShellQuote(usageJSON("owner/repo", "owner", 1, 1, 1, 1)), body))
 			if _, err := r.Usage(t.Context(), f.workspace, "owner/repo", "owner"); err != nil {
 				t.Fatal(err)
 			}
@@ -880,7 +897,7 @@ func TestUsageFailureStagesPreserveSafeErrorsAndRevokePermit(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newProcessFixture(t)
-			r := f.runner(t, fmt.Sprintf("printf '%%s' %q", usageJSON("owner/repo", "owner", 1, 3, 0, 3600000)))
+			r := f.runner(t, fmt.Sprintf("printf '%%s' %s", fixtureShellQuote(usageJSON("owner/repo", "owner", 1, 3, 0, 3600000))))
 			if _, err := r.Usage(t.Context(), f.workspace, "owner/repo", "owner"); err != nil {
 				t.Fatal(err)
 			}
@@ -937,7 +954,7 @@ func TestUsagePrecommandContextKeepsUnclassifiedFailure(t *testing.T) {
 
 func TestUsageGenerationDoesNotRestartAfterPermitConsumption(t *testing.T) {
 	f := newProcessFixture(t)
-	r := f.runner(t, fmt.Sprintf("if [ \"$1\" = usage ]; then printf '%%s' %q; else printf review; fi", usageJSON("owner/repo", "owner", 2, 3, 0, 3600000)))
+	r := f.runner(t, fmt.Sprintf("if [ \"$1\" = usage ]; then printf '%%s' %s; else printf review; fi", fixtureShellQuote(usageJSON("owner/repo", "owner", 2, 3, 0, 3600000))))
 	key := keyFor(f.workspace)
 	if _, err := r.Usage(t.Context(), f.workspace, "owner/repo", "owner"); err != nil {
 		t.Fatal(err)
@@ -959,7 +976,7 @@ func TestUsageGenerationDoesNotRestartAfterPermitConsumption(t *testing.T) {
 
 func TestZeroUsageVerifiesSourceBeforeExposingFacts(t *testing.T) {
 	f := newProcessFixture(t)
-	r := f.runner(t, fmt.Sprintf("printf 'tamper' > source.txt; printf '%%s' %q", usageJSON("owner/repo", "owner", 0, 3, 1234, 3600000)))
+	r := f.runner(t, fmt.Sprintf("printf 'tamper' > source.txt; printf '%%s' %s", fixtureShellQuote(usageJSON("owner/repo", "owner", 0, 3, 1234, 3600000))))
 	got, err := r.Usage(context.Background(), f.workspace, "owner/repo", "owner")
 	if !errorCode(err, "source_changed") || got != (Usage{}) {
 		t.Fatal("changed workspace exposed trusted exhausted facts", got, err)
@@ -1008,7 +1025,7 @@ func TestUsageTimeoutOverrideIsBoundedAndHonorsCancellation(t *testing.T) {
 
 func TestUsageTimeoutOverrideAllowsSlowSuccessfulCheck(t *testing.T) {
 	f := newProcessFixture(t)
-	exe := f.executable(t, fmt.Sprintf("sleep 3\nprintf '%%s' %q", usageJSON("owner/repo", "owner", 1, 3, 0, 3600000)))
+	exe := f.executable(t, fmt.Sprintf("sleep 3\nprintf '%%s' %s", fixtureShellQuote(usageJSON("owner/repo", "owner", 1, 3, 0, 3600000))))
 	r, err := New(f.manager, exe, nil, WithUsageTimeout(5*time.Second))
 	if err != nil {
 		t.Fatal(err)
@@ -1022,7 +1039,7 @@ func TestUsageTimeoutOverrideAllowsSlowSuccessfulCheck(t *testing.T) {
 
 func TestZeroUsageRejectsWorkspaceChangedByCommand(t *testing.T) {
 	f := newProcessFixture(t)
-	r := f.runner(t, fmt.Sprintf(`printf changed > source.txt; printf '%%s' %q`, usageJSON("owner/repo", "owner", 0, 5, 0, 1)))
+	r := f.runner(t, fmt.Sprintf(`printf changed > source.txt; printf '%%s' %s`, fixtureShellQuote(usageJSON("owner/repo", "owner", 0, 5, 0, 1))))
 	usage, err := r.Usage(context.Background(), f.workspace, "owner/repo", "owner")
 	if !errorCode(err, "source_changed") || usage != (Usage{}) {
 		t.Fatalf("changed workspace retained exhaustion: %+v %v", usage, err)
@@ -1036,10 +1053,10 @@ func TestUsageRetryRefusesChangedWorkspaceBeforeSecondSpawn(t *testing.T) {
 	const unavailable = `{"type":"status","phase":"usage","status":"unavailable","organization":"owner","includedReviews":{"state":"unavailable","reason":"lookup_failed","remaining":null},"billingPeriod":{"state":"unavailable","reason":"lookup_failed","usageBillingStatus":null}}`
 	f := newProcessFixture(t)
 	log := filepath.Join(f.dir, "usage-invocations")
-	r := f.runner(t, fmt.Sprintf(`printf '%%s\n' "$*" >> %q
+	r := f.runner(t, fmt.Sprintf(`printf '%%s\n' "$*" >> %s
 printf changed > source.txt
-printf '%%s' %q
-exit 1`, log, unavailable))
+printf '%%s' %s
+exit 1`, fixtureShellQuote(log), fixtureShellQuote(unavailable)))
 	got, err := r.Usage(t.Context(), f.workspace, "owner/repo", "owner")
 	if !errorCode(err, "source_changed") || got != (Usage{}) {
 		t.Fatalf("changed workspace returned unsafe usage facts: %+v %v", got, err)
@@ -1056,9 +1073,9 @@ func TestPermitMissKeepsPendingUsageGeneration(t *testing.T) {
 	unblock := func() { _ = os.WriteFile(release, nil, 0600) }
 	t.Cleanup(unblock)
 	r := f.runner(t, fmt.Sprintf(`if [ "$1" != usage ]; then printf review; exit 0; fi
-touch %q
-while [ ! -f %q ]; do sleep 0.01; done
-printf '%%s' %q`, started, release, usageJSON("owner/repo", "owner", 1, 3, 0, 3600000)))
+touch %s
+while [ ! -f %s ]; do sleep 0.01; done
+printf '%%s' %s`, fixtureShellQuote(started), fixtureShellQuote(release), fixtureShellQuote(usageJSON("owner/repo", "owner", 1, 3, 0, 3600000))))
 	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
 	defer cancel()
 	type result struct {
@@ -1120,7 +1137,7 @@ func TestRefusedAllowanceWithdrawsOlderPermitsOfTheSameRepository(t *testing.T) 
 				t.Fatal(err)
 			}
 			r := f.runner(t, fmt.Sprintf(`[ "$1" = usage ] || exit 99
-case "$PWD" in */attempt_2) printf '%%s' %q; exit %d ;; *) printf '%%s' %q ;; esac`, tc.answer, tc.exit, positive))
+case "$PWD" in */attempt_2) printf '%%s' %s; exit %d ;; *) printf '%%s' %s ;; esac`, fixtureShellQuote(tc.answer), tc.exit, fixtureShellQuote(positive)))
 			if _, err := r.Usage(t.Context(), f.workspace, "owner/repo", "owner"); err != nil {
 				t.Fatal(err)
 			}
@@ -1151,9 +1168,9 @@ func TestRefusedAllowanceStopsAnEarlierCheckStillBeingAnswered(t *testing.T) {
 	signals := t.TempDir()
 	started, release := filepath.Join(signals, "started"), filepath.Join(signals, "release")
 	r := f.runner(t, fmt.Sprintf(`case "$PWD" in
-*/attempt_2) printf '%%s' %q ;;
-*) : > %q; while [ ! -e %q ]; do sleep 0.01; done; printf '%%s' %q ;;
-esac`, usageJSON("owner/repo", "owner", 0, 4, 5, 10), started, release, usageJSON("owner/repo", "owner", 1, 4, 0, 10)))
+*/attempt_2) printf '%%s' %s ;;
+*) : > %s; while [ ! -e %s ]; do sleep 0.01; done; printf '%%s' %s ;;
+esac`, fixtureShellQuote(usageJSON("owner/repo", "owner", 0, 4, 5, 10)), fixtureShellQuote(started), fixtureShellQuote(release), fixtureShellQuote(usageJSON("owner/repo", "owner", 1, 4, 0, 10))))
 	earlier := make(chan error, 1)
 	go func() {
 		_, err := r.Usage(t.Context(), f.workspace, "owner/repo", "owner")
@@ -1221,11 +1238,11 @@ func TestLaterUsageRetryWithdrawsInterveningPermit(t *testing.T) {
 	dir := t.TempDir()
 	first, release := filepath.Join(dir, "first"), filepath.Join(dir, "release")
 	r := f.runner(t, fmt.Sprintf(`case "$PWD" in
-*/attempt_2) printf '%%s' %q ;;
-*) if [ -e %q ]; then printf '%%s' %q; else
-  : > %q; while [ ! -e %q ]; do sleep 0.01; done; printf '%%s' %q
+*/attempt_2) printf '%%s' %s ;;
+*) if [ -e %s ]; then printf '%%s' %s; else
+  : > %s; while [ ! -e %s ]; do sleep 0.01; done; printf '%%s' %s
 fi ;;
-esac`, usageJSON("owner/repo", "owner", 1, 4, 0, 10), first, usageJSON("owner/repo", "owner", 0, 4, 5, 10), first, release, unavailable))
+esac`, fixtureShellQuote(usageJSON("owner/repo", "owner", 1, 4, 0, 10)), fixtureShellQuote(first), fixtureShellQuote(usageJSON("owner/repo", "owner", 0, 4, 5, 10)), fixtureShellQuote(first), fixtureShellQuote(release), fixtureShellQuote(unavailable)))
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	done := make(chan error, 1)
