@@ -234,7 +234,9 @@ func (r *Runner) Usage(ctx context.Context, workspace reviewworkspace.Workspace,
 			}
 		case <-commandCtx.Done():
 		}
-		if errors.Is(commandCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
+		// An answer that arrived in time stays good, even if storing a refreshed
+		// login afterwards ran past the deadline.
+		if err != nil && errors.Is(commandCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
 			return Usage{}, &Error{Code: "usage_unavailable", FailureStage: FailureStageTimeout}
 		}
 	}

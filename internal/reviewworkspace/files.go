@@ -147,6 +147,8 @@ func (m *Manager) QualifyChangedFileCoverage(ctx context.Context, w Workspace, c
 
 // binaryPaths returns the changed paths Git reports as binary ("-\t-" in
 // --numstat), honouring the comparison's own attributes but no textconv.
+// A binary file that became a link or a submodule is left out: its new side is
+// text that a reviewer must claim.
 func (m *Manager) binaryPaths(ctx context.Context, w Workspace, raw []string) (map[string]bool, error) {
 	var output bytes.Buffer
 	if err := m.run(ctx, w.Directory, &output, changedFilesOutputLimit, "diff", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none", "--no-renames", "--numstat", "-z", w.MergeBaseSHA, w.CandidateSHA, "--"); err != nil {
@@ -171,6 +173,15 @@ func (m *Manager) binaryPaths(ctx context.Context, w Workspace, raw []string) (m
 		}
 		if string(fields[0]) == "-" && string(fields[1]) == "-" {
 			binary[string(fields[2])] = true
+		}
+	}
+	if len(binary) != 0 {
+		output.Reset()
+		if err := m.run(ctx, w.Directory, &output, changedFilesOutputLimit, "diff", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none", "--no-renames", "--diff-filter=T", "--name-only", "-z", w.MergeBaseSHA, w.CandidateSHA, "--"); err != nil {
+			return nil, err
+		}
+		for _, path := range bytes.Split(output.Bytes(), []byte{0}) {
+			delete(binary, string(path))
 		}
 	}
 	if err := m.verify(ctx, w); err != nil {

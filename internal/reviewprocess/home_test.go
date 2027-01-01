@@ -2,6 +2,7 @@ package reviewprocess
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -439,5 +440,54 @@ func TestIsolatedHomeReportsALoginItCannotReadBack(t *testing.T) {
 	release(true, true)
 	if got := logs.String(); strings.Count(got, "reason=login_writeback_failed") != 1 || strings.Contains(got, home) {
 		t.Fatalf("want one warning without private paths, got %q", got)
+	}
+}
+
+func TestIsolatedHomesRefuseAParentStepInTheRoot(t *testing.T) {
+	f := newProcessFixture(t)
+	root := f.dir + "/link/../homes"
+	if _, err := New(f.manager, f.executable(t, "exit 0"), map[string]string{"HOME": f.dir}, WithIsolatedHomes(root)); !errorCode(err, "configuration_invalid") {
+		t.Fatal("a root with a parent step was accepted", err)
+	}
+	if _, err := os.Lstat(filepath.Join(f.dir, "homes")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("a refused root was created", err)
+	}
+}
+
+// The retry answers in time; only releasing its home runs past the deadline.
+func TestUsageKeepsARetryAnsweredBeforeTheDeadline(t *testing.T) {
+	f := newProcessFixture(t)
+	shared := filepath.Join(f.dir, "shared")
+	if err := os.Mkdir(shared, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	first, second := filepath.Join(f.dir, "first"), filepath.Join(f.dir, "second")
+	failed := `{"type":"status","phase":"usage","status":"unavailable","organization":"owner","includedReviews":{"state":"unavailable","reason":"lookup_failed"},"billingPeriod":{"state":"unavailable","reason":"lookup_failed"}}`
+	script := fmt.Sprintf(`if [ -e %q ]; then : > %q; printf '%%s' %q; exit 0; fi
+: > %q; printf '%%s' %q; exit 1`, first, second, usageJSON("owner/repo", "owner", 1, 3, 0, 3600000), first, failed)
+	r, err := New(f.manager, f.executable(t, script), map[string]string{"HOME": shared}, WithIsolatedHomes(filepath.Join(f.dir, "homes")), WithUsageTimeout(5*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	held := make(chan bool, 1)
+	go func() {
+		for started := time.Now(); time.Since(started) < 20*time.Second; {
+			if _, err := os.Stat(second); err == nil {
+				r.homeMu.Lock()
+				time.Sleep(5 * time.Second) // The check started earlier, so its deadline passes.
+				r.homeMu.Unlock()
+				held <- true
+				return
+			}
+			time.Sleep(time.Millisecond)
+		}
+		held <- false
+	}()
+	usage, err := r.Usage(t.Context(), f.workspace, "owner/repo", "owner")
+	if !<-held {
+		t.Fatal("the retry never ran")
+	}
+	if err != nil || usage.Remaining != 1 {
+		t.Fatal("an answer received in time was dropped", usage, err)
 	}
 }
