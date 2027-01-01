@@ -1081,11 +1081,18 @@ def run_plugin_creator(codex, work, prompt):
             continue
         if item.get("type") == "agent_message":
             message = str(item.get("text"))
-        elif item.get("type") == "mcp_tool_call" and str(item.get("tool")).startswith("plugin_creator."):
+        elif item.get("type") == "mcp_tool_call":
+            tool = item.get("tool")
+            if not isinstance(tool, str):
+                continue
+            if tool.startswith("plugin_creator."):
+                tool = tool.removeprefix("plugin_creator.")
+            elif item.get("server") != "plugin_creator":
+                continue
             outer = (item.get("result") or {}).get("structured_content") or {}
             answer = outer.get("structuredContent")
             good = item.get("status") == "completed" and not item.get("error") and not outer.get("isError")
-            calls.append((item["tool"].partition(".")[2], item.get("arguments") or {}, answer if good and isinstance(answer, dict) else {}))
+            calls.append((tool, item.get("arguments") or {}, answer if good and isinstance(answer, dict) else {}))
     if result.returncode != 0:
         raise ValueError("codex failed: " + (result.stderr or message or result.stdout).strip()[-300:])
     return calls, message

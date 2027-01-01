@@ -1551,7 +1551,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         path = self.path
         body = {"/": '<title>Tools</title><meta property="og:title" content="Tools" /><script src="/assets/app.js"></script><link rel="stylesheet" href="/assets/app.css">', "/api/v1/instance": '{"instance_id":"instance_1"}',
-                "/api/v1/projects": '{"items":[{"id":"project_1"}]}'}.get(path, "{}")
+                "/api/v1/projects": '{"items":[{"id":"project_1"}],"has_more":false}'}.get(path, "{}")
         known = path in ("/", "/readyz", "/assets/app.js", "/assets/app.css") or self.headers["Authorization"].startswith("Bearer fc_admin_")
         if path.endswith("/reviews/queue"):
             body = '{"items":[{"number":7},{"number":9}]}'
@@ -1652,6 +1652,32 @@ class TrialStart(unittest.TestCase):
         with patch.object(trial_start.subprocess, "run", side_effect=run), \
                 patch.object(trial_start, "WALK", h.HERE.parent / "pageshot" / "walk.mjs"):
             return self.trial("works", "pages@sha256:1"), asked[0]
+
+    def test_trial_visits_every_project_page(self):
+        reader = Mock()
+        def get(path):
+            return {
+                "/": b'<script src="/assets/main.js"></script>',
+                "/api/v1/instance": b'{"instance_id":"test"}',
+                "/api/v1/projects": b'{"items":[{"id":"first"}],"has_more":true,"cursor":"a+b&c"}',
+                "/api/v1/projects?cursor=a%2Bb%26c": b'{"items":[{"id":"second"}],"has_more":false}',
+            }.get(path, b'{}')
+        reader.get.side_effect = get
+        self.assertEqual(trial_start.use(reader, "test"), {"first": [], "second": []})
+        reader.get.side_effect = lambda path: get("/api/v1/projects") if "?cursor=" in path else get(path)
+        with self.assertRaises(trial_start.TrialError):
+            trial_start.use(reader, "test")
+
+    def test_started_browser_must_complete(self):
+        for result in (subprocess.CompletedProcess([], 3, "walk-started\n", ""),
+                       subprocess.TimeoutExpired([], 60, output=b"walk-started\n")):
+            with self.subTest(result=result), tempfile.TemporaryDirectory() as directory, \
+                    patch.object(trial_start, "remove_browser"), \
+                    patch.object(trial_start, "WALK", h.HERE.parent / "pageshot" / "walk.mjs"), \
+                    patch.object(trial_start.subprocess, "run", return_value=result,
+                                 side_effect=result if isinstance(result, Exception) else None):
+                with self.assertRaisesRegex(trial_start.TrialError, "browser stopped"):
+                    trial_start.open_pages(Mock(base="http://localhost"), "instance", {}, "browser", Path(directory))
 
     def test_browser_alarm_is_not_optional(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(trial_start, "remove_browser"), \
@@ -2395,46 +2421,6 @@ class DeploySettings(unittest.TestCase):
         self.assertIsNone(h.URL)
 
 
-class GoSDKDiscovery(unittest.TestCase):
-    def test_sdk_fallback_orders_release_components_and_preserves_precedence(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            home = Path(temporary)
-            for name, layout in (
-                ("go1.9", "bin/go"),
-                ("go1.27.5", "go/bin/go"),
-                ("go1.27.10", "bin/go"),
-                ("go1.28beta12", "bin/go"),
-                ("go1.28rc2", "bin/go"),
-                ("go1.28rc10", "bin/go"),
-                ("go1.28.0", "bin/go"),
-                ("go-custom", "bin/go"),
-            ):
-                candidate = home / "sdk" / name / layout
-                candidate.parent.mkdir(parents=True)
-                candidate.touch()
-            (home / "sdk" / "go1.99").mkdir()
-            with patch.object(deploy.Path, "home", return_value=home), patch.object(deploy.shutil, "which") as which:
-                which.return_value = "/synthetic/path/go"
-                self.assertEqual(deploy.find_go({"go": "/synthetic/override/go"}), "/synthetic/override/go")
-                which.assert_not_called()
-                self.assertEqual(deploy.find_go(), "/synthetic/path/go")
-                which.return_value = None
-                for expected in (
-                    "go1.28.0/bin/go",
-                    "go1.28rc10/bin/go",
-                    "go1.28rc2/bin/go",
-                    "go1.28beta12/bin/go",
-                    "go1.27.10/bin/go",
-                    "go1.27.5/go/bin/go",
-                    "go1.9/bin/go",
-                    "go-custom/bin/go",
-                ):
-                    candidate = home / "sdk" / expected
-                    self.assertEqual(deploy.find_go(), str(candidate))
-                    candidate.unlink()
-                self.assertIsNone(deploy.find_go())
-
-
 
 class LocalClientRefresh(unittest.TestCase):
     def setUp(self):
@@ -2656,6 +2642,17 @@ class PluginPublication(unittest.TestCase):
             (self.repo / "node_modules").mkdir()
             deploy._publish_plugin(self.changed, "plugin", "test")
         self.assertEqual(installs, [self.repo])
+
+    def test_plugin_creator_event_names(self):
+        def event(server, tool):
+            return json.dumps({"type": "item.completed", "item": {
+                "type": "mcp_tool_call", "server": server, "tool": tool, "arguments": {"id": "test"},
+                "status": "completed", "result": {"structured_content": {"structuredContent": {"read": True}}}}})
+        events = [event("codex_apps", "plugin_creator.get_plugin_files"), event("plugin_creator", "get_plugin_files"),
+                  event("unrelated", "get_plugin_files")]
+        with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "\n".join(events), "")):
+            calls, _ = deploy.run_plugin_creator("codex", self.root, "read")
+        self.assertEqual(calls, [("get_plugin_files", {"id": "test"}, {"read": True})] * 2)
 
     def account_plugin(self, live):
         """Stand in for Plugin Creator: `live` is the plugin's current release and files."""

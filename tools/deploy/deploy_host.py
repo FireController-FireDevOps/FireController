@@ -451,18 +451,21 @@ def promote_pending_replay(pending):
     expected = pending.get("replay_sha256")
     if expected is None:
         return
-    candidate = REPLAY_DIR / "candidate.json"
-    # A retry after rename but before selecting the generation is harmless.
-    result = candidate if candidate.exists() else REPLAY_DIR / "deployed.json"
-    if not result.is_file() or sha256(result) != expected:
-        raise DeployError("replay results do not match the pending release")
-    keep_replay_results(REPLAY_DIR)
-    _fsync_path(REPLAY_DIR, directory=True)
+    # A recovery attempt may have reused candidate.json. Only the hold's
+    # digest identifies the right file, including after a completed rename.
+    for name in ("candidate.json", "held.json", "deployed.json"):
+        result = REPLAY_DIR / name
+        if result.is_file() and sha256(result) == expected:
+            if name != "deployed.json":
+                keep_replay_results(REPLAY_DIR, name)
+            _fsync_path(REPLAY_DIR, directory=True)
+            return
+    raise DeployError("replay results do not match the pending release")
 
 
-def keep_replay_results(root):
+def keep_replay_results(root, name="candidate.json"):
     """The rolled-out build's readings become what the next build is held to."""
-    candidate = root / "candidate.json"
+    candidate = root / name
     if candidate.is_file():
         candidate.replace(root / "deployed.json")
 
@@ -1097,9 +1100,16 @@ def _settle_pending_rollout_locked(selector, releases, recover_crashloop=False):
     if live is None:
         raise DeployError("the live controller is neither release of the interrupted rollout; restore one of them before deploying")
     if recover_crashloop:
+        # Save the held rollout before replay_reviews reuses candidate.json.
+        # Another failed preflight must not overwrite the saved results.
+        replay = REPLAY_DIR / "candidate.json"
+        if pending.get("replay_sha256") and replay.is_file() and sha256(replay) == pending["replay_sha256"]:
+            replay.replace(REPLAY_DIR / "held.json")
+            _fsync_path(REPLAY_DIR, directory=True)
         log("rollout_hold_kept_for_crashloop_recovery", source=source, image=image)
         return "crashloop"
     prior = pending.get("prior_controller", record["current"])
+    outcome = "candidate" if live == pending["candidate"] else "prior"
     try:
         verify_when_ready(source, image)
     except DeployError:
@@ -1111,8 +1121,10 @@ def _settle_pending_rollout_locked(selector, releases, recover_crashloop=False):
             raise DeployError("cannot confirm the rollout fence for recovery")
         return_to_prior(pending, prior, fence)
         live, source, image = prior, prior["source"], pending["old_image"]
+        # The fenced deployment describes the failed candidate, even when
+        # both images use the same helper generation.
+        outcome = "prior"
     catalog_restored = False
-    outcome = "candidate" if live == pending["candidate"] else "prior"
     if (source, image) == (prior["source"], pending["old_image"]) and outcome == "candidate":
         observed = deployment["spec"]["template"].get("metadata", {}).get("annotations", {})
         if "rollout_id" in pending:

@@ -494,16 +494,20 @@ class ServerBundleTests(unittest.TestCase):
             manager.write_text('#!/bin/sh\ncase "$*" in *status*) exit 3;; esac\nexit 0\n')
             manager.chmod(0o755)
             binary = root / "test helper"
-            binary.write_text("#!/bin/sh\nexit 0\n")
+            binary.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$HOME/verified"\n')
             result = subprocess.run(["sh", str(installer), "./test helper"], cwd=root, capture_output=True,
-                                    env={"PATH": str(root) + os.pathsep + os.defpath, "HOME": str(home)})
+                                    env={"PATH": str(root) + os.pathsep + os.defpath, "HOME": str(home),
+                                         "FC_WAKE_PROFILE_FILE": "manager profiles.json", "FC_WAKE_PROFILE": "manager %h"})
             self.assertEqual(result.returncode, 3, result.stderr)
             self.assertEqual((home / ".local/lib/firecontroller/wake/fc-wake").read_bytes(), binary.read_bytes())
             unit = (home / ".config/systemd/user/fc-wake.service").read_text()
             quoted = str(home).replace("%", "%%")
             self.assertIn('Environment="PATH=', unit)
             self.assertIn(f'{quoted}/.local/bin:', unit)
-            self.assertIn(f'ExecStart=:"{quoted}/.local/lib/firecontroller/wake/fc-wake" -config "{quoted}/', unit)
+            self.assertEqual((home / "verified").read_text().splitlines(), [
+                "-profile-file", str(root / "manager profiles.json"), "-profile", "manager %h", "-verify"])
+            self.assertIn(f'ExecStart=:"{quoted}/.local/lib/firecontroller/wake/fc-wake" '
+                          f'-profile-file "{root}/manager profiles.json" -profile "manager %%h"', unit)
 
     def test_manifest_describes_every_archive_and_leaves_nothing_else(self):
         revision = "a" * 40

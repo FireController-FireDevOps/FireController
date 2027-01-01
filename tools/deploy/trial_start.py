@@ -20,6 +20,7 @@ import sys
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 LIMIT_SECONDS = 420
@@ -110,6 +111,23 @@ class Reader:
         return body
 
 
+def active_projects(reader):
+    path = "/api/v1/projects"
+    seen = set()
+    while True:
+        page = json.loads(reader.get(path))
+        if not isinstance(page.get("items"), list) or not isinstance(page.get("has_more"), bool):
+            raise TrialError("invalid project inventory")
+        yield from page["items"]
+        if not page["has_more"]:
+            return
+        cursor = page.get("cursor")
+        if not page["items"] or not isinstance(cursor, str) or not cursor.strip() or cursor in seen:
+            raise TrialError("incomplete project inventory")
+        seen.add(cursor)
+        path = "/api/v1/projects?" + urllib.parse.urlencode({"cursor": cursor})
+
+
 def use(reader, instance, binding=None):
     reader.get("/readyz")
     front = reader.get("/")
@@ -125,9 +143,8 @@ def use(reader, instance, binding=None):
         reader.get(asset)
     if json.loads(reader.get("/api/v1/instance"))["instance_id"] != instance:
         raise TrialError("the API answers for another instance")
-    projects = json.loads(reader.get("/api/v1/projects"))["items"]
     queues = {}
-    for project in projects:
+    for project in active_projects(reader):
         for path in PROJECT_READS:
             body = reader.get("/api/v1/projects/" + project["id"] + path)
             if path == "/reviews/queue":
@@ -162,6 +179,7 @@ def open_pages(reader, instance, queues, image, data):
     script.chmod(0o644)
     # containerd runs outside this process's own process namespace, so it
     # needs the number the host knows this process by.
+    output = ""
     network = "/proc/%s/ns/net" % os.readlink("/proc/self")
     remove_browser()
     try:
@@ -171,12 +189,19 @@ def open_pages(reader, instance, queues, image, data):
                             "--mount", "type=bind,src=%s,dst=/tmp/pages.json,options=rbind:ro" % request,
                             image, BROWSER, "node", "/app/tools/pageshot/walk.mjs", "/tmp/pages.json"],
                            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=PAGE_SECONDS + 60)
+        output = p.stdout
         if p.returncode != 0:
             raise ValueError("exit %d: %s" % (p.returncode, p.stderr.strip()[-300:]))
         result = json.loads(p.stdout.strip().splitlines()[-1])
     except TimeoutError:
         raise
     except (OSError, subprocess.SubprocessError, ValueError, IndexError) as error:
+        if isinstance(error, subprocess.TimeoutExpired):
+            output = error.stdout or ""
+            if isinstance(output, bytes):
+                output = output.decode(errors="replace")
+        if "walk-started" in output.splitlines():
+            raise TrialError("the browser stopped before reporting the trial pages") from None
         return {"state": "not_run", "reason": str(error)}
     finally:
         remove_browser()

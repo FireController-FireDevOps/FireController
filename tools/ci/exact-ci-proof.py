@@ -365,7 +365,7 @@ def predecessor_proof(read, endpoint, run, repository_id, merge, development):
     native_pass = successful_job(jobs, MACOS, run_id, MACOS_PROOF_STEP)
     macos = macos and native_pass
     full = (
-        full and macos and successful_job(jobs, "validate", run_id, FULL_PROOF_STEP)
+        full and macos and successful_job(jobs, "stack-validate", run_id, FULL_PROOF_STEP)
         and all(successful_job(jobs, name, run_id) for name in full_jobs)
     )
     return full, macos

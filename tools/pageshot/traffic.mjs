@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
 import { installFont, launch } from './capture.mjs';
 import { measurePopup, slowPhone, warmPreviousBuild } from './first-visit.mjs';
-import { loadProfile, signIn } from './pageshot.mjs';
+import { isEntryPoint, loadProfile, signIn } from './pageshot.mjs';
 
 const local = process.argv[2] === '--fixture';
 const phone = local && !!process.env.FC_TRAFFIC_PRIOR;
@@ -89,14 +89,9 @@ async function live() {
   return { origin: profile.origin, project: binding.projectID, cookie, binding };
 }
 
-// Navigation/resource timing gives compressed body bytes, independent of
-// HTTP version. A cache hit has a decoded size but transfers no response body.
-async function meter(page, pageName) {
-  const cdp = await page.context().newCDPSession(page);
-  await cdp.send('Network.enable');
-  if (phone) await slowPhone(page, cdp, pageName);
+export function streamMeter(cdp) {
   const streams = new Set();
-  let streamBytes = 0,
+  let decoded = 0, encoded = 0,
     starts = 0;
   cdp.on('Network.responseReceived', ({ requestId, response }) => {
     if (response.mimeType === 'text/event-stream') {
@@ -104,9 +99,31 @@ async function meter(page, pageName) {
       starts++;
     }
   });
-  cdp.on('Network.dataReceived', ({ requestId, dataLength }) => {
-    if (streams.has(requestId)) streamBytes += dataLength;
+  cdp.on('Network.dataReceived', ({ requestId, dataLength, encodedDataLength }) => {
+    if (!streams.has(requestId)) return;
+    decoded += dataLength;
+    encoded += encodedDataLength;
   });
+  return () => {
+    const result = [starts, encoded, decoded];
+    starts = encoded = decoded = 0;
+    return result;
+  };
+}
+
+export function transferredBody(status, transfer, encoded, decoded) {
+  // Chromium can report the cached response's status after validation.
+  // A headers-only transfer has the fixed 300-byte timing overhead.
+  return !transfer || transfer === 300 || status === 304 ? [0, 0] : [encoded, decoded];
+}
+
+// Navigation/resource timing gives compressed body bytes, independent of
+// HTTP version. A cache hit has a decoded size but transfers no response body.
+async function meter(page, pageName) {
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Network.enable');
+  if (phone) await slowPhone(page, cdp, pageName);
+  const takeStream = streamMeter(cdp);
   // Playwright's simulated clock stubs performance.getEntriesByType().
   // Observe actual completed requests independently of that clock.
   await page.addInitScript(() => {
@@ -197,10 +214,10 @@ async function meter(page, pageName) {
             return [
               kind,
               route,
-              x.transferSize ? x.encodedBodySize : 0,
-              x.transferSize ? x.decodedBodySize : 0,
+              x.encodedBodySize,
+              x.decodedBodySize,
               x.responseStatus,
-              x.transferSize > 0,
+              x.transferSize,
               Math.round(x.startTime),
               Math.round(x.responseStart),
               Math.round(x.responseEnd),
@@ -222,14 +239,15 @@ async function meter(page, pageName) {
       v[2] += decoded;
     }
     const errors = [];
-    for (const [kind, route, compressed, decoded, status, network] of entries) {
+    for (const [kind, route, encodedBody, decodedBody, status, network] of entries) {
       if (status >= 400) errors.push([route, status]);
       if (!network) continue;
+      const [compressed, decoded] = transferredBody(status, network, encodedBody, decodedBody);
       count(groups, kind, 1, compressed, decoded);
       if (kind === 'data') count(routes, route, 1, compressed, decoded);
     }
-    if (starts || streamBytes) count(groups, 'stream', starts, streamBytes, streamBytes);
-    starts = streamBytes = 0;
+    const stream = takeStream();
+    if (stream.some(Boolean)) count(groups, 'stream', ...stream);
     if (visit === 'first' || visit === 'return' || visit === 'after-deploy') need(groups.document && groups.data);
     let timing;
     if (phone) {
@@ -241,9 +259,9 @@ async function meter(page, pageName) {
       need(usefulMS > 0);
       const timeline = entries
         .filter((entry) => entry[5])
-        .map(([, route, bytes, , , , start, response, end]) => [
+        .map(([, route, encoded, decoded, status, transfer, start, response, end]) => [
           route,
-          bytes,
+          transferredBody(status, transfer, encoded, decoded)[0],
           start - offset,
           response - offset,
           end - offset,
@@ -482,16 +500,18 @@ async function measure(browser, { origin, project, cookie, binding, observe }, a
   await page.context().close();
 }
 
-let browser;
-try {
-  const source = await (local ? fixture() : live());
-  phase = 'launch';
-  browser = await launch();
-  await measure(browser, source);
-  if (phone) await measure(browser, source, true);
-} catch (error) {
-  console.error('Traffic measurement failed during ' + phase + (error.name === 'TimeoutError' ? ' (timeout)' : ''));
-  process.exitCode = 1;
-} finally {
-  await browser?.close();
+if (await isEntryPoint(import.meta, process.argv[1], process.execArgv)) {
+  let browser;
+  try {
+    const source = await (local ? fixture() : live());
+    phase = 'launch';
+    browser = await launch();
+    await measure(browser, source);
+    if (phone) await measure(browser, source, true);
+  } catch (error) {
+    console.error('Traffic measurement failed during ' + phase + (error.name === 'TimeoutError' ? ' (timeout)' : ''));
+    process.exitCode = 1;
+  } finally {
+    await browser?.close();
+  }
 }

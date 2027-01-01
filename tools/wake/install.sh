@@ -2,12 +2,18 @@
 # Build fc-wake and run it as a systemd user service that starts with the
 # machine (WSL needs user lingering on). Rerun after pulling changes.
 set -eu
+: "${FC_WAKE_PROFILE_FILE:?set FC_WAKE_PROFILE_FILE to the manager profiles file}"
+: "${FC_WAKE_PROFILE:?set FC_WAKE_PROFILE to the project manager profile name}"
+case "$FC_WAKE_PROFILE_FILE" in /*) profiles=$FC_WAKE_PROFILE_FILE ;; *) profiles=$PWD/$FC_WAKE_PROFILE_FILE ;; esac
+case "$profiles$FC_WAKE_PROFILE" in
+  *'
+'*) echo 'Profile arguments cannot contain newlines.' >&2; exit 2 ;;
+esac
 if [ "$#" -gt 0 ]; then
   case "$1" in /*) ;; *) set -- "$PWD/$1" ;; esac
 fi
 cd "$(dirname "$0")/../.."
 lib="$HOME/.local/lib/firecontroller/wake"
-config="$HOME/.config/firecontroller/wake/config.json"
 mkdir -p "$lib" "$HOME/.config/systemd/user"
 if [ "$#" -gt 0 ]; then
   install -m 0755 "$1" "$lib/fc-wake.new"
@@ -17,8 +23,8 @@ elif [ ! -f go.mod ]; then
 else
   CGO_ENABLED=0 "${GO:-go}" build -trimpath -o "$lib/fc-wake.new" ./tools/wake
 fi
+"$lib/fc-wake.new" -profile-file "$profiles" -profile "$FC_WAKE_PROFILE" -verify
 mv "$lib/fc-wake.new" "$lib/fc-wake"
-"$lib/fc-wake" -config "$config" -check || echo "(some workers could not be read; see above)"
 
 # codex is a Node script, so the service needs node on PATH too.
 path="$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin"
@@ -36,7 +42,7 @@ After=network-online.target
 
 [Service]
 Environment="PATH=$(unit_value "$path")"
-ExecStart=:"$(unit_value "$lib/fc-wake")" -config "$(unit_value "$config")"
+ExecStart=:"$(unit_value "$lib/fc-wake")" -profile-file "$(unit_value "$profiles")" -profile "$(unit_value "$FC_WAKE_PROFILE")"
 Restart=always
 RestartSec=30
 

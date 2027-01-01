@@ -30,6 +30,26 @@ func parseSubmittedReviewLoose(body, head string) (run string, count int, select
 	if !sound {
 		return
 	}
+	// HTML quotes can contain examples of the run ID or selected files.
+	// Mark them only in this metadata reader, since real finding bodies
+	// elsewhere in the same review can also be wrapped in blockquotes.
+	depth := 0
+	for i, l := range lines {
+		if l.hidden || l.quote != 0 {
+			continue
+		}
+		quoted := depth > 0
+		for _, tag := range findingQuotedHTML.FindAllString(findingPreStructuralText(l.text), -1) {
+			if strings.HasPrefix(tag, "</") {
+				depth = max(0, depth-1)
+			} else {
+				depth++
+			}
+		}
+		if quoted && depth > 0 {
+			lines[i].quote = 1
+		}
+	}
 	first := -1
 	for i, line := range lines {
 		if line.text != "" {

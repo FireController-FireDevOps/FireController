@@ -100,6 +100,48 @@ class PendingRecoveryHandoffTests(unittest.TestCase):
                 self.assertEqual(deployed.read_text(), "new")
                 self.assertFalse(candidate.exists())
 
+    def test_recovery_preflight_cannot_destroy_the_earlier_replay(self):
+        root = self.selector.parent
+        candidate, deployed = root / "candidate.json", root / "deployed.json"
+        with patch.object(host, "REPLAY_DIR", root):
+            candidate.write_text("held")
+            generations.write_record(self.selector, self.a)
+            self.begin(self.a, self.ia, self.b, self.ib, replay_sha256=host.sha256(candidate))
+            original = self.record()
+            for attempt in ("replacement", "retry"):
+                self.assertEqual(self.settle(self.b, self.ib, recover=True), "crashloop")
+                # Preflight writes new results but fails before replacing the hold.
+                candidate.unlink(missing_ok=True)
+                candidate.write_text(attempt)
+                self.assertEqual(self.record(), original)
+            self.assertEqual(self.settle(self.b, self.ib), "candidate")
+            self.assertEqual(deployed.read_text(), "held")
+            self.assertIsNone(self.record()["pending"])
+
+    def test_rollback_of_same_generation_restores_the_prior_catalog(self):
+        generations.write_record(self.selector, self.a)
+        catalog = {"path": str(self.phase), "candidate": "e" * 64, "previous": None}
+        marker = "2" * 32
+        self.begin(self.a, self.ia, self.a, self.ib, rollout_id=marker, catalog=catalog)
+        deployment = {
+            "metadata": {"annotations": {"firecontroller.dev/rollout-fence": "fence"}},
+            "spec": {"template": {
+                "metadata": {"annotations": {"firecontroller.dev/source-commit": self.a["source"],
+                                             "firecontroller.dev/rollout-id": marker}},
+                "spec": {"containers": [{"name": "controller", "image": self.ib}]}}}}
+        with (patch.object(host, "fence_deployment", return_value=deployment),
+              patch.object(host, "verify_when_ready", side_effect=host.DeployError("not ready")),
+              patch.object(host, "prior_still_serving", return_value=True),
+              patch.object(host, "return_to_prior") as rollback,
+              patch.object(host, "restore_review_catalog") as restore,
+              patch.object(host, "promote_pending_replay") as promote,
+              patch.object(host, "resume_admission"), patch.object(host, "log")):
+            self.assertEqual(host._settle_pending_rollout_locked(self.selector, self.releases), "prior")
+            rollback.assert_called_once()
+            restore.assert_called_once_with(catalog)
+            promote.assert_not_called()
+            self.assertIsNone(self.record()["pending"])
+
     def test_nothing_pending_touches_nothing(self):
         generations.write_record(self.selector, self.a)
         self.assertIsNone(self.settle(self.a, self.ia))
