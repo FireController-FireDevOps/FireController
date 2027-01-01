@@ -8,7 +8,8 @@ const visibleContent = {
   jobs: '.job-list .job-title',
   job: '.page-heading h2',
   workers: '.worker-list .worker-detail-link',
-  inbox: '[data-reading-region="delivery"][data-reading-ready="true"]',
+  // A binding without a selected worker legitimately opens the chooser.
+  inbox: ':is([data-reading-region="delivery"][data-reading-ready="true"], section.panel.empty > h3)',
   health: '.health-board .health-note-line',
 };
 

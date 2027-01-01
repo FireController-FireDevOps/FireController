@@ -425,6 +425,10 @@ def check_database(path):
         db.close()
 
 
+def proof_stop_at(deadline, wall_now, monotonic_now):
+    return monotonic_now + (deadline - wall_now).total_seconds() - STOP_MARGIN_SECONDS
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--fcd-fd", required=True, type=int, help="open helper from the generation launcher")
@@ -444,7 +448,7 @@ def main(argv=None):
         p.error("expected a systemd invocation ID")
     if a.attempt_deadline_at <= a.custody_acquired_at:
         p.error("attempt deadline must follow storage custody acquisition")
-    stop_at = time.monotonic() + (a.attempt_deadline_at - a.custody_acquired_at).total_seconds() - STOP_MARGIN_SECONDS
+    stop_at = proof_stop_at(a.attempt_deadline_at, datetime.datetime.now(datetime.timezone.utc), time.monotonic())
 
     def within(limit):
         return max(10, min(limit, stop_at - time.monotonic()))
