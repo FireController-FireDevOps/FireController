@@ -16,11 +16,13 @@ const configHome = process.env.XDG_CONFIG_HOME || path.join(homedir(), '.config'
 const stateHome = process.env.XDG_STATE_HOME || path.join(homedir(), '.local', 'state');
 const USAGE = `Usage: node tools/pageshot/pageshot.mjs PAGE [options]
 
-PAGE is a page name (delivery, ${PAGES.join(', ')}), a page
-below one (jobs/JOB_ID, reviews/pulls/12) or a path (/projects/HANDLE/reviews).
+PAGE is a page's address after /projects/HANDLE/, such as reviews, jobs/JOB_ID or
+"settings?section=reviews". delivery is the first page. A full path works too
+(/projects/HANDLE/reviews).
 
   --size desktop|phone   screen size (default desktop)
   --full                 the whole page, up to ${MAX_FULL_HEIGHT}px tall, not one screen
+  --scroll-to PLACE      start further down: a position in pixels, or words from the section to show
   --project HANDLE       another project that the view-only key can read
   --base-url URL         a local copy on this computer, opened without any key (needs --project
                          unless PAGE is a full path)
@@ -45,7 +47,7 @@ async function privateFile(file, limit, what) {
   }
 }
 
-async function loadProfile(file, name) {
+export async function loadProfile(file = path.join(configHome, 'firecontroller', 'page-shot', 'profiles.json'), name = 'page-shot') {
   let entry;
   try {
     entry = JSON.parse(await privateFile(file, 256 << 10, 'profile file')).profiles[name];
@@ -187,6 +189,7 @@ async function main() {
       options: {
         size: { type: 'string', default: 'desktop' },
         full: { type: 'boolean', default: false },
+        'scroll-to': { type: 'string', default: '' },
         project: { type: 'string' },
         'base-url': { type: 'string' },
         out: { type: 'string', default: path.join(stateHome, 'firecontroller', 'page-shots') },
@@ -207,6 +210,7 @@ async function main() {
     return;
   }
   if (positionals.length !== 1 || !Object.hasOwn(SIZES, values.size)) stop(USAGE);
+  if (values.full && values['scroll-to']) stop('Use --full or --scroll-to, not both.');
   const profile =
     values['base-url'] === undefined
       ? await loadProfile(path.resolve(values['profiles-file']), values.profile)
@@ -224,6 +228,7 @@ async function main() {
       target,
       size: values.size,
       full: values.full,
+      scrollTo: values['scroll-to'].trim(),
       ...(signed ?? {}),
     });
     const stamp = new Date().toISOString().replace(/[-:]|\.\d+Z/gu, '');

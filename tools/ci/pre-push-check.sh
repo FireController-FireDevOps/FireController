@@ -44,7 +44,7 @@ for f in ${files[@]+"${files[@]}"}; do
     [[ -f "$f" && ! -L "$f" ]] || continue
     case "$f" in
         *.go) go_files+=("./$f") ;;
-        webapp/src/*.ts | webapp/src/*.tsx | webapp/src/*.css | webapp/snapshot/*.tsx) web_files+=("./${f#webapp/}") ;;
+        webapp/src/*.ts | webapp/src/*.tsx | webapp/src/*.css | webapp/snapshot/*.tsx | webapp/demo/*.tsx | webapp/demo/*.ts | webapp/demo/*.css) web_files+=("./${f#webapp/}") ;;
     esac
     # markdownlint-cli2 otherwise treats brackets and other glob syntax as
     # patterns, even if the exact filename exists. Its colon prefix is literal.

@@ -19,7 +19,7 @@ class SnapshotRetentionTest(unittest.TestCase):
                  or (isinstance(node, ast.ClassDef) and node.name == "DeployError")
                  or (isinstance(node, ast.Assign) and len(node.targets) == 1
                      and isinstance(node.targets[0], ast.Name)
-                     and node.targets[0].id == "SNAPSHOT_COPY_TIMEOUT_SECONDS")]
+                     and node.targets[0].id in {"SNAPSHOT_COPY_TIMEOUT_SECONDS", "PARTIAL_SUFFIX", "SNAPSHOT_LABEL"})]
         scope = dict(Path=Path, os=os, re=re, shutil=shutil, sqlite3=sqlite3,
                      tempfile=tempfile, time=time, KEEP_SNAPSHOTS=2)
         exec(compile(ast.Module(body=nodes, type_ignores=[]), str(path), "exec"), scope)

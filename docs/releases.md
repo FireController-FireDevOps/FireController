@@ -1,5 +1,11 @@
 # Releases
 
+## Deployment tool prerequisites
+
+This branch carries the deployment tools ahead of the full server. Use a tested `develop` checkout for deployment. The tools expect the server to pause admission during deployment and replay retained reviews on a copy. This branch does not yet provide those operations. A missing operation must stop the rollout.
+
+The release helper builds a client bundle for each offered platform. It includes the wake helper and its installer. The host also keeps the previous recovery helper for backups made before an upgrade. Only complete, marked snapshots count towards automatic pruning.
+
 ## Same-user trust scope
 
 Deployment tooling runs under and trusts the installation operator account. A process running as that account, or as root, can already replace the image, the helpers and the database, so changing a file or directory entry in place while a helper runs is outside the helpers' protection. The helpers check identities, digests and leases to catch mistakes, interruptions and other accounts, not to defend against that operator. Review findings that only describe a same-user or root process editing, replacing or relinking operation files mid-run are declined with this section as the reason. Findings about other accounts, provider workers, interruptions, crashes and I/O errors stay in scope.
