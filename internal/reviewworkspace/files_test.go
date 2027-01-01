@@ -160,6 +160,16 @@ func TestReviewFileCountRejectsMalformedOrForeignOutputAndFinalWorkspaceChanges(
 		{"too_many_logical", "source.txt\x00base-only.txt\x00.gitignore\x00", false},
 		{"count_bound", strings.Repeat("source.txt\x00", 10001), false},
 		{"output_bound", strings.Repeat("a", (8<<20)+1), false},
+		// Keep the malformed name-only cases above. Supply statuses too so
+		// these cases reach path validation with Git's current output format.
+		{"status_unterminated", "M\x00source.txt", false},
+		{"status_empty_path", "M\x00\x00A\x00base-only.txt\x00", false},
+		{"status_nonportable", "M\x00bad\\name\x00A\x00base-only.txt\x00", false},
+		{"status_foreign", "M\x00not-in-raw-list\x00A\x00base-only.txt\x00", false},
+		{"status_too_many_logical", "M\x00source.txt\x00A\x00base-only.txt\x00M\x00.gitignore\x00", false},
+		{"status_count_bound", strings.Repeat("M\x00source.txt\x00", 10001), false},
+		// Two raw paths permit five extra bytes for a rename status.
+		{"status_output_bound", "M\x00" + strings.Repeat("a", (8<<20)+3) + "\x00", false},
 		{"final_workspace", "M\x00source.txt\x00D\x00base-only.txt\x00", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
