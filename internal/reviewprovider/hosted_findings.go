@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -50,7 +49,7 @@ var findingRange = regexp.MustCompile("^`([0-9]+)-([0-9]+)`: (.+)$")
 // Asterisks outside code and unbalanced delimiters cannot supply title metadata.
 var findingTitle = regexp.MustCompile("^\\*\\*((?:[^*`\\r\\n]|`[^`\\r\\n]+`)+)\\*\\*$")
 var findingHTML = regexp.MustCompile(`</?(?:details|blockquote)>`)
-var findingPre = regexp.MustCompile(`(?i)</?pre(?:[ \t/>]|$)`)
+var findingPre = regexp.MustCompile(`(?i)</?(?:pre|textarea)(?:[ \t/>]|$)`)
 var findingQuotedHTML = regexp.MustCompile(`(?i)</?blockquote(?:[ \t][^<>]*)?>`)
 
 // Provider footers close CodeRabbit's generated inline source. Bytes after one
@@ -107,7 +106,7 @@ func findingLines(body string) ([]findingLine, bool) {
 			for n < len(trimmed) && trimmed[n] == fence {
 				n++
 			}
-			if quote == fenceQuote && indent <= 3 && n >= fenceLength && strings.TrimSpace(trimmed[n:]) == "" {
+			if quote == fenceQuote && indent <= 3 && n >= fenceLength && strings.Trim(trimmed[n:], " \t") == "" {
 				fence = 0
 			}
 		} else if indent > 3 || strings.HasPrefix(trimmed, "\t") {
@@ -448,11 +447,6 @@ func (root ReviewComment) inlineLines() (*int64, *int64) {
 
 func (d *findingDecoder) inline(root ReviewComment) {
 	lines, sound := findingLines(root.Body)
-	// A footer is only recognised outside code and comments, so whatever is
-	// left open then lies in the later edits below it.
-	if !sound && !slices.ContainsFunc(lines, func(l findingLine) bool { return l.footer }) {
-		d.fail("finding_format_unsupported")
-	}
 	fields := findingFields{}
 	start := 0
 	markers := 0
@@ -465,6 +459,8 @@ func (d *findingDecoder) inline(root ReviewComment) {
 		// provider fingerprints before the footer. Later provider edits are retained
 		// raw but never supply findings; a visible marker there stays unsupported.
 		if after && !pending && l.footer {
+			// Only this accepted boundary puts any open block in later edits.
+			sound = true
 			for _, rest := range lines[i+1:] {
 				if !rest.hidden && hasFindingMarker(rest.text) {
 					d.fail("finding_format_unsupported")
@@ -533,7 +529,7 @@ func (d *findingDecoder) inline(root ReviewComment) {
 		}
 		fields.observe(l.text)
 	}
-	if blockquotes != 0 {
+	if !sound || blockquotes != 0 {
 		d.fail("finding_format_unsupported")
 	}
 	if markers == 0 {
@@ -1423,7 +1419,8 @@ func maskInlineCode(text string, comment *bool) string {
 				continue
 			}
 			if strings.HasPrefix(text[i:], "<!--") {
-				out.WriteByte(' ')
+				// Keep separated tokens apart without inventing command whitespace.
+				out.WriteByte('#')
 				*comment = true
 				i += 4
 				continue

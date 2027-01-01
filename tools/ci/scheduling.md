@@ -24,9 +24,9 @@ From 7 November to 12 December 2026 every job held one of twenty fixed lanes (`f
 
 The source/browser, race, packaged qualification, container runtime and native families retain independent scheduling after selection. The container runtime check is a fresh requirement on every substantive run. A failed source/browser check can stop the selected long race, budget, smoke and browser smoke steps of its own attempt early through `unless-source-failed.py`; they fail rather than report a successful or cancelled qualification. A failed provider status lookup does not itself stop the test.
 
-The front PR into a protected base uses full qualification. Behind it, same-repository stack PRs use light CI: source and browser checks, packaged qualification, container runtime and Windows smoke, without Go race shards or macOS. A nonprotected stack result never qualifies a protected comparison. Full exact-comparison proof and the protected `validate` check retain their existing controls; there is no descendant proof requirement under this policy.
+The front PR into a protected base uses full qualification. Behind it, same-repository stack PRs use light CI: source and browser checks, packaged qualification, container runtime and Windows smoke, without Go race shards or macOS, until the `full-ci` label [asks for the full run](README.md#full-ci-for-the-first-prs-of-a-stack). A nonprotected stack result never qualifies a protected comparison. Full exact-comparison proof and the protected `validate` check retain their existing controls; there is no descendant proof requirement under this policy.
 
-Reduced stack comparisons report `stack-validate`. After a base-only retarget to a protected branch, synchronize the PR head and require successful full `validate` on that exact comparison. A prior stack result or stale rerun is not sufficient.
+Stack comparisons report `stack-validate`, light or full. After a base-only retarget to a protected branch, synchronize the PR head and require successful full `validate` on that exact comparison. A prior stack result or stale rerun is not sufficient.
 
 ## Local verification
 

@@ -1206,3 +1206,55 @@ func TestReviewPermitStillRevocableAtStart(t *testing.T) {
 		})
 	}
 }
+
+func TestLaterUsageRetryWithdrawsInterveningPermit(t *testing.T) {
+	f := newProcessFixture(t)
+	other, err := f.manager.Prepare(t.Context(), 991, "attempt_2", f.candidate, f.base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err = f.manager.BindRepository(t.Context(), other, "owner/repo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const unavailable = `{"type":"status","phase":"usage","status":"unavailable","organization":"owner","includedReviews":{"state":"unavailable","reason":"lookup_failed","remaining":null},"billingPeriod":{"state":"unavailable","reason":"lookup_failed","usageBillingStatus":null}}`
+	dir := t.TempDir()
+	first, release := filepath.Join(dir, "first"), filepath.Join(dir, "release")
+	r := f.runner(t, fmt.Sprintf(`case "$PWD" in
+*/attempt_2) printf '%%s' %q ;;
+*) if [ -e %q ]; then printf '%%s' %q; else
+  : > %q; while [ ! -e %q ]; do sleep 0.01; done; printf '%%s' %q
+fi ;;
+esac`, usageJSON("owner/repo", "owner", 1, 4, 0, 10), first, usageJSON("owner/repo", "owner", 0, 4, 5, 10), first, release, unavailable))
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := r.Usage(ctx, f.workspace, "owner/repo", "owner")
+		done <- err
+	}()
+	for {
+		if _, err := os.Stat(first); err == nil {
+			break
+		}
+		select {
+		case err := <-done:
+			t.Fatal("initial query exited before lookup", err)
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+	if _, err := r.Usage(ctx, other, "owner/repo", "owner"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(release, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; !errorCode(err, "rate_limited") {
+		t.Fatal("retry did not observe exhaustion", err)
+	}
+	if _, err := r.Review(ctx, other); !errorCode(err, "permit_required") {
+		t.Fatal("an earlier permit survived a later retry", err)
+	}
+}
