@@ -3,10 +3,12 @@
 import os
 from pathlib import Path
 import subprocess
+from tempfile import TemporaryDirectory
 import unittest
 
 
 GATE = Path(__file__).with_name("validate-ci.sh")
+SELECTOR = GATE.with_name("select-stack-qualification.sh")
 
 
 class ValidateCiTests(unittest.TestCase):
@@ -187,6 +189,77 @@ class ValidateCiTests(unittest.TestCase):
         self.assertEqual(self.gate(**main).returncode, 0)
         self.assert_rejected(NATIVE_OS='["windows-latest"]', **main)
         self.assert_rejected(NATIVE_RESULT="cancelled", **main)
+
+    def script(self, script, *args, gh, **env):
+        """Run a CI script against a fake gh; return its outputs and gh's calls."""
+        with TemporaryDirectory() as path:
+            directory = Path(path)
+            (directory / "gh").write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$CALLS"\n' + gh, encoding="utf-8")
+            (directory / "sleep").write_text("#!/bin/sh\n", encoding="utf-8")
+            for name in ("gh", "sleep"):
+                (directory / name).chmod(0o700)
+            result = subprocess.run(["bash", str(script), *args], capture_output=True, text=True, env={
+                "PATH": f"{directory}:{os.defpath}", "CALLS": str(directory / "calls"),
+                "GH_REPO": "o/r", "GITHUB_OUTPUT": str(directory / "output"),
+                "GITHUB_STEP_SUMMARY": str(directory / "summary"), **env,
+            })
+            self.assertEqual(result.returncode, 0, result.stderr)
+            read = lambda name: (directory / name).read_text() if (directory / name).exists() else ""
+            return read("output"), read("calls").splitlines(), result.stdout
+
+    def test_full_ci_label_turns_a_light_stack_run_full(self):
+        for gh, full, calls in (("echo bug; echo full-ci", "true", 1), ("echo not-full-ci", "false", 1),
+                                ("true", "false", 1), ("exit 1", "false", 3)):
+            with self.subTest(gh=gh):
+                output, seen, _ = self.script(SELECTOR, "label", gh=gh, PR_NUMBER="7")
+                self.assertEqual(output, f"full={full}\n")
+                self.assertEqual(len(seen), calls)
+                self.assertIn("repos/o/r/issues/7/labels", seen[0])
+        for label, mode in (("true", "full"), ("false", "light"), ("", "light")):
+            output, _, _ = self.script(SELECTOR, "race", gh="exit 1", STACK_POLICY="scoped", FULL_LABEL=label)
+            self.assertEqual(output, f"mode={mode}\n")
+        # The run the label asks for must be the complete one.
+        self.assertEqual(self.gate(BASE_REF="feature/stack").returncode, 0)
+        self.assert_rejected(BASE_REF="feature/stack", LINUX_RESULT="skipped")
+
+    def test_full_ci_status_tells_quick_checks_from_full_ones(self):
+        merge, head = "a" * 40, "b" * 40
+
+        def report(latest="", **env):
+            gh = f'case "$*" in *POST*) ;; *) echo "{latest}" ;; esac'
+            _, calls, _ = self.script(GATE.with_name("full-ci-status.sh"), gh=gh, **{
+                "GITHUB_SHA": merge, "PR_HEAD": head, "RACE_MODE": "light", "DOCS_ONLY": "false",
+                "JOB_STATUS": "success", "STACK_PR": "true", "GITHUB_SERVER_URL": "https://github.com",
+                "GITHUB_RUN_ID": "12", "GITHUB_RUN_ATTEMPT": "1", **env})
+            posts = [call for call in calls if "POST" in call]
+            self.assertLessEqual(len(posts), 1)
+            if not posts:
+                return None
+            # FireController reruns only the linked run, on the merge named here.
+            self.assertIn(f"repos/o/r/statuses/{head} ", posts[0])
+            self.assertIn("context=Full CI ", posts[0])
+            self.assertIn(f"merge {merge}", posts[0])
+            self.assertIn("target_url=https://github.com/o/r/actions/runs/12/attempts/1", posts[0])
+            return posts[0].split("state=")[1].split()[0]
+
+        self.assertEqual(report(), "pending")
+        self.assertEqual(report(latest=f"success Full checks passed on merge {'c' * 40}"), "pending")
+        self.assertIsNone(report(latest=f"success Full checks passed on merge {merge}"))
+        self.assertIsNone(report(JOB_STATUS="failure"))
+        self.assertIsNone(report(STACK_PR="false"))
+        self.assertEqual(report(RACE_MODE="full"), "success")
+        self.assertEqual(report(RACE_MODE="full", JOB_STATUS="failure"), "failure")
+        self.assertIsNone(report(RACE_MODE="full", JOB_STATUS="cancelled"))
+        self.assertEqual(report(DOCS_ONLY="true"), "success")
+
+    def test_full_ci_status_that_github_refuses_only_warns(self):
+        _, calls, output = self.script(
+            GATE.with_name("full-ci-status.sh"), gh="exit 1", GITHUB_SHA="a" * 40, PR_HEAD="b" * 40,
+            RACE_MODE="full", DOCS_ONLY="false", JOB_STATUS="success", STACK_PR="false",
+            GITHUB_SERVER_URL="https://github.com", GITHUB_RUN_ID="12", GITHUB_RUN_ATTEMPT="1")
+        self.assertEqual(len(calls), 3)
+        self.assertIn("::warning::", output)
+
 
 if __name__ == "__main__":
     unittest.main()

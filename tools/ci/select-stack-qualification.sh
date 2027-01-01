@@ -5,7 +5,8 @@ case "${1:-}" in
     topology)
         # Front-full, middle-light: a same-repository PR whose base is another
         # PR branch runs no race. It reports stack-validate, which can never
-        # satisfy main's required validate; the PR gets full CI on the next
+        # satisfy main's required validate, also after the full-ci label asks for
+        # a full run; the PR gets full CI on the next
         # event after it is retargeted to main or develop.
         policy=full
         if [[ "$GITHUB_EVENT_NAME" == pull_request && "$SAME_REPOSITORY" == true &&
@@ -36,10 +37,22 @@ case "${1:-}" in
         fi
         printf 'policy=%s\n' "$policy" >> "$GITHUB_OUTPUT"
         ;;
+    label)
+        # Read live: a rerun repeats the labels its event first carried.
+        full=false
+        for pause in 2 5 0; do
+            if labels="$(timeout 20s gh api "repos/$GH_REPO/issues/$PR_NUMBER/labels?per_page=100" --jq '.[].name')"; then
+                if grep -Fxq full-ci <<< "$labels"; then full=true; fi
+                break
+            fi
+            sleep "$pause"
+        done
+        printf 'full=%s\n' "$full" >> "$GITHUB_OUTPUT"
+        ;;
     race)
         # See tools/ci/scheduling.md.
         mode=full
-        if [[ "$STACK_POLICY" == scoped || "${REVIEW_POLICY:-full}" == review ]]; then
+        if [[ ( "$STACK_POLICY" == scoped && "${FULL_LABEL:-false}" != true ) || "${REVIEW_POLICY:-full}" == review ]]; then
             mode=light
         fi
         printf 'mode=%s\n' "$mode" >> "$GITHUB_OUTPUT"

@@ -54,7 +54,7 @@ class ExactCIProofTests(unittest.TestCase):
         ]
         names = [
             "Select checks", "Source and browser checks", "Packaged qualification",
-            "Native smoke (windows-latest)", proof.MACOS, "validate",
+            "Native smoke (windows-latest)", proof.MACOS, "stack-validate",
             *(f"Go race ({shard})" for shard in range(12)),
         ]
         self.jobs = [
@@ -62,7 +62,7 @@ class ExactCIProofTests(unittest.TestCase):
             for index, name in enumerate(names, 300)
         ]
         self.job(proof.MACOS)["steps"] = [self.step(proof.MACOS_PROOF_STEP)]
-        self.job("validate")["steps"] = [self.step(proof.FULL_PROOF_STEP)]
+        self.job("stack-validate")["steps"] = [self.step(proof.FULL_PROOF_STEP)]
         self.calls = []
         self.extra = {}
 
@@ -143,9 +143,9 @@ class ExactCIProofTests(unittest.TestCase):
                 self.assertEqual(self.evaluate(), (False, False))
 
     def test_reuse_chain_or_missing_current_job_cannot_prove_heavy(self):
-        self.job("validate")["steps"][0]["conclusion"] = "skipped"
+        self.job("stack-validate")["steps"][0]["conclusion"] = "skipped"
         self.assertEqual(self.evaluate(), (False, True))
-        self.job("validate")["steps"][0]["conclusion"] = "success"
+        self.job("stack-validate")["steps"][0]["conclusion"] = "success"
         self.job("Go race (11)")["run_attempt"] = 2
         self.assertEqual(self.evaluate(), (False, True))
         self.job("Go race (11)")["run_attempt"] = 1

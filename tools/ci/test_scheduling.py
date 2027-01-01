@@ -19,14 +19,13 @@ PUBLICATION = """    concurrency:
       queue: max
       cancel-in-progress: false
 """
-VALIDATE_NAME = "${{ github.event_name == 'pull_request' && github.base_ref == 'main' && needs.changes.outputs.race_mode == 'light' && 'review-validate' || github.event_name == 'pull_request' && github.base_ref != 'main' && github.base_ref != 'develop' && (needs.changes.outputs.race_mode == 'light' || needs.changes.outputs.docs_only == 'true') && 'stack-validate' || 'validate' }}"
+VALIDATE_NAME = "${{ github.event_name == 'pull_request' && github.base_ref == 'main' && needs.changes.outputs.race_mode == 'light' && 'review-validate' || github.event_name == 'pull_request' && github.base_ref != 'main' && github.base_ref != 'develop' && 'stack-validate' || 'validate' }}"
 
 
 def validate_display(event, base, race_mode, docs_only):
     if event == 'pull_request' and base == 'main' and race_mode == 'light':
         return 'review-validate'
-    if (event == 'pull_request' and base not in ('main', 'develop')
-            and (race_mode == 'light' or docs_only == 'true')):
+    if event == 'pull_request' and base not in ('main', 'develop'):
         return 'stack-validate'
     return 'validate'
 
@@ -180,6 +179,7 @@ class SchedulingTests(unittest.TestCase):
     def test_validate_display_name_is_scoped_away_from_protected_checks(self):
         self.assertEqual(validate_display('pull_request', 'topic', 'light', 'false'), 'stack-validate')
         self.assertEqual(validate_display('pull_request', 'topic', 'full', 'true'), 'stack-validate')
+        self.assertEqual(validate_display('pull_request', 'topic', 'full', 'false'), 'stack-validate')
         self.assertEqual(validate_display('pull_request', 'main', 'light', 'false'), 'review-validate')
         self.assertEqual(validate_display('pull_request', 'main', 'full', 'false'), 'validate')
         self.assertEqual(validate_display('pull_request', 'develop', 'light', 'true'), 'validate')
