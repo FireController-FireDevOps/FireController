@@ -65,12 +65,13 @@ func (e *Engine) externalHostedInputs(ctx context.Context, tx *sql.Tx, target li
 		}
 	}
 	runs := []reviews.RunInput{}
-	var late map[string]string
+	late := make(map[string]string)
+	recovered := 0
 	held := false
 	for _, run := range external {
 		// Stop before mapping records that this transaction cannot append. The
 		// next tick skips retained identities and continues with the same frontier.
-		if len(runs) >= limit {
+		if len(runs)+recovered >= limit {
 			return runs, late, true, nil
 		}
 		// Retained identities do not spend append capacity, but may need exact
@@ -93,6 +94,7 @@ func (e *Engine) externalHostedInputs(ctx context.Context, tx *sql.Tx, target li
 			held = true
 			continue
 		}
+		var pendingObserver bool
 		if known {
 			var conflicting bool
 			if owner != target.number || channel != "hosted" || head != run.HeadSHA {
@@ -109,7 +111,12 @@ func (e *Engine) externalHostedInputs(ctx context.Context, tx *sql.Tx, target li
 			// Complete retired identities cannot require repair. An incomplete
 			// inventory still needs exact native capture proof before it can skip.
 			var currentObserver bool
-			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_run_versions v INDEXED BY review_run_versions_external_source JOIN review_current_runs c ON c.project_id=v.project_id AND c.id=v.id WHERE v.project_id=? AND v.source_run_id=? AND v.source='github-hosted-observer')`, target.project, run.SourceID).Scan(&currentObserver); err != nil {
+			if err := tx.QueryRowContext(ctx, `SELECT count(*)>0, count(*) FILTER(WHERE v.finalized=0 AND credit.run_id IS NULL)>0
+ FROM review_run_versions v INDEXED BY review_run_versions_external_source
+ JOIN review_current_runs c ON c.project_id=v.project_id AND c.id=v.id
+ JOIN review_run_memberships m ON m.project_id=c.project_id AND m.id=c.id AND m.start_revision=c.start_revision AND m.version_revision=v.version_revision
+ LEFT JOIN review_round_external_members credit ON credit.project_id=v.project_id AND credit.run_id=v.id
+ WHERE v.project_id=? AND v.source_run_id=? AND v.source='github-hosted-observer'`, target.project, run.SourceID).Scan(&currentObserver, &pendingObserver); err != nil {
 				return nil, nil, false, err
 			}
 			if !currentObserver && run.Inventory.Complete {
@@ -148,7 +155,9 @@ func (e *Engine) externalHostedInputs(ctx context.Context, tx *sql.Tx, target li
 			held = true
 			continue
 		}
-		if known {
+		// A first read can precede proof of the original request. Only a
+		// still-pending capture with an explicit comparison can be linked later.
+		if known && (!pendingObserver || run.ReviewedBaseSHA == "" || run.NativeAttemptID == "") {
 			continue
 		}
 		owned, ambiguous, abandoned, err := externalHostedNativeBinding(ctx, tx, target, run)
@@ -163,7 +172,21 @@ func (e *Engine) externalHostedInputs(ctx context.Context, tx *sql.Tx, target li
 			continue
 		}
 
-		mapped := reviews.RunInput{SourceRunID: run.SourceID, Channel: "hosted", HeadSHA: run.HeadSHA, Reviewer: "CodeRabbit", Scope: "external hosted publication", Outcome: "completed", Attributable: true, Complete: true, StartedAt: run.FinishedAt.UTC().Format(time.RFC3339Nano), FinishedAt: run.FinishedAt.UTC().Format(time.RFC3339Nano), Found: int64(len(run.Inventory.Findings)), Finalized: false, CoverageLimits: []string{"External Hosted publication. Capture alone does not establish native coverage or count as a Controller round.", "Both timestamps identify provider publication; execution start time and runtime were not observed."}, Findings: []reviews.Finding{}}
+		if known {
+			if abandoned == "" {
+				continue
+			}
+			changed, err := recoverPostedHosted(ctx, tx, target, run, abandoned)
+			if err != nil {
+				return nil, nil, false, err
+			}
+			if changed {
+				late[run.SourceID] = abandoned
+				recovered++
+			}
+			continue
+		}
+		mapped := reviews.RunInput{SourceRunID: run.SourceID, Channel: "hosted", HeadSHA: run.HeadSHA, Reviewer: "CodeRabbit", Scope: externalHostedScope(run), Outcome: "completed", Attributable: true, Complete: true, StartedAt: run.FinishedAt.UTC().Format(time.RFC3339Nano), FinishedAt: run.FinishedAt.UTC().Format(time.RFC3339Nano), Found: int64(len(run.Inventory.Findings)), Finalized: false, CoverageLimits: []string{"An external Hosted review counts only when matched to a request or counted during settlement.", "Both timestamps identify provider publication; execution start time and runtime were not observed."}, Findings: []reviews.Finding{}}
 		// The reader's own warnings stay on the run. One that says findings may
 		// be missing goes first, so the limit on their number never drops it.
 		missing := false
@@ -176,9 +199,6 @@ func (e *Engine) externalHostedInputs(ctx context.Context, tx *sql.Tx, target li
 			}
 		}
 		if abandoned != "" {
-			if late == nil {
-				late = map[string]string{}
-			}
 			late[run.SourceID] = abandoned
 			mapped.Finalized = mapped.Found == 0 && !missing
 			mapped.CoverageLimits[0] = "Publication of the original Hosted request after local abandonment. The provider inventory is preserved separately from finding decisions."
@@ -241,6 +261,13 @@ func externalHostedNativeBinding(ctx context.Context, tx *sql.Tx, target lifecyc
 		return false, false, "", nil
 	}
 	if a.State == o.State && hostedLateResultEligible(o.State, o.Reason) {
+		// A retarget or alignment changes today's base. The provider must
+		// still describe the admitted comparison, never the replacement.
+		wrongAttempt := run.NativeAttemptID != "" && run.NativeAttemptID != a.ID
+		base := run.ReviewedBaseSHA
+		if wrongAttempt || run.ComparisonInvalid || base != "" && base != a.Anchor.ParentSHA && base != a.Anchor.MergeBaseSHA {
+			return false, false, "", nil
+		}
 		evidenceID, err := readHostedRecoveryEvidence(ctx, tx, a, o)
 		if err != nil || evidenceID != "" {
 			return false, true, "", nil
@@ -549,4 +576,67 @@ func reconcileExternalHostedCapture(ctx context.Context, tx *sql.Tx, target life
 // Savepoints also protect against later validation changes in the publisher.
 func publishExternalHostedInputs(ctx context.Context, tx *sql.Tx, target lifecycleTarget, runs []reviews.RunInput) (bool, error) {
 	return publishExternalHostedInputsBounded(ctx, tx, target, runs, nil, 100)
+}
+
+const legacyHostedScope = "external hosted publication"
+
+func externalHostedScope(run reviewprovider.ExternalHostedRun) string {
+	if run.ReviewedBaseSHA == "" || run.ComparisonInvalid {
+		return "External Hosted review with no confirmed base"
+	}
+	return "External Hosted review from " + run.ReviewedBaseSHA
+}
+
+// Reuse the retained observer run, including its decisions. A later provider
+// edit cannot turn an earlier finding into a clean result or vice versa.
+func recoverPostedHosted(ctx context.Context, tx *sql.Tx, target lifecycleTarget, run reviewprovider.ExternalHostedRun, operation string) (bool, error) {
+	id := reviews.ExternalHostedRunID(target.project, run.SourceID)
+	detail, err := reviews.ExternalHostedSettlementRun(ctx, tx, target.project, target.repository, target.number, id)
+	if err != nil {
+		if externalNativeRecordMissing(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	prior := detail.Run
+	// Older captures did not store the base. The exact run, timestamp,
+	// original anchor and unique provider command must still agree.
+	if prior.Scope != legacyHostedScope && prior.Scope != externalHostedScope(run) || prior.SourceRunID != run.SourceID ||
+		prior.HeadSHA != run.HeadSHA || prior.FinishedAt != run.FinishedAt.UTC().Format(time.RFC3339Nano) || len(detail.Findings) != len(run.Inventory.Findings) {
+		return false, nil
+	}
+	for i, f := range detail.Findings {
+		got := run.Inventory.Findings[i]
+		severity := f.Severity
+		if f.OriginalSeverity != "" {
+			severity = f.OriginalSeverity
+		}
+		if f.SourceFindingID != got.SourceKey || f.Title != got.Title || f.Detail != got.Detail || severity != got.Severity {
+			return false, nil
+		}
+	}
+	if prior.Found == 0 {
+		missing := func(limit string) bool { return strings.HasSuffix(limit, reviewprovider.HostedFindingsMissing) }
+		if slices.ContainsFunc(prior.CoverageLimits, missing) || slices.ContainsFunc(run.Inventory.CoverageLimits, missing) {
+			return false, nil
+		}
+		scope := core.Scope{ProjectID: target.project, PrincipalID: "service-hosted-observer"}
+		input, err := externalHostedDecisions(scope.PrincipalID, stamp(), detail, nil)
+		if err != nil {
+			return false, err
+		}
+		if err = reviews.FinalizeExternalHostedRun(ctx, tx, scope, input); err != nil {
+			return false, err
+		}
+	}
+	retained := reviews.RunInput{SourceRunID: prior.SourceRunID, HeadSHA: prior.HeadSHA, Found: prior.Found}
+	if err = recordLateHostedResult(ctx, tx, target, retained, operation); err != nil {
+		return false, err
+	}
+	if prior.Found == 0 {
+		return true, nil
+	}
+	var counted bool
+	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_round_external_members WHERE project_id=? AND run_id=?)`, target.project, id).Scan(&counted)
+	return counted, err
 }

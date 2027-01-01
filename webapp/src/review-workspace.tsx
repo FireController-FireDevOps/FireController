@@ -4166,7 +4166,9 @@ function ReviewRunHeading({
   value,
   title,
   headUnknown,
+  head,
 }: {
+  head?: string;
   value: ReviewRunDetail;
   title?: string;
   headUnknown: boolean;
@@ -4189,6 +4191,12 @@ function ReviewRunHeading({
   return (
     <header className="review-run-heading">
       <ReviewRunWarnings run={run} headUnknown={headUnknown} />
+      {run.channel === 'hosted' && run.outcome === 'completed' && head && run.head_sha && head !== run.head_sha && (
+        <p role="note">
+          Hosted reviewed {run.head_sha.slice(0, 8)}. This PR is at {head.slice(0, 8)}. If the changes differ, another
+          review may be needed.
+        </p>
+      )}
       <div className="review-run-title">
         <h2>{reviewRoundName(run, value.round)}</h2>
         <Chip tone={runTone(status)} large className="review-run-status" title={currentFixInventoryText(run)}>
@@ -4266,6 +4274,9 @@ function ReviewRunRecord({ value, head }: { value: ReviewRunDetail; head?: strin
   return (
     <details className="review-guide fold review-run-record">
       <summary onClick={notifyReadingNavigation}>Run details</summary>
+      {run.channel === 'hosted' && run.outcome === 'completed' && head && head === run.head_sha && (
+        <p>If retargeting changed which files or lines this PR affects, it may need another review.</p>
+      )}
       {!!value.started_ahead_of?.length && <p>{startedAheadText(value.started_ahead_of)}</p>}
       <dl>
         {facts.map(([name, fact]) => (
@@ -4326,6 +4337,7 @@ export function ReviewRunView() {
               <ReviewRunHeading
                 value={value}
                 title={pull.data?.pull.title}
+                head={pull.data?.pull.head_sha}
                 headUnknown={!pull.isPending && !pull.error && (!value.run.head_sha || !pull.data?.pull.head_sha)}
               />
               <h3 className="visually-hidden">Findings</h3>

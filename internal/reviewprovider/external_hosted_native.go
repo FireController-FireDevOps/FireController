@@ -10,9 +10,9 @@ import (
 var externalNativeTrigger = regexp.MustCompile(`^@coderabbitai full review\n\n<!-- firecontroller-review-trigger v1 operation=(review_operation_[a-f0-9]{32}) attempt=(review_attempt_[a-f0-9]{32}) head=([a-f0-9]{40}) -->$`)
 
 type externalNativeCommand struct {
-	at              time.Time
-	id              int64
-	operation, head string
+	at                       time.Time
+	id                       int64
+	operation, attempt, head string
 }
 type externalNativeWindows struct {
 	commands   []externalNativeCommand
@@ -35,7 +35,7 @@ func externalHostedNativeWindows(comments []IssueComment, provider Author) exter
 		}
 		c := externalNativeCommand{at: comment.CreatedAt}
 		if marker := externalNativeTrigger.FindStringSubmatch(comment.Body); marker != nil {
-			c.id, c.operation, c.head = comment.ID, marker[1], marker[3]
+			c.id, c.operation, c.attempt, c.head = comment.ID, marker[1], marker[2], marker[3]
 		}
 		w.commands = append(w.commands, c)
 	}
@@ -50,22 +50,22 @@ func externalHostedNativeWindows(comments []IssueComment, provider Author) exter
 	}
 	return w
 }
-func (w externalNativeWindows) match(head string, first, last time.Time) (int64, string) {
+func (w externalNativeWindows) match(head string, first, last time.Time) (int64, string, string) {
 	i := sort.Search(len(w.commands), func(i int) bool { return !w.commands[i].at.Before(first) }) - 1
 	if i < 0 {
-		return 0, ""
+		return 0, "", ""
 	}
 	c := w.commands[i]
 	if c.id == 0 || c.head != head || i+1 < len(w.commands) && !w.commands[i+1].at.After(last) {
-		return 0, ""
+		return 0, "", ""
 	}
 	// Equal-time commands cannot establish a unique attribution window.
 	if i > 0 && w.commands[i-1].at.Equal(c.at) {
-		return 0, ""
+		return 0, "", ""
 	}
 	edit := sort.Search(len(w.edits), func(i int) bool { return w.edits[i].CreatedAt.After(last) }) - 1
 	if edit >= 0 && !w.latestEdit[edit].Before(c.at) {
-		return 0, ""
+		return 0, "", ""
 	}
-	return c.id, strings.Clone(c.operation)
+	return c.id, strings.Clone(c.operation), strings.Clone(c.attempt)
 }

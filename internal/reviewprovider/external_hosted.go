@@ -19,6 +19,9 @@ type ExternalHostedRun struct {
 	Inventory         HostedFindingInventory
 	TriggerCommentID  int64
 	NativeOperationID string
+	NativeAttemptID   string
+	ReviewedBaseSHA   string
+	ComparisonInvalid bool
 }
 
 type externalHostedGroup struct {
@@ -134,7 +137,7 @@ func DiscoverExternalHosted(snapshot HostedPublicationSnapshot, provider Author)
 		if g.standing || len(g.run.Inventory.Publication.EligibleReviews) > 0 {
 			g.reason = "conflicting_standing_zero_evidence"
 		}
-		g.standing, g.run.ProviderRunID = true, zero.ProviderRunID
+		g.standing, g.run.ProviderRunID, g.run.ReviewedBaseSHA = true, zero.ProviderRunID, zero.BaseSHA
 		g.first, g.run.FinishedAt = comment.UpdatedAt, comment.UpdatedAt
 	}
 	roots := map[int64][]ReviewComment{}
@@ -252,7 +255,12 @@ func DiscoverExternalHosted(snapshot HostedPublicationSnapshot, provider Author)
 			g.run.Inventory.Reason = g.reason
 			g.run.Inventory.Publication.Reason = g.reason
 		}
-		g.run.TriggerCommentID, g.run.NativeOperationID = windows.match(g.run.HeadSHA, g.first, g.run.FinishedAt)
+		if !g.standing && g.run.Inventory.Complete {
+			scanner := hostedComparisonScanner{head: g.run.HeadSHA, extractOnly: true}
+			base, valid := scanner.batchBase(g.run.Inventory.Publication.Batches)
+			g.run.ReviewedBaseSHA, g.run.ComparisonInvalid = base, !valid
+		}
+		g.run.TriggerCommentID, g.run.NativeOperationID, g.run.NativeAttemptID = windows.match(g.run.HeadSHA, g.first, g.run.FinishedAt)
 		result = append(result, g.run)
 	}
 	// One command cannot identify multiple independent provider run sources.
@@ -266,7 +274,7 @@ func DiscoverExternalHosted(snapshot HostedPublicationSnapshot, provider Author)
 	}
 	for i := range result {
 		if claims[result[i].TriggerCommentID] > 1 {
-			result[i].TriggerCommentID, result[i].NativeOperationID = 0, ""
+			result[i].TriggerCommentID, result[i].NativeOperationID, result[i].NativeAttemptID = 0, "", ""
 		}
 	}
 	sort.Slice(result, func(i, j int) bool {
