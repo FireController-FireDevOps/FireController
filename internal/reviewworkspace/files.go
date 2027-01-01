@@ -91,7 +91,7 @@ func (m *Manager) QualifyChangedFileCoverage(ctx context.Context, w Workspace, c
 	defer cancel()
 	raw, err := m.ChangedFiles(ctx, w)
 	if err != nil {
-		return ChangedFileCoverageUnavailable, errVerification
+		return ChangedFileCoverageUnavailable, err
 	}
 	if len(raw) == 0 || len(claims) == 0 || len(claims) > len(raw) {
 		return ChangedFileCoverageInvalid, nil
@@ -113,8 +113,8 @@ func (m *Manager) QualifyChangedFileCoverage(ctx context.Context, w Workspace, c
 	// ChangedFiles has already verified the complete original path set and final
 	// workspace. An exact set needs no additional Git collection.
 	if len(seen) == len(raw) {
-		if ctx.Err() != nil {
-			return ChangedFileCoverageUnavailable, errVerification
+		if err := ctx.Err(); err != nil {
+			return ChangedFileCoverageUnavailable, &operationalError{err}
 		}
 		return ChangedFileCoverageComplete, nil
 	}

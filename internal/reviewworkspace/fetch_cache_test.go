@@ -348,8 +348,8 @@ func TestFetchCancellationTerminatesOwnedBackgroundDescendants(t *testing.T) {
 			marker := filepath.Join(dir, "descendant-survived")
 			started := filepath.Join(dir, "descendant-started")
 			release := filepath.Join(dir, "release-descendant")
-			behavior := fmt.Sprintf(`sh -c 'touch "$1"; n=0; while [ ! -e "$2" ] && [ "$n" -lt 300 ]; do sleep 0.01; n=$((n+1)); done; [ -e "$2" ] && echo survived > "$3"' sh %s %s %s </dev/null >/dev/null 2>&1 &
-while [ ! -e %s ]; do sleep 0.01; done`, strconv.Quote(started), strconv.Quote(release), strconv.Quote(marker), strconv.Quote(started))
+			behavior := fmt.Sprintf(`sh -c 'echo "$$" > "$1"; n=0; while [ ! -e "$2" ] && [ "$n" -lt 300 ]; do sleep 0.01; n=$((n+1)); done; [ -e "$2" ] && echo survived > "$3"' sh %s %s %s </dev/null >/dev/null 2>&1 &
+while [ ! -s %s ]; do sleep 0.01; done`, strconv.Quote(started), strconv.Quote(release), strconv.Quote(marker), strconv.Quote(started))
 			if deadline {
 				behavior += "; sleep 30"
 			}
@@ -380,6 +380,34 @@ while [ ! -e %s ]; do sleep 0.01; done`, strconv.Quote(started), strconv.Quote(r
 			}
 			if _, err := os.Stat(started); err != nil {
 				t.Fatalf("the owned descendant never started: %v", err)
+			}
+			data, err := os.ReadFile(started)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+			if err != nil || pid <= 0 {
+				t.Fatal("missing descendant PID")
+			}
+			// Observe exit before releasing the marker check. A zombie has
+			// stopped executing even if its adoptive parent has not reaped it.
+			for deadline := time.Now().Add(time.Second); ; time.Sleep(10 * time.Millisecond) {
+				output, err := exec.Command("ps", "-o", "stat=", "-p", strconv.Itoa(pid)).Output()
+				state := strings.TrimSpace(string(output))
+				var exit *exec.ExitError
+				if errors.As(err, &exit) && exit.ExitCode() == 1 && state == "" && len(exit.Stderr) == 0 {
+					break
+				}
+				if err != nil || state == "" {
+					t.Fatalf("cannot observe descendant %d: %v", pid, err)
+				}
+				if strings.HasPrefix(state, "Z") {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Errorf("descendant %d still running", pid)
+					break
+				}
 			}
 			if err := os.WriteFile(release, nil, 0o600); err != nil {
 				t.Fatal(err)
