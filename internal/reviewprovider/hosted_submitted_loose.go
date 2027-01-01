@@ -16,7 +16,7 @@ import (
 // ignored. Wording and block order are not facts and are ignored.
 
 var looseSelectedHeader = regexp.MustCompile(`Files selected for processing: (0|[1-9][0-9]{0,4})$`)
-var looseActionable = regexp.MustCompile(`^(?:\*\*|__|<[^<>]*>)*Actionable comments\b.*[0-9]`)
+var looseActionable = regexp.MustCompile(`^Actionable comments\b.*[0-9]`)
 var looseTag = regexp.MustCompile(`<[^<>]*>`)
 
 // parseSubmittedReviewLoose returns count -1 when the review states no
@@ -92,7 +92,7 @@ func parseSubmittedReviewLoose(body, head string) (run string, count int, select
 			}
 			count = read
 			counts++
-		} else if looseActionable.MatchString(publicationHeadingMark.ReplaceAllString(line.text, "")) {
+		} else if looseActionable.MatchString(looseRendered(line.text)) {
 			// A count stated in new words must not read as no count at all.
 			return "", -1, nil, false
 		}
@@ -101,29 +101,7 @@ func parseSubmittedReviewLoose(body, head string) (run string, count int, select
 				return "", -1, nil, false
 			}
 			total, _ := strconv.Atoi(match[1])
-			end, valid := findingBlock(lines, i-1, 0)
-			if !valid || i == 0 || lines[i-1].text != "<details>" {
-				return "", -1, nil, false
-			}
-			selected = map[string]bool{}
-			for j := i + 1; j < end; j++ {
-				if lines[j].hidden || lines[j].quote != 0 {
-					continue
-				}
-				if lines[j].text == "<details>" {
-					if nested, valid := findingBlock(lines, j, 0); valid && looseExample(lines, j, nested) {
-						j = nested
-						continue
-					}
-				}
-				if path := standingFile.FindStringSubmatch(lines[j].text); path != nil {
-					if !validRepoPath(path[1]) || selected[path[1]] {
-						return "", -1, nil, false
-					}
-					selected[path[1]] = true
-				}
-			}
-			if total == 0 || len(selected) != total {
+			if selected = looseSelectedFiles(lines, i); total == 0 || len(selected) != total {
 				return "", -1, nil, false
 			}
 		}
@@ -152,6 +130,37 @@ func parseSubmittedReviewLoose(body, head string) (run string, count int, select
 	return run, count, selected, true
 }
 
+// looseSelectedFiles reads the files listed under the summary at line i; nil
+// when the list cannot be read in full.
+func looseSelectedFiles(lines []findingLine, i int) map[string]bool {
+	if i == 0 || lines[i-1].text != "<details>" {
+		return nil
+	}
+	end, valid := findingBlock(lines, i-1, 0)
+	if !valid {
+		return nil
+	}
+	selected := map[string]bool{}
+	for j := i + 1; j < end; j++ {
+		if lines[j].hidden || lines[j].quote != 0 {
+			continue
+		}
+		if lines[j].text == "<details>" {
+			if nested, valid := findingBlock(lines, j, 0); valid && looseExample(lines, j, nested) {
+				j = nested
+				continue
+			}
+		}
+		if path := standingFile.FindStringSubmatch(lines[j].text); path != nil {
+			if !validRepoPath(path[1]) || selected[path[1]] {
+				return nil
+			}
+			selected[path[1]] = true
+		}
+	}
+	return selected
+}
+
 // looseExample reports a collapsed prompt or example, whose text states nothing
 // about the review.
 func looseExample(lines []findingLine, start, end int) bool {
@@ -166,5 +175,11 @@ func looseSplitActionable(line findingLine, rest []findingLine) bool {
 	if len(rest) == 0 || rest[0].hidden || rest[0].quote != 0 || strings.Contains(line.text, words) || strings.Contains(rest[0].text, words) {
 		return false
 	}
-	return strings.Contains(line.text+" "+rest[0].text, words)
+	return strings.Contains(looseRendered(line.text)+" "+looseRendered(rest[0].text), words)
+}
+
+// looseRendered is a line's text without heading marks, emphasis and tags.
+func looseRendered(text string) string {
+	text = looseTag.ReplaceAllString(publicationHeadingMark.ReplaceAllString(text, ""), "")
+	return strings.Join(strings.Fields(strings.NewReplacer("*", "", "_", "").Replace(text)), " ")
 }

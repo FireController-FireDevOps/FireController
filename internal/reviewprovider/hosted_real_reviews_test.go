@@ -270,6 +270,8 @@ func TestLooseReviewRefusesContradictingFacts(t *testing.T) {
 		"another commit among the files": insert("- **Commit**: https://github.com/o/r/commit/" + strings.Repeat("0", 40) + "\n"),
 		"a count in other words":         strings.Replace(body, "\n", "\n**Actionable comments: 3**\n", 1),
 		"a count over two lines":         strings.Replace(body, "\n", "\n**Actionable comments\nposted: 3**\n", 1),
+		"a count in formatted words":     strings.Replace(body, "\n", "\nActionable **comments** posted: 3\n", 1),
+		"a formatted count over lines":   strings.Replace(body, "\n", "\nActionable **comments**\nposted: 3\n", 1),
 		"one file only in an example":    body[:at[1]] + strings.Replace(body[at[1]:], file, "<details>\n<summary>Example</summary>\n\n"+file+"\n\n</details>", 1),
 		"one file only quoted":           body[:at[1]] + strings.Replace(body[at[1]:], file, "> "+file, 1),
 	} {
@@ -292,7 +294,7 @@ func standingFileLine(t *testing.T, text string) string {
 
 // A location in a code example is not the finding's own.
 func TestFindingProseLeavesOutCodeExamples(t *testing.T) {
-	lines, _ := findingLines("Broken.\n\n```html\n<code>example.go</code>, lines <code>1</code>\n```\n\n<code>real.go</code>, lines <code>7</code>\n")
+	lines, _ := findingLines("Broken.\n\n<!-- <code>hidden.go</code>, lines <code>2</code> -->\n```html\n<code>example.go</code>, lines <code>1</code>\n```\n\n<code>real.go</code>, lines <code>7</code>\n")
 	if loc := fallbackHTMLLocation.FindStringSubmatch(findingProse(lines)); loc == nil || loc[1] != "real.go" {
 		t.Fatal(loc)
 	}

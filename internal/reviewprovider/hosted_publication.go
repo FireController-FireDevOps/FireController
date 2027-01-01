@@ -103,11 +103,14 @@ func publicationLines(body string, commands bool) []string {
 		if !strings.HasPrefix(trimmed, "```") && !strings.HasPrefix(trimmed, "~~~") {
 			return false
 		}
-		fence = trimmed[0]
-		fenceLength = 3
-		for fenceLength < len(trimmed) && trimmed[fenceLength] == fence {
-			fenceLength++
+		n := 3
+		for n < len(trimmed) && trimmed[n] == trimmed[0] {
+			n++
 		}
+		if !fenceInfo(trimmed[0], trimmed[n:]) {
+			return false
+		}
+		fence, fenceLength = trimmed[0], n
 		return true
 	}
 	updateDepth := func(text string) bool {

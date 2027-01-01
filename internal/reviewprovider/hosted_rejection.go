@@ -1,6 +1,9 @@
 package reviewprovider
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 // The complete snapshot and exact original trigger are already validated by
 // ResolveHostedPublication. A rejection proves no completed review or credit.
@@ -62,15 +65,29 @@ func publicationChatLimited(snapshot HostedPublicationSnapshot, result HostedPub
 		return at.After(result.Trigger.CreatedAt) && (closing.IsZero() || at.Before(closing))
 	}
 	var refusedAt time.Time
+	refusals := 0
 	for _, comment := range snapshot.IssueComments {
 		if !publicationActor(comment.Author, provider) || !inside(comment.CreatedAt) {
 			continue
 		}
-		if chat, login, _ := hostedChatLimit(comment.Body, comment.CreatedAt); chat && (login == "" || login == posting.Login) && (refusedAt.IsZero() || comment.CreatedAt.Before(refusedAt)) {
-			refusedAt = comment.CreatedAt
+		if chat, login, _ := hostedChatLimit(comment.Body, comment.CreatedAt); chat && (login == "" || login == posting.Login) {
+			refusals++
+			if refusedAt.IsZero() || comment.CreatedAt.Before(refusedAt) {
+				refusedAt = comment.CreatedAt
+			}
 		}
 	}
 	if refusedAt.IsZero() {
+		return false
+	}
+	// Other chat messages before the first refusal are refused the same way, so
+	// the trigger was refused only if there are more refusals than those.
+	for _, comment := range snapshot.IssueComments {
+		if !publicationActor(comment.Author, provider) && inside(comment.CreatedAt) && comment.CreatedAt.Before(refusedAt) && publicationChatRequest(comment.Body) {
+			refusals--
+		}
+	}
+	if refusals <= 0 {
 		return false
 	}
 	before := func(at time.Time) bool { return at.After(result.Trigger.CreatedAt) && !at.After(refusedAt) }
@@ -85,4 +102,15 @@ func publicationChatLimited(snapshot HostedPublicationSnapshot, result HostedPub
 		}
 	}
 	return true
+}
+
+// publicationChatRequest reports a comment that addresses CodeRabbit with
+// anything but the allowance question, which the chat limit never refuses.
+func publicationChatRequest(body string) bool {
+	for _, line := range publicationLines(body, true) {
+		if _, request, found := strings.Cut(strings.ToLower(line), "@coderabbitai"); found && strings.Join(strings.Fields(request), " ") != "rate limit" {
+			return true
+		}
+	}
+	return false
 }

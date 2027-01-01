@@ -38,6 +38,9 @@ func TestHostedAdditionalIconsCannotHideUnknownInventory(t *testing.T) {
 			f := hfNew(t, []string{hfInline(1)}, bad)
 			if layoutOnly("wrong label", "unknown attribute", "nonempty alt", "unknown source", "extra picture", "unknown wrapper")[name] {
 				requireLayoutTolerated(t, f.extract(t))
+				if kept := f.extract(t).Findings; len(kept) != 2 || hostedFindingLocation(kept[1]) != "source/file.go:24-24" {
+					t.Fatalf("finding lost or moved: %+v", kept)
+				}
 				return
 			}
 			if f.extract(t).Complete {
