@@ -761,3 +761,29 @@ func TestGitHubAppReportsAnotherAccountsStatus(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestGitHubAppWaitsAsLongAsARateLimitAsks(t *testing.T) {
+	check := Check{SHA: githubTestSHA, ExternalID: "comparison-4", Summary: "Review in progress"}
+	calls, limited := 0, true
+	fixture := newGitHubTestFixture(t, func(request *http.Request) (*http.Response, error) {
+		calls++
+		if limited {
+			response := githubTestResponse(t, http.StatusTooManyRequests, map[string]any{})
+			response.Header.Set("Retry-After", "120")
+			return response, nil
+		}
+		return githubTestInventory(t, githubTestStatus(check)), nil
+	})
+	if err := fixture.app.Publish(t.Context(), "owner/repo", check); err == nil || calls != 1 {
+		t.Fatal("a rate-limited read did not fail once", calls, err)
+	}
+	limited = false
+	fixture.now = fixture.now.Add(119 * time.Second)
+	if err := fixture.app.Publish(t.Context(), "Owner/Repo", check); err == nil || calls != 1 {
+		t.Fatal("the gate asked again before the limit ended", calls, err)
+	}
+	fixture.now = fixture.now.Add(time.Second)
+	if err := fixture.app.Publish(t.Context(), "owner/repo", check); err != nil || calls != 2 {
+		t.Fatal("the gate did not go on after the limit", calls, err)
+	}
+}

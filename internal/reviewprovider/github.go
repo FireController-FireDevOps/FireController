@@ -606,7 +606,7 @@ func providerTransportTimeout(err error) bool {
 func statusError(response *http.Response, mutation bool) error {
 	status := response.StatusCode
 	now := time.Now()
-	retry := retryAfter(response.Header, now)
+	retry := RetryAfterSeconds(response.Header, now)
 	failure := func(code, message string, status int, retry int64, unknown bool) *Error {
 		result := providerError(code, message, status, retry, unknown)
 		result.RetryTiming = retryTiming(response.Header, now)
@@ -642,7 +642,8 @@ func statusError(response *http.Response, mutation bool) error {
 	}
 }
 
-func retryAfter(header http.Header, now time.Time) int64 {
+// RetryAfterSeconds is how long a refused GitHub request asks callers to wait, or 0.
+func RetryAfterSeconds(header http.Header, now time.Time) int64 {
 	value := strings.TrimSpace(header.Get("Retry-After"))
 	if value != "" {
 		if seconds, err := strconv.ParseInt(value, 10, 64); err == nil && seconds >= 0 {
