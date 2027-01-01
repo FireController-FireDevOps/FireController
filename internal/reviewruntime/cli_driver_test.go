@@ -640,7 +640,8 @@ func TestCLIDriverCancelledAndPartialExecutionRetainsHonestEvidence(t *testing.T
 			if err != nil || record.StartedAt.IsZero() || record.FinishedAt.Before(record.StartedAt) {
 				t.Fatal("measured private capture window missing", err)
 			}
-			if mode == "cancelled" && (!record.Capture.Started || !record.Capture.Exited || got.result.Reason != "execution_interrupted") {
+			if mode == "cancelled" && (!record.Capture.Started || !record.Capture.Exited ||
+				!record.Capture.Interrupted || got.result.Reason != "execution_interrupted") {
 				t.Fatal("interrupted complete-looking output was not retained as interrupted")
 			}
 			var complete int

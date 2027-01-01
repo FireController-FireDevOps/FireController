@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -105,11 +106,17 @@ func (m *Manager) Fetch(ctx context.Context, repositoryID int64, canonicalReposi
 	if !m.completeFetchObjects(operationCtx, cache, gitDir, candidateSHA, baseSHA) {
 		clearStoppedDownloads(cache)
 		remote := "https://github.com/" + canonicalRepository + ".git"
-		if _, err = m.fetchOutput(operationCtx, cache, token, gitDir, "fetch", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", "--", remote, candidateSHA, baseSHA); err != nil {
+		fetch := []string{gitDir, "fetch", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", "--", remote, candidateSHA, baseSHA}
+		if _, err = m.fetchOutput(operationCtx, cache, token, fetch...); err != nil {
 			return errMaterialize
 		}
 		if !m.completeFetchObjects(operationCtx, cache, gitDir, candidateSHA, baseSHA) {
-			return errMaterialize
+			// Git told GitHub it already has history whose files are damaged or
+			// gone, so nothing missing was sent. Download it all once instead.
+			fetch = slices.Insert(fetch, 2, "--refetch")
+			if _, err = m.fetchOutput(operationCtx, cache, token, fetch...); err != nil || !m.completeFetchObjects(operationCtx, cache, gitDir, candidateSHA, baseSHA) {
+				return errMaterialize
+			}
 		}
 	}
 	// Fixed private refs let a genuinely new pinned fetch negotiate retained
