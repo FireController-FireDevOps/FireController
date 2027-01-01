@@ -194,7 +194,7 @@ func ciSuiteBatchPrimaryLimit(h http.Header) *Error {
 	if timing.State != "proven" {
 		return nil
 	}
-	failure := providerError("provider_rate_limited", "The provider rate limit was reached.", http.StatusOK, retryAfter(h, now), false)
+	failure := providerError("provider_rate_limited", "The provider rate limit was reached.", http.StatusOK, RetryAfterSeconds(h, now), false)
 	failure.RetryTiming = timing
 	failure.retryDirected = true
 	return failure

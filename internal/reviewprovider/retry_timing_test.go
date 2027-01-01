@@ -48,7 +48,7 @@ func TestRetryTimingExactFloor(t *testing.T) {
 		})
 	}
 	// Demonstrate the old hint is unchanged and cannot be used as a floor.
-	if retryAfter(http.Header{"Retry-After": {"90000"}}, now) != 86400 || retryAfter(http.Header{"Retry-After": {date.Format(http.TimeFormat)}}, now) != 9 {
+	if RetryAfterSeconds(http.Header{"Retry-After": {"90000"}}, now) != 86400 || RetryAfterSeconds(http.Header{"Retry-After": {date.Format(http.TimeFormat)}}, now) != 9 {
 		t.Fatal("legacy hint changed")
 	}
 }
