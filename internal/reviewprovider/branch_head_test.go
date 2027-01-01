@@ -80,3 +80,15 @@ func TestBranchRepositoryDiscardsCanceledDecodedResponse(t *testing.T) {
 		t.Fatalf("repository identity after cancellation: %+v %v", got, err)
 	}
 }
+
+func TestBranchHeadRefusesAnAnswerAfterCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	g := &GitHub{baseURL: "http://127.0.0.1:1", httpClient: &http.Client{Transport: actionsRoundTrip(func(r *http.Request) (*http.Response, error) {
+		body := `{"name":"main","commit":{"sha":"` + strings.Repeat("a", 40) + `"}}`
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: cancelAfterReadBody{strings.NewReader(body), cancel}, Request: r}, nil
+	})}}
+	if sha, err := g.BranchHead(ctx, "owner/repo", "main"); sha != "" || err == nil {
+		t.Fatalf("got %q, %v", sha, err)
+	}
+}

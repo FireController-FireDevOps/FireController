@@ -1162,3 +1162,32 @@ func TestUnavailableStatusAppKeepsTheResults(t *testing.T) {
 		}
 	}
 }
+
+// Statuses of one unavailable App must not repeat its lookup until the page
+// budget, which the final suite count needs, is used up.
+func TestUnavailableStatusAppIsLookedUpOnce(t *testing.T) {
+	rows := make([]map[string]any, 100)
+	for i := range rows {
+		rows[i] = ciStatusFixture(int64(i + 1))
+		rows[i]["creator"] = map[string]any{"login": "fixture-app[bot]", "type": "Bot"}
+	}
+	var lookups atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case ciStatusesPath:
+			_, _ = w.Write([]byte(ciJSON(rows)))
+		case "/apps/fixture-app":
+			lookups.Add(1)
+			w.WriteHeader(http.StatusServiceUnavailable)
+		case ciSuitesPath:
+			_ = json.NewEncoder(w).Encode(ciSuiteCountFixture(1))
+		case ciChecksPath:
+			_, _ = w.Write([]byte(`{"total_count":0,"check_runs":[]}`))
+		}
+	}))
+	defer server.Close()
+	got, err := testGitHub(server, "synthetic").CIResults(t.Context(), "owner/repo", ciHead)
+	if err != nil || len(got.Statuses) != 100 || lookups.Load() != 1 {
+		t.Fatalf("%d statuses, %d lookups, %v", len(got.Statuses), lookups.Load(), err)
+	}
+}
