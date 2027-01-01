@@ -663,7 +663,7 @@ describe('stored merge head and review summaries', () => {
     );
     const session = { controller: new AbortController(), api: { reviewQueue: read } } as unknown as Session;
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const options = reviewQueueQuery(session, key, 'recent', '', 'current', true);
+    const options = reviewQueueQuery(session, key, 'recent', true);
     client.setQueryData(options.queryKey, before);
     const observer = new QueryObserver(client, options);
     const unsubscribe = observer.subscribe(() => {});

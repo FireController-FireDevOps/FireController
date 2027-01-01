@@ -1,3 +1,4 @@
+import { FormButtons } from './form-actions';
 import { useEffect, useState } from 'react';
 import { historyPages, useHistoryPage } from './project-reads';
 import type { FormEvent } from 'react';
@@ -9,7 +10,8 @@ import { DetailGap } from './detail-separator';
 import { WorkerLink, WorkerName } from './record-names';
 import { RelativeTime } from './relative-time';
 import { roleWords } from './worker-inboxes';
-import { Pager, ReadState, signalFor, useWorkspace } from './workspace';
+import { LoadMore } from './paged-read';
+import { ReadState, signalFor, useWorkspace } from './workspace';
 
 const roleNamePattern = /^[a-z][a-z0-9-]{0,62}$/u;
 
@@ -143,7 +145,7 @@ export function ProjectRolesPanel({
             {held.length ? (
               <ul className="project-role-list">{held.map((role) => row(role, true))}</ul>
             ) : (
-              <p className="empty-line">None</p>
+              <p className="empty-line">No roles.</p>
             )}
             {(editable || others.length > 0 || name !== '') && (
               <details className="project-role-others">
@@ -175,13 +177,15 @@ export function ProjectRolesPanel({
                         Use a lowercase letter followed by up to 62 lowercase letters, digits or hyphens.
                       </p>
                     )}
-                    <button
-                      className="primary"
-                      type="submit"
-                      disabled={!editable || action.locked || !roleNamePattern.test(name.trim())}
-                    >
-                      {action.busy ? 'Saving…' : 'Add role'}
-                    </button>
+                    <FormButtons reason={!action.locked && !action.done && name.trim() === '' && 'Enter a role first.'}>
+                      <button
+                        className="primary"
+                        type="submit"
+                        disabled={!editable || action.locked || !roleNamePattern.test(name.trim())}
+                      >
+                        {action.busy ? 'Saving…' : 'Add role'}
+                      </button>
+                    </FormButtons>
                   </form>
                 )}
               </details>
@@ -194,19 +198,22 @@ export function ProjectRolesPanel({
           That role changed. Your change wasn’t saved.
         </p>
       )}
-      <ActionNotice action={action} error={conflict ? undefined : action.error} done={action.done}>
-        Role updated.
-      </ActionNotice>
+      <ActionNotice action={action} error={conflict ? undefined : action.error} done={action.done} />
     </section>
   );
 }
 
 function RoleHistory({ role }: { role: string }) {
-  const { query, paging } = useHistoryPage(historyPages.role, role);
+  const { query } = useHistoryPage(historyPages.role, role);
   return (
     <div className="project-role-history">
       <h4>History of {roleWords(role)}</h4>
-      <ReadState read={query} error={query.error} loading={query.isPending} empty={!query.data?.items.length}>
+      <ReadState
+        read={query}
+        error={query.error}
+        loading={query.isPending}
+        empty={!query.data?.items.length && 'Nobody has held this role.'}
+      >
         <ul>
           {query.data?.items.map((row) => (
             <li key={row.revision}>
@@ -220,9 +227,7 @@ function RoleHistory({ role }: { role: string }) {
           ))}
         </ul>
       </ReadState>
-      {(paging.number > 1 || query.data?.has_more) && (
-        <Pager paging={paging} page={query.data} label="role history" busy={query.isFetching} />
-      )}
+      <LoadMore read={query} label="role history" />
     </div>
   );
 }

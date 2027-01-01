@@ -47,9 +47,15 @@ const detail: AdoptionObligationDetail = {
   resolution: null,
 };
 
+/** A page as the list keeps it. */
+const paged = ({ items, next_cursor }: AdoptionObligationPage) => ({
+  items,
+  has_more: Boolean(next_cursor),
+  cursor: next_cursor,
+});
 function fixture(page?: AdoptionObligationPage, selectedApi?: Api) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  if (page) client.setQueryData(listKey, page);
+  if (page) client.setQueryData(listKey, paged(page));
   const api = { reviewObligations: vi.fn(), reviewObligation: vi.fn() };
   const session = { api: selectedApi ?? api, controller: new AbortController() } as unknown as Session;
   const render = (content: ReactNode = <ReviewObligations number={3251} />) =>
@@ -106,31 +112,17 @@ describe('private carried review work', () => {
     }
   });
 
-  it('keeps Previous on a recoverable later-page error but no actions on terminal refusal', () => {
-    const paging = vi.spyOn(workspace, 'usePaging').mockReturnValue({
-      cursor: 'cursor_next',
-      number: 2,
-      reloadRetained: false,
-      previous: vi.fn(),
-      next: vi.fn(),
-    });
-    const f = fixture();
+  it('offers another try on a recoverable error but no actions on terminal refusal', () => {
+    const f = fixture({ items: [] });
     try {
-      const laterKey = [...listKey.slice(0, -1), 'cursor_next'];
-      f.client.setQueryData(laterKey, { items: [] } satisfies AdoptionObligationPage);
-      const query = f.client.getQueryCache().find({ queryKey: laterKey })!;
+      const query = f.client.getQueryCache().find({ queryKey: listKey })!;
       query.setState({ status: 'error', error: new ApiError('connection_failed', 'upstream unavailable', 0) });
-      const recoverable = f.render();
-      expect(recoverable).toContain('Try again');
-      expect(recoverable).toContain('aria-label="Previous carried obligations"');
-      expect(recoverable).not.toContain('aria-label="Previous carried obligations" disabled');
-      expect(recoverable).toContain('aria-label="Next carried obligations" disabled');
+      expect(f.render()).toContain('Try again');
       query.setState({ status: 'error', error: new ApiError('forbidden', 'access denied', 403) });
       const terminal = f.render();
       expect(terminal).toContain('Carried review work could not be checked.');
-      expect(terminal).not.toMatch(/Try again|Previous carried obligations|Next carried obligations/u);
+      expect(terminal).not.toMatch(/Try again|Load more carried obligations/u);
     } finally {
-      paging.mockRestore();
       f.client.clear();
     }
   });
@@ -162,9 +154,8 @@ describe('private carried review work', () => {
     });
     try {
       const html = f.render(<ReviewObligations number={3251} excludeRoutes />);
-      expect(html).toContain('No open carried items on this page. Use Next to continue.');
-      expect(html).toContain('aria-label="Next carried obligations"');
-      expect(html).not.toContain('aria-label="Next carried obligations" disabled');
+      expect(html).toContain('No open carried items so far. Load more to continue.');
+      expect(html).toContain('>Load more carried obligations</button>');
       expect(html).not.toContain('No open carried review work for this PR.');
       expect(f.api.reviewObligations).not.toHaveBeenCalled();
     } finally {
@@ -195,7 +186,7 @@ describe('private carried review work', () => {
       f = fixture(undefined, api);
       f.render();
       const query = f.client.getQueryCache().find({ queryKey: listKey })!;
-      expect(await f.client.fetchQuery({ ...query.options, queryKey: listKey })).toEqual(page);
+      expect(await f.client.fetchQuery({ ...query.options, queryKey: listKey })).toEqual(paged(page));
       expect(fetch).toHaveBeenCalledTimes(1);
       const url = new URL(String(fetch.mock.calls[0][0]));
       expect(url.pathname).toBe('/api/v1/projects/project_one/reviews/adoption-obligations');
@@ -310,7 +301,7 @@ describe('private carried review work', () => {
       expect(f.api.reviewObligation).toHaveBeenCalledTimes(1);
       expect(f.api.reviewObligations).toHaveBeenCalledTimes(1);
       expect(f.api.reviewObligations.mock.calls[0].slice(0, 2)).toEqual([3251, { status: 'open', limit: 20 }]);
-      expect(f.client.getQueryData(listKey)).toEqual({ items: [sibling], next_cursor: 'old-next' });
+      expect(f.client.getQueryData(listKey)).toEqual(paged({ items: [sibling], next_cursor: 'old-next' }));
       expect(f.client.getQueryData(otherPageKey)).toEqual(absent);
       expect(f.client.getQueryData(otherPullKey)).toEqual(absent);
       expect(f.client.getQueryData(newerKey)).toBe(newer);
@@ -324,7 +315,7 @@ describe('private carried review work', () => {
       expect(f.render()).not.toContain('finding-1');
       expect(f.render()).toContain('finding-2');
       finishRefresh(refreshed);
-      await expect.poll(() => f.client.getQueryData(listKey)).toEqual(refreshed);
+      await expect.poll(() => f.client.getQueryData(listKey)).toEqual(paged(refreshed));
     } finally {
       finishRefresh(refreshed);
       unsubscribe();
@@ -383,7 +374,7 @@ describe('private carried review work', () => {
       }
       expect(f.api.reviewObligations.mock.calls.map(([pull]) => pull).sort()).toEqual([3251, 3310]);
       expect(f.client.getQueryData(receiverKey)).toEqual(empty);
-      expect(f.client.getQueryData(listKey)).toEqual(page);
+      expect(f.client.getQueryData(listKey)).toEqual(paged(page));
       expect(f.client.getQueryState(snapshotKey)?.isInvalidated).toBe(false);
       expect(f.client.getQueryState(unrelatedKey)?.isInvalidated).toBe(false);
       expect(f.client.getQueryState(inactiveKey)?.isInvalidated).toBe(true);
@@ -391,8 +382,8 @@ describe('private carried review work', () => {
       if (removed) expect(onRetire.mock.invocationCallOrder[0]).toBeLessThan(invalidate.mock.invocationCallOrder[0]);
       resolveOld(oldRefreshed);
       resolveNew(moved);
-      await expect.poll(() => f.client.getQueryData(listKey)).toEqual(oldRefreshed);
-      await expect.poll(() => f.client.getQueryData(receiverKey)).toEqual(moved);
+      await expect.poll(() => f.client.getQueryData(listKey)).toEqual(paged(oldRefreshed));
+      await expect.poll(() => f.client.getQueryData(receiverKey)).toEqual(paged(moved));
     } finally {
       resolveOld({ items: [] });
       resolveNew(moved);
@@ -412,7 +403,7 @@ describe('private carried review work', () => {
       f.render(<CarriedObligationDetail item={selected} />);
       const query = f.client.getQueryCache().find({ queryKey: detailKey })!;
       await f.client.fetchQuery({ ...query.options, queryKey: detailKey });
-      expect(f.client.getQueryData(listKey)).toEqual(page);
+      expect(f.client.getQueryData(listKey)).toEqual(paged(page));
       expect(f.api.reviewObligations).not.toHaveBeenCalled();
       expect(f.render(<CarriedObligationDetail item={selected} />)).toContain('Open carried work');
     } finally {
@@ -448,9 +439,7 @@ describe('private carried review work', () => {
     try {
       const html = f.render();
       expect(html).toContain('1 open item shown');
-      expect(html).toContain('aria-label="Previous carried obligations" disabled=""');
-      expect(html).toContain('aria-label="Next carried obligations"');
-      expect(html).not.toContain('aria-label="Next carried obligations" disabled');
+      expect(html).toContain('>Load more carried obligations</button>');
     } finally {
       f.client.clear();
     }

@@ -21,6 +21,23 @@ vi.mock('./browser-actions', () => ({
   ActionNotice: () => null,
 }));
 
+// The first element in the tree that fits, so the form's layout can change.
+const find = (node: unknown, fits: (item: React.ReactElement<any>) => boolean): React.ReactElement<any> | undefined => {
+  if (Array.isArray(node)) {
+    for (const child of node) {
+      const found = find(child, fits);
+      if (found) return found;
+    }
+    return undefined;
+  }
+  const item = node as React.ReactElement<any> | undefined;
+  return item?.props ? (fits(item) ? item : find(item.props.children, fits)) : undefined;
+};
+const button = (node: unknown, label: string) =>
+  find(node, (item) => item.type === 'button' && item.props.children === label)!;
+const choose = (node: unknown, value: string) =>
+  find(node, (item) => item.type === 'select')!.props.onChange({ target: { value } });
+
 it('keeps the permissions seen when Change access opened through a grant refresh', () => {
   let item: ProjectCredential = { id: 'connector_one', kind: 'connector', permissions: ['read', 'write', 'manage'] };
   const render = () => {
@@ -28,8 +45,8 @@ it('keeps the permissions seen when Change access opened through a grant refresh
     return CredentialAccessEditor({ item });
   };
   const original = item.permissions;
-  render().props.onClick();
-  render().props.children[0].props.onChange({ target: { value: 'write' } });
+  button(render(), 'Change access').props.onClick();
+  choose(render(), 'write');
   // Another manager reduced this grant while our downgrade was still a draft.
   item = { ...item, permissions: ['read'] };
   const form = render();
@@ -41,11 +58,9 @@ it('keeps the permissions seen when Change access opened through a grant refresh
     actor: '',
   });
 
-  form.props.children
-    .find((child: React.ReactElement<{ children: string }>) => child?.props?.children === 'Cancel')
-    .props.onClick();
-  render().props.onClick();
-  render().props.children[0].props.onChange({ target: { value: 'write' } });
+  button(form, 'Cancel').props.onClick();
+  button(render(), 'Change access').props.onClick();
+  choose(render(), 'write');
   render().props.onSubmit({ preventDefault: vi.fn() });
   expect(editor.run).toHaveBeenLastCalledWith(expect.objectContaining({ expected: ['read'] }));
 });

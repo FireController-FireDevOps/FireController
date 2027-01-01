@@ -67,30 +67,5 @@ export function useReloadWindow<T>(
     }));
   return [value, change, saved.scope === scope && saved.okay];
 }
-export type QueueWindow = { trail: string[]; index: number; snapshot: string };
-export function validQueueWindow(value: unknown): value is QueueWindow {
-  if (!value || typeof value !== 'object') return false;
-  const candidate = value as QueueWindow;
-  return (
-    Object.keys(candidate).sort().join(',') === 'index,snapshot,trail' &&
-    Array.isArray(candidate.trail) &&
-    candidate.trail.length > 0 &&
-    candidate.trail.length <= maximumWindowDepth &&
-    candidate.trail[0] === '' &&
-    Array.from(candidate.trail).every(
-      (cursor, index) =>
-        Object.hasOwn(candidate.trail, index) &&
-        typeof cursor === 'string' &&
-        cursor.length <= 4096 &&
-        !/[\u0000-\u001f]/u.test(cursor),
-    ) &&
-    Number.isInteger(candidate.index) &&
-    candidate.index >= 0 &&
-    candidate.index < candidate.trail.length &&
-    typeof candidate.snapshot === 'string' &&
-    candidate.snapshot.length <= 128 &&
-    /^[A-Za-z0-9_-]+$/u.test(candidate.snapshot)
-  );
-}
 export const validWindowDepth = (value: unknown): value is number =>
   Number.isInteger(value) && Number(value) >= 0 && Number(value) <= maximumWindowDepth;

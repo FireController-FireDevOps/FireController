@@ -1,8 +1,6 @@
 import { TryAgain } from './recovery-notice';
-import { useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { LoadMore, usePages } from './paged-read';
 import { retryOverloaded } from './read-retry';
-import type { Worker } from './types';
 import { signalFor, useWorkspace } from './workspace';
 
 /** Picks the active worker that automatic reviews are started as. */
@@ -19,19 +17,15 @@ export function AuthorizingWorker({
   load?: boolean;
 }) {
   const { session, key } = useWorkspace();
-  const [cursor, setCursor] = useState('');
-  const [loaded, setLoaded] = useState<Worker[]>([]);
-  const workers = useQuery({
-    queryKey: [...key, 'scheduling-workers', cursor],
-    queryFn: ({ signal }) =>
+  const workers = usePages({
+    queryKey: [...key, 'scheduling-workers'],
+    read: (cursor, signal) =>
       session.api.workers({ limit: 100, ...(cursor ? { cursor } : {}) }, signalFor(session, signal)),
     enabled: load,
     staleTime: 30_000,
     retry: retryOverloaded,
   });
-  const choices = [...loaded, ...(workers.data?.items ?? [])].filter(
-    (item, index, items) => !item.retired && items.findIndex((other) => other.id === item.id) === index,
-  );
+  const choices = workers.data?.items.filter((item) => !item.retired) ?? [];
   return (
     <>
       <label>
@@ -51,24 +45,13 @@ export function AuthorizingWorker({
           ))}
         </select>
       </label>
-      {workers.isFetching && <small>Loading workers…</small>}
+      {workers.isPending && load && <small>Loading workers…</small>}
       {workers.error && !workers.data && (
         <p role="alert">
           Active workers could not be loaded. <TryAgain onClick={() => void workers.refetch()} />
         </p>
       )}
-      {workers.data?.has_more && (
-        <button
-          type="button"
-          disabled={workers.isFetching}
-          onClick={() => {
-            setLoaded(choices);
-            setCursor(workers.data?.cursor ?? '');
-          }}
-        >
-          Load more workers
-        </button>
-      )}
+      <LoadMore read={workers} label="workers" />
     </>
   );
 }

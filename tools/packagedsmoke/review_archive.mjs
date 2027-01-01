@@ -533,30 +533,19 @@ try {
     await expect(queue.locator('.review-queue-row')).toHaveCount(3);
     await expect(queue.locator('.review-routed-folded')).toBeVisible();
     let movedChecked = false;
-    for (const [direction, count] of [['Next',2],['Previous',3]]) {
+    // The next page joins the rows already shown, and the reader stays put.
+    for (const count of [3,5]) {
       const cursorReadsBefore = queueReads.filter(read=>read.cursor === 'mobile-page-two').length;
-      await queue.getByRole('button',{name:`${direction} review queue`,exact:true}).click();
-      await expect(queue.locator('.review-queue-row')).toHaveCount(count);
-      await expect.poll(() => current.page.evaluate(returning => {
-        const list = document.getElementById('review-queue-list');
-        const headerEdge = Math.max(0, document.querySelector('.mast')?.getBoundingClientRect().bottom ?? 0) + 12;
-        let target = list, edge = headerEdge;
-        if (returning) {
-          const rows = [...list.querySelectorAll('.review-queue-row')];
-          const headIndex = rows.findIndex(row => row.querySelector('.review-queue-position')?.textContent.trim() === '+01');
-          if (headIndex < 0) return Infinity;
-          const preceding = rows[headIndex - 1];
-          if (innerWidth >= 651 && preceding?.classList.contains('review-row-merged')) {
-            target = preceding;
-          } else {
-            target = rows[headIndex];
-            edge = parseFloat(getComputedStyle(target).scrollMarginTop) || 0;
-          }
-        }
-        // A short last page cannot scroll past the document bottom.
-        const delta = target.getBoundingClientRect().top - edge;
-        return Math.abs(Math.min(delta, document.documentElement.scrollHeight - innerHeight - scrollY));
-      }, direction === 'Previous')).toBeLessThan(3);
+      const more = queue.getByRole('button',{name:'Load more PRs',exact:true});
+      if (count === 5) {
+        await more.scrollIntoViewIfNeeded();
+        const lastRow = queue.locator('.review-queue-row').nth(2);
+        const before = await lastRow.evaluate(row => row.getBoundingClientRect().top);
+        await more.click();
+        await expect(queue.locator('.review-queue-row')).toHaveCount(count);
+        await expect(more).toHaveCount(0);
+        need(Math.abs(await lastRow.evaluate(row => row.getBoundingClientRect().top)-before) < 3);
+      }
       need(await current.page.evaluate(()=>window.scrollY>0));
       need(new URL(current.page.url()).hash===hash);
       const moved = queue.locator(`#review-pr-${number}`);
@@ -574,13 +563,13 @@ try {
         expect(await summary.evaluate(element => getComputedStyle(element).fontVariantNumeric)).toBe('tabular-nums');
         movedChecked = true;
       }
-      if (width === 1440 && direction === 'Next') {
+      if (width === 1440 && count === 5) {
         // Advance beyond the 100ms reconciliation interval, not the ordinary
         // 60s poll. Count only this cursor, independently of hero/control reads.
         await current.page.clock.runFor(500);
         need(queueReads.filter(read=>read.cursor === 'mobile-page-two').length === cursorReadsBefore+1);
-        await expect(queue.locator('.review-queue-row')).toHaveCount(2);
-        expect(await queue.locator('.review-queue-row').evaluateAll(rows=>rows.map(row=>row.id))).toEqual([`review-pr-${number}`,'review-pr-205']);
+        await expect(queue.locator('.review-queue-row')).toHaveCount(5);
+        expect(await queue.locator('.review-queue-row').evaluateAll(rows=>rows.slice(3).map(row=>row.id))).toEqual([`review-pr-${number}`,'review-pr-205']);
         await expect(queue.locator('.review-position-running')).toHaveCount(0);
         await expect(moved.getByRole('region', {name:'Hosted CodeRabbit',exact:true}).getByText('1 review to adjudicate', {exact:true})).toBeVisible();
       }
@@ -589,7 +578,7 @@ try {
   }
   phase = 'retained-pill-highlights';
   const changedRow = queue.locator(`#review-pr-${number}`);
-  if (!await changedRow.count()) await queue.getByRole('button', {name:'Next review queue',exact:true}).click();
+  if (!await changedRow.count()) await queue.getByRole('button', {name:'Load more PRs',exact:true}).click();
   await changedRow.scrollIntoViewIfNeeded();
   const retainedPill = changedRow.getByRole('link', {name:/^Open cli run current-only-run:/u});
   await expect(retainedPill).toBeVisible();

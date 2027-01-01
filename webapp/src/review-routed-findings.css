@@ -147,10 +147,6 @@
     overflow-wrap: anywhere;
     max-width: 100%;
   }
-  .review-routed-findings .pager {
-    flex-wrap: wrap;
-    gap: 8px;
-  }
 }
 
 .review-routed-row {

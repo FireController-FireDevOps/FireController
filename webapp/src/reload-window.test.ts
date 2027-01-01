@@ -1,11 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import {
-  readReloadWindow,
-  saveReloadWindow,
-  validQueueWindow,
-  validWindowDepth,
-  useReloadWindow,
-} from './reload-window';
+import { readReloadWindow, saveReloadWindow, validWindowDepth, useReloadWindow } from './reload-window';
 const hooks = vi.hoisted(() => ({
   index: 0,
   state: [] as unknown[],
@@ -41,7 +35,7 @@ afterEach(() => {
   hooks.effects = [];
 });
 describe('history-entry reload windows', () => {
-  it('preserves router state and exact queue trail/snapshot with isolated session/worker scopes', () => {
+  it('preserves router state and exact queue depth with isolated session/worker scopes', () => {
     const stored = {
       state: { key: 'router-key', idx: 3, usr: { selected: 'route' } } as Record<string, unknown>,
       replaceState: vi.fn((next: Record<string, unknown>) => {
@@ -49,15 +43,9 @@ describe('history-entry reload windows', () => {
       }),
     };
     vi.stubGlobal('history', stored);
-    const window = { trail: ['', 'signed-opaque-cursor'], index: 1, snapshot: 'review_snapshot_one' };
+    const window = 3;
     expect(saveReloadWindow('session-one/worker-one/recent', window)).toBe(true);
-    expect(
-      readReloadWindow(
-        'session-one/worker-one/recent',
-        { trail: [''], index: 0, snapshot: 'current' },
-        validQueueWindow,
-      ),
-    ).toEqual(window);
+    expect(readReloadWindow('session-one/worker-one/recent', 1, validWindowDepth)).toEqual(window);
     expect(stored.state).toMatchObject({ key: 'router-key', idx: 3, usr: { selected: 'route' } });
     expect(readReloadWindow('session-two/worker-one/recent', 0, validWindowDepth)).toBe(0);
     expect(readReloadWindow('session-one/worker-two/recent', 0, validWindowDepth)).toBe(0);
@@ -66,9 +54,10 @@ describe('history-entry reload windows', () => {
     vi.stubGlobal('history', { state: {}, replaceState: vi.fn() });
     expect(validWindowDepth(20)).toBe(true);
     expect(validWindowDepth(21)).toBe(false);
-    expect(validQueueWindow({ trail: ['', 'cursor'], index: 2, snapshot: 'current' })).toBe(false);
-    expect(validQueueWindow({ trail: Array(21).fill(''), index: 0, snapshot: 'current' })).toBe(false);
-    expect(validQueueWindow({ trail: ['', 'x'.repeat(4097)], index: 1, snapshot: 'current' })).toBe(false);
+    // An older tab's saved cursors are no depth.
+    expect(validWindowDepth({ trail: ['', 'cursor'], index: 1, snapshot: 'current' })).toBe(false);
+    expect(validWindowDepth(1.5)).toBe(false);
+    expect(validWindowDepth('2')).toBe(false);
     expect(saveReloadWindow('scope', 'x'.repeat(32769))).toBe(false);
     expect(saveReloadWindow('x'.repeat(1025), 1)).toBe(false);
   });
@@ -79,7 +68,7 @@ describe('history-entry reload windows', () => {
         throw new Error('denied');
       },
     });
-    expect(readReloadWindow('scope', { trail: [''], index: 0, snapshot: 'current' }, validQueueWindow).index).toBe(0);
+    expect(readReloadWindow('scope', 1, validWindowDepth)).toBe(1);
     expect(saveReloadWindow('scope', 1)).toBe(false);
   });
 });
@@ -96,29 +85,29 @@ it('copies the live page on hash PUSH and restores each POP entry without overwr
     },
     replaceState: (next: Record<string, unknown>) => historyEntries.set(entry, structuredClone(next)),
   });
-  const first = { trail: [''], index: 0, snapshot: 'current' };
+  const first = 1;
   const render = (key: string, pop: boolean) => {
     entry = key;
     hooks.index = 0;
-    const result = useReloadWindow('session/worker/recent', first, validQueueWindow, key, pop);
+    const result = useReloadWindow('session/worker/recent', first, validWindowDepth, key, pop);
     const effects = hooks.effects.splice(0);
     effects.forEach((effect) => effect());
     return result;
   };
   let [, change] = render('A', true);
-  change({ trail: ['', 'page-two-cursor'], index: 1, snapshot: 'review_snapshot_one' });
+  change(2);
   render('A', true);
   [, change] = render('B', false); // Same-path #review-queue PUSH keeps the visible page.
-  expect(readReloadWindow('session/worker/recent', first, validQueueWindow).index).toBe(1);
+  expect(readReloadWindow('session/worker/recent', first, validWindowDepth)).toBe(2);
   change(first);
   render('B', false);
-  expect(render('A', true)[0].index).toBe(1);
-  expect(render('B', true)[0].index).toBe(0);
+  expect(render('A', true)[0]).toBe(2);
+  expect(render('B', true)[0]).toBe(1);
 });
 
 it('starts a queue-head navigation at the current page despite retained pagination, but still permits paging afterward', () => {
-  const first = { trail: [''], index: 0, snapshot: 'current' };
-  const older = { trail: ['', 'older-cursor'], index: 1, snapshot: 'older-snapshot' };
+  const first = 1;
+  const older = 2;
   const stored = {
     state: { key: 'head', firecontrollerWindows: [{ scope: 'queue', value: older }] },
     replaceState: vi.fn(),
@@ -126,7 +115,7 @@ it('starts a queue-head navigation at the current page despite retained paginati
   vi.stubGlobal('history', stored);
   const render = (key = 'head') => {
     hooks.index = 0;
-    const result = useReloadWindow('queue', first, validQueueWindow, key, true, false);
+    const result = useReloadWindow('queue', first, validWindowDepth, key, true, false);
     hooks.effects.splice(0).forEach((effect) => effect());
     return result;
   };
@@ -144,8 +133,8 @@ it('starts a queue-head navigation at the current page despite retained paginati
 it.each(['missing', 'corrupt'])('uses the initial window when a POP destination is %s', (kind) => {
   let entry = 'A';
   const scope = 'session/worker/recent';
-  const first = { trail: [''], index: 0, snapshot: 'current' };
-  const second = { trail: ['', 'page-two'], index: 1, snapshot: 'older' };
+  const first = 1;
+  const second = 2;
   const historyEntries = new Map<string, Record<string, unknown>>([
     ['A', { key: 'A', idx: 1 }],
     ['B', { key: 'B', idx: 2 }],
@@ -159,7 +148,7 @@ it.each(['missing', 'corrupt'])('uses the initial window when a POP destination 
   const render = (key: string, pop: boolean) => {
     entry = key;
     hooks.index = 0;
-    const result = useReloadWindow(scope, first, validQueueWindow, key, pop);
+    const result = useReloadWindow(scope, first, validWindowDepth, key, pop);
     hooks.effects.splice(0).forEach((effect) => effect());
     return result;
   };
@@ -174,16 +163,17 @@ it.each(['missing', 'corrupt'])('uses the initial window when a POP destination 
       : { key: 'A', idx: 1, firecontrollerWindows: [{ scope, value: { index: -1 } }] },
   );
   expect(render('A', true)[0]).toEqual(first);
-  expect(readReloadWindow(scope, second, validQueueWindow)).toEqual(first);
+  expect(readReloadWindow(scope, second, validWindowDepth)).toEqual(first);
   expect(historyEntries.get('A')).toMatchObject({ key: 'A', idx: 1 });
   expect(render('B', true)[0]).toEqual(second);
 });
 
 it('enforces the serialized UTF-8 byte limit for individual windows and the complete entry list', () => {
   const scope = 'queue';
-  const fallback = { trail: [''], index: 0, snapshot: 'current' };
-  const oversized = { trail: ['', ...Array(4).fill('界'.repeat(4000))], index: 4, snapshot: 'current' };
+  const fallback = '';
+  const oversized = '界'.repeat(16000);
   const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).byteLength;
+  const text = (value: unknown): value is string => typeof value === 'string';
   const limit = 32 << 10;
   const stored = {
     state: { key: 'router-key', firecontrollerWindows: [{ scope, value: oversized }] } as Record<string, unknown>,
@@ -192,10 +182,10 @@ it('enforces the serialized UTF-8 byte limit for individual windows and the comp
     }),
   };
   vi.stubGlobal('history', stored);
-  expect(validQueueWindow(oversized)).toBe(true);
+  expect(text(oversized)).toBe(true);
   expect(JSON.stringify(oversized).length).toBeLessThan(limit);
   expect(bytes(oversized)).toBeGreaterThan(limit);
-  expect(readReloadWindow(scope, fallback, validQueueWindow)).toEqual(fallback);
+  expect(readReloadWindow(scope, fallback, text)).toEqual(fallback);
   expect(saveReloadWindow(scope, oversized)).toBe(false);
   expect(stored.replaceState).not.toHaveBeenCalled();
 
@@ -207,15 +197,4 @@ it('enforces the serialized UTF-8 byte limit for individual windows and the comp
   expect(stored.state).toMatchObject({ key: 'router-key', firecontrollerWindows: [{ scope, value: exact }] });
   expect(saveReloadWindow('other', 'a')).toBe(false); // Aggregate limit, individually small.
   expect(stored.replaceState).toHaveBeenCalledTimes(1);
-});
-
-it('rejects sparse cursor trails even when the selected index is a hole', () => {
-  const trail = [''];
-  trail.length = 2;
-  const sparse = { trail, index: 1, snapshot: 'current' };
-  const fallback = { trail: [''], index: 0, snapshot: 'current' };
-  vi.stubGlobal('history', { state: { firecontrollerWindows: [{ scope: 'queue', value: sparse }] } });
-  expect(validQueueWindow(sparse)).toBe(false);
-  expect(readReloadWindow('queue', fallback, validQueueWindow)).toEqual(fallback);
-  expect(validQueueWindow({ ...sparse, trail: ['', 'cursor'] })).toBe(true);
 });

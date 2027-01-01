@@ -5,15 +5,25 @@ import { ApiError } from './api';
 import { ReviewRoutedFindings } from './review-routed-findings';
 
 const fixture = vi.hoisted(() => ({
-  query: { error: null as ApiError | null, isFetching: false, refetch: vi.fn() },
-  paging: { cursor: 'continuation-token', number: 2, previous: vi.fn(), next: vi.fn() },
+  query: {
+    data: undefined as unknown,
+    depth: 1,
+    retained: false,
+    isPending: false,
+    isFetching: false,
+    loadingMore: false,
+    errorUpdateCount: 0,
+    error: null as ApiError | null,
+    moreError: null as ApiError | null,
+    more: vi.fn(),
+    refetch: vi.fn(),
+  },
   fail: vi.fn(),
-  removeQueries: vi.fn(),
 }));
 
-vi.mock('@tanstack/react-query', () => ({
-  useQuery: () => fixture.query,
-  useQueryClient: () => ({ removeQueries: fixture.removeQueries }),
+vi.mock('./paged-read', async (load) => ({
+  ...(await load<typeof import('./paged-read')>()),
+  usePages: () => fixture.query,
 }));
 vi.mock('react', async (load) => ({
   ...(await load<typeof import('react')>()),
@@ -30,7 +40,6 @@ vi.mock('./review-deferred-findings', () => ({
 }));
 vi.mock('./workspace', async (load) => ({
   ...(await load<typeof import('./workspace')>()),
-  usePaging: () => fixture.paging,
   useWorkspace: () => ({ session: {}, key: [], fail: fixture.fail }),
 }));
 
@@ -43,25 +52,30 @@ function findRetry(element: ReactNode): (() => void) | undefined {
 
 describe('Routed findings continuation error', () => {
   beforeEach(() => {
-    fixture.query.error = null;
-    fixture.query.isFetching = false;
-    fixture.paging.number = 2;
+    Object.assign(fixture.query, { data: undefined, depth: 1, isFetching: false, error: null, moreError: null });
     fixture.fail.mockClear();
-    fixture.removeQueries.mockClear();
     fixture.query.refetch.mockClear();
   });
 
-  it('keeps Previous and offers retry after a nonterminal continuation failure', () => {
-    fixture.query.error = new ApiError('store_unavailable', 'later', 503);
-    const html = renderToStaticMarkup(<ReviewRoutedFindings />);
-    expect(html).toContain('Routed findings could not be checked');
-    expect(html).toContain('Page 2');
-    expect(html).toContain('aria-label="Previous routed findings">Previous');
-    expect(html).toContain('aria-label="Next routed findings" disabled=""');
+  it('keeps the loaded findings and offers retry after a nonterminal continuation failure', () => {
+    Object.assign(fixture.query, {
+      depth: 2,
+      data: {
+        counts: { open: 2, fixed: 0, rejected: 0, resolved: 0 },
+        items: [{ id: 'route', kind: 'native', state: 'open', source_pull_numbers: [], title: 'Loaded route' }],
+        has_more: true,
+        cursor: 'next',
+      },
+      moreError: new ApiError('store_unavailable', 'later', 503),
+    });
+    const html = renderToStaticMarkup(<ReviewRoutedFindings number={42} />);
+    expect(html).toContain('Loaded route');
+    expect(html).toContain('Couldn’t load more routed findings.');
+    expect(html).toContain('data-browser-window-unsafe="true"');
     expect(html).toContain('>Try again</button>');
   });
 
-  it('retries a failed continuation without evicting cached pages', () => {
+  it('retries a failed read', () => {
     fixture.query.error = new ApiError('store_unavailable', 'later', 503);
     const view = ReviewRoutedFindings({ number: 42 });
     const renderList = view.type as (props: { number: number }) => ReactNode;
@@ -69,23 +83,20 @@ describe('Routed findings continuation error', () => {
     expect(retry).toBeDefined();
     retry?.();
     expect(fixture.query.refetch).toHaveBeenCalledOnce();
-    expect(fixture.removeQueries).not.toHaveBeenCalled();
   });
 
-  it('disables pager and marks retry unavailable without dropping keyboard focus', () => {
+  it('marks retry unavailable without dropping keyboard focus', () => {
     fixture.query.error = new ApiError('store_unavailable', 'later', 503);
     fixture.query.isFetching = true;
     const html = renderToStaticMarkup(<ReviewRoutedFindings />);
-    expect(html).toContain('aria-label="Previous routed findings" disabled=""');
     expect(html).toContain('aria-disabled="true">Try again');
   });
 
   it('offers only retry when loading the first page fails', () => {
-    fixture.paging.number = 1;
     fixture.query.error = new ApiError('store_unavailable', 'later', 503);
     const html = renderToStaticMarkup(<ReviewRoutedFindings number={42} />);
     expect(html).toContain('Try again');
-    expect(html).not.toContain('Previous routed findings');
+    expect(html).not.toContain('Load more routed findings');
   });
 
   it.each([
@@ -96,7 +107,7 @@ describe('Routed findings continuation error', () => {
     fixture.query.error = error;
     const html = renderToStaticMarkup(<ReviewRoutedFindings />);
     expect(fixture.fail).toHaveBeenCalledExactlyOnceWith(error);
-    expect(html).not.toContain('Previous routed findings');
+    expect(html).not.toContain('Load more routed findings');
     expect(html).not.toContain('Try again');
   });
 });

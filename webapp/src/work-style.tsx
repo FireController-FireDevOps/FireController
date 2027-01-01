@@ -1,3 +1,4 @@
+import { FormButtons } from './form-actions';
 import { useState } from 'react';
 import type { ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -168,6 +169,11 @@ function WorkStyleForm({
   const code = action.error instanceof ApiError ? action.error.code : undefined;
   const chosen = view.styles.find(({ id }) => id === style)!;
   const locked = action.locked;
+  const blocked = same
+    ? 'No changes yet.'
+    : !valid
+      ? 'Enter valid values first.'
+      : needsWorker && !selected && !worker && 'Choose an authorizing worker first.';
   return (
     <div data-browser-draft data-browser-dirty={draft !== undefined && !same}>
       <fieldset className="work-picks" aria-label="How do you want to work?" disabled={locked}>
@@ -288,14 +294,23 @@ function WorkStyleForm({
       )}
       {manager ? (
         <div className="work-save">
-          <button
-            type="button"
-            className="primary"
-            disabled={locked || same || !valid || !settled || (needsWorker && !selected && !worker)}
-            onClick={() => (action.retained ? void action.run(action.retained.input) : save())}
+          <FormButtons
+            reason={!locked && !action.done && blocked}
+            notice={
+              (locked || code !== 'work_style_changed') && (
+                <ActionNotice action={action} error={action.error} done={action.done} />
+              )
+            }
           >
-            {action.busy ? 'Saving…' : same ? 'Saved' : setUp ? 'Use this' : 'Save changes'}
-          </button>
+            <button
+              type="button"
+              className="primary"
+              disabled={locked || !settled || Boolean(blocked)}
+              onClick={() => (action.retained ? void action.run(action.retained.input) : save())}
+            >
+              {action.busy ? 'Saving…' : setUp ? 'Use this' : 'Save changes'}
+            </button>
+          </FormButtons>
           <span className="work-note" role="status">
             {same
               ? `You work: ${chosen.name}${amountText(view, style, amount)}${editedText(edited.length)}.`
@@ -311,12 +326,10 @@ function WorkStyleForm({
             : readOnlyRefusal}
         </p>
       )}
-      {!locked && code === 'work_style_changed' ? (
+      {!locked && code === 'work_style_changed' && (
         <p className="notice" role="alert">
           This project's settings changed. Your change wasn’t saved.
         </p>
-      ) : (
-        <ActionNotice action={action} error={action.error} />
       )}
     </div>
   );

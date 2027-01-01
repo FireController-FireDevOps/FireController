@@ -10,13 +10,25 @@ import { WorkspaceContext } from './workspace';
 
 const fixture = vi.hoisted(() => ({
   draft: undefined as string | undefined,
-  paging: undefined as { trail: string[]; index: number } | undefined,
+  /** Two pages were open and the second failed. */
+  more: undefined as { moreError: unknown } | undefined,
   query: { data: undefined as unknown, error: null as unknown, isPending: false, isFetching: false, refetch: vi.fn() },
 }));
 vi.mock('@tanstack/react-query', async (load) => ({
   ...(await load<typeof import('@tanstack/react-query')>()),
   useQuery: () => fixture.query,
 }));
+
+vi.mock('./paged-read', async (load) => {
+  const actual = await load<typeof import('./paged-read')>();
+  return {
+    ...actual,
+    usePages: (...options: Parameters<typeof actual.usePages>) => ({
+      ...actual.usePages(...options),
+      ...(fixture.more && { ...fixture.more, depth: 2 }),
+    }),
+  };
+});
 
 // Simulate the controlled draft state in the actual SearchPage markup. The
 // route remains the applied source during editing.
@@ -25,13 +37,7 @@ vi.mock('react', async (load) => {
   return {
     ...react,
     useState: <T,>(initial: T) =>
-      react.useState(
-        fixture.draft !== undefined && typeof initial === 'string'
-          ? (fixture.draft as T)
-          : fixture.paging && typeof initial === 'object' && initial !== null && 'trail' in initial
-            ? ({ ...initial, ...fixture.paging } as T)
-            : initial,
-      ),
+      react.useState(fixture.draft !== undefined && typeof initial === 'string' ? (fixture.draft as T) : initial),
   };
 });
 
@@ -138,7 +144,7 @@ describe('search page', () => {
   it('pages one kind', () => {
     fixture.query.data = results({ kind: 'job', items: [job], has_more: true, cursor: 'next' });
     const html = page('/projects/project_one/search?q=backup&kind=job');
-    expect(html).toContain('aria-label="Next matches"');
+    expect(html).toContain('>Load more matches</button>');
     expect(html).not.toContain('Show all');
     expect(html).not.toContain('aria-label="Findings"');
   });
@@ -159,7 +165,7 @@ describe('search page', () => {
   });
 
   it('explains terminal empty pages with positive indexed counts', () => {
-    const message = 'No current matches on this page. The indexed count may include records that have changed.';
+    const message = 'No current matches. The indexed count may include records that have changed.';
     const allPath = '/projects/project_one/search?q=backup';
     const kindPath = allPath + '&kind=job';
     fixture.query.data = results({ items: [], has_more: false });
@@ -173,25 +179,23 @@ describe('search page', () => {
   it('keeps advancing empty pages pageable and distinct from terminal empty pages', () => {
     fixture.query.data = results({ kind: 'job', items: [], has_more: true, cursor: 'next' });
     const html = page('/projects/project_one/search?q=backup&kind=job');
-    expect(html).not.toContain('No current matches on this page.');
+    expect(html).not.toContain('No current matches.');
     expect(html).not.toContain('Nothing matches these words.');
-    const next = /<button[^>]*aria-label="Next matches"[^>]*>/.exec(html)?.[0];
-    expect(next).toBeDefined();
-    expect(next).not.toContain('disabled');
+    expect(html).toContain('>Load more matches</button>');
   });
 
   it('keeps zero-count and mixed current results distinct from terminal stale pages', () => {
     const allPath = '/projects/project_one/search?q=backup';
     fixture.query.data = results({ counts: { job: 0, note: 0, finding: 0 }, items: [] });
     expect(page(allPath)).toContain('Nothing matches these words.');
-    expect(page(allPath)).not.toContain('No current matches on this page.');
+    expect(page(allPath)).not.toContain('No current matches.');
     fixture.query.data = results({ kind: 'note', items: [] });
     expect(page(allPath + '&kind=note')).toContain('Nothing matches these words.');
-    expect(page(allPath + '&kind=note')).not.toContain('No current matches on this page.');
+    expect(page(allPath + '&kind=note')).not.toContain('No current matches.');
     fixture.query.data = results({ items: [finding] });
     const mixed = page(allPath);
     expect(mixed).toContain('<mark>Backup</mark><span> lock is never released</span>');
-    expect(mixed).not.toContain('No current matches on this page.');
+    expect(mixed).not.toContain('No current matches.');
     expect(mixed).not.toContain('Nothing matches these words.');
   });
 
@@ -209,35 +213,32 @@ describe('search page', () => {
     expect(words).not.toContain('UTF-8 bytes');
   });
 
-  it('offers the previous cursor when a later search page cannot be loaded', () => {
+  it('keeps the loaded matches when more cannot be loaded', () => {
     const path = '/projects/project_one/search?q=backup&kind=job';
-    const button = (html: string, name: string) => new RegExp(`<button[^>]*aria-label="${name}"[^>]*>`).exec(html)?.[0];
+    fixture.query.data = results({ kind: 'job', items: [job], has_more: true, cursor: 'next' });
     try {
-      fixture.paging = { trail: ['', 'next'], index: 1 };
-      fixture.query.error = new ApiError('search_unavailable', 'later', 503);
+      fixture.more = { moreError: new ApiError('search_unavailable', 'later', 503) };
       const failed = page(path);
+      expect(failed).toContain(' took an hour');
+      expect(failed).toContain('Couldn’t load more matches.');
       expect(failed).toContain('>Try again</button>');
-      expect(failed).toContain('Page 2');
       expect(failed).toContain('data-browser-window-unsafe="true"');
-      expect(button(failed, 'Previous matches')).toBeDefined();
-      expect(button(failed, 'Previous matches')).not.toContain('disabled');
-      expect(button(failed, 'Next matches')).toContain('disabled');
-      fixture.query.isFetching = true;
-      const retrying = page(path);
-      expect(button(retrying, 'Previous matches')).toContain('disabled');
-      fixture.query.isFetching = false;
-      fixture.query.error = new ApiError('unauthorized', 'expired', 401);
-      const terminal = page(path);
-      expect(terminal).not.toContain('Previous matches');
-      expect(terminal).not.toContain('>Try again</button>');
-      fixture.paging = { trail: [''], index: 0 };
-      fixture.query.error = new ApiError('search_unavailable', 'later', 503);
-      const first = page(path);
-      expect(first).toContain('>Try again</button>');
-      expect(first).not.toContain('Previous matches');
+      fixture.more = { moreError: new ApiError('search_cursor_changed', 'private upstream location', 409) };
+      const changed = page(path);
+      expect(changed).toContain('Restart search');
+      expect(changed).not.toContain('private upstream location');
     } finally {
-      fixture.paging = undefined;
+      fixture.more = undefined;
     }
+    fixture.query.data = undefined;
+    fixture.query.error = new ApiError('unauthorized', 'expired', 401);
+    const terminal = page(path);
+    expect(terminal).not.toContain('Load more matches');
+    expect(terminal).not.toContain('>Try again</button>');
+    fixture.query.error = new ApiError('search_unavailable', 'later', 503);
+    const first = page(path);
+    expect(first).toContain('>Try again</button>');
+    expect(first).not.toContain('Load more matches');
   });
 
   it('asks to restart an outdated rank cursor without retrying it', () => {
@@ -246,7 +247,7 @@ describe('search page', () => {
     expect(html).toContain('Search results changed. Restart the search from the first page.');
     expect(html).toContain('Restart search');
     expect(html).not.toContain('>Try again</button>');
-    expect(html).not.toContain('Previous matches');
+    expect(html).not.toContain('Load more matches');
     expect(html).not.toContain('private upstream location');
     const client = new QueryClient();
     const invalidate = vi.spyOn(client, 'invalidateQueries');

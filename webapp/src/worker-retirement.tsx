@@ -1,3 +1,4 @@
+import { ConfirmButton, FormButtons } from './form-actions';
 import { records } from './project-reads';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router';
@@ -110,13 +111,14 @@ export function WorkerRetirementPanel({ worker, current = true }: { worker: Work
             {canWrite && preview.data.retired && <WorkerRestoreButton worker={worker} />}
             <div className="action-buttons">
               {canWrite && (action.locked || !preview.data.retired) && (
-                <button
-                  type="button"
-                  disabled={action.locked || !preview.data.can_retire}
-                  onClick={() => void action.run({ worker: worker.id, actor: session.worker?.id ?? '' })}
-                >
-                  {action.busy ? 'Retiring…' : `Retire ${worker.name}`}
-                </button>
+                <ConfirmButton
+                  label={`Retire ${worker.name}`}
+                  confirm="Confirm retire"
+                  busyLabel="Retiring…"
+                  action={action}
+                  disabled={!preview.data.can_retire}
+                  run={() => void action.run({ worker: worker.id, actor: session.worker?.id ?? '' })}
+                />
               )}
               {!preview.data.retired && !preview.data.can_retire && (
                 <button type="button" disabled={preview.isFetching} onClick={() => void preview.refetch()}>
@@ -157,7 +159,13 @@ function WorkerRestoreButton({ worker }: { worker: Worker }) {
     },
   );
   return (
-    <div>
+    <FormButtons
+      notice={
+        <ActionNotice action={action} error={action.error} done={action.done}>
+          Worker restored.
+        </ActionNotice>
+      }
+    >
       <button
         type="button"
         disabled={action.locked}
@@ -165,9 +173,6 @@ function WorkerRestoreButton({ worker }: { worker: Worker }) {
       >
         {action.busy ? 'Restoring…' : `Restore ${worker.name}`}
       </button>
-      <ActionNotice action={action} error={action.error} done={action.done}>
-        Worker restored.
-      </ActionNotice>
-    </div>
+    </FormButtons>
   );
 }

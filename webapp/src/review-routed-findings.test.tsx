@@ -228,8 +228,7 @@ describe('current routed findings', () => {
     expect(html).toContain('aria-expanded="false"');
     expect(html).not.toContain('Finding details and proof');
     expect(html).not.toContain('→');
-    expect(html).toContain('aria-label="Next routed findings"');
-    expect(html).not.toContain('aria-label="Next routed findings" disabled');
+    expect(html).toContain('>Load more routed findings</button>');
     expect(html).not.toMatch(/snapshot=|review_route_|review_evidence_|original bytes|<pre/);
     expect(f.api.reviewRoute).not.toHaveBeenCalled();
     expect(f.api.reviewObligation).not.toHaveBeenCalled();

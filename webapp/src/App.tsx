@@ -30,7 +30,8 @@ import {
   type BrowserSessionView,
   type BrowserProjectOption,
 } from './api';
-import { WorkspaceContext, useWorkspace, signalFor, usePaging, Pager, ReadState, errorText } from './workspace';
+import { LoadMore, usePages } from './paged-read';
+import { WorkspaceContext, useWorkspace, signalFor, ReadState, errorText } from './workspace';
 import type { Session } from './workspace';
 import { canonicalProjectLocation, projectAddress, projectHome, projectMatches } from './project-address';
 import { validPublicAddress, validPublicGeneration } from './public-site-api';
@@ -1861,14 +1862,10 @@ export function Jobs() {
 function JobWorkerFilter({ selected, select }: { selected: string; select(workerID: string): void }) {
   const { session, key } = useWorkspace();
   const client = useQueryClient();
-  const paging = usePaging(JSON.stringify(usePresentation()?.worker_order ?? []));
-  const query = useQuery({
-    queryKey: [...key, 'workers', paging.cursor],
-    queryFn: ({ signal }) =>
-      session.api.workers(
-        { limit: pageSize, ...(paging.cursor ? { cursor: paging.cursor } : {}) },
-        signalFor(session, signal),
-      ),
+  const query = usePages({
+    queryKey: [...key, 'workers'],
+    read: (cursor, signal) =>
+      session.api.workers({ limit: pageSize, ...(cursor ? { cursor } : {}) }, signalFor(session, signal)),
     staleTime: Infinity,
   });
   const workers = query.data?.items ?? [];
@@ -1905,23 +1902,7 @@ function JobWorkerFilter({ selected, select }: { selected: string; select(worker
           ×
         </button>
       )}
-      {(paging.number > 1 || query.data?.has_more) && (
-        <div className="worker-option-pages small-buttons">
-          <span>Workers page {paging.number}</span>
-          <button type="button" disabled={paging.number === 1 || query.isFetching} onClick={paging.previous}>
-            Previous workers
-          </button>
-          <button
-            type="button"
-            disabled={!query.data?.has_more || !query.data.cursor || query.isFetching}
-            onClick={() => {
-              if (query.data?.cursor) paging.next(query.data.cursor);
-            }}
-          >
-            More workers
-          </button>
-        </div>
-      )}
+      <LoadMore read={query} label="workers" />
       {query.error && (
         <span className="error-copy" role="alert">
           Worker choices could not be loaded.
@@ -2101,11 +2082,16 @@ function JobChecklistHistory({
   jobRevision: number;
   checklistRevision: number;
 }) {
-  const { query, paging } = useHistoryPage(historyPages.checklist, jobId);
+  const { query } = useHistoryPage(historyPages.checklist, jobId);
   return (
     <div className="brief" aria-label="Checklist revision history">
       <h4>Checklist history</h4>
-      <ReadState read={query} error={query.error} loading={query.isPending} empty={!query.data?.items.length}>
+      <ReadState
+        read={query}
+        error={query.error}
+        loading={query.isPending}
+        empty={!query.data?.items.length && 'The checklist has no earlier versions.'}
+      >
         {query.data?.items.map((entry) => (
           <article className="brief" key={entry.revision}>
             <p className="item-meta">
@@ -2140,7 +2126,7 @@ function JobChecklistHistory({
           </article>
         ))}
       </ReadState>
-      <Pager paging={paging} page={query.data} label="checklist history" busy={query.isFetching} />
+      <LoadMore read={query} label="checklist history" />
     </div>
   );
 }
@@ -2263,10 +2249,10 @@ function JobHistoryPanel({ jobId }: { jobId: string }) {
     </section>
   );
 }
-export function jobLogQuery(session: Session, key: readonly string[], jobId: string, cursor = '') {
+export function jobLogQuery(session: Session, key: readonly string[], jobId: string) {
   return {
-    queryKey: [...key, 'job-log', jobId, cursor],
-    queryFn: ({ signal }: { signal: AbortSignal }) =>
+    queryKey: [...key, 'job-log', jobId],
+    read: (cursor: string, signal: AbortSignal) =>
       session.api.jobLog(jobId, { limit: pageSize, ...(cursor ? { cursor } : {}) }, signalFor(session, signal)),
     staleTime: Infinity,
     gcTime: 0,
@@ -2275,23 +2261,27 @@ export function jobLogQuery(session: Session, key: readonly string[], jobId: str
 }
 function JobHistory({ jobId }: { jobId: string }) {
   const { session, key, fail } = useWorkspace();
-  const paging = usePaging();
-  const history = jobLogQuery(session, key, jobId, paging.cursor);
-  const query = useQuery({
+  const history = jobLogQuery(session, key, jobId);
+  const query = usePages({
     ...history,
-    queryFn: ({ signal }) =>
-      readJobPanel(jobPanelSignal(session, signal), (current) => history.queryFn({ signal: current }), fail),
+    read: (cursor, signal) =>
+      readJobPanel(jobPanelSignal(session, signal), (current) => history.read(cursor, current), fail),
   });
   return (
     <>
-      <ReadState read={query} error={query.error} loading={query.isPending} empty={!query.data?.items.length}>
+      <ReadState
+        read={query}
+        error={query.error}
+        loading={query.isPending}
+        empty={!query.data?.items.length && 'Nothing has happened on this job yet.'}
+      >
         <ol className="question-replies job-history">
           {query.data?.items.map((entry) => (
             <JobHistoryEntry key={entry.id} entry={entry} />
           ))}
         </ol>
       </ReadState>
-      <Pager paging={paging} page={query.data} label="history" busy={query.isFetching} />
+      <LoadMore read={query} label="history" />
     </>
   );
 }

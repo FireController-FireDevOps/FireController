@@ -1,3 +1,4 @@
+import { FormButtons } from './form-actions';
 import { useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { CredentialsPanel, ProjectLifecyclePanel, WorkerCreatePanel } from './project-lifecycle';
@@ -5,7 +6,8 @@ import type { FormEvent, ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError } from './api';
 import type { BrowserPresentationConfig, BrowserPresentationReceipt } from './api';
-import { Pager, ReadState, signalFor, usePaging, useWorkspace } from './workspace';
+import { LoadMore, usePages } from './paged-read';
+import { ReadState, signalFor, useWorkspace } from './workspace';
 import { ActionNotice, useRefreshOnConflict, useBrowserAction } from './browser-actions';
 import { QueueSortingSettings } from './queue-sorting-settings';
 import { SettingGroup, settingGroup, settingGroups, useSettingsCatalog } from './review-operator-settings';
@@ -241,14 +243,10 @@ function WorkerOrderEditor({
 }) {
   const { session, key } = useWorkspace();
   const client = useQueryClient();
-  const paging = usePaging(JSON.stringify(value));
-  const query = useQuery({
-    queryKey: [...key, 'workers', 'ordering', paging.cursor],
-    queryFn: ({ signal }) =>
-      session.api.workers(
-        { limit: 100, ...(paging.cursor ? { cursor: paging.cursor } : {}) },
-        signalFor(session, signal),
-      ),
+  const query = usePages({
+    queryKey: [...key, 'workers', 'ordering'],
+    read: (cursor, signal) =>
+      session.api.workers({ limit: 100, ...(cursor ? { cursor } : {}) }, signalFor(session, signal)),
     staleTime: Infinity,
   });
   const names = new Map(
@@ -323,9 +321,7 @@ function WorkerOrderEditor({
         </select>
       </label>
       {query.error && <p className="notice">Worker choices could not be loaded.</p>}
-      {(paging.number > 1 || query.data?.has_more) && (
-        <Pager paging={paging} page={query.data} label="worker choices" busy={query.isFetching} />
-      )}
+      <LoadMore read={query} label="workers" />
     </fieldset>
   );
 }
@@ -483,14 +479,19 @@ function PresentationEditor({
           An empty object restores the default fire theme. Supported semantic colors and contrast are validated before
           saving.
         </p>
-        <div className="action-buttons">
+        <FormButtons
+          notice={
+            <ActionNotice
+              action={localError ? undefined : action}
+              error={localError ?? action.error}
+              done={action.done}
+            />
+          }
+        >
           <button className="primary" type="submit" disabled={action.locked || reloading}>
             {action.busy ? 'Saving…' : 'Save appearance'}
           </button>
-        </div>
-        <ActionNotice action={localError ? undefined : action} error={localError ?? action.error} done={action.done}>
-          Appearance saved.
-        </ActionNotice>
+        </FormButtons>
       </form>
     </section>
   );

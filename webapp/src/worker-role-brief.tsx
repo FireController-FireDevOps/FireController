@@ -1,3 +1,4 @@
+import { FormButtons } from './form-actions';
 import { TryAgain } from './recovery-notice';
 import { records, useRecord } from './project-reads';
 import { useEffect, useState } from 'react';
@@ -40,6 +41,11 @@ export function WorkerRoleBriefPanel({ workerId, editable }: { workerId: string;
     if (!input || !editable || (conflict && !action.locked)) return;
     void action.run(action.retained?.input ?? { ...input, actor: session.worker?.id ?? '' });
   }
+  const notice = (
+    <ActionNotice action={action} error={conflict && !action.locked ? undefined : action.error} done={action.done} />
+  );
+  const same = input?.body === brief.data?.body;
+  const canEdit = Boolean(brief.data && editable && !input);
   return (
     <section className="panel worker-role-brief">
       <h3>Standing instructions</h3>
@@ -53,18 +59,21 @@ export function WorkerRoleBriefPanel({ workerId, editable }: { workerId: string;
               None yet. A worker reads these at the start of every chat: who it is and how it works.
             </p>
           ))}
-        {brief.data && editable && !input && (
-          <button
-            type="button"
-            onClick={() => {
-              action.clearNotice();
-              setDraft({ expectedRevision: brief.data.revision, body: brief.data.body });
-            }}
-          >
-            {brief.data.body ? 'Edit' : 'Write instructions'}
-          </button>
+        {brief.data && canEdit && (
+          <FormButtons notice={notice}>
+            <button
+              type="button"
+              onClick={() => {
+                action.clearNotice();
+                setDraft({ expectedRevision: brief.data.revision, body: brief.data.body });
+              }}
+            >
+              {brief.data.body ? 'Edit' : 'Write instructions'}
+            </button>
+          </FormButtons>
         )}
       </ReadState>
+      {!input && !canEdit && notice}
       {input && (
         <form
           className="browser-action-form"
@@ -122,12 +131,8 @@ export function WorkerRoleBriefPanel({ workerId, editable }: { workerId: string;
               <code>{action.retained.key}</code>
             </details>
           )}
-          <div className="action-buttons">
-            <button
-              className="primary"
-              type="submit"
-              disabled={!editable || action.locked || (!action.locked && (conflict || input.body === brief.data?.body))}
-            >
+          <FormButtons reason={!action.locked && !conflict && same && 'No changes yet.'} notice={notice}>
+            <button className="primary" type="submit" disabled={!editable || action.locked || conflict || same}>
               {action.busy ? 'Saving…' : 'Save instructions'}
             </button>
             {!action.locked && (
@@ -141,12 +146,9 @@ export function WorkerRoleBriefPanel({ workerId, editable }: { workerId: string;
                 Cancel
               </button>
             )}
-          </div>
+          </FormButtons>
         </form>
       )}
-      <ActionNotice action={action} error={conflict && !action.locked ? undefined : action.error} done={action.done}>
-        Instructions saved.
-      </ActionNotice>
     </section>
   );
 }

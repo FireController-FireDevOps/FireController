@@ -350,6 +350,9 @@ ol {
   min-width: 145px;
   background: var(--fc-surface_background, #f7f6f3);
 }
+.filters .load-more {
+  padding: 0;
+}
 .filters .checkbox-label {
   font-weight: 400;
 }
@@ -436,28 +439,6 @@ ol {
 .detail-link span {
   padding-left: 9px;
 }
-.pager {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 13px 18px;
-  border-top: 1px solid var(--fc-surface_border, #cfccc7);
-  /* No background: it sits in cards and straight on the page. */
-  color: var(--fc-surface_muted, #666874);
-  font-size: var(--text-xs);
-}
-.pager small {
-  font-size: 0.63rem;
-  display: block;
-  color: var(--fc-surface_muted, #666874);
-  margin-top: 3px;
-}
-.pager > div {
-  display: flex;
-  gap: 6px;
-}
-.pager button,
 .small-buttons button {
   padding: 6px 10px;
   font-size: var(--text-xs);
@@ -751,9 +732,6 @@ textarea {
   }
   .job-title {
     font-size: 1.06rem;
-  }
-  .pager {
-    padding: 12px 14px;
   }
   .brief {
     padding: 20px;
@@ -1480,13 +1458,6 @@ textarea {
   background: transparent;
   border: 1px solid currentColor;
 }
-.pager > span:not(:has(small)) {
-  white-space: nowrap;
-}
-.pager {
-  flex-wrap: wrap;
-  row-gap: 9px;
-}
 /* Alternate names restart the hold on successive changes. No fill or fade. */
 .semantic-change-0 {
   animation: semantic-change-even 3s step-end;
@@ -2197,9 +2168,6 @@ textarea {
     font-size: 1.5rem;
     line-height: 1.2;
   }
-}
-.job-detail-panel .pager {
-  margin-top: 16px;
 }
 .job-detail-panel ol + button {
   margin-top: 16px;

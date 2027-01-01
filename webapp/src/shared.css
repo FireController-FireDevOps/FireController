@@ -135,3 +135,46 @@ summary {
   color: var(--fc-surface_muted, #666874);
   font-size: var(--text-m);
 }
+
+/* The row under a form: buttons at their own size, why one can't be pressed
+   yet, then how the save went. */
+.action-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.action-buttons > .notice {
+  flex-basis: 100%;
+  margin: 4px 0;
+}
+.button-reason {
+  color: var(--fc-surface_muted, #666874);
+  font-size: var(--text-m);
+}
+/* "Saved", wherever something was. */
+.action-success {
+  width: fit-content;
+  margin: 0;
+  padding: 4px 11px;
+  border: 1px solid var(--tone-line);
+  border-radius: 20px;
+  background: var(--tone-fill);
+  color: var(--tone-ink);
+  font-size: var(--text-m);
+  font-weight: 600;
+}
+
+/* The button under a list that has more to show. */
+.load-more {
+  display: flex;
+  justify-content: center;
+  padding: 14px;
+}
+.load-more:empty {
+  display: none;
+}
+.load-more > .notice {
+  flex: 1;
+  margin: 0;
+}

@@ -1,3 +1,4 @@
+import { FormButtons } from './form-actions';
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useParams, useSearchParams } from 'react-router';
@@ -18,7 +19,8 @@ import {
 import { HealthBoard } from './health-board';
 import { PhoneAlertsPanel } from './phone-alerts';
 import { RelativeTime } from './relative-time';
-import { Pager, ReadState, signalFor, usePaging, useWorkspace } from './workspace';
+import { LoadMore, usePages } from './paged-read';
+import { ReadState, signalFor, useWorkspace } from './workspace';
 import { refreshEvery, retryOverloaded } from './read-retry';
 
 function handoff(issue: HealthIssue): string {
@@ -129,16 +131,23 @@ function Resolve({ issue }: { issue: HealthIssue }) {
           disabled={action.locked || action.done}
         />
       </label>
-      <button
-        type="button"
-        className="primary"
-        disabled={action.locked || action.done || !trimmedNote || invalidNote}
-        onClick={() => void action.run(trimmedNote)}
+      <FormButtons
+        reason={
+          !action.locked &&
+          !action.done &&
+          (invalidNote ? 'Use one line of up to 300 bytes.' : !trimmedNote && 'Say what fixed it first.')
+        }
+        notice={<ActionNotice action={action} error={action.error} done={action.done} />}
       >
-        {action.busy ? 'Resolving…' : 'Resolve issue'}
-      </button>
-      {invalidNote && <p role="alert">Use one line of up to 300 bytes.</p>}
-      <ActionNotice action={action} error={action.error} done={action.done} />
+        <button
+          type="button"
+          className="primary"
+          disabled={action.locked || action.done || !trimmedNote || invalidNote}
+          onClick={() => void action.run(trimmedNote)}
+        >
+          {action.busy ? 'Resolving…' : 'Resolve issue'}
+        </button>
+      </FormButtons>
     </details>
   );
 }
@@ -283,28 +292,34 @@ function useRecentHealthIssues(session: ReturnType<typeof useWorkspace>['session
   });
 }
 
+/** One browsed page, without rows the reader may not see. */
+export function healthBrowsePage(list: HealthIssueList) {
+  const shown = healthVisible(list);
+  return {
+    items: shown ? list.issues : [],
+    has_more: Boolean(shown && list.page?.has_more),
+    cursor: list.page?.next_cursor,
+    browsable: shown,
+  };
+}
+
 export function HealthBrowsePanel({ related, detailSearch }: { related: Set<string>; detailSearch: string }) {
   const { home, session } = useWorkspace();
   const [all, setAll] = useState(false);
   // Separate from the banner/recent keys: browsing does not poll or share a cursor with them.
   const browseKey = [...healthQueryKey(session), 'browse', all];
-  const paging = usePaging(JSON.stringify(browseKey));
-  const query = useQuery({
-    queryKey: [...browseKey, paging.cursor],
-    queryFn: ({ signal }) =>
-      session.api.healthIssuesPage(
-        { all, limit: 25, cursor: paging.cursor },
-        signalFor(session, signal),
-        session.worker?.id,
+  const query = usePages({
+    queryKey: browseKey,
+    read: async (cursor, signal) =>
+      healthBrowsePage(
+        await session.api.healthIssuesPage({ all, limit: 25, cursor }, signalFor(session, signal), session.worker?.id),
       ),
     staleTime: Infinity,
     refetchOnWindowFocus: false,
     retry: retryOverloaded,
   });
-  const list = healthVisible(query.data) ? query.data : undefined;
-  const issues = (list?.issues ?? []).filter((issue) => isIndependentHealthIssue(issue, related));
-  // Keep pagination even when the ordinary display filter hides every row on a page.
-  const page = list?.page ? { items: issues, has_more: list.page.has_more, cursor: list.page.next_cursor } : undefined;
+  // More may follow even when the ordinary display filter hides every loaded row.
+  const issues = (query.data?.items ?? []).filter((issue) => isIndependentHealthIssue(issue, related));
   return (
     <section className="panel" aria-label="Paged issue browser">
       <label className="health-browse-status">
@@ -315,9 +330,9 @@ export function HealthBrowsePanel({ related, detailSearch }: { related: Set<stri
         </select>
       </label>
       <ReadState read={query} error={query.error} loading={query.isPending} empty={false}>
-        {list ? (
+        {!query.data || query.data.browsable ? (
           issues.length === 0 ? (
-            <p className="empty">No issues to display on this page.</p>
+            <p className="empty">{all ? 'No health issues.' : 'No open issues.'}</p>
           ) : (
             <ul className="job-list">
               {issues.map((issue) => (
@@ -338,7 +353,7 @@ export function HealthBrowsePanel({ related, detailSearch }: { related: Set<stri
         )}
       </ReadState>
 
-      <Pager paging={paging} page={query.isError ? undefined : page} label="health issues" busy={query.isFetching} />
+      <LoadMore read={query} label="health issues" />
     </section>
   );
 }
@@ -425,7 +440,11 @@ function HealthDetail({ id, open }: { id: string; open?: HealthIssue }) {
           Could not refresh this issue. Showing the last known details.
         </p>
       )}
-      <ReadState error={stale ? null : query.error} loading={query.isPending} empty={!issue}>
+      <ReadState
+        error={stale ? null : query.error}
+        loading={query.isPending}
+        empty={!issue && 'This issue can’t be shown.'}
+      >
         <ul className="job-list">{issue && <Row issue={issue} triage={query.data?.triage} />}</ul>
       </ReadState>
     </section>

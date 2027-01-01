@@ -250,8 +250,8 @@ describe('unified default job context', () => {
   it('requests only an explicit note continuation using the exact job selector', async () => {
     const read = vi.fn().mockResolvedValue({ items: [], has_more: false });
     const session = { controller: new AbortController(), api: { notes: read } } as unknown as Session;
-    const query = contextualNotesQuery(session, ['fc', 'connection', project.id], { job_id: job.id }, 'notes_next');
-    await query.queryFn({ signal: new AbortController().signal });
+    const query = contextualNotesQuery(session, ['fc', 'connection', project.id], { job_id: job.id });
+    await query.read('notes_next', new AbortController().signal);
     expect(read.mock.calls[0][0]).toEqual({ job_id: job.id, status: 'pending', limit: 5, cursor: 'notes_next' });
     expect(read).toHaveBeenCalledTimes(1);
   });
@@ -310,9 +310,12 @@ describe('job history, read only when opened', () => {
     const key = ['fc', 'selected_connection', 'instance_one', project.id, 'worker_one'];
     const query = jobLogQuery(session, key, job.id);
     expect(read).not.toHaveBeenCalled();
-    expect(query.queryKey).toEqual([...key, 'job-log', job.id, '']);
+    expect(query.queryKey).toEqual([...key, 'job-log', job.id]);
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const observer = new QueryObserver(client, query);
+    const observer = new QueryObserver(client, {
+      ...query,
+      queryFn: ({ signal }) => query.read('', signal),
+    });
     const stop = observer.subscribe(() => {});
     try {
       await vi.waitFor(() => expect(observer.getCurrentResult().isSuccess).toBe(true));

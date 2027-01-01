@@ -227,8 +227,7 @@ export function HealthBoard({ own }: { own?: OwnIssues }) {
                 read={own.read}
                 error={own.error}
                 loading={own.loading}
-                empty={groups.length === 0}
-                emptyText={nothing[own.status]}
+                empty={groups.length === 0 && nothing[own.status]}
               >
                 {groups.map(([area, issues]) => (
                   <section key={area} className="health-area">

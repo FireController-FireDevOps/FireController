@@ -26,7 +26,15 @@ export function reviewProgressQuery(session: Session, key: readonly string[], pu
   const selected = comparisons.map(([number]) => number);
   return {
     queryKey: [...key, 'reviews', 'current', 'round-progress', comparisons],
-    queryFn: ({ signal }: { signal: AbortSignal }) => session.api.reviewProgress(selected, signalFor(session, signal)),
+    queryFn: async ({ signal }: { signal: AbortSignal }) => {
+      const current = signalFor(session, signal);
+      const first = await session.api.reviewProgress(selected.slice(0, 100), current);
+      const items = [...first.items];
+      // One read takes at most 100 PRs. The earliest evaluation time stands for all of them.
+      for (let from = 100; from < selected.length; from += 100)
+        items.push(...(await session.api.reviewProgress(selected.slice(from, from + 100), current)).items);
+      return { ...first, items };
+    },
     enabled: selected.length > 0,
     staleTime: Infinity,
     // Live events refresh this read. After a failed one nothing else may, so

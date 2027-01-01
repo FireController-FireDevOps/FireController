@@ -251,8 +251,7 @@ function OpenJobs({ worker }: { worker?: string }) {
       read={query}
       error={query.error}
       loading={query.isPending}
-      empty={!groups.length}
-      emptyText="No active jobs."
+      empty={!groups.length && 'No active jobs.'}
       retained={!!query.data}
     >
       {groups.map(({ title, jobs }) => (

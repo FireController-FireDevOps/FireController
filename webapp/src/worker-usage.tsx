@@ -15,8 +15,7 @@ export default function WorkerUsage() {
     <ReadState
       error={query.error}
       loading={query.isPending}
-      empty={!items?.length}
-      emptyText="No usage readings yet."
+      empty={!items?.length && 'No usage readings yet.'}
       retained
     >
       {items?.map(({ computer, claude }) => (

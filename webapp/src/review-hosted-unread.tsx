@@ -1,3 +1,4 @@
+import { FormButtons } from './form-actions';
 import { useBrowserDraft } from './browser-drafts';
 import { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -85,12 +86,18 @@ export function ReleaseUnread({ review }: { review: HostedUnreadComments }) {
           }}
         />
       </label>
-      <button className="primary" type="submit" disabled={action.locked || !reason.trim()}>
-        {action.busy ? 'Saving…' : 'Let the PR carry on'}
-      </button>
-      <ActionNotice action={action} error={action.error} done={action.done}>
-        The PR can carry on.
-      </ActionNotice>
+      <FormButtons
+        reason={!action.locked && !action.done && !reason.trim() && 'Say what was done first.'}
+        notice={
+          <ActionNotice action={action} error={action.error} done={action.done}>
+            The PR can carry on.
+          </ActionNotice>
+        }
+      >
+        <button className="primary" type="submit" disabled={action.locked || !reason.trim()}>
+          {action.busy ? 'Saving…' : 'Let the PR carry on'}
+        </button>
+      </FormButtons>
     </form>
   );
 }

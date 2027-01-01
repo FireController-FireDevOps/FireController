@@ -5,7 +5,8 @@ import { RelativeTime } from './relative-time';
 import { roleWords } from './worker-inboxes';
 import { workerPath } from './worker-path';
 import type { Worker, WorkerManagement } from './types';
-import { Pager, ReadState, signalFor, usePaging, useVisitor, useWorkspace } from './workspace';
+import { LoadMore, usePages } from './paged-read';
+import { ReadState, signalFor, useVisitor, useWorkspace } from './workspace';
 import './worker-management.css';
 
 const groups = {
@@ -129,14 +130,10 @@ function WorkGroups({ workers }: { workers: Worker[] }) {
 
 function ManagedWorkers({ view }: { view: string }) {
   const { session, key } = useWorkspace();
-  const paging = usePaging(view);
-  const query = useQuery({
-    queryKey: [...key, 'workers', 'management', view, paging.cursor],
-    queryFn: ({ signal }) =>
-      session.api.workers(
-        { view, limit: 100, ...(paging.cursor ? { cursor: paging.cursor } : {}) },
-        signalFor(session, signal),
-      ),
+  const query = usePages({
+    queryKey: [...key, 'workers', 'management', view],
+    read: (cursor, signal) =>
+      session.api.workers({ view, limit: 100, ...(cursor ? { cursor } : {}) }, signalFor(session, signal)),
     refetchInterval: refreshEvery(60_000),
   });
   return (
@@ -144,15 +141,12 @@ function ManagedWorkers({ view }: { view: string }) {
       <ReadState
         read={query}
         loading={query.isPending}
-        empty={query.data?.items.length === 0}
+        empty={query.data?.items.length === 0 && 'No workers in this group.'}
         error={query.error}
-        emptyText="No workers in this group."
       >
         {query.data && <WorkGroups workers={query.data.items} />}
       </ReadState>
-      {(query.data?.has_more || paging.number > 1) && (
-        <Pager paging={paging} page={query.data} label="workers" busy={query.isFetching} />
-      )}
+      <LoadMore read={query} label="workers" />
     </div>
   );
 }

@@ -5,30 +5,30 @@ import { ReviewDeferredFindings } from './review-deferred-findings';
 import { ReviewObligations } from './review-obligations';
 
 const fixture = vi.hoisted(() => ({
-  number: 1,
+  depth: 1,
   error: undefined as ApiError | undefined,
-  data: undefined as undefined | { items: []; total: number; next_cursor?: string },
+  data: undefined as undefined | { items: []; has_more: boolean; cursor?: string },
 }));
 
-vi.mock('@tanstack/react-query', () => ({
-  useQuery: () => ({ data: fixture.data, error: fixture.error, isFetching: !fixture.data }),
-  useMutation: () => ({}),
-  useQueryClient: () => ({ getQueryState: () => ({}) }),
+vi.mock('@tanstack/react-query', () => ({ useQuery: () => ({}), useQueryClient: () => ({}) }));
+
+vi.mock('./paged-read', () => ({
+  usePages: () => ({ ...fixture, retained: false, isFetching: !fixture.data }),
+  pagesUnsafe: ({ depth, retained }: { depth: number; retained: boolean }) => depth > 1 && !retained,
+  LoadMore: () => <span>Shared Load more</span>,
 }));
 
 vi.mock('./workspace', () => ({
   useWorkspace: () => ({ session: {}, key: [], fail: () => {} }),
-  usePaging: () => ({ number: fixture.number, cursor: fixture.number === 1 ? '' : 'cursor_two' }),
   errorText: (error: Error) => error.message,
-  Pager: () => <span>Shared pager</span>,
 }));
 
 describe('persistent reload guards for review pagination', () => {
-  it('protects the custom obligation pager and its loading interval', () => {
-    fixture.data = { items: [], total: 2, next_cursor: 'cursor_next' };
-    fixture.number = 1;
+  it('protects the obligation list and its loading interval', () => {
+    fixture.data = { items: [], has_more: true, cursor: 'cursor_next' };
+    fixture.depth = 1;
     expect(renderToStaticMarkup(<ReviewObligations number={42} />)).not.toContain('data-browser-window-unsafe="true"');
-    fixture.number = 2;
+    fixture.depth = 2;
     expect(renderToStaticMarkup(<ReviewObligations number={42} />)).toContain(
       'aria-label="PR #42 carried review work" data-browser-window-unsafe="true"',
     );
@@ -38,16 +38,16 @@ describe('persistent reload guards for review pagination', () => {
     );
   });
 
-  it('protects the terminal deferred continuation when its pager is absent', () => {
+  it('protects the terminal deferred continuation when its button is absent', () => {
     fixture.data = undefined;
     fixture.error = new ApiError('unauthorized', 'Session ended', 401);
     try {
-      fixture.number = 1;
+      fixture.depth = 1;
       expect(renderToStaticMarkup(<ReviewDeferredFindings />)).not.toContain('data-browser-window-unsafe="true"');
-      fixture.number = 2;
+      fixture.depth = 2;
       const html = renderToStaticMarkup(<ReviewDeferredFindings />);
       expect(html).toContain('role="status" data-browser-window-unsafe="true"');
-      expect(html).not.toContain('Shared pager');
+      expect(html).not.toContain('Shared Load more');
     } finally {
       fixture.error = undefined;
     }

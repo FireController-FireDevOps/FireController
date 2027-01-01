@@ -1,3 +1,4 @@
+import { FormButtons } from './form-actions';
 import { RelativeTime } from './relative-time';
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -9,7 +10,8 @@ import { ActionNotice, useRefreshOnConflict, useBrowserAction } from './browser-
 import { NumberField } from './number-field';
 import { reviewSchedulingKey, useReviewScheduling } from './review-scheduling';
 import type { ReviewScheduling } from './types';
-import { Pager, ReadState, signalFor, usePaging, useWorkspace } from './workspace';
+import { LoadMore, usePages } from './paged-read';
+import { ReadState, signalFor, useWorkspace } from './workspace';
 
 export const settingLabels: Record<string, string> = {
   'settings.review.auto_restack': 'Auto-restack',
@@ -151,7 +153,12 @@ export function SettingGroup({ slug, title }: { slug: string; title: string }) {
   return (
     <div className="setting-cards">
       {!session.api.browserCapabilities.allow_writes && <p className="setting-read-only">{readOnlyRefusal}</p>}
-      <ReadState read={catalog} error={catalog.error} loading={catalog.isPending} empty={cards.length === 0}>
+      <ReadState
+        read={catalog}
+        error={catalog.error}
+        loading={catalog.isPending}
+        empty={cards.length === 0 && 'No settings here.'}
+      >
         {cards.map((card) => (
           <section key={card.title} className="panel setting-card" aria-label={card.title}>
             <h3>{card.title}</h3>
@@ -347,6 +354,14 @@ export function SettingControls({
   const needsWorker = (value: string) => needsAuthorizingWorker(detail.descriptor.key, value, scheduling.data);
   const fallback = instance ?? detail.descriptor.default;
   const worker = (value: string) => (needsWorker(value) ? chosen : '');
+  const unchosen = (value: string) => needsWorker(value) && !chosen && 'Choose an authorizing worker first.';
+  const reason =
+    detail.project.value === proposed.value
+      ? (detail.project.value && unchosen(fallback)) || 'No changes yet.'
+      : !validSettingValue(detail.descriptor, proposed.value)
+        ? 'Enter a valid value.'
+        : unchosen(proposed.value);
+  const notice = <ActionNotice action={action} error={action.error} done={action.done} />;
   const historyButton = !detail.descriptor.store && (
     <button type="button" aria-expanded={history} onClick={() => setHistory(!history)}>
       {history ? 'Hide history' : 'History'}
@@ -413,17 +428,20 @@ export function SettingControls({
                 load={open}
               />
             )}
+          </div>
+        )}
+        {canEdit && (
+          <FormButtons
+            reason={!action.locked && !action.done && (reason || (!detail.project.value && 'Nothing is set here yet.'))}
+            notice={open && notice}
+          >
             <button
               type="button"
-              disabled={
-                action.locked ||
-                (needsWorker(proposed.value) && !chosen) ||
-                detail.project.value === proposed.value ||
-                !validSettingValue(detail.descriptor, proposed.value)
-              }
+              className="primary"
+              disabled={action.locked || Boolean(reason)}
               onClick={() => void action.run({ worker: worker(proposed.value), ...proposed })}
             >
-              Save
+              {action.busy ? 'Saving…' : 'Save'}
             </button>
             <button
               type="button"
@@ -435,16 +453,14 @@ export function SettingControls({
                 : `Use the default (${settingText(detail.descriptor, detail.descriptor.default)})`}
             </button>
             {historyButton}
-          </div>
+          </FormButtons>
         )}
         {!canEdit && historyButton}
         {history && !detail.descriptor.store && (
           <SettingHistory name={detail.descriptor.key} title={title} scopes={detail.descriptor.scopes} />
         )}
       </div>
-      <ActionNotice action={action} error={action.error} done={action.done}>
-        Setting updated.
-      </ActionNotice>
+      {!(open && canEdit) && notice}
     </>
   );
 }
@@ -452,16 +468,10 @@ export function SettingControls({
 function SettingHistory({ name, title, scopes }: { name: string; title: string; scopes: SettingScope[] }) {
   const { session, key } = useWorkspace();
   const [scope, setScope] = useState<SettingScope>(scopes.includes('project') ? 'project' : 'instance');
-  const paging = usePaging(scope);
-  const history = useQuery({
-    queryKey: [...key, 'operator-settings', name, 'history', scope, paging.cursor],
-    queryFn: ({ signal }) =>
-      session.api.settingHistory(
-        name,
-        scope,
-        { limit: 10, ...(paging.cursor ? { cursor: paging.cursor } : {}) },
-        signalFor(session, signal),
-      ),
+  const history = usePages({
+    queryKey: [...key, 'operator-settings', name, 'history', scope],
+    read: (cursor, signal) =>
+      session.api.settingHistory(name, scope, { limit: 10, ...(cursor ? { cursor } : {}) }, signalFor(session, signal)),
   });
   return (
     <div className="operator-setting-history">
@@ -481,7 +491,7 @@ function SettingHistory({ name, title, scopes }: { name: string; title: string; 
         read={history}
         error={history.error}
         loading={history.isPending}
-        empty={history.data?.items.length === 0}
+        empty={history.data?.items.length === 0 && 'This setting has never been changed here.'}
       >
         <ul>
           {history.data?.items.map((entry) => (
@@ -492,9 +502,7 @@ function SettingHistory({ name, title, scopes }: { name: string; title: string; 
             </li>
           ))}
         </ul>
-        {(history.data?.has_more || paging.number > 1) && (
-          <Pager paging={paging} page={history.data} label={`${title} history`} busy={history.isFetching} />
-        )}
+        <LoadMore read={history} label={`${title} history`} />
       </ReadState>
     </div>
   );

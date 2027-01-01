@@ -110,7 +110,8 @@ describe('the How you work page', () => {
 
   it('has nothing to save on an existing project', () => {
     const html = page(view('develop', 'thorough', { [workKeys.files]: '80' }));
-    expect(save(html)).toEqual([' disabled=""', 'Saved']);
+    expect(save(html)).toEqual([' disabled=""', 'Save changes']);
+    expect(html).toContain('No changes yet.');
     expect(html).toContain('You work: Develop first, Thorough review, with 1 setting changed by you.');
     expect(html).not.toContain('<del');
     expect(html).toContain('Push finished, tested work to develop.');
