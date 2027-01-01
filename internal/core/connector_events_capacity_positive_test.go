@@ -67,7 +67,7 @@ func TestConnectorEventCapacityAllowsOrdinaryRefreshAndReadsActiveWorker(t *test
 	ctx := t.Context()
 	s, target := connectorEventCapacityFixture(t)
 	expires := time.Now().UTC().Add(time.Hour)
-	var first core.ConnectorEventSubscription
+	var first, competing core.ConnectorEventSubscription
 	for i := range 8 {
 		sub := core.ConnectorEventSubscription{
 			ID: core.NewID("sub"), CredentialID: target.CredentialID, PrincipalID: target.PrincipalID,
@@ -79,6 +79,15 @@ func TestConnectorEventCapacityAllowsOrdinaryRefreshAndReadsActiveWorker(t *test
 		if err := s.CheckConnectorEventSubscriptionCapacity(ctx, sub.CredentialID, sub.ID); err != nil {
 			t.Fatal(err)
 		}
+		if i == 7 {
+			// Two different callbacks see the final slot before either commits.
+			competing = sub
+			competing.ID = core.NewID("sub")
+			competing.CallbackURL += "/other"
+			if err := s.CheckConnectorEventSubscriptionCapacity(ctx, competing.CredentialID, competing.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
 		saved, err := s.SaveConnectorEventSubscription(ctx, sub, target)
 		if err != nil {
 			t.Fatal(err)
@@ -86,6 +95,10 @@ func TestConnectorEventCapacityAllowsOrdinaryRefreshAndReadsActiveWorker(t *test
 		if i == 0 {
 			first = saved
 		}
+	}
+	var failure *core.Error
+	if _, err := s.SaveConnectorEventSubscription(ctx, competing, target); !errors.As(err, &failure) || failure.Code != "validation_failed" {
+		t.Fatalf("ninth subscription at commit: %v", err)
 	}
 	// Model normal progress over an unrelated project event with no webhook.
 	var consumed int64
