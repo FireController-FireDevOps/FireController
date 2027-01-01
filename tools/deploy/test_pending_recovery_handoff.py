@@ -253,9 +253,19 @@ class PendingRecoveryHandoffTests(unittest.TestCase):
         with patch.object(host.subprocess, "run", return_value=answer) as run:
             self.assertEqual(host.fence_deployment()["metadata"]["resourceVersion"], "8")
             host.fence_deployment()
-        bodies = [json.loads(call.args[0][call.args[0].index("-p") + 1]) for call in run.call_args_list]
+        self.assertEqual(run.call_count, 2)
+        bodies = []
+        for invocation in run.call_args_list:
+            command = invocation.args[0]
+            self.assertEqual(command[:-3], host.KUBECTL + ["patch", "deployment", host.DEPLOYMENT, "--type", "merge", "-p"])
+            self.assertEqual(command[-2:], ["-o", "json"])
+            body = json.loads(command[-3])
+            self.assertEqual(set(body), {"metadata"})
+            annotations = body["metadata"]["annotations"]
+            self.assertEqual(set(annotations), {"firecontroller.dev/rollout-fence"})
+            self.assertRegex(annotations["firecontroller.dev/rollout-fence"], r"^[0-9a-f]{32}$")
+            bodies.append(body)
         self.assertNotEqual(*bodies)
-        self.assertEqual(set(bodies[0]), {"metadata"})
 
     def test_extended_record_refuses_invalid_ambiguous_prior(self):
         common = {"candidate": self.c, "image": self.ic, "old_image": self.ib}
