@@ -10,6 +10,25 @@ import (
 	"time"
 )
 
+func TestCacheMaintenanceDueUsesLiteralPackDirectory(t *testing.T) {
+	cache := filepath.Join(t.TempDir(), "cache[1]")
+	if due, err := cacheMaintenanceDue(cache, time.Now()); due || err != nil {
+		t.Fatalf("absent packs: %v %v", due, err)
+	}
+	packs := filepath.Join(cache, "objects", "pack")
+	if err := os.MkdirAll(packs, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i <= cacheMaintenancePacks; i++ {
+		if err := os.WriteFile(filepath.Join(packs, fmt.Sprintf("test-%d.pack", i)), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if due, err := cacheMaintenanceDue(cache, time.Now()); !due || err != nil {
+		t.Fatalf("literal pack directory: %v %v", due, err)
+	}
+}
+
 func TestMaintainCachesRepacksOnlyIdleCachesAndKeepsPinnedHistory(t *testing.T) {
 	f := realFetch(t, false, false)
 	path := filepath.Join(f.source, "source.txt")
@@ -106,16 +125,13 @@ func TestForegroundFetchInterruptsCacheRepack(t *testing.T) {
 	wrapper := filepath.Join(t.TempDir(), "git")
 	// Hold only the background repack. The warm fetch should not have to
 	// wait for the maintenance deadline or try the network.
-	script := fmt.Sprintf(`#!%s
-import os,sys,time
+	script := fmt.Sprintf(`import os,sys,time
 if 'repack' in sys.argv:
  open(%q,'w').close()
  time.sleep(20)
 os.execv(%q,sys.argv)
-`, f.python, marker, f.manager.git)
-	if err := os.WriteFile(wrapper, []byte(script), 0700); err != nil {
-		t.Fatal(err)
-	}
+`, marker, f.manager.git)
+	writePythonFixtureLauncher(t, wrapper, f.python, script)
 	f.manager.git = wrapper
 	for i := 0; i <= cacheMaintenancePacks; i++ {
 		if err := os.WriteFile(filepath.Join(f.cache, "objects", "pack", fmt.Sprintf("test-%d.pack", i)), nil, 0600); err != nil {
