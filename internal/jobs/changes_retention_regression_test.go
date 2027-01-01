@@ -55,6 +55,10 @@ func TestChangesRetentionDurableDateAndWithdrawal(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			// TempDir inherits the umask. A lease refuses group-writable parents.
+			if err := os.Chmod(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
 			lease := filepath.Join(dir, "phase.lock")
 			if err := os.WriteFile(lease, nil, 0600); err != nil {
 				t.Fatal(err)

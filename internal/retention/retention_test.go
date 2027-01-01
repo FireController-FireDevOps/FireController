@@ -23,6 +23,10 @@ func retentionLeaseTestDir(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// TempDir inherits the umask. A lease refuses group-writable parents.
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
 	return dir
 }
 
