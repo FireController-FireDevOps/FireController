@@ -17,9 +17,16 @@ if [[ "$DOCS_ONLY" == true || "$RACE_MODE" == full ]]; then
 elif [[ "$RACE_MODE" == light && "$JOB_STATUS" == success && "$STACK_PR" == true ]]; then
     state=pending
     text="Quick checks passed on $merge; full checks still to run"
-    # Two events can test one merge at once. Keep a full verdict on it.
-    latest="$(timeout 20s gh api "repos/$GH_REPO/commits/$PR_HEAD/statuses?per_page=100" \
-        --jq "[.[] | select(.context == \"$context\")][0] | \"\(.state) \(.description)\"" 2>/dev/null || true)"
+    # Two events can test one merge at once. Keep a full verdict on it. If
+    # GitHub never answers, still report pending: a verdict is rarely there
+    # yet, and without a report the PR would never get its full run.
+    latest=""
+    for pause in 2 5 0; do
+        if latest="$(timeout 20s gh api "repos/$GH_REPO/commits/$PR_HEAD/statuses?per_page=100" \
+            --jq "[.[] | select(.context == \"$context\")][0] | \"\(.state) \(.description)\"")"; then break; fi
+        latest=""
+        sleep "$pause"
+    done
     if [[ "$latest" != pending* && "$latest" == *"$merge"* ]]; then exit 0; fi
 else
     exit 0 # Failed quick checks need a fix first.
