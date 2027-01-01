@@ -734,6 +734,9 @@ func TestCLIDriverCancelledAndPartialExecutionRetainsHonestEvidence(t *testing.T
 			if err != nil || record.StartedAt.IsZero() || record.FinishedAt.Before(record.StartedAt) {
 				t.Fatal("measured private capture window missing", err)
 			}
+			if interrupted := wantReason != ""; record.Capture.Interrupted != interrupted {
+				t.Fatal("the saved capture does not say whether its run was interrupted")
+			}
 			var complete int
 			if err := f.store.DB().QueryRow(`SELECT complete FROM review_runs r JOIN review_workspace w ON w.project_id=r.project_id AND w.snapshot_id=r.snapshot_id WHERE r.source='native-executor' AND r.channel='cli'`).Scan(&complete); err != nil || complete != 0 {
 				t.Fatal("incomplete result created completed browser coverage", err)

@@ -321,6 +321,12 @@ func (d *CLIDriver) Dispatch(ctx context.Context, operation reviewexec.Operation
 		exitCancel()
 	}
 	possibleStart := capture.Started
+	if capture.Started && executionErr != nil {
+		// Any execution error means the runner could not prove a clean end, so
+		// output that looks complete earns no coverage credit. Keep this with
+		// the raw capture, including across restart/replay.
+		capture.Interrupted = true
+	}
 	var processFailure *reviewprocess.Error
 	if errors.As(executionErr, &processFailure) && processFailure.OutcomeUnknown {
 		possibleStart = true
@@ -331,9 +337,7 @@ func (d *CLIDriver) Dispatch(ctx context.Context, operation reviewexec.Operation
 	}
 	// Local capture retention remains finite but survives caller cancellation.
 	retentionCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	// Any execution error means the runner could not prove a clean end, so
-	// output that looks complete earns no coverage credit.
-	retained, err := retainCLI(retentionCtx, d.captures, d.engine, d.manager, attempt, prepared.workspace, capture, started, finished, executionErr != nil)
+	retained, err := RetainCLI(retentionCtx, d.captures, d.engine, d.manager, attempt, prepared.workspace, capture, started, finished)
 	cancel()
 	failureReason := "capture_retention_failed"
 	if err != nil {
