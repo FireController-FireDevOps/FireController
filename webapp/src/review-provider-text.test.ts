@@ -2019,6 +2019,40 @@ describe('HTML finding structure', () => {
   });
 });
 
+describe('HTML finding literal punctuation and empty list layout', () => {
+  it.each(['!', '\\!'])('keeps literal punctuation before a generated link (%j)', (prefix) => {
+    const detail = '<li><div>' + prefix + '<a href="guide.md">Guide</a></div></li>';
+    const output = reviewProviderText(detail, '');
+    const expected = [
+      {
+        type: 'paragraph',
+        children: [
+          { type: 'text', value: '!' },
+          { type: 'link', url: 'guide.md', children: [{ type: 'text', value: 'Guide' }] },
+        ],
+      },
+    ];
+    for (const value of [output.full, output.rationale]) expect(fromMarkdown(value).children).toMatchObject(expected);
+  });
+
+  it('does not let an empty child list move its parent text outside the item', () => {
+    const detail = '<li><div>Steps:</div><ul><li><ul></ul>After</li><li>Next</li></ul></li>';
+    const output = reviewProviderText(detail, '');
+    const expected = [
+      { type: 'paragraph', children: [{ value: 'Steps:' }] },
+      {
+        type: 'list',
+        ordered: false,
+        children: [
+          { type: 'listItem', children: [{ type: 'paragraph', children: [{ value: 'After' }] }] },
+          { type: 'listItem', children: [{ type: 'paragraph', children: [{ value: 'Next' }] }] },
+        ],
+      },
+    ];
+    for (const value of [output.full, output.rationale]) expect(fromMarkdown(value).children).toMatchObject(expected);
+  });
+});
+
 describe('HTML finding thematic breaks and ordinary adjacent list boundaries', () => {
   const prose = (value: string) => ({ type: 'paragraph', children: [{ value }] });
   const item = (...children: unknown[]) => ({ type: 'listItem', children });

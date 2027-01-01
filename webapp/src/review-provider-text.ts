@@ -303,8 +303,13 @@ function markdownListEdge(block: ItemBlock | undefined, last: boolean): string {
   return listMarker.exec(block.text.slice(node.position.start.offset))?.[0].trimEnd().at(-1) ?? '';
 }
 
+function nonemptyBlock(block: ItemBlock): boolean {
+  return block.kind !== 'list' || block.items.length > 0;
+}
+
 function renderBlocks(blocks: ItemBlock[], depth = 0): string {
   if (depth > maxContainerDepth) throw new ReviewMarkdownBudgetExceeded();
+  blocks = blocks.filter(nonemptyBlock);
   let out = '';
   let previous: ItemBlock | undefined;
   let delimiter = '';
@@ -322,7 +327,7 @@ function renderBlocks(blocks: ItemBlock[], depth = 0): string {
         .map((item, index) => {
           const marker = block.ordered ? `${index + 1}${delimiter} ` : `${delimiter} `;
           const content = renderBlocks(item, depth + 1);
-          const firstBlock = item[0];
+          const firstBlock = item.find(nonemptyBlock);
           const leadingBreak =
             firstBlock?.kind === 'text' &&
             thematicBreak.test(firstBlock.text.split('\n', 1)[0]) &&
@@ -419,6 +424,8 @@ function unwrapHTMLItem(text: string): string {
     for (; nextCode < code.length && code[nextCode].start < from; nextCode++)
       misread = Math.max(misread, code[nextCode].end);
     if (href !== undefined) {
+      if (pending.endsWith('!') && !escapedMarker(pending, pending.length - 1))
+        pending = pending.slice(0, -1) + '\\!';
       pending += `[${label.replace(/[\\\x60*_[\]]/gu, (character) => '\\' + character)}](<${href}>)`;
       continue;
     }
