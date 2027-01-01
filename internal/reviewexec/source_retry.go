@@ -65,8 +65,6 @@ func WithSourceReadGroups(groups map[string]string) EngineOption {
 	return func(e *Engine) { e.sourceReadGroups = copy }
 }
 
-const sourceRetryTimingColumn = "timing_state TEXT NOT NULL DEFAULT 'proven' CHECK(timing_state IN ('proven','conservative'))"
-
 func sourceRetriesPresent(ctx context.Context, q EvidenceQuery) (bool, error) {
 	var version string
 	err := q.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key='schema:review_source_retries'`).Scan(&version)

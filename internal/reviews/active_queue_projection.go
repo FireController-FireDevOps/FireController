@@ -238,12 +238,6 @@ func activeQueueProjectedItems(ctx context.Context, tx *sql.Tx, project string, 
 	return items, len(pairs) > limit, nil
 }
 
-// Small isolated lifecycle tests use a complete GC statement only for proof
-// fixture setup. Retention always uses the explicitly bounded API above.
-const activeQueueProjectionGC = `DELETE FROM review_active_queue_versions
- WHERE project_id=?1 AND id=?2 AND NOT EXISTS (
- SELECT 1 FROM review_active_queue_snapshots WHERE project_id=?1 AND version_id=?2)`
-
 // Called after installing current references and queue membership in the same transaction.
 // A pull-fact change reuses the projection only when indexed exact membership
 // reads prove its position and eligibility unchanged.

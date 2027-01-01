@@ -272,8 +272,6 @@ const reviewTopologySelectionSQL = `
  AND d.prior_version IS t.prior_version AND d.queue_version IS t.queue_version
  )`
 
-const reviewTopologySelectionBoundariesSQL = reviewTopologyWindowsSQL + reviewTopologySelectionSQL
-
 // Emit both endpoints in one pass so SQLite can stream the intervals into
 // the boundary aggregate without materializing the full interval set.
 const reviewTopologyHistoryEdgesSQL = reviewTopologyWindowsSQL + ` WHERE w.project_id=?1` + reviewTopologySelectionSQL + `, relevant AS (

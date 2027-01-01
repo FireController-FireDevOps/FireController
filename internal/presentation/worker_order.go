@@ -6,7 +6,6 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
-	"strconv"
 	"strings"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
@@ -79,17 +78,6 @@ const ConfiguredWorkerPageSQL = `SELECT w.id,w.project_id,w.name,
  WHERE CAST(p.key AS INTEGER)>? AND (? OR NOT EXISTS(
   SELECT 1 FROM worker_retirements r WHERE r.project_id=w.project_id AND r.worker_id=w.id))
  ORDER BY CAST(p.key AS INTEGER) LIMIT ?`
-
-// WorkerOrderCTE and WorkerOrderTail retain the delivery projection contract.
-// The ordinary worker listing uses the bounded page selectors above.
-var WorkerOrderCTE = `WITH ordered_workers AS (
- SELECT w.id,w.project_id,w.name,COALESCE(CAST(p.key AS INTEGER),` + strconv.Itoa(UnconfiguredWorkerRank) + `) AS worker_rank
- FROM workers w LEFT JOIN json_each(?) p ON p.value=w.id WHERE w.project_id=?
-) `
-
-const WorkerOrderTail = ` WHERE (?='' OR (w.worker_rank,lower(w.name),w.id) >
- (SELECT worker_rank,lower(name),id FROM ordered_workers WHERE id=?))
- ORDER BY w.worker_rank,lower(w.name),w.id LIMIT ?`
 
 // WorkerOrderCursorKind binds a display walk to the exact configured sequence.
 // A changed sequence requires a fresh walk; legacy ID ordering is separate.

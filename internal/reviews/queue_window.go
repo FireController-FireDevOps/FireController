@@ -454,8 +454,6 @@ func savedQueueNodes(nodes []queueNode, configured []int64) []queueNode {
 	return result
 }
 
-const QueuePrioritySchema = `CREATE TABLE review_queue_priority (project_id TEXT PRIMARY KEY NOT NULL REFERENCES projects(id),revision INTEGER NOT NULL CHECK(revision>0),pulls_json TEXT NOT NULL)`
-
 type QueuePriority struct {
 	ProjectID     string  `json:"project_id"`
 	Revision      int64   `json:"revision"`

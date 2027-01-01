@@ -174,38 +174,6 @@ const QueueWindowCacheDomain = "review_queue_window_cache"
 
 const queueWindowEpochKey = "review:queue_window_epoch"
 
-// The epoch is advisory, never imported into a cursor. It exists in the
-// same SQLite transaction as retained facts, so readers pin both together
-// and never reuse a plan after an implicated write.
-func QueueWindowCacheSchemaSQL() []string {
-	const invalidate = ` BEGIN INSERT INTO metadata(key,value) VALUES('review:queue_window_epoch',lower(hex(randomblob(16))))
- ON CONFLICT(key) DO UPDATE SET value=excluded.value; END;`
-	var ddl []string
-	for _, table := range []string{"review_pull_versions", "review_retired_versions"} {
-		// Compact counters, findings and titles are read afresh for each
-		// selected page; they do not change the cached eligibility or order.
-		fields := "project_id,number,version_revision"
-		if table == "review_pull_versions" {
-			fields += ",state,head_sha,base_ref,base_sha,metadata_json"
-		}
-		ddl = append(ddl,
-			"CREATE TRIGGER "+table+"_window_update AFTER UPDATE OF "+fields+" ON "+table+invalidate,
-			"CREATE TRIGGER "+table+"_window_delete AFTER DELETE ON "+table+invalidate)
-	}
-	for _, table := range []string{"review_pull_memberships", "review_retired_memberships"} {
-		ddl = append(ddl,
-			"CREATE TRIGGER "+table+"_window_update AFTER UPDATE ON "+table+
-				` WHEN NEW.start_revision IS NOT OLD.start_revision OR NEW.version_revision IS NOT OLD.version_revision
- OR NEW.number IS NOT OLD.number OR NEW.project_id IS NOT OLD.project_id OR NEW.position IS NOT OLD.position
- OR OLD.end_revision IS NOT NULL OR NEW.end_revision IS NOT (
- SELECT revision+1 FROM review_workspace WHERE project_id=NEW.project_id)`+invalidate,
-			"CREATE TRIGGER "+table+"_window_delete AFTER DELETE ON "+table+invalidate,
-			"CREATE TRIGGER "+table+"_window_insert AFTER INSERT ON "+table+
-				` WHEN NEW.start_revision <= (SELECT revision FROM review_workspace WHERE project_id=NEW.project_id)`+invalidate)
-	}
-	return ddl
-}
-
 func queueWindowCacheEpoch(ctx context.Context, q HistoryQuery) (string, bool, error) {
 	var version, epoch sql.NullString
 	err := q.QueryRowContext(ctx, `SELECT (SELECT substr(value,1,2) FROM metadata WHERE key=?), (SELECT substr(value,1,33) FROM metadata WHERE key=?)`, "schema:"+QueueWindowCacheDomain, queueWindowEpochKey).Scan(&version, &epoch)

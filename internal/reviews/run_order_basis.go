@@ -15,55 +15,6 @@ import (
 // images and snapshots do not gain a logical order just because DDL exists.
 const RunOrderBasisDomain = "review_run_order_basis"
 
-func RunOrderBasisSchemaSQL() []string {
-	return []string{
-		`CREATE TABLE review_run_order_bases (
- project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
- pull_number INTEGER NOT NULL CHECK(pull_number BETWEEN 1 AND 2147483647),
- effective_revision INTEGER NOT NULL CHECK(effective_revision>0),
- prefix_end_order INTEGER NOT NULL CHECK(prefix_end_order>=-1),
- PRIMARY KEY(project_id,pull_number,effective_revision)
- );`,
-		// This independent ledger witnesses activation, including explicit physical resets.
-		// Historical continuation must never infer an activation from a derived lookup row.
-		`CREATE TABLE review_run_order_transitions (
- project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
- pull_number INTEGER NOT NULL CHECK(pull_number BETWEEN 1 AND 2147483647),
- effective_revision INTEGER NOT NULL CHECK(effective_revision>0),
- prefix_end_order INTEGER NOT NULL CHECK(prefix_end_order>=-1),
- PRIMARY KEY(project_id,pull_number,effective_revision)
- );`,
-		`CREATE TABLE review_worker_run_front (
- project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
- id TEXT NOT NULL,
- pull_number INTEGER NOT NULL CHECK(pull_number BETWEEN 1 AND 2147483647),
- start_revision INTEGER NOT NULL CHECK(start_revision>0),
- physical_order INTEGER NOT NULL CHECK(physical_order>=0),
- event_known INTEGER NOT NULL CHECK(event_known IN (0,1)),
- event_seconds INTEGER NOT NULL,
- event_nanos INTEGER NOT NULL CHECK(event_nanos BETWEEN 0 AND 999999999),
- PRIMARY KEY(project_id,id),
- CHECK(event_known=1 OR (event_seconds=0 AND event_nanos=0))
- );`,
-		`CREATE INDEX review_worker_run_chronological ON review_worker_run_front(
- project_id,pull_number,event_known DESC,event_seconds DESC,event_nanos DESC,physical_order DESC,id DESC
- );`,
-		`CREATE TABLE review_delivery_child_candidates (
- project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
- id TEXT NOT NULL,
- pull_number INTEGER NOT NULL CHECK(pull_number BETWEEN 1 AND 2147483647),
- PRIMARY KEY(project_id,id)
- );`,
-		`CREATE INDEX review_delivery_child_candidates_pull ON review_delivery_child_candidates(project_id,pull_number,id);`,
-		`CREATE TABLE review_worker_run_totals (
- project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
- pull_number INTEGER NOT NULL CHECK(pull_number BETWEEN 1 AND 2147483647),
- count INTEGER NOT NULL CHECK(typeof(count)='integer' AND count>0),
- PRIMARY KEY(project_id,pull_number)
- );`,
-	}
-}
-
 type runOrderBasis struct {
 	revision       int64
 	prefixEndOrder int64

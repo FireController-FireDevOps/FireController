@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"strings"
 )
 
 const CurrentNonworkerFrontDomain = "review_current_nonworker_front"
@@ -12,33 +11,6 @@ const CurrentNonworkerFrontDomain = "review_current_nonworker_front"
 // Limit only the one-time lazy enrollment of a retained pull. Once enrolled,
 // the index follows ordinary bounded writes; retained history has no run cap.
 const currentNonworkerFrontEnrollLimit = 512
-
-func CurrentNonworkerFrontSchemaSQL() []string {
-	return []string{
-		`CREATE TABLE review_nonworker_front_pulls (
- project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
- pull_number INTEGER NOT NULL CHECK(pull_number BETWEEN 1 AND 2147483647),
- indexed INTEGER NOT NULL CHECK(indexed IN (0,1)),
- PRIMARY KEY(project_id,pull_number)
- );`,
-		`CREATE TABLE review_nonworker_run_front (
- project_id TEXT NOT NULL,
- pull_number INTEGER NOT NULL,
- id TEXT NOT NULL,
- start_revision INTEGER NOT NULL CHECK(start_revision>0),
- physical_order INTEGER NOT NULL CHECK(physical_order>=0),
- event_known INTEGER NOT NULL CHECK(event_known IN (0,1)),
- event_seconds INTEGER NOT NULL,
- event_nanos INTEGER NOT NULL CHECK(event_nanos BETWEEN 0 AND 999999999),
- PRIMARY KEY(project_id,id),
- FOREIGN KEY(project_id,pull_number) REFERENCES review_nonworker_front_pulls(project_id,pull_number) ON DELETE CASCADE,
- CHECK(event_known=1 OR (event_seconds=0 AND event_nanos=0))
- );`,
-		`CREATE INDEX review_nonworker_run_chronological ON review_nonworker_run_front(
- project_id,pull_number,event_known DESC,event_seconds DESC,event_nanos DESC,physical_order DESC,id DESC
- );`,
-	}
-}
 
 func currentNonworkerFrontInstalled(ctx context.Context, q HistoryQuery) (bool, error) {
 	var enabled bool
@@ -136,21 +108,6 @@ func enrollCurrentNonworkerFront(ctx context.Context, q activityIndexWriter, pro
 		}
 	}
 	return true, nil
-}
-
-func checkCurrentNonworkerFront(ctx context.Context, conn *sql.Conn) error {
-	for _, definition := range CurrentNonworkerFrontSchemaSQL() {
-		parts := strings.Fields(definition)
-		var retained string
-		err := conn.QueryRowContext(ctx, `SELECT sql FROM sqlite_schema WHERE type=? AND name=?`, strings.ToLower(parts[1]), parts[2]).Scan(&retained)
-		if errors.Is(err, sql.ErrNoRows) || err == nil && retained != strings.TrimSuffix(definition, ";") {
-			return historyInconsistent()
-		}
-		if err != nil {
-			return err
-		}
-	}
-	return ValidateCurrentNonworkerFront(ctx, conn)
 }
 
 // ValidateCurrentNonworkerFront compares selected rows with the authoritative

@@ -9,36 +9,6 @@ import (
 
 const ActivityIndexDomain = "review_activity_index"
 
-// ActivityIndexSchemaSQL is independently versioned: older signed artifacts
-// must keep their original physical layout during inspection and restore.
-func ActivityIndexSchemaSQL() []string {
-	return []string{
-		`CREATE TABLE review_activity_current (
- project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
- kind TEXT NOT NULL CHECK(kind IN ('run','attempt')),
- source TEXT NOT NULL,
- identity TEXT NOT NULL,
- pull_number INTEGER NOT NULL CHECK(pull_number>0),
- finish_seconds INTEGER,
- finish_nanos INTEGER,
- channel TEXT NOT NULL CHECK(channel IN ('hosted','cli')),
- classification TEXT NOT NULL CHECK(classification IN ('complete','incomplete','failed','held','interrupted','unproven','undated')),
- PRIMARY KEY(project_id,kind,source,identity),
- CHECK((classification='undated' AND finish_seconds IS NULL AND finish_nanos IS NULL) OR
-       (classification<>'undated' AND finish_seconds IS NOT NULL AND finish_nanos IS NOT NULL AND finish_nanos BETWEEN 0 AND 999999999))
- );`,
-		`CREATE INDEX review_activity_project_time ON review_activity_current(project_id,kind,finish_seconds,finish_nanos) WHERE finish_seconds IS NOT NULL`,
-		`CREATE INDEX review_activity_pull_time ON review_activity_current(project_id,kind,pull_number,finish_seconds,finish_nanos) WHERE finish_seconds IS NOT NULL`,
-		`CREATE TABLE review_activity_undated (
- project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
- kind TEXT NOT NULL CHECK(kind IN ('run','attempt')),
- pull_number INTEGER NOT NULL CHECK(pull_number>=0),
- count INTEGER NOT NULL CHECK(count>0),
- PRIMARY KEY(project_id,kind,pull_number)
- );`,
-	}
-}
-
 type activityIndexWriter interface {
 	HistoryQuery
 	ExecContext(context.Context, string, ...any) (sql.Result, error)

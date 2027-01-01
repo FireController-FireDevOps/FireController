@@ -443,23 +443,6 @@ func ValidateDeliverySnapshotLinks(ctx context.Context, q HistoryQuery) error {
 // storage read. Backup inventory uses this distinction when classifying errors.
 var ErrQueueMembershipInconsistent = errors.New("retained queue membership is inconsistent")
 
-// ValidateInlineQueueConfigurationSnapshot checks an unstamped predecessor
-// without accessing membership tables absent from that layout.
-func ValidateInlineQueueConfigurationSnapshot(ctx context.Context, q HistoryQuery) error {
-	var hasReference bool
-	err := q.QueryRowContext(ctx, `SELECT EXISTS(
- SELECT 1 FROM (
- SELECT CASE WHEN json_valid(body_json) THEN CASE WHEN json_type(body_json,'$.queue')='text'
- THEN json_extract(body_json,'$.queue') END END AS queue FROM review_execution_config
- )
- WHERE length(queue)=64 AND length(CAST(queue AS BLOB))=64 AND queue NOT GLOB '*[^0-9a-fA-F]*'
-)`).Scan(&hasReference)
-	if err == nil && hasReference {
-		return ErrQueueMembershipInconsistent
-	}
-	return err
-}
-
 func ValidateQueueMembershipSnapshot(ctx context.Context, q HistoryQuery, configurations bool) error {
 	rows, err := q.QueryContext(ctx, `SELECT id,queue_json FROM review_queue_versions`)
 	if err != nil {
