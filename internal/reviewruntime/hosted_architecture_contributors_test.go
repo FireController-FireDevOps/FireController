@@ -35,7 +35,7 @@ func hostedRetainGroupedArchitecture() string {
 }
 
 func TestRetainHostedOptionalArchitectureKeepsPrimary(t *testing.T) {
-	for _, mode := range []string{"same comparison", "different comparison", "comparison not declared", "quoted architecture", "foreign reviewer", "ledger-incompatible title"} {
+	for _, mode := range []string{"same comparison", "different comparison", "comparison not declared", "quoted architecture", "foreign reviewer", "ledger-incompatible title", "long title"} {
 		t.Run(mode, func(t *testing.T) {
 			f, captures, attempt, record := hostedRetainFixture(t, false)
 			primary := record.Snapshot.Reviews[0]
@@ -52,7 +52,9 @@ func TestRetainHostedOptionalArchitectureKeepsPrimary(t *testing.T) {
 			case "foreign reviewer":
 				contributor.Author.ID++
 			case "ledger-incompatible title":
-				section = strings.Replace(section, "Keep receipt ordering explicit in this compatibility note.", strings.Repeat("記", 180), 1)
+				section = strings.Replace(section, "Keep receipt ordering explicit in this", "Keep receipt ordering\u0085explicit in this", 1)
+			case "long title":
+				section = strings.Replace(section, "<div>Keep", "<div>"+strings.Repeat("記", 180)+" Keep", 1)
 			}
 			contributor.Body = section
 			if mode != "comparison not declared" {
@@ -74,7 +76,7 @@ func TestRetainHostedOptionalArchitectureKeepsPrimary(t *testing.T) {
 				len(c.Review.Findings) == 0 || c.Review.Findings[0].Title != "Preserve exact evidence." {
 				t.Fatal("primary proof and finding changed")
 			}
-			if mode != "same comparison" {
+			if mode != "same comparison" && mode != "long title" {
 				if !reflect.DeepEqual(c.Hosted.ReviewIDs, []int64{primary.ID}) || len(c.Review.Findings) != 1 ||
 					c.FinishedAt != primary.SubmittedAt.Format(time.RFC3339Nano) {
 					t.Fatalf("unsupported supplemental row changed primary: %+v", c.Hosted)
