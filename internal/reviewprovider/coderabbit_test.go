@@ -260,6 +260,11 @@ func TestCLIReviewFindingAndFileBounds(t *testing.T) {
 		complete["reviewedFiles"] = []string{path}
 		requireCLIInvalid(t, cliJSONLines(t, cliContextEvent(), complete), 0, syntheticCLIContext)
 	}
+	longest := cliFindingEvent()
+	longest["comment"] = strings.Repeat("\n\"", MaxFindingDetailBytes/2)
+	if result, err := ParseCLIReview(cliJSONLines(t, cliContextEvent(), longest, cliCompleteEvent(1)), 0, syntheticCLIContext); err != nil || len(result.Findings) != 1 || len(result.Findings[0].Detail) != MaxFindingDetailBytes {
+		t.Fatal("longest finding text not kept", err)
+	}
 	for key, value := range map[string]any{"title": strings.Repeat("x", MaxFindingTitleBytes+1), "comment": strings.Repeat("🔥", MaxFindingDetailBytes/4+1), "startLine": 6, "severity": "bad\x00level"} {
 		finding := cliFindingEvent()
 		finding[key] = value

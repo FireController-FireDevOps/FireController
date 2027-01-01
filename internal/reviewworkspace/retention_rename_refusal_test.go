@@ -3,6 +3,7 @@ package reviewworkspace
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -170,5 +171,43 @@ func TestPruneContinuesPastARetiredTreeItCannotRemove(t *testing.T) {
 	}
 	if _, err := os.Lstat(stuck); err != nil {
 		t.Fatal("the stuck tree vanished", err)
+	}
+}
+
+// A full sweep's worth of refused checkouts must not hold back the rest for ever,
+// and must be tried again once the others have had their turn.
+func TestPruneReachesCheckoutsBehindASweepOfRefusals(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "isolated")
+	workspaces := filepath.Join(root, "workspaces")
+	for _, path := range []string{root, filepath.Join(root, "repositories"), workspaces} {
+		if err := os.Mkdir(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range 20 {
+		if err := os.Mkdir(filepath.Join(workspaces, fmt.Sprintf("review_attempt_%032x", i)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m := &Manager{root: root}
+	refused, blocked := map[string]bool{}, true
+	sweep := func() (int, error) {
+		return m.pruneWithRename(t.Context(), func(context.Context, string) (bool, error) { return true, nil }, func(r *os.Root, name, target string) error {
+			if blocked && (len(refused) < 16 || refused[name]) {
+				refused[name] = true
+				return &os.LinkError{Op: "rename", Old: name, New: target, Err: os.ErrPermission}
+			}
+			return r.Rename(name, target)
+		})
+	}
+	if n, err := sweep(); n != 0 || !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("first sweep removed=%d err=%v", n, err)
+	}
+	if n, err := sweep(); n != 4 || err != nil {
+		t.Fatalf("checkouts behind sixteen refusals: removed=%d err=%v", n, err)
+	}
+	blocked = false
+	if n, err := sweep(); n != 16 || err != nil {
+		t.Fatalf("released checkouts: removed=%d err=%v", n, err)
 	}
 }

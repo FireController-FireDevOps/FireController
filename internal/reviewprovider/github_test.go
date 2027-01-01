@@ -1134,3 +1134,20 @@ func TestGitHubPaginationAcceptsThreeAdjacentPagesOnOriginalCollection(t *testin
 		}
 	}
 }
+
+func TestPullWithTerminalTimeKeepsOnlyAUsableClosure(t *testing.T) {
+	for closed, want := range map[string]string{`null`: "", `"not a time"`: "", `"2026-10-01T09:00:11Z"`: "2026-10-01T09:00:11Z"} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"title":"Closed","number":2,"state":"closed","merged":false,"head":{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","repo":null},"base":{"sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","ref":"main","repo":{"id":20,"full_name":"owner/repo","default_branch":"main"}},"changed_files":4,"closed_at":` + closed + `}`))
+		}))
+		pull, at, err := testGitHub(server, "synthetic").PullWithTerminalTime(t.Context(), "owner/repo", 2)
+		server.Close()
+		if err != nil || at != want || pull.ClosedAt != want {
+			t.Errorf("closed at %s: %q, %+v, %v", closed, at, pull, err)
+		}
+		wire, _ := json.Marshal(pull)
+		if _, err := ValidateHistoryFacts("pull", wire); err != nil {
+			t.Errorf("closed at %s: the pull cannot be stored: %v", closed, err)
+		}
+	}
+}

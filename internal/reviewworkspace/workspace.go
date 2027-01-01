@@ -45,6 +45,7 @@ func (e *operationalError) Unwrap() error { return e.cause }
 // Manager owns its private workspace layout and a resolved operator Git executable.
 type Manager struct {
 	pruning   atomic.Bool
+	refused   map[string]bool // checkouts to pass over until a sweep finishes; owned by pruning
 	root      string
 	git       string
 	env       []string
