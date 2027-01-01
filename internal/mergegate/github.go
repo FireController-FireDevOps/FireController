@@ -76,6 +76,9 @@ type GitHubApp struct {
 	credentials   map[string]installationCredential
 	actor         statusCreator
 	unknownWrites map[string]unknownWrite
+	// waits is when GitHub accepts requests for a repository again after a
+	// rate limit. Asking sooner is refused and can get the App blocked.
+	waits map[string]time.Time
 }
 
 type unknownWrite struct {
@@ -125,6 +128,7 @@ func NewGitHubApp(appID int64, installations map[string]int64, privateKeyPEM []b
 		slot:          make(chan struct{}, 1),
 		credentials:   make(map[string]installationCredential),
 		unknownWrites: make(map[string]unknownWrite),
+		waits:         make(map[string]time.Time),
 	}, nil
 }
 
@@ -178,6 +182,9 @@ func (a *GitHubApp) Publish(ctx context.Context, repo string, check Check) error
 	}
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if until := a.waits[repo]; a.now().Before(until) {
+		return fmt.Errorf("GitHub merge gate is rate limited until %s", until.UTC().Format(time.RFC3339))
 	}
 	if err := a.installationToken(ctx, repo); err != nil {
 		return err
@@ -521,6 +528,10 @@ func (a *GitHubApp) appRequest(ctx context.Context, method, path string, input, 
 		delete(a.credentials, a.credential.repository)
 		a.credential = installationCredential{}
 	}
+	if status == http.StatusForbidden || status == http.StatusTooManyRequests {
+		seconds := min(reviewprovider.RetryAfterSeconds(headers, a.now()), int64(time.Hour/time.Second))
+		a.waits[a.credential.repository] = a.now().Add(time.Duration(seconds) * time.Second)
+	}
 	return status, headers, err
 }
 
@@ -552,7 +563,7 @@ func (a *GitHubApp) request(ctx context.Context, method, path, bearer string, in
 	}
 	defer response.Body.Close()
 	if response.StatusCode != expectedStatus {
-		return response.StatusCode, nil, fmt.Errorf("GitHub merge gate API returned HTTP %d", response.StatusCode)
+		return response.StatusCode, response.Header, fmt.Errorf("GitHub merge gate API returned HTTP %d", response.StatusCode)
 	}
 	data, err := io.ReadAll(io.LimitReader(response.Body, githubBodyLimit+1))
 	if err != nil || len(data) > githubBodyLimit || json.Unmarshal(data, output) != nil {
