@@ -175,6 +175,36 @@ func TestMergeGateHoldsOnlyTheReceiverOfRoutedWork(t *testing.T) {
 	}
 }
 
+// The source PR passes the whole gate once its own review is settled, whatever
+// the receiver has decided.
+func TestMergeGatePassesAfterRoutingItsLastFindingOut(t *testing.T) {
+	f, a, id := routeFixture(t, 1)
+	routeCreate(t, f, id, "gate-last-route", routeRequest(0, 0, 4))
+	source := func() string {
+		t.Helper()
+		project, err := f.e.MergeGateProject(t.Context(), attemptProject)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var reason string
+		err = f.e.readAdmission(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+			reason, err = mergeGatePullReviewReason(ctx, tx, project, Policy{RequiredChannels: []string{"cli"}}, 2)
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return reason
+	}
+	if got := source(); got == "" {
+		t.Fatal("an unfinished review passed")
+	}
+	coverageFinalize(t, f, a, id, 1)
+	if got := source(); got != "" {
+		t.Fatalf("the routed finding still holds its source: %q", got)
+	}
+}
+
 func TestMergeGateHoldTextNamesEveryReason(t *testing.T) {
 	seen := map[string]bool{}
 	for _, reason := range []string{"review_rounds_pending", "review_evidence_pending", "review_operation_pending", "routed_findings_pending",
