@@ -317,10 +317,25 @@ async function replaySetup(page) {
   });
 }
 
+export async function replayClockTick(page, pending) {
+  const drain = async () => {
+    for (let i = 0; pending.size && i < 100; ++i) await page.waitForTimeout(50);
+    need(!pending.size);
+  };
+  await page.clock.fastForward(500);
+  await page.waitForTimeout(60);
+  await drain();
+  await page.clock.fastForward(29500);
+  await page.waitForTimeout(100);
+  await drain();
+}
+
 async function replay(page, name, record, observe) {
   await page.waitForFunction(() => typeof window.feedTraffic === 'function');
   const pending = new Set();
-  const start = (request) => pending.add(request);
+  const start = (request) => {
+    if (!new URL(request.url()).pathname.endsWith('/stream')) pending.add(request);
+  };
   const finish = (request) => pending.delete(request);
   page.on('request', start);
   page.on('requestfinished', finish);
@@ -329,12 +344,7 @@ async function replay(page, name, record, observe) {
     for (let tick = 0; tick < 20; ++tick) {
       const snapshot = busy && tick % 2 === 0 ? await observe() : undefined;
       await page.evaluate((event) => window.feedTraffic(event), { busy, snapshot });
-      await page.clock.fastForward(500);
-      await page.waitForTimeout(60);
-      await page.clock.fastForward(29500);
-      await page.waitForTimeout(100);
-      for (let i = 0; pending.size && i < 100; ++i) await page.waitForTimeout(50);
-      need(!pending.size);
+      await replayClockTick(page, pending);
     }
     await record(name, busy ? 'review-replay-600s' : 'idle-replay-600s');
   }

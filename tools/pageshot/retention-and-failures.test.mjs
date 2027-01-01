@@ -6,7 +6,8 @@ import path from 'node:path';
 import test from 'node:test';
 import { observeFailures } from './capture.mjs';
 import { prune } from './retention.mjs';
-import { streamMeter, transferredBody } from './traffic.mjs';
+import { streamMeter, transferredBody, replayClockTick } from './traffic.mjs';
+import { slowPhone } from './first-visit.mjs';
 import { openStream } from './traffic-events.mjs';
 
 test('the stream sampler uses the project and session issued at sign-in', async (t) => {
@@ -30,6 +31,56 @@ test('the stream sampler uses the project and session issued at sign-in', async 
   });
   await openStream({ origin, project: 'handle', token: 'test', instance: 'test' });
   assert.equal(seen, 3);
+});
+
+test('the stream sampler cancels rejected response bodies', async (t) => {
+  for (const phase of ['snapshot', 'stream']) {
+    await t.test(phase, async (sub) => {
+      let seen = 0, cancelled = 0;
+      sub.mock.method(globalThis, 'fetch', async (_url, options) => {
+        seen++;
+        if (seen === 1) {
+          const session = JSON.parse(options.body).session_id;
+          return Response.json({ project_id: 'project_1', instance_id: 'test', session_id: session,
+            allow_writes: false, can_edit_presentation: false }, {
+            headers: { 'Set-Cookie': '__Host-fc-browser-' + session + '=sample; Path=/; Secure' },
+          });
+        }
+        if (seen === 2 && phase === 'stream') return Response.json({ event_cursor: 'start' });
+        const body = new ReadableStream({ cancel() { cancelled++; } });
+        return new Response(body, { status: phase === 'snapshot' ? 503 : 200, headers: { 'Content-Type': 'text/plain' } });
+      });
+      await assert.rejects(openStream({ origin: 'https://controller.example', project: 'handle', token: 'test', instance: 'test' }));
+      assert.equal(cancelled, 1);
+      assert.equal(seen, phase === 'snapshot' ? 2 : 3);
+    });
+  }
+});
+
+test('the inbox useful-content selector includes the no-worker chooser', async () => {
+  let selector;
+  await slowPhone({ addInitScript: async (_fn, value) => { selector = value; } }, { send: async () => {} }, 'inbox');
+  assert.match(selector, /data-reading-ready="true"/);
+  assert.match(selector, /section\.panel\.empty > h3/);
+});
+
+test('a replay tick drains pending finite reads before the next clock jump', async () => {
+  const pending = new Set(), advances = [];
+  let waits = 0;
+  const page = {
+    clock: { async fastForward(ms) {
+      assert.equal(pending.size, 0, 'clock jumped while a finite read was still pending');
+      advances.push(ms);
+      pending.add('finite');
+      waits = 0;
+    }},
+    async waitForTimeout() {
+      if (++waits >= 3) pending.clear();
+    },
+  };
+  await replayClockTick(page, pending);
+  assert.deepEqual(advances, [500, 29500]);
+  assert.equal(pending.size, 0);
 });
 
 const old = new Date(Date.now() - 3600e3);

@@ -45,6 +45,14 @@ def proof_instant(value):
     return datetime.datetime.strptime(value, fmt).replace(tzinfo=datetime.timezone.utc)
 
 
+class ProofDeadlineBudget(unittest.TestCase):
+    def test_startup_delay_consumes_the_actual_remaining_budget(self):
+        now = datetime.datetime(2027, 1, 1, 12, 3, tzinfo=datetime.timezone.utc)
+        deadline = now.replace(hour=14, minute=0)
+        self.assertEqual(restore_proof.proof_stop_at(deadline, now, 100), 100 + 117 * 60 - 120)
+        self.assertEqual(restore_proof.proof_stop_at(now, now, 100), 100 - 120)
+
+
 class UTCArgumentCompatibility(unittest.TestCase):
     def test_running_proof_accepts_trimmed_microseconds(self):
         second = datetime.datetime(2026, 12, 28, 1, 39, 25, tzinfo=datetime.timezone.utc)
