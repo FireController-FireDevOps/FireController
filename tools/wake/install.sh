@@ -51,9 +51,16 @@ WantedBy=default.target
 EOF
 unit_changed=1
 if cmp -s "$unit.new" "$unit"; then unit_changed=0; fi
+manager_reachable=0
+if systemctl --user show-environment >/dev/null 2>&1; then manager_reachable=1; fi
+if [ "$unit_changed" = 1 ] && [ "$manager_reachable" = 0 ]; then
+  rm -f -- "$unit.new"
+  echo "fc-wake: changed unit not applied; user service manager unreachable. Restore access to the user service manager and rerun the installer." >&2
+  exit 1
+fi
 mv "$unit.new" "$unit"
 
-if systemctl --user show-environment >/dev/null 2>&1; then
+if [ "$manager_reachable" = 1 ]; then
   systemctl --user daemon-reload
   systemctl --user enable fc-wake.service
   systemctl --user restart fc-wake.service
@@ -65,7 +72,7 @@ fi
 # control socket ($XDG_RUNTIME_DIR/systemd/private) was replaced by a dead
 # socket file and there is no user D-Bus to fall back on. The manager still
 # supervises the service, so stop the old helper and let Restart=always start
-# the new binary. A changed unit file waits for a daemon-reload or WSL restart.
+# the new binary, only when the loaded unit's configuration is unchanged.
 uid=$(id -u)
 manager="/sys/fs/cgroup/user.slice/user-$uid.slice/user@$uid.service"
 pids=""
@@ -102,6 +109,3 @@ while :; do
   sleep 2
   waited=$((waited + 2))
 done
-if [ "$unit_changed" = 1 ]; then
-  echo "fc-wake: the unit file changed and applies after systemctl --user daemon-reload or the next WSL restart" >&2
-fi
