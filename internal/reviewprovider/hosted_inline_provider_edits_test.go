@@ -107,6 +107,7 @@ func TestHostedInlineProviderFooterBoundsGeneratedSource(t *testing.T) {
 		reply + "\n\n✅ Confirmed as addressed by @synthetic-author\n\n" + comment,
 		reply + "\n\n✅ Assessed as accepted",
 		comment + "\n\nAny later provider prose, **even bold**.",
+		comment + "\n\n✅ Addressed\n\n```text\nunfinished example",
 	} {
 		got := hfWant(t, hfNew(t, []string{hfInline(1) + "\n\n_Source: Path instructions_\n\n" + edit}, ""), true, 1)
 		if got.Findings[0].Detail != hfInline(1) || got.Findings[0].Title != "Retain the envelope." {

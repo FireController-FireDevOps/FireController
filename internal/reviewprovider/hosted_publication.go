@@ -698,7 +698,7 @@ func publicationSplitActionableCount(snapshot HostedPublicationSnapshot, result 
 			}
 			delete(linked, finding.Fingerprint)
 		}
-	} else if !hostedInlineCountMatches(result.Roots, listed) {
+	} else if linkCount != 0 || !hostedInlineCountMatches(result.Roots, listed) {
 		return 0, false
 	}
 	batchIDs := map[int64]bool{}

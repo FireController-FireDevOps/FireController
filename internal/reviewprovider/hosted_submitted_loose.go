@@ -16,6 +16,7 @@ import (
 // ignored. Wording and block order are not facts and are ignored.
 
 var looseSelectedHeader = regexp.MustCompile(`Files selected for processing: (0|[1-9][0-9]{0,4})$`)
+var looseActionable = regexp.MustCompile(`^(?:\*\*|__|<[^<>]*>)*Actionable comments\b.*[0-9]`)
 var looseTag = regexp.MustCompile(`<[^<>]*>`)
 
 // parseSubmittedReviewLoose returns count -1 when the review states no
@@ -88,6 +89,9 @@ func parseSubmittedReviewLoose(body, head string) (run string, count int, select
 			}
 			count = read
 			counts++
+		} else if looseActionable.MatchString(publicationHeadingMark.ReplaceAllString(line.text, "")) {
+			// A count stated in new words must not read as no count at all.
+			return "", -1, nil, false
 		}
 		if match := looseSelectedHeader.FindStringSubmatch(strings.TrimSpace(looseTag.ReplaceAllString(line.text, ""))); match != nil && strings.HasPrefix(line.text, "<summary>") {
 			if selected != nil {
@@ -100,7 +104,7 @@ func parseSubmittedReviewLoose(body, head string) (run string, count int, select
 			}
 			selected = map[string]bool{}
 			for j := i + 1; j < end; j++ {
-				if lines[j].hidden {
+				if lines[j].hidden || lines[j].quote != 0 {
 					continue
 				}
 				if path := standingFile.FindStringSubmatch(lines[j].text); path != nil {
@@ -113,7 +117,6 @@ func parseSubmittedReviewLoose(body, head string) (run string, count int, select
 			if total == 0 || len(selected) != total {
 				return "", -1, nil, false
 			}
-			i = end
 		}
 	}
 	// The review-status footer proves the body was not cut short; only a
