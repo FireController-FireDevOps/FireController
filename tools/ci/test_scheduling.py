@@ -11,7 +11,7 @@ WORKFLOW_SUPERSESSION = """concurrency:
   group: firecontroller-ci-${{ github.event_name }}-${{ github.ref }}${{ github.event.action == 'ready_for_review' && '-ready' || '' }}
   cancel-in-progress: ${{ github.event_name != 'push' }}
 """
-STACK_GATE_NAME = "${{ github.event_name == 'pull_request' && github.base_ref != 'main' && github.base_ref != 'develop' && (needs.changes.outputs.race_mode == 'light' || needs.changes.outputs.race_mode == 'scoped' || needs.changes.outputs.race_mode == 'draft' || needs.changes.outputs.docs_only == 'true') && 'stack-validate' || 'validate' }}"
+STACK_GATE_NAME = "${{ github.event_name == 'pull_request' && github.base_ref != 'main' && github.base_ref != 'develop' && 'stack-validate' || 'validate' }}"
 PROTECTED_DOCS_ONLY = "      docs_only: ${{ (github.event_name == 'pull_request' && (github.base_ref == 'main' || github.base_ref == 'develop')) && 'false' || steps.select.outputs.docs_only }}"
 
 DOWNSTREAM_ADMISSION = "!cancelled() && needs.changes.result == 'success' && needs.changes.outputs.docs_only != 'true'"
