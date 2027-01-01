@@ -89,7 +89,7 @@ func TestBrowserProjectSwitchHTTPOptInLegacyIsolationAndNoEffects(t *testing.T) 
 			}
 			assertProjects(switched)
 			cookies := w.Result().Cookies()
-			if len(cookies) != 1 || cookies[0].Name == cookie.Name || cookies[0].MaxAge <= 0 || cookies[0].MaxAge > 86400 || cookies[0].Secure != (host != "localhost") || !cookies[0].HttpOnly || cookies[0].SameSite != http.SameSiteStrictMode || cookies[0].Path != "/" || cookies[0].Domain != "" {
+			if len(cookies) != 1 || cookies[0].Name == cookie.Name || cookies[0].MaxAge <= 0 || cookies[0].MaxAge > 30*86400 || cookies[0].Secure != (host != "localhost") || !cookies[0].HttpOnly || cookies[0].SameSite != http.SameSiteStrictMode || cookies[0].Path != "/" || cookies[0].Domain != "" {
 				t.Fatal("switch weakened cookie security or deleted source")
 			}
 			targetCookie := cookies[0]

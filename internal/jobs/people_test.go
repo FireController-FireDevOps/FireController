@@ -402,7 +402,8 @@ func TestPeopleUpgradeKeepsQuestionsAndSplitsLogins(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Kim's login had said "I'm Sam".
-	exec(`UPDATE user_logins SET user_id=?,linked_at='2027-01-01T00:00:00Z' WHERE principal_id=?`, sam, kimPrincipal)
+	exec(`UPDATE user_logins SET linked_at='2026-12-21T00:00:00Z' WHERE principal_id=?`, samPrincipal)
+	exec(`UPDATE user_logins SET user_id=?,linked_at='2026-12-22T00:00:00Z' WHERE principal_id=?`, sam, kimPrincipal)
 	exec(`DELETE FROM users WHERE name='Kim'`)
 	// Names the version before allowed.
 	for id, name := range map[string]string{"user_a": "sam 2", "user_b": "SAM", "user_c": "Everyone"} {

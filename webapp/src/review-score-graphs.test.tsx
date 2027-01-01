@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { compactCss } from './css-source.test-support';
 import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { ReviewLevelledOffLine, ReviewScoreGraphs, roundScores, sinceMajor } from './review-score-graphs';
@@ -233,6 +235,41 @@ describe('review score graphs', () => {
     expect(cli).toMatch(/score-minor" style="flex-grow:2".*score-trivial" style="flex-grow:1"/u);
     expect(cli).not.toContain('class="score-major"');
     expect([...cli.matchAll(/<b>(.)<\/b>/gu)].map(([, text]) => text)).toEqual(['?', '0']);
+  });
+
+  it('keeps stacked severity boundaries and totals proportional, including a one-point segment', () => {
+    const html = renderToStaticMarkup(
+      <ReviewScoreGraphs
+        runs={[
+          run('mixed', '2026-12-01T00:00:00Z', severity(4, 5, 1)),
+          run('single', '2026-12-02T00:00:00Z', severity(0, 0, 1)),
+          run('high', '2026-12-03T00:00:00Z', severity(8, 0, 0)),
+        ]}
+        channelTotals={{ hosted: 0, cli: 3, subagent: 0, manual: 0 }}
+        partial={false}
+        findings={() => null}
+      />,
+    );
+    expect(html).toContain('review-score-grid" style="bottom:50%"');
+    expect(html).toContain('review-score-bar" style="height:77.5%"');
+    expect(html).toMatch(
+      /score-major" style="flex-grow:20".*score-minor" style="flex-grow:10".*score-trivial" style="flex-grow:1"/u,
+    );
+    expect(html).toContain('review-score-bar" style="height:2.5%"');
+    expect(html).toContain('review-score-bar" style="height:100%"');
+
+    // The flex weights must distribute all of the plotted height, rather than
+    // sharing space with gaps or minimum sizes. The painted separator is not
+    // part of layout and leaves the colour visible on a tiny upper segment.
+    const css = compactCss(readFileSync(new URL('./review-history.css', import.meta.url), 'utf8'));
+    const bar = css.split('.review-score-bar{')[1]!.split('}')[0];
+    const segment = css.split('.review-score-bar i{')[1]!.split('}')[0];
+    const separator = css.split('.review-score-bar i+i{')[1]?.split('}')[0];
+    expect(bar).toContain('gap:0;');
+    expect(bar).toContain('min-height:0;');
+    expect(segment).toContain('flex:0 0 0;');
+    expect(segment).toContain('min-height:0');
+    expect(separator).toBe('box-shadow:inset 0 -1px 0 color-mix(in srgb,var(--score-bed) 55%,transparent)');
   });
 
   it('counts the rounds since the last major, stopping at one it can not judge', () => {

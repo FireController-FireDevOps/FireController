@@ -125,6 +125,31 @@ it('shows the goal, the areas and the big pieces with live numbers', () => {
   expect(html).not.toMatch(/Fly|Old:|Only the words/u);
 });
 
+it('keeps short map states beside the title and long states on their own line', () => {
+  const goalState = 'The project is making steady progress toward its first working version.';
+  const areaState = 'One part is proven, with the remaining parts being built and tested.';
+  const pieceState = 'LongUnbrokenState'.repeat(12);
+  const html = draw({
+    ...full,
+    goal: { ...full.goal!, state: goalState },
+    areas: [
+      { ...full.areas[0], state: areaState },
+      { ...full.areas[1], state: 'In progress' },
+    ],
+    pieces: [{ ...full.pieces[0], state: pieceState }],
+  });
+  expect(html).toContain(`<h3 id="landing-goal">First walk</h3><p class="landing-state">${goalState}</p>`);
+  expect(html).toContain(
+    `<h4>World </h4><p class="landing-count"><strong>1<small>/3</small></strong> proven</p><p class="landing-state">${areaState}</p>`,
+  );
+  expect(html).toContain(' <span class="chip tone-plain">In progress</span></h4>');
+  expect(html).toContain(
+    `<h4>Movement </h4><span>1 of 2 done</span></header><p class="landing-state">${pieceState}</p>`,
+  );
+  expect(draw(full)).toContain(' <span class="chip tone-plain">Draft</span>');
+  expect(draw(full)).not.toContain('landing-state');
+});
+
 it('shows the merged total when the first merge date is unknown', () => {
   const html = draw({ ...full, pulls: { ...full.pulls!, first_merge_at: undefined } });
   expect(html).toContain('<dt>merged in total</dt><dd>3,308</dd>');

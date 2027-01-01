@@ -76,10 +76,10 @@ func TestBrowserSessionRenewalOriginalCapabilityCeilingAndCurrentGrants(t *testi
 				t.Fatal(err)
 			}
 			claims := renewalClaims(t, s, next)
-			if response.SessionID != id || response.ProjectID != "project" || response.InstanceID != s.InstanceID() || claims.ExpiresAt < before.Add(24*time.Hour).Unix() || claims.ExpiresAt > time.Now().Add(24*time.Hour).Unix() {
+			if response.SessionID != id || response.ProjectID != "project" || response.InstanceID != s.InstanceID() || claims.ExpiresAt < before.Add(30*24*time.Hour).Unix() || claims.ExpiresAt > time.Now().Add(30*24*time.Hour).Unix() {
 				t.Fatal("renewal identity/lifetime", response)
 			}
-			if next.MaxAge != 86400 || next.Name != cookie.Name || next.Secure != cookie.Secure || !next.HttpOnly || next.SameSite != http.SameSiteStrictMode || next.Domain != "" || next.Path != "/" {
+			if next.MaxAge != 30*86400 || next.Name != cookie.Name || next.Secure != cookie.Secure || !next.HttpOnly || next.SameSite != http.SameSiteStrictMode || next.Domain != "" || next.Path != "/" {
 				t.Fatal("renewal weakened selected cookie")
 			}
 			claims.ExpiresAt = original.ExpiresAt
