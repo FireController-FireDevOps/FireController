@@ -89,6 +89,9 @@ func (g *GitHub) BranchHead(ctx context.Context, repository, branch string) (str
 	if raw.Name != branch || !validSHA(raw.Commit.SHA) {
 		return "", invalidResponse(false, http.StatusOK)
 	}
+	if err := ctx.Err(); err != nil {
+		return "", providerTransportError(ctx, err, false)
+	}
 	return raw.Commit.SHA, nil
 }
 

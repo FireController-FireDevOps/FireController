@@ -341,3 +341,19 @@ func TestValidateHistoryFactsPullMergeDisplayEnums(t *testing.T) {
 		t.Fatal("omitted legacy display facts were refused or changed", err)
 	}
 }
+
+func TestValidateHistoryFactsAcceptsRESTAutoMerge(t *testing.T) {
+	pull := historyFactsCases(t)[0]
+	for _, tc := range []struct {
+		merge any
+		ok    bool
+	}{
+		{AutoMerge{Method: "squash", EnabledBy: "octo-cat"}, true},
+		{map[string]any{"Method": "squash"}, false},
+	} {
+		facts := historyFactsMutate(t, pull, func(o map[string]any) { o["AutoMerge"] = tc.merge })
+		if _, err := ValidateHistoryFacts("pull", facts); (err == nil) != tc.ok {
+			t.Errorf("%s: %v", facts, err)
+		}
+	}
+}
