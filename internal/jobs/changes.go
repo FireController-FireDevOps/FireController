@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
@@ -160,7 +161,7 @@ func readChanges(ctx context.Context, tx *sql.Tx, project string, since time.Tim
 
 func listChanges(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, err := store.Scope(r, "read")
+		scope, err := apiroutes.Authorize(store, r)
 		if err != nil {
 			core.WriteError(w, err)
 			return

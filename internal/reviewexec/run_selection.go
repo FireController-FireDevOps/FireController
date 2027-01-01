@@ -114,7 +114,7 @@ func (e *Engine) EnqueueRun(ctx context.Context, scope core.Scope, key string, i
 		v := *input.ExpectedConfigurationRevision
 		input.ExpectedConfigurationRevision = &v
 	}
-	out, err := e.store.Mutate(ctx, scope, core.Mutation{Operation: "reviews.run", Target: "channel-selection", Key: key, Request: input}, func(ctx context.Context, tx *sql.Tx) (any, error) {
+	out, err := e.mutateReview(ctx, scope, core.Mutation{Operation: "reviews.run", Target: "channel-selection", Key: key, Request: input}, func(ctx context.Context, tx *sql.Tx) (any, error) {
 		return e.enqueueRunTx(ctx, tx, scope, input)
 	})
 	if err == nil {

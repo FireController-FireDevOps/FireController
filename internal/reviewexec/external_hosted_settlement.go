@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 	"github.com/FireController-FireDevOps/FireController/internal/reviews"
@@ -75,7 +76,7 @@ func (e *Engine) SettleExternalHosted(ctx context.Context, scope core.Scope, key
 		return nil, invalid()
 	}
 	var held []string
-	result, err := e.store.Mutate(ctx, scope, core.Mutation{Operation: "reviews.external_hosted.settle", Target: strconv.FormatInt(pull, 10), Key: key, Request: request}, func(ctx context.Context, tx *sql.Tx) (any, error) {
+	result, err := e.mutateReview(ctx, scope, core.Mutation{Operation: "reviews.external_hosted.settle", Target: strconv.FormatInt(pull, 10), Key: key, Request: request}, func(ctx context.Context, tx *sql.Tx) (any, error) {
 		var repo int64
 		if err := tx.QueryRowContext(ctx, `SELECT github_repository_id FROM projects WHERE id=?`, scope.ProjectID).Scan(&repo); err != nil {
 			return nil, err
@@ -268,7 +269,7 @@ func externalHostedDecisions(actor, at string, detail reviews.RunDetailResponse,
 }
 
 func (e *Engine) settleExternalHostedHTTP(w http.ResponseWriter, r *http.Request) {
-	scope, err := e.store.Scope(r, "write")
+	scope, err := apiroutes.Authorize(e.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return

@@ -302,7 +302,7 @@ func (e *Engine) CreateFindingRoute(ctx context.Context, scope core.Scope, key, 
 	}
 	expected := *request.ExpectedRevision
 	request.ExpectedRevision = &expected
-	return e.store.Mutate(ctx, scope, core.Mutation{Operation: "reviews.evidence.route", Target: evidenceID, Key: key, Request: request}, func(ctx context.Context, tx *sql.Tx) (any, error) {
+	return e.mutateReview(ctx, scope, core.Mutation{Operation: "reviews.evidence.route", Target: evidenceID, Key: key, Request: request}, func(ctx context.Context, tx *sql.Tx) (any, error) {
 		evidence, state, err := sourceRouteState(ctx, tx, scope.ProjectID, evidenceID)
 		if err != nil {
 			return nil, err
@@ -351,7 +351,7 @@ func (e *Engine) CreateFindingRoute(ctx context.Context, scope core.Scope, key, 
 }
 
 func (e *Engine) mutateFindingRoute(ctx context.Context, scope core.Scope, key, id, kind string, expected int64, request any, change func(*ReviewRoute, string) error) (json.RawMessage, error) {
-	return e.store.Mutate(ctx, scope, core.Mutation{Operation: "reviews.route." + kind, Target: id, Key: key, Request: request}, func(ctx context.Context, tx *sql.Tx) (any, error) {
+	return e.mutateReview(ctx, scope, core.Mutation{Operation: "reviews.route." + kind, Target: id, Key: key, Request: request}, func(ctx context.Context, tx *sql.Tx) (any, error) {
 		route, err := readFindingRoute(ctx, tx, scope.ProjectID, id)
 		if err != nil {
 			return nil, err

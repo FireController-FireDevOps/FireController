@@ -56,7 +56,7 @@ func RegisterHostWakeStream(mux apiroutes.Registrar, store *core.Store, shutdown
 		}
 		r = r.WithContext(ctx)
 		authCtx, authCancel := context.WithTimeout(ctx, 2*time.Second)
-		scope, err := store.WakeManagerScope(r.WithContext(authCtx))
+		scope, err := apiroutes.Authorize(store, r.WithContext(authCtx))
 		authCancel()
 		if err != nil {
 			if ctx.Err() != nil && stoppedBeforeStart() {

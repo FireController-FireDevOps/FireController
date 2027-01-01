@@ -151,7 +151,7 @@ func (h *handler) register(mux apiroutes.Registrar) {
 }
 
 func (h *handler) read(w http.ResponseWriter, r *http.Request) {
-	scope, err := h.store.Scope(r, "read")
+	scope, err := apiroutes.Authorize(h.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return

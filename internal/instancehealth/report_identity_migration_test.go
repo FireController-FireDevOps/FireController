@@ -38,11 +38,11 @@ func TestHealthReportIdentityMigratesProvenReceiptsAndExpiresUnproven(t *testing
 	const kind = "controller_fault"
 	in := reportRequest{State: "open", Detail: "Ordinary fixture report."}
 	const body = `{"state":"open","detail":"Ordinary fixture report."}`
+	mux := http.NewServeMux()
+	Register(mux, store, nil)
 	request := func(worker, key string) *http.Request {
-		r := httptest.NewRequest(http.MethodPut, "/", strings.NewReader(body)).WithContext(ctx)
-		r.SetPathValue("project_id", project)
-		r.SetPathValue("worker_id", worker)
-		r.SetPathValue("kind", kind)
+		r := httptest.NewRequest(http.MethodPut, "/api/v1/projects/"+project+"/workers/"+worker+"/health-issues/"+kind, strings.NewReader(body)).WithContext(ctx)
+		r.SetPathValue("project_id", project) // Also read without the mux.
 		r.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(admin)))
 		r.Header.Set("X-FC-Worker", worker)
 		r.Header.Set("Idempotency-Key", key)
@@ -105,7 +105,7 @@ func TestHealthReportIdentityMigratesProvenReceiptsAndExpiresUnproven(t *testing
 	}
 	serve := func(worker string) *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
-		reportIssue(store)(w, request(worker, "legacy-key"))
+		mux.ServeHTTP(w, request(worker, "legacy-key"))
 		return w
 	}
 	proven := serve("worker-proven")
@@ -130,7 +130,7 @@ func TestHealthReportIdentityMigratesProvenReceiptsAndExpiresUnproven(t *testing
 	w := httptest.NewRecorder()
 	r := request(longWorker, "fresh-key")
 	r.Header.Set("X-FC-Worker", "worker-proven")
-	reportIssue(store)(w, r)
+	mux.ServeHTTP(w, r)
 	_, expected = healthidentity.Report(project, longWorker, kind, "")
 	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.Identity != expected || result.Issue == nil || len(result.Issue.Subject) > 160 {
 		t.Fatalf("ordinary long retained identity did not report: status=%d", w.Code)

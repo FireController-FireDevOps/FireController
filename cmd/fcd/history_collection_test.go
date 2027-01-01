@@ -200,7 +200,7 @@ func TestRetiredHistoryCollectionPreservesQueuedRecords(t *testing.T) {
 	at := core.ReceiptTimestamp(time.Now())
 	id := "history_collection_0123456789abcdef0123456789abcdef"
 	selection := historycollect.Selection{PullNumbers: []int64{47}}
-	pos, _ := json.Marshal(historycollect.Start())
+	pos, _ := json.Marshal(historycollect.Position{Resource: "pull", Page: 1})
 	body, _ := json.Marshal(selection)
 	_, err = store.Mutate(t.Context(), scope, core.Mutation{Operation: "history.collect", Target: "collections", Key: "retired-history-seed", Request: selection}, func(ctx context.Context, tx *sql.Tx) (any, error) {
 		if _, err := tx.ExecContext(ctx, "INSERT INTO history_collections(id,project_id,repository_id,actor_id,worker_id,reader_fingerprint,selection_json,state,revision,reason,position_json,pass_number,page_count,record_count,created_at,updated_at) VALUES(?,?,?,?,?,?,?,'queued',1,'',?,1,0,0,?,?)", id, scope.ProjectID, 123, scope.PrincipalID, scope.WorkerID, strings.Repeat("a", 64), string(body), string(pos), at, at); err != nil {

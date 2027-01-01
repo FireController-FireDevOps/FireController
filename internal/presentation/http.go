@@ -35,7 +35,7 @@ func respond(w http.ResponseWriter, v any, err error) {
 	core.WriteJSON(w, 200, v)
 }
 func readScope(store *core.Store, w http.ResponseWriter, r *http.Request, keys ...string) (core.Scope, bool) {
-	scope, err := store.Scope(r, "read")
+	scope, err := apiroutes.Authorize(store, r)
 	if err == nil {
 		_, err = core.QueryKeys(r, "invalid_query", keys...)
 	}
@@ -107,7 +107,7 @@ type replacement struct {
 
 func replace(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, err := store.AdminScope(r)
+		scope, err := apiroutes.Authorize(store, r)
 		if err == nil {
 			_, err = core.QueryKeys(r, "invalid_query")
 		}

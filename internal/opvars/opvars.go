@@ -150,10 +150,10 @@ func storageProject(scope, project string) string {
 // require an instance administrator.
 func Register(mux apiroutes.Registrar, store *core.Store) {
 	base := "/api/v1/projects/{project_id}/vars"
-	apiroutes.Client(mux).HandleFunc("GET "+base, list(store))
-	apiroutes.Client(mux).HandleFunc("GET "+base+"/{key}", read(store))
-	apiroutes.Private(mux).HandleFunc("PUT "+base+"/{key}", write(store))
-	apiroutes.Client(mux).HandleFunc("GET "+base+"/{key}/history", history(store))
+	mux.HandleFunc("GET "+base, list(store))
+	mux.HandleFunc("GET "+base+"/{key}", read(store))
+	mux.HandleFunc("PUT "+base+"/{key}", write(store))
+	mux.HandleFunc("GET "+base+"/{key}/history", history(store))
 }
 
 func respond(w http.ResponseWriter, v any, err error) {

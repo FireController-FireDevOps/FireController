@@ -404,3 +404,18 @@ func (e *Engine) readSourceCIAssessment(ctx context.Context, scope core.Scope, n
 	}
 	return result, nil
 }
+
+// CIWaitingForRequiredWorkflow recognizes a missing required check while a
+// workflow for the selected commit is still active. A run waiting for somebody
+// to approve its deployment may never go on, so it does not count.
+func CIWaitingForRequiredWorkflow(o reviewprovider.CIObservation) bool {
+	if o.Actions == nil || o.State != "unproven" || summarizeSourceCI(o).Reason != "ci_required_check_missing" {
+		return false
+	}
+	for _, run := range o.Actions.Runs {
+		if run.Status != "completed" && run.Status != "waiting" && run.Event != "workflow_dispatch" && run.Event != "workflow_run" {
+			return true
+		}
+	}
+	return false
+}

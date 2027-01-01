@@ -11,6 +11,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
@@ -23,7 +24,7 @@ func (a *api) restoreProject(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *api) changeProjectArchive(w http.ResponseWriter, r *http.Request, archive bool) {
-	scope, err := a.store.ProjectLifecycleScope(r)
+	scope, err := apiroutes.Authorize(a.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -98,7 +99,7 @@ const projectCredentialPageSize = 200
 
 // listCredentials shows a project manager a page of active credential grants.
 func (a *api) listCredentials(w http.ResponseWriter, r *http.Request) {
-	scope, err := a.store.RetainedProjectReadScope(r, "admin")
+	scope, err := apiroutes.Authorize(a.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -230,7 +231,7 @@ func queryCredentialPageMetadata(ctx context.Context, tx *sql.Tx, query string, 
 // addCredential gives an existing credential (a login or a connector,
 // including an OAuth app) access to this project without a new token.
 func (a *api) addCredential(w http.ResponseWriter, r *http.Request) {
-	scope, err := a.store.AdminScope(r)
+	scope, err := apiroutes.Authorize(a.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -350,7 +351,7 @@ func (a *api) addCredential(w http.ResponseWriter, r *http.Request) {
 // labelCredential sets or clears the display label of a credential that has
 // access to this project. The label is instance-wide and grants nothing.
 func (a *api) labelCredential(w http.ResponseWriter, r *http.Request) {
-	scope, err := a.store.AdminScope(r)
+	scope, err := apiroutes.Authorize(a.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -424,7 +425,7 @@ func (a *api) labelCredential(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *api) readWatchedBranches(w http.ResponseWriter, r *http.Request) {
-	scope, err := a.store.Scope(r, "read")
+	scope, err := apiroutes.Authorize(a.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -442,7 +443,7 @@ func (a *api) readWatchedBranches(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *api) writeWatchedBranches(w http.ResponseWriter, r *http.Request) {
-	scope, err := a.store.Scope(r, "write")
+	scope, err := apiroutes.Authorize(a.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return

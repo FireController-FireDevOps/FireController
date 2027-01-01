@@ -14,6 +14,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
@@ -192,7 +193,7 @@ func appendNoteRevision(ctx context.Context, tx *sql.Tx, scope core.Scope, n not
 }
 func createNote(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, err := store.Scope(r, "write")
+		scope, err := apiroutes.Authorize(store, r)
 		if err != nil {
 			core.WriteError(w, err)
 			return
@@ -253,7 +254,7 @@ func createNote(store *core.Store) http.HandlerFunc {
 }
 func patchNote(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, err := store.Scope(r, "write")
+		scope, err := apiroutes.Authorize(store, r)
 		if err != nil {
 			core.WriteError(w, err)
 			return
@@ -342,7 +343,7 @@ func patchNote(store *core.Store) http.HandlerFunc {
 	}
 }
 func noteReadScope(store *core.Store, w http.ResponseWriter, r *http.Request) (core.Scope, string, bool) {
-	scope, err := store.Scope(r, "read")
+	scope, err := apiroutes.Authorize(store, r)
 	if err == nil {
 		_, err = core.QueryKeys(r, "invalid_query")
 	}
@@ -449,7 +450,7 @@ type notePosition struct {
 
 func listNotes(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, err := store.Scope(r, "read")
+		scope, err := apiroutes.Authorize(store, r)
 		if err != nil {
 			core.WriteError(w, err)
 			return
@@ -632,7 +633,7 @@ func readNotePage(ctx context.Context, tx *sql.Tx, store *core.Store, scope core
 
 func noteHistory(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, err := store.Scope(r, "read")
+		scope, err := apiroutes.Authorize(store, r)
 		if err != nil {
 			core.WriteError(w, err)
 			return

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"slices"
 
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/reviews"
 	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
@@ -233,7 +234,7 @@ func (e *Engine) ChangeQueue(ctx context.Context, scope core.Scope, key, action 
 	if !e.publishQueue {
 		return nil, core.Fail("review_projection_unavailable", "Queue changes require the Delivery workspace.", 409)
 	}
-	return e.store.Mutate(ctx, scope, core.Mutation{Operation: "reviews.queue." + action, Target: "configuration", Key: key, Request: r}, func(ctx context.Context, tx *sql.Tx) (any, error) {
+	return e.mutateReview(ctx, scope, core.Mutation{Operation: "reviews.queue." + action, Target: "configuration", Key: key, Request: r}, func(ctx context.Context, tx *sql.Tx) (any, error) {
 		previous, revision, err := readConfiguration(ctx, tx, scope.ProjectID)
 		if err != nil {
 			return nil, err
@@ -278,7 +279,7 @@ func (e *Engine) ChangeQueue(ctx context.Context, scope core.Scope, key, action 
 
 func (e *Engine) changeQueueHTTP(action string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, err := e.store.Scope(r, "write")
+		scope, err := apiroutes.Authorize(e.store, r)
 		if err != nil {
 			core.WriteError(w, err)
 			return

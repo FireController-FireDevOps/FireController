@@ -216,10 +216,10 @@ func (e *Engine) observeLifecycle(ctx context.Context, target lifecycleTarget, s
 	if ctx.Err() != nil {
 		return nil
 	}
-	externalDeferred := false
+	externalDeferred, externalAdded := false, false
 	collectionErr := providerErr
 	err = retryLifecyclePublication(ctx, func(appendLimit int) error {
-		externalDeferred = false
+		externalDeferred, externalAdded = false, false
 		providerErr = collectionErr
 		published = false
 		return e.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
@@ -252,7 +252,7 @@ func (e *Engine) observeLifecycle(ctx context.Context, target lifecycleTarget, s
 					providerErr = externalHostedUnproven()
 				}
 				externalDeferred = held
-				if len(runs) > 0 {
+				if externalAdded = len(runs) > 0; externalAdded {
 					unsupported, err := publishExternalHostedInputsBounded(ctx, tx, target, runs, appendLimit, verifiedExternalHostedIdentities(external))
 					if unsupported && providerErr == nil {
 						providerErr = externalHostedUnproven()
@@ -264,6 +264,9 @@ func (e *Engine) observeLifecycle(ctx context.Context, target lifecycleTarget, s
 			return nil
 		})
 	})
+	if err == nil && externalAdded {
+		e.wakeMergeGate() // A new external result holds its PR.
+	}
 	if err == nil && published {
 		if collectCI {
 			target.due.ciCheckedAt = s.options.Now()

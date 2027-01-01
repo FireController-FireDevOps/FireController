@@ -196,7 +196,7 @@ func validateNewJobOwner(previous, next string) error {
 
 func createJob(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, err := store.Scope(r, "write")
+		scope, err := apiroutes.Authorize(store, r)
 		if err != nil {
 			core.WriteError(w, err)
 			return
@@ -354,7 +354,7 @@ func boundedJobsCursorScope(scope core.Scope) core.Scope {
 
 func listJobs(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, err := store.Scope(r, "read")
+		scope, err := apiroutes.Authorize(store, r)
 		if err != nil {
 			core.WriteError(w, err)
 			return
@@ -449,7 +449,7 @@ func listJobs(store *core.Store) http.HandlerFunc {
 
 func getJob(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, err := store.Scope(r, "read")
+		scope, err := apiroutes.Authorize(store, r)
 		if err != nil {
 			core.WriteError(w, err)
 			return
@@ -492,7 +492,7 @@ func getJob(store *core.Store) http.HandlerFunc {
 
 func editJob(store *core.Store, projection func(context.Context, *sql.Tx, string, []string) error) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, err := store.Scope(r, "write")
+		scope, err := apiroutes.Authorize(store, r)
 		if err != nil {
 			core.WriteError(w, err)
 			return
@@ -705,7 +705,7 @@ func editJob(store *core.Store, projection func(context.Context, *sql.Tx, string
 
 func jobHistory(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, err := store.Scope(r, "read")
+		scope, err := apiroutes.Authorize(store, r)
 		if err != nil {
 			core.WriteError(w, err)
 			return

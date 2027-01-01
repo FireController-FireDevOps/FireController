@@ -113,14 +113,14 @@ func archivePath(directory, platform string) string {
 // lifetime ends, so they never hold up a shutdown.
 func Register(mux apiroutes.Registrar, store *core.Store, catalog *Catalog, lifetime context.Context) {
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/client-bundles", func(w http.ResponseWriter, r *http.Request) {
-		if _, err := store.Authenticate(r); err != nil {
+		if _, err := apiroutes.Authorize(store, r); err != nil {
 			core.WriteError(w, err)
 			return
 		}
 		core.WriteJSON(w, http.StatusOK, catalog.manifest)
 	})
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/client-bundles/{platform}/{sha256}", func(w http.ResponseWriter, r *http.Request) {
-		if _, err := store.Authenticate(r); err != nil {
+		if _, err := apiroutes.Authorize(store, r); err != nil {
 			core.WriteError(w, err)
 			return
 		}

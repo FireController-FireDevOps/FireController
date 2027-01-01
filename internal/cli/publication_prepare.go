@@ -192,3 +192,7 @@ func savePreparedPublication(ctx context.Context, path string, data []byte) erro
 	}
 	return nil
 }
+
+func createPrivatePublicationFile(dir string) (*os.File, error) {
+	return privateartifact.Create(dir, ".fc-publication-")
+}

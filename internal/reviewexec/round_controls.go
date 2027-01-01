@@ -196,7 +196,7 @@ func (e *Engine) ConfigureRoundControl(ctx context.Context, scope core.Scope, ke
 		return nil, invalid()
 	}
 	target := fmt.Sprintf("%d/%s", pull, channel)
-	return e.store.Mutate(ctx, scope, core.Mutation{Operation: "reviews.rounds.configure", Target: target, Key: key, Request: input}, func(ctx context.Context, tx *sql.Tx) (any, error) {
+	return e.mutateReview(ctx, scope, core.Mutation{Operation: "reviews.rounds.configure", Target: target, Key: key, Request: input}, func(ctx context.Context, tx *sql.Tx) (any, error) {
 		return applyRoundControl(ctx, tx, scope, pull, channel, input)
 	})
 }

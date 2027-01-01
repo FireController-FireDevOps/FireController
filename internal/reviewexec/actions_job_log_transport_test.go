@@ -248,15 +248,14 @@ func (b diagnosticCanceledBody) Read([]byte) (int, error) {
 
 func TestActionsDiagnosticHTTPDistinguishesCanceledAndMalformedBodies(t *testing.T) {
 	f, _, _ := diagnosticSetup(t)
-	for name, handler := range map[string]http.HandlerFunc{
-		"liveness": f.e.actionsDiagnosticHTTP,
-		"attempt":  f.e.actionsRunDiagnosticHTTP,
-		"log":      f.e.actionsJobLogHTTP,
+	for name, route := range map[string]string{
+		"liveness": "actions-liveness",
+		"attempt":  "actions-run",
+		"log":      "actions-job-log",
 	} {
 		t.Run(name, func(t *testing.T) {
 			for _, canceled := range []bool{false, true} {
-				req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader("{"))
-				req.SetPathValue("project_id", attemptProject)
+				req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+attemptProject+"/reviews/"+route+"/observe", strings.NewReader("{"))
 				req.Header.Set("Authorization", "Bearer "+f.reader)
 				want, code := http.StatusBadRequest, "validation_failed"
 				w := diagnosticDeadlineRecorder{httptest.NewRecorder(), make(chan struct{})}
@@ -268,7 +267,7 @@ func TestActionsDiagnosticHTTPDistinguishesCanceledAndMalformedBodies(t *testing
 					req.Body = io.NopCloser(diagnosticCanceledBody{cancel: cancel, deadline: w.readInterrupted, timedOut: timedOut})
 					want, code = http.StatusServiceUnavailable, "actions_diagnostic_unavailable"
 				}
-				handler(w, req)
+				engineRoutes(f.e).ServeHTTP(w, req)
 				f.e.resultWaitLifetime = nil
 				if canceled {
 					select {
