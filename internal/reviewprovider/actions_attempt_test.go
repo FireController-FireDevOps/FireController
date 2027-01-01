@@ -765,3 +765,15 @@ func TestActionsTimeRefusesYearsThatCannotBeStored(t *testing.T) {
 		}
 	}
 }
+
+func TestActionsTimeUTCYearIsWireRepresentable(t *testing.T) {
+	for _, raw := range []string{"0000-01-01T00:00:00+01:00", "9999-12-31T23:59:59-01:00"} {
+		if _, ok := actionsTime(raw); ok {
+			t.Errorf("accepted unrepresentable UTC timestamp %q", raw)
+		}
+	}
+	got, ok := actionsTime("2026-12-16T01:02:03+01:00")
+	if !ok || got.Format(time.RFC3339Nano) != "2026-12-16T00:02:03Z" {
+		t.Fatalf("offset timestamp: %v, %v", got, ok)
+	}
+}
