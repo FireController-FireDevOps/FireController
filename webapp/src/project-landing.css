@@ -23,21 +23,13 @@
   margin-left: 6px;
   vertical-align: middle;
 }
-/* Map states may contain existing prose, so reserve a wrapping row of its own. */
+/* A longer status wraps on a row of its own. */
 .landing-state {
   min-width: 0;
   color: var(--landing-soft);
   font-size: var(--text-m);
   line-height: 1.4;
   overflow-wrap: anywhere;
-}
-.landing .landing-state > .chip {
-  display: inline-block;
-  box-sizing: border-box;
-  max-width: 100%;
-  margin-left: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 /* One dark panel: the goal, the numbers, the road there and the last weeks. */

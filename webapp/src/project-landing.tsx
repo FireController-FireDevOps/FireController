@@ -32,12 +32,15 @@ const partsOf = (entry: ProjectMapEntry): Part[] =>
     .map(({ name, state }) => ({ name, level: Math.max(0, partStates.indexOf(state)) }))
     .sort((a, b) => b.level - a.level);
 
-/** A short status stays a pill; existing longer states stay readable as text. */
-function Label({ entry: { state } }: { entry: ProjectMapEntry }) {
-  if (!state) return null;
-  const short = state.length <= 20 && state.trim().split(/\s+/u).length <= 3;
-  return <p className="landing-state">{short ? <Chip title={state}>{state}</Chip> : state}</p>;
-}
+const isShort = (state: string) => state.length <= 20 && state.trim().split(/\s+/u).length <= 3;
+
+/** A short status is a pill beside the title. */
+const ShortState = ({ entry: { state } }: { entry: ProjectMapEntry }) =>
+  state && isShort(state) ? <Chip>{state}</Chip> : null;
+
+/** An existing longer status reads as text on a line of its own. */
+const LongState = ({ entry: { state } }: { entry: ProjectMapEntry }) =>
+  state && !isShort(state) ? <p className="landing-state">{state}</p> : null;
 
 /** Visitors get links in the text as plain words, as in the public About text. */
 function Prose({ entry, level }: { entry: ProjectMapEntry; level: 4 | 5 }) {
@@ -145,9 +148,11 @@ function Goal({ goal, overview }: { goal: ProjectMapEntry; overview: ProjectMapO
   return (
     <section className="landing-goal" aria-labelledby="landing-goal">
       <div className="landing-goal-words">
-        <p className="landing-eyebrow">Where it’s heading</p>
+        <p className="landing-eyebrow">
+          Where it’s heading <ShortState entry={goal} />
+        </p>
         <h3 id="landing-goal">{goal.title}</h3>
-        <Label entry={goal} />
+        <LongState entry={goal} />
         <Prose entry={goal} level={4} />
       </div>
       <Stats overview={overview} />
@@ -203,7 +208,9 @@ function Areas({ areas }: { areas: ProjectMapEntry[] }) {
       <div className="landing-areas">
         {items.map(({ entry, parts }) => (
           <article key={entry.id}>
-            <h4>{entry.title}</h4>
+            <h4>
+              {entry.title} <ShortState entry={entry} />
+            </h4>
             {parts.length > 0 && (
               <p className="landing-count">
                 <strong>
@@ -213,7 +220,7 @@ function Areas({ areas }: { areas: ProjectMapEntry[] }) {
                 proven
               </p>
             )}
-            <Label entry={entry} />
+            <LongState entry={entry} />
             {parts.length > 0 && (
               <ul className="landing-blocks">
                 {parts.map(({ name, level }, index) => (
@@ -243,14 +250,16 @@ function Pieces({ pieces }: { pieces: ProjectMapEntry[] }) {
           return (
             <article key={piece.id}>
               <header>
-                <h4>{piece.title}</h4>
+                <h4>
+                  {piece.title} <ShortState entry={piece} />
+                </h4>
                 {steps.length > 0 && (
                   <span>
                     {steps.filter((step) => step.state === 'done').length} of {steps.length} done
                   </span>
                 )}
               </header>
-              <Label entry={piece} />
+              <LongState entry={piece} />
               <div className="landing-segments" aria-hidden="true">
                 {steps.map((step, index) => (
                   <i key={index} className={`is-${step.state}`} />

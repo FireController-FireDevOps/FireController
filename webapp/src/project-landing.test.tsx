@@ -125,7 +125,7 @@ it('shows the goal, the areas and the big pieces with live numbers', () => {
   expect(html).not.toMatch(/Fly|Old:|Only the words/u);
 });
 
-it('keeps short map states as chips and long states readable beside the progress counts', () => {
+it('keeps short map states beside the title and long states on their own line', () => {
   const goalState = 'The project is making steady progress toward its first working version.';
   const areaState = 'One part is proven, with the remaining parts being built and tested.';
   const pieceState = 'LongUnbrokenState'.repeat(12);
@@ -140,15 +140,14 @@ it('keeps short map states as chips and long states readable beside the progress
   });
   expect(html).toContain(`<h3 id="landing-goal">First walk</h3><p class="landing-state">${goalState}</p>`);
   expect(html).toContain(
-    `<h4>World</h4><p class="landing-count"><strong>1<small>/3</small></strong> proven</p><p class="landing-state">${areaState}</p>`,
+    `<h4>World </h4><p class="landing-count"><strong>1<small>/3</small></strong> proven</p><p class="landing-state">${areaState}</p>`,
   );
+  expect(html).toContain(' <span class="chip tone-plain">In progress</span></h4>');
   expect(html).toContain(
-    '<p class="landing-state"><span class="chip tone-plain" title="In progress">In progress</span></p>',
+    `<h4>Movement </h4><span>1 of 2 done</span></header><p class="landing-state">${pieceState}</p>`,
   );
-  expect(html).toContain(
-    `<h4>Movement</h4><span>1 of 2 done</span></header><p class="landing-state">${pieceState}</p>`,
-  );
-  expect(draw(full)).toContain('<p class="landing-state"><span class="chip tone-plain" title="Draft">Draft</span></p>');
+  expect(draw(full)).toContain(' <span class="chip tone-plain">Draft</span>');
+  expect(draw(full)).not.toContain('landing-state');
 });
 
 it('shows the merged total when the first merge date is unknown', () => {
