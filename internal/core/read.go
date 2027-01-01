@@ -25,6 +25,27 @@ func (s *Store) Read(ctx context.Context, scope Scope, fn func(context.Context, 
 	return s.read(ctx, scope, "read", fn)
 }
 
+// ReadProjectList permits a native credential to see just its grants without
+// selecting a worker. Recheck the request identity in the listing snapshot.
+func (s *Store) ReadProjectList(ctx context.Context, scope Scope, fn func(context.Context, *sql.Tx, string) error) error {
+	if scope.nativeBearer == nil || scope.instanceID != s.instanceID || scope.ProjectID != "" || scope.WorkerID != "" || scope.BrowserSession() || scope.automation != nil {
+		return invalidBearer()
+	}
+	return s.read(ctx, scope, "project_list", func(ctx context.Context, tx *sql.Tx) error {
+		credential, err := credentialForScope(ctx, tx, scope)
+		if err != nil {
+			return err
+		}
+		if credential.principal != scope.PrincipalID {
+			return invalidBearer()
+		}
+		if credential.admin {
+			return fn(ctx, tx, "")
+		}
+		return fn(ctx, tx, credential.id)
+	})
+}
+
 // ReadWakeManager rechecks the native project manager grant in the same
 // snapshot as host wake reads, not just at HTTP admission.
 func (s *Store) ReadWakeManager(ctx context.Context, scope Scope, fn func(context.Context, *sql.Tx) error) error {

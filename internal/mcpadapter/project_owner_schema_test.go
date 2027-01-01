@@ -9,7 +9,12 @@ import (
 
 func TestOwnerManagementSchemasNeverEmitNullRequired(t *testing.T) {
 	expected := map[string][]string{
-		"review_policy_read":         nil,
+		"review_policy_read": nil,
+		"project_create":     {"idempotency_key", "name", "repository"},
+		"project_list":       nil, "project_credentials_list": nil,
+		"project_archive": {"idempotency_key"}, "project_restore": {"idempotency_key"},
+		"project_credential_add":     {"idempotency_key", "credential_id", "permissions"},
+		"project_credential_label":   {"idempotency_key", "credential_id", "label"},
 		"review_policy_configure":    {"idempotency_key", "expected_revision", "required_channels", "max_review_files", "paused_channels"},
 		"review_execution_configure": {"idempotency_key", "expected_revision", "capability_id", "mode", "queue", "channels", "paused"},
 		"worker_retirement_read":     {"worker_id"},
@@ -38,7 +43,7 @@ func TestOwnerManagementSchemasNeverEmitNullRequired(t *testing.T) {
 				t.Fatal(err)
 			}
 			required, present := decoded["required"]
-			if def.name == "review_policy_read" {
+			if len(want) == 0 {
 				if present {
 					t.Fatalf("argument-free tool unexpectedly has required: %v", required)
 				}

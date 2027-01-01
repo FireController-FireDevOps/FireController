@@ -110,20 +110,37 @@ func TestProjectLifecycleCLIBoundCredentialsPaginationAndReplay(t *testing.T) {
 			t.Fatalf("unexpected success %v: %d %s %s", args, code, out, stderr)
 		}
 	}
-	var first, rest client.ProjectCredentialList
-	if err := json.Unmarshal([]byte(ok("manager", "credentials", "list")), &first); err != nil || len(first.Items) != 200 || !first.HasMore || first.Cursor == "" {
-		t.Fatalf("first page %d %v %v", len(first.Items), first.HasMore, err)
-	}
-	if err := json.Unmarshal([]byte(ok("manager", "credentials", "list", "--cursor", first.Cursor)), &rest); err != nil || len(rest.Items) != 1 || rest.HasMore || rest.Cursor != "" {
-		t.Fatalf("final page %v %v", rest, err)
+	var first client.ProjectCredentialList
+	if err := json.Unmarshal([]byte(ok("manager", "credentials", "list")), &first); err != nil || len(first.Items) != 32 || first.Cursor == "" {
+		t.Fatalf("first page %d %v", len(first.Items), err)
 	}
 	seen := map[string]bool{}
-	for _, row := range append(first.Items, rest.Items...) {
-		if seen[row.ID] {
-			t.Fatal("duplicate credential", row.ID)
+	var finalCursor string
+	for page := first; ; {
+		for _, row := range page.Items {
+			if seen[row.ID] {
+				t.Fatal("duplicate credential", row.ID)
+			}
+			seen[row.ID] = true
 		}
-		seen[row.ID] = true
+		if page.Cursor == "" {
+			if len(page.Items) != 9 {
+				t.Fatalf("final page has %d items", len(page.Items))
+			}
+			break
+		}
+		if len(page.Items) != 32 || len(seen) >= 201 {
+			t.Fatal("invalid continuation", len(seen))
+		}
+		finalCursor = page.Cursor
+		var rest client.ProjectCredentialList
+		if err := json.Unmarshal([]byte(ok("manager", "credentials", "list", "--cursor", page.Cursor)), &rest); err != nil {
+			t.Fatal(err)
+		}
+		page = rest
 	}
+	denied("manager", "credentials", "list", "--credential-id", member)
+	denied("manager", "credentials", "list", "--credential-id", member, "--cursor", first.Cursor)
 	if len(seen) != 201 || !seen[managerID] || !seen[secondID] || !seen[member] {
 		t.Fatal("missing credentials", len(seen))
 	}
@@ -137,6 +154,15 @@ func TestProjectLifecycleCLIBoundCredentialsPaginationAndReplay(t *testing.T) {
 		t.Fatal("administrator page", err)
 	}
 	denied("other", "credentials", "list", "--cursor", adminPage.Cursor)
+	// Grant an existing login in the selected project and replay the same receipt.
+	add := []string{"credentials", "add", member, "--permission", "read", "--key", "join-other"}
+	denied("other", append(add, "--project", project)...)
+	denied("other", append(add, "--worker", otherWorker)...)
+	var joined client.AddProjectCredentialReceipt
+	receipt := ok("other", add...)
+	if err := json.Unmarshal([]byte(receipt), &joined); err != nil || joined.ID != member || joined.ProjectID != other || joined.Outcome != "added" || strings.Join(joined.Permissions, ",") != "read" || ok("other", add...) != receipt {
+		t.Fatalf("wrong or unrecoverable project grant: %+v %v", joined, err)
+	}
 	var projects client.ProjectList
 	if err := json.Unmarshal([]byte(ok("admin", "projects", "list", "--limit", "1")), &projects); err != nil || len(projects.Items) != 1 || !projects.HasMore || projects.Cursor == "" {
 		t.Fatal("project continuation was unavailable", projects, err)
@@ -158,7 +184,10 @@ func TestProjectLifecycleCLIBoundCredentialsPaginationAndReplay(t *testing.T) {
 	denied("second", "credentials", "list", "--cursor", secondPage.Cursor)
 	denied("second", secondLabel...)
 	denied("second", "credentials", "label", member, "--label", "Denied", "--key", "denied-label")
-	denied("manager", "projects", "list") // existing list is instance-admin only
+	var visible client.ProjectList
+	if err := json.Unmarshal([]byte(ok("manager", "projects", "list")), &visible); err != nil || len(visible.Items) != 1 || visible.Items[0].ID != project {
+		t.Fatal("manager must see only the granted project", visible, err)
+	}
 
 	recoverMutation := func(endpoint string, args ...string) string {
 		t.Helper()
@@ -204,7 +233,8 @@ func TestProjectLifecycleCLIBoundCredentialsPaginationAndReplay(t *testing.T) {
 	if err := json.Unmarshal([]byte(ok("admin", "projects", "list", "--archived")), &projects); err != nil || len(projects.Items) != 2 {
 		t.Fatal("archived list", projects, err)
 	}
-	if err := json.Unmarshal([]byte(ok("manager", "credentials", "list", "--cursor", first.Cursor)), &rest); err != nil || len(rest.Items) != 1 {
+	var rest client.ProjectCredentialList
+	if err := json.Unmarshal([]byte(ok("manager", "credentials", "list", "--cursor", finalCursor)), &rest); err != nil || len(rest.Items) != 9 || rest.Cursor != "" {
 		t.Fatal("retained archived page lost", rest, err)
 	}
 	denied("manager", "credentials", "label", member, "--clear", "--key", "blocked-archive-label")
@@ -217,6 +247,13 @@ func TestProjectLifecycleCLIBoundCredentialsPaginationAndReplay(t *testing.T) {
 	}
 	if err := json.Unmarshal([]byte(ok("manager", "credentials", "label", member, "--clear", "--key", "clear-fresh")), &label); err != nil || label.Outcome != "unchanged" {
 		t.Fatal(label, err)
+	}
+	create := []string{"projects", "create", "--name", "Third", "--repository", "example/third", "--worker", "First", "--watch-branch", "main", "--watch-branch", "develop", "--key", "third-project"}
+	denied("manager", append(create, "--worker", "Duplicate")...)
+	var created client.ProjectCreateReceipt
+	result := ok("manager", create...)
+	if err := json.Unmarshal([]byte(result), &created); err != nil || created.ManagerCredentialID != managerID || created.WorkerID == "" || created.ID == "" || ok("manager", create...) != result {
+		t.Fatalf("project and worker receipt: %+v %v", created, err)
 	}
 	var labelEvents, archiveEvents, restoreEvents int
 	if err := f.store.DB().QueryRowContext(t.Context(), `SELECT

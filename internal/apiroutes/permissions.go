@@ -33,6 +33,10 @@ func Authorize(store *core.Store, r *http.Request) (core.Scope, error) {
 func AuthorizeWithLifetime(store *core.Store, r *http.Request, lifetime context.Context) (core.Scope, error) {
 	rule := Permission(r)
 	switch rule.Gate {
+	case permissions.ProjectList:
+		return store.ProjectListScope(r)
+	case permissions.ProjectCreator:
+		return store.ProjectCreatorScope(r)
 	case permissions.Identity:
 		return store.Authenticate(r)
 	case permissions.ProjectLifecycle:

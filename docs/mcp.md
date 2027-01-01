@@ -45,7 +45,14 @@ Startup validates configuration without opening the credential or contacting the
 | `worker_create` | Create a named worker using an explicit key. |
 | `worker_retirement_read` | Read bounded unfinished-job, pending-note and incoming-message blockers. |
 | `worker_retire` | Guarded one-way retirement; explicit worker_id and key. |
-| `project_credential_grant` | Grant a distinct credential digest scoped permissions; explicit key. |
+| `project_create` | Register a repository with a name, explicit key and optional first worker. |
+| `project_list` | List authorized projects. Repeat the archive filter with the cursor. |
+| `project_archive` | Archive a project with an explicit key. |
+| `project_restore` | Restore an archived project with an explicit key. |
+| `project_credentials_list` | Read one [grant or shared project page](project-lifecycle.md#adding-an-existing-login-or-connector). |
+| `project_credential_add` | Add an existing credential with its ID, permissions and explicit key. |
+| `project_credential_label` | Set a display label or send an empty label to clear it. Requires an explicit key. |
+| `project_credential_grant` | Grant scoped permissions to a distinct credential digest. Pass `connector_worker_id` to bind a connector to one active worker. Requires an explicit key. |
 | `project_credential_update` | Full expected_permissions/permissions CAS for credential_id and explicit key. |
 | `project_credential_revoke` | Revoke only this project grant for credential_id and explicit key. |
 | `project_repository_set` | Project management; required repository (new OWNER/NAME) and idempotency_key. Record a GitHub rename or transfer only when the immutable repository ID matches; retain the exact request and key after an unknown outcome. |
@@ -228,6 +235,8 @@ For invalid arguments in review controls, queue changes, scheduling, notes and m
 `review_start` accepts one durable channel selection with the caller's key and optional target/configuration assertions. `review_selection_read` observes a retained selection ID and its original native child, with optional bounded waiting. A `review_busy` response identifies another pending selection but creates no receipt and does not satisfy the refused caller's target assertion. Reads and canceled waits never authorize replacement work. See the [selection contract](review-round-controls.md#one-explicit-channel-front-run) for exact lifetime, authority and recovery semantics.
 
 ## Native project administration
+
+The archive, restore, credential list, add and label tools accept an optional `target_project`. Selecting it uses the same credential without an acting worker. The server checks access to the selected project.
 
 The bound service exposes `review_policy_read`, `review_policy_configure`, `review_execution_configure`, `worker_create`, `project_credential_grant`, `project_credential_update`, `project_credential_revoke` and `project_repository_set`. Mutation schemas require explicit keys and complete CAS inputs. Policy replacement includes `paused_channels`; execution configuration keeps an existing operator-bound capability and a nonempty queue. Grant takes a digest, never a raw secret. Management permissions and receipt replay follow the [local API](local-api.md#project-management-and-guarded-retirement).
 

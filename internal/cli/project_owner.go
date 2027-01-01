@@ -28,13 +28,15 @@ type ownerManagementInvocation struct {
 	policy                                   client.ConfigureReviewPolicyRequest
 	execution                                client.ConfigureReviewExecutionRequest
 	worker                                   client.CreateWorkerRequest
+	create                                   client.CreateProjectRequest
 	grant                                    client.GrantProjectCredentialRequest
+	add                                      client.AddProjectCredentialRequest
 	update                                   client.UpdateProjectCredentialRequest
 }
 
 func ownerManagementOperation(operation string) bool {
 	switch operation {
-	case "reviews policy", "reviews policy-configure", "reviews execution-configure", "workers create", "workers retirement", "workers retire", "credentials grant", "credentials revoke", "credentials update", "projects list", "projects archive", "projects restore", "projects repository-set", "credentials list", "credentials label":
+	case "reviews policy", "reviews policy-configure", "reviews execution-configure", "workers create", "workers retirement", "workers retire", "credentials grant", "credentials add", "credentials revoke", "credentials update", "projects list", "projects create", "projects archive", "projects restore", "projects repository-set", "credentials list", "credentials label":
 		return true
 	}
 	return false
@@ -58,19 +60,24 @@ func parseOwnerManagement(operation string, args []string) (*ownerManagementInvo
 	}
 	positions := []string{}
 	values := map[string]string{}
-	var permissions []string
+	var permissions, workers, branches []string
+	var anyWorker bool
 	for i := 0; i < len(args); i++ {
 		if !strings.HasPrefix(args[i], "-") {
 			positions = append(positions, args[i])
 			continue
 		}
+		if args[i] == "--any-worker" && operation == "credentials grant" && !anyWorker {
+			anyWorker = true
+			continue
+		}
 		flag, value, assigned := strings.Cut(args[i], "=")
 		switch flag {
-		case "--file", "--key", "--name", "--token-sha256", "--credential-file", "--permission":
+		case "--file", "--key", "--name", "--token-sha256", "--credential-file", "--permission", "--connector-worker", "--worker", "--repository", "--handle", "--watch-branch":
 		default:
 			return nil, false
 		}
-		if _, ok := values[flag]; ok && flag != "--permission" {
+		if _, ok := values[flag]; ok && flag != "--permission" && !(operation == "credentials add" && flag == "--worker") && flag != "--watch-branch" {
 			return nil, false
 		}
 		if !assigned {
@@ -86,6 +93,10 @@ func parseOwnerManagement(operation string, args []string) (*ownerManagementInvo
 		values[flag] = value
 		if flag == "--permission" {
 			permissions = append(permissions, value)
+		} else if flag == "--worker" {
+			workers = append(workers, value)
+		} else if flag == "--watch-branch" {
+			branches = append(branches, value)
 		}
 	}
 	in.key, in.file, in.credentialFile = values["--key"], values["--file"], values["--credential-file"]
@@ -93,7 +104,7 @@ func parseOwnerManagement(operation string, args []string) (*ownerManagementInvo
 		return nil, false
 	}
 	allowed := map[string]bool{"--key": true}
-	idRequired := operation == "workers retire" || operation == "credentials revoke" || operation == "credentials update"
+	idRequired := operation == "credentials add" || operation == "workers retire" || operation == "credentials revoke" || operation == "credentials update"
 	if idRequired {
 		if len(positions) != 1 || !validResourceID(positions[0]) {
 			return nil, false
@@ -114,9 +125,22 @@ func parseOwnerManagement(operation string, args []string) (*ownerManagementInvo
 		if client.ValidateCreateWorker(in.worker) != nil {
 			return nil, false
 		}
+	case "projects create":
+		allowed["--name"], allowed["--repository"], allowed["--handle"], allowed["--worker"], allowed["--watch-branch"] = true, true, true, true, true
+		in.create = client.CreateProjectRequest{Name: values["--name"], Repository: values["--repository"], Handle: values["--handle"], WorkerName: values["--worker"], WatchedBranches: branches}
+		if client.ValidateCreateProject(in.create) != nil {
+			return nil, false
+		}
+	case "credentials add":
+		allowed["--permission"], allowed["--worker"] = true, true
+		in.add = client.AddProjectCredentialRequest{Permissions: permissions, WorkerIDs: workers}
+		if client.ValidateAddProjectCredential(in.id, in.add) != nil {
+			return nil, false
+		}
 	case "credentials grant":
 		allowed["--token-sha256"], allowed["--credential-file"], allowed["--permission"] = true, true, true
-		in.grant = client.GrantProjectCredentialRequest{TokenSHA256: values["--token-sha256"], Permissions: permissions}
+		allowed["--connector-worker"] = true
+		in.grant = client.GrantProjectCredentialRequest{AnyWorker: anyWorker, ConnectorWorkerID: values["--connector-worker"], TokenSHA256: values["--token-sha256"], Permissions: permissions}
 		if (in.credentialFile == "") == (in.grant.TokenSHA256 == "") {
 			return nil, false
 		}
@@ -147,9 +171,10 @@ func parseProjectLifecycle(in *ownerManagementInvocation, args []string) (*owner
 	allowed := map[string]bool{}
 	switch in.operation {
 	case "projects list":
+		in.page.Limit = 100
 		allowed = map[string]bool{"--archived": true, "--limit": true, "--cursor": true}
 	case "credentials list":
-		allowed = map[string]bool{"--cursor": true}
+		allowed = map[string]bool{"--cursor": true, "--credential-id": true}
 	case "projects archive", "projects restore":
 		allowed = map[string]bool{"--key": true}
 	case "projects repository-set":
@@ -192,6 +217,11 @@ func parseProjectLifecycle(in *ownerManagementInvocation, args []string) (*owner
 			return nil, false
 		}
 		switch flag {
+		case "--credential-id":
+			if !validResourceID(value) {
+				return nil, false
+			}
+			in.id = value
 		case "--limit":
 			limit, err := strconv.Atoi(value)
 			if err != nil || limit < 1 || limit > 100 || strconv.Itoa(limit) != value {
@@ -213,6 +243,9 @@ func parseProjectLifecycle(in *ownerManagementInvocation, args []string) (*owner
 		case "--label":
 			in.label = value
 		}
+	}
+	if in.operation == "credentials list" && in.id != "" && in.page.Cursor == "" {
+		return nil, false
 	}
 	if in.operation == "credentials label" && (in.id == "" || seen["--label"] == seen["--clear"] || client.ValidateCredentialLabel(in.id, in.label) != nil) {
 		return nil, false
@@ -319,6 +352,10 @@ func executeOwnerManagement(ctx, parent context.Context, c *client.Client, in *o
 		v, err = c.CreateWorker(ctx, in.key, in.worker)
 	case "credentials grant":
 		v, err = c.GrantProjectCredential(ctx, in.key, in.grant)
+	case "credentials add":
+		v, err = c.AddProjectCredential(ctx, in.key, in.id, in.add)
+	case "projects create":
+		v, err = c.CreateProject(ctx, in.key, in.create)
 	case "credentials revoke":
 		v, err = c.RevokeProjectCredential(ctx, in.key, in.id)
 	case "credentials update":
@@ -332,7 +369,7 @@ func executeOwnerManagement(ctx, parent context.Context, c *client.Client, in *o
 	case "projects repository-set":
 		v, err = c.FollowProjectRepository(ctx, in.key, in.repository)
 	case "credentials list":
-		v, err = c.ProjectCredentialsPage(ctx, in.page.Cursor)
+		v, err = c.ProjectCredentialPage(ctx, in.id, in.page.Cursor)
 	case "credentials label":
 		v, err = c.LabelProjectCredential(ctx, in.key, in.id, in.label)
 	}

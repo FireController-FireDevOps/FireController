@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -362,7 +363,7 @@ func (a *testAPI) grant(project, token string, permissions ...string) string {
 	a.t.Helper()
 	hash := sha256.Sum256([]byte(token))
 	response := a.call(http.MethodPost, "/api/v1/projects/"+project+"/credentials", a.admin, "grant-"+token, map[string]any{
-		"token_sha256": hex.EncodeToString(hash[:]), "permissions": permissions,
+		"token_sha256": hex.EncodeToString(hash[:]), "any_worker": slices.Contains(permissions, "write") && !slices.Contains(permissions, "manage"), "permissions": permissions,
 	})
 	if response.Code != http.StatusOK {
 		a.t.Fatalf("grant status=%d body=%s", response.Code, response.Body.String())

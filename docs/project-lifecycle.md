@@ -8,35 +8,40 @@ A project manager holds the selected project's `manage` grant. That grant is not
 
 | Action | Authorization | Supported interface |
 | --- | --- | --- |
-| Register or list projects | Instance administrator | `POST /api/v1/projects` or `GET /api/v1/projects` |
+| Register a project | Instance administrator or personal bearer managing an active project | `POST /api/v1/projects`, `fc projects create`, `project_create` |
+| List projects | Native bearer sees granted projects, instance administrator sees all | `GET /api/v1/projects`, `fc projects list`, `project_list` |
 | Read a selected project | Project read | `GET /api/v1/projects/{project_id}` |
 | Create a worker separately | Project write | `POST /api/v1/projects/{project_id}/workers`, bound `fc workers create`, private project settings |
 | Rename a worker | Project write | `POST /api/v1/projects/{project_id}/workers/{worker_id}/rename`, private worker details |
 | Archive or restore a project | Project manager or instance administrator | The scoped archive and restore HTTP routes below |
 | List or label access | Project manager or instance administrator | Scoped credential list and label HTTP routes |
 | Add an existing credential to a project | Project manager or instance administrator | Scoped credential add HTTP route |
-| Grant or change project access | Project manager or instance administrator | Scoped credential API, or bound `fc credentials grant` / `update` / `revoke` |
+| Grant or change project access | Project manager or instance administrator | Scoped credential API, or bound `fc credentials grant` / `add` / `update` / `revoke` |
 | Clear a wake claim | Connector explicitly bound to that worker | See [Codex wake delivery](worker-wake.md) |
 
 ## Registering a project
 
-An instance administrator uses `POST /api/v1/projects` with `{name, repository, handle?, watched_branches?}`. The server verifies stable GitHub repository identity, then returns `{id, handle, revision, outcome}`. The request does not take `worker_name` and the receipt does not include a worker or manager credential. Optional watched branches start the project's [watched branch CI](instance-health.md#watched-branch-ci) list. Only one project can own the same repository within an instance. If `repository_already_configured` is returned, verify the existing project and request access rather than creating a duplicate.
+Use `POST /api/v1/projects` with `{name, repository, handle?, worker_name?, watched_branches?}`. The server verifies stable GitHub repository identity, then returns `{id, handle, revision, outcome}`. A personal manager receives a management grant on the new project and its `manager_credential_id`. Providing `worker_name` creates the first worker in the same transaction and returns `worker_id`. Optional watched branches start the project's [watched branch CI](instance-health.md#watched-branch-ci) list. Only one project can own the same repository within an instance. If `repository_already_configured` is returned, verify the existing project and request access rather than creating a duplicate.
 
-Create the worker in a separate request: `POST /api/v1/projects/{project_id}/workers` with `{name}`, or `fc workers create --name WORKER_NAME --key KEY` from a profile already bound to that project with write access. The [setup API contract](local-api.md#project-and-worker-setup) describes the remaining request guards. Keep the exact request and idempotency key on uncertain outcomes. The private project settings page can create the worker record without launching an agent or granting a credential. Rename an active worker with `{expected_name,name}` and an explicit key; it never changes the worker ID or existing assignments. The private worker management panel shows the exact current name and permits a guarded rename. Project deletion and changing credential authority remain outside these browser controls.
+To create a worker separately, use `POST /api/v1/projects/{project_id}/workers` with `{name}`, or `fc workers create --name WORKER_NAME --key KEY` from a profile already bound to that project with write access. The [setup API contract](local-api.md#project-and-worker-setup) describes the remaining request guards. Keep the exact request and idempotency key on uncertain outcomes. The private project settings page can create the worker record without launching an agent or granting a credential. Rename an active worker with `{expected_name,name}` and an explicit key; it never changes the worker ID or existing assignments. The private worker management panel shows the exact current name and permits a guarded rename. Project deletion and changing credential authority remain outside these browser controls.
 
 ## Adding an existing login or connector
 
-`POST /api/v1/projects/{project_id}/credentials/{credential_id}` with `{permissions, worker_ids?}` gives an existing credential access to the project and keeps its token. It works for personal logins, static connector tokens and OAuth app connectors. A connector needs `worker_ids` (one to sixteen active workers, or `["*"]` for all workers including later ones); a personal login takes none. The caller must manage the target project and either be that credential or manage another project where the credential is already active. Instance administrators may also use this route. A credential that already has access here returns `credential_already_granted`; change it with the permission or worker-list updates instead. A previously revoked grant row is reused only while its credential remains active. Revoking the last active grant also revokes the credential; adding that credential again returns `404 not_found`, including for an instance administrator. Register a new credential instead.
+Use `fc credentials add CREDENTIAL_ID --permission read --key KEY` in the target project. For a connector, repeat `--worker WORKER_ID` for each allowed worker or use `--worker '*'` for all.
+
+`POST /api/v1/projects/{project_id}/credentials/{credential_id}` with `{permissions, worker_ids?}` gives an existing credential access to the project and keeps its token. It works for personal logins, static connector tokens and OAuth app connectors. A connector needs `worker_ids` (one to sixteen active workers, or `["*"]` for all workers including later ones). For a personal login with read and write, confirm all workers with `worker_ids: ["*"]` or `--worker '*'`. The login stays personal. Omit workers for read-only and manager logins. The caller must manage the target project and either be that credential or manage another project where the credential is already active. Instance administrators may also use this route. A credential that already has access here returns `credential_already_granted`; change it with the permission or worker-list updates instead. A previously revoked grant row is reused only while its credential remains active. Revoking the last active grant also revokes the credential; adding that credential again returns `404 not_found`, including for an instance administrator. Register a new credential instead.
 
 `GET /api/v1/projects/{project_id}/credentials` lists active grants for a manager: ID, label, `kind` (`personal` or `connector`), permissions, connector worker IDs, OAuth app name, whether it is the caller, and the handles of the credential's other projects that the caller can also read. Labels are display metadata for managers; the list does not return credential secrets.
 
-This is a bounded list in fixed pages of up to 200 active grants. Use the top-level cursor as documented in [Local API](local-api.md#project-and-worker-setup). All pages recheck current access; they are not a frozen snapshot.
+Each page contains up to 32 credentials. Use the top-level `cursor` alone to get the next page. Each credential can show up to 32 shared projects. To continue one row, send its `other_projects_cursor` as `cursor` and its ID as `credential_id`. Only that credential is returned. For either list, a missing cursor means the list is complete. Each request checks access again. A cursor belongs to the same caller, project and list.
+
+Use `fc credentials list --cursor CURSOR` for the next grants. Include `--credential-id ID` for more projects on one row. The MCP tool `project_credentials_list` uses the same two fields as the HTTP request.
 
 When browser project switching is enabled, sign-in captures a bounded project list, and a newly granted project is not guaranteed to appear even after signing in again. Connect directly to the authorized target by its project handle or ID if it is absent from discovery. A connector sees its newly granted project on its next call through `connector_projects`.
 
 ## Changing access
 
-`PUT /api/v1/projects/{project_id}/credentials/{credential_id}` with `{expected_permissions, permissions}` replaces a grant's permissions in this project and keeps its token, worker binding and other projects' grants. `manage` implies `read` and `write`, so the three levels are read, read and write, and manage. `expected_permissions` is the set the caller last saw; if the grant changed since, the server refuses with `409 credential_permissions_changed` and the current set. [Local API](local-api.md) owns the wire details.
+`PUT /api/v1/projects/{project_id}/credentials/{credential_id}` with `{expected_permissions, permissions, connector_worker_id?, any_worker?}` replaces a grant's permissions in this project and keeps its token, existing worker binding and other projects' grants. When giving an unbound reader read and write access, name its worker with `connector_worker_id` or choose `any_worker: true`. A login shared across projects must stay unbound. `manage` implies `read` and `write`, so the three levels are read, read and write, and manage. `expected_permissions` is the set the caller last saw; if the grant changed since, the server refuses with `409 credential_permissions_changed` and the current set. [Local API](local-api.md) owns the wire details.
 
 Before demoting or revoking a personal login that manages the project, give another personal login the `manage` grant. A connected app can end its own connection, so it cannot serve as the remaining manager. Removing the last manager returns `409 last_manager`, even for the instance administrator.
 
@@ -52,7 +57,7 @@ A rename or transfer may leave the recorded repository name stale. A manager of 
 
 ## Archive and restore
 
-`POST /api/v1/projects/{project_id}/archive` and `/restore` with `{}` toggle a `project_archives` row. While archived:
+`POST /api/v1/projects/{project_id}/archive` and `/restore` with `{}` archive or restore the project. While archived:
 
 - Ordinary writes to the project that pass the authorization checks return `409 project_archived`, including writes by instance administrators. Authentication or permission failures can instead return `401` or `403` before the archive check. An authorized project manager can still call `/restore`. Authorized reads keep working.
 - Project lists hide it unless `include_archived=true`; project reads show `archived_at`.
@@ -80,7 +85,7 @@ fc --profiles-file /private/agent/manager-profiles.json --profile TARGET_PROJECT
 Once verified and bound to the **target project**, use it for ordinary project-client grants:
 
 ```sh
-fc --profiles-file /private/agent/manager-profiles.json --profile TARGET_PROJECT_MANAGER credentials grant --credential-file /private/agent/credentials/worker.token --permission read --permission write --key KEY
+fc --profiles-file /private/agent/manager-profiles.json --profile TARGET_PROJECT_MANAGER credentials grant --credential-file /private/agent/credentials/worker.token --permission read --permission write --connector-worker WORKER_ID --key KEY
 ```
 
-This grant command has no `--project` option and creates a project credential, not a worker-bound connector. If the integration specifically needs worker-bound access, use the [connector credential API](local-api.md#connector-credential-mutations) with an explicit worker binding. Keep instance administrator credentials out of ordinary worker profiles. Create the worker's private profile and launchers as in [onboarding](onboarding.md#private-agent-setup-commands).
+This command grants access to the project selected by the profile. For read and write, use `--connector-worker WORKER_ID` to bind a connector to one active worker. Choose `--any-worker` instead only for a personal login that should act as every worker. The [connector credential API](local-api.md#connector-credential-mutations) describes the worker binding. Keep instance administrator credentials out of ordinary worker profiles. Create the worker's private profile and launchers as in [onboarding](onboarding.md#private-agent-setup-commands).

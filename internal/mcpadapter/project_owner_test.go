@@ -140,6 +140,11 @@ func TestProjectOwnerSDKManagementAndSelectedWorker(t *testing.T) {
 		t.Fatal(inbox)
 	}
 	diagnosticResult(t, call(t, session, "inbox_list", map[string]any{"worker_id": f.sender, "limit": 1, "cursor": inbox.Cursor}), "validation_failed", false)
+	var bound client.ProjectCredentialReceipt
+	decodeResult(t, call(t, session, "project_credential_grant", map[string]any{"token_sha256": strings.Repeat("b", 64), "permissions": []string{"read"}, "connector_worker_id": f.sender, "idempotency_key": "bound-grant"}), &bound)
+	if bound.ConnectorWorkerID != f.sender || bound.ID == "" {
+		t.Fatal("connector worker missing from receipt")
+	}
 	newDigest := sha256.Sum256([]byte("new-private-sdk-credential"))
 	var grant client.ProjectCredentialReceipt
 	decodeResult(t, call(t, session, "project_credential_grant", map[string]any{"token_sha256": hex.EncodeToString(newDigest[:]), "permissions": []string{"read"}, "idempotency_key": "grant"}), &grant)
@@ -279,4 +284,79 @@ func TestProjectOwnerSDKRepositorySetBound(t *testing.T) {
 		t.Fatal(again)
 	}
 	diagnosticResult(t, call(t, session, "project_repository_set", map[string]any{"repository": "owner/..", "idempotency_key": "bad"}), "invalid_arguments", false)
+}
+
+func TestProjectListContinuesWithArchiveFilterAcrossAdapters(t *testing.T) {
+	f := mutationFixture(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/projects" {
+			f.handler.ServeHTTP(w, r)
+			return
+		}
+		q := r.URL.Query()
+		if r.Method != "GET" || q.Get("include_archived") != "true" || q.Get("cursor") != "next.page" || q.Get("limit") != "100" {
+			t.Errorf("project continuation lost its filter or cursor: %s %s", r.Method, r.URL)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(client.ProjectList{Items: []client.ProjectSummary{{ID: "project_tail", Handle: "tail", Name: "Tail", RepositoryID: 2, Repository: "owner/tail"}}})
+	}))
+	defer server.Close()
+	t.Run("MCP", func(t *testing.T) {
+		session := connect(t, f.adapter(t, server.URL, f.sender), "")
+		var page client.ProjectList
+		decodeResult(t, call(t, session, "project_list", map[string]any{"include_archived": true, "cursor": "next.page"}), &page)
+		if len(page.Items) != 1 || page.Items[0].ID != "project_tail" {
+			t.Fatalf("MCP page: %+v", page)
+		}
+	})
+	t.Run("CLI", func(t *testing.T) {
+		path := profiles(t, map[string]profile.Context{"chosen": {
+			ServerURL: server.URL, InstanceID: f.store.InstanceID(), ProjectID: f.project, WorkerID: f.sender,
+		}}, f.credential)
+		var out, diagnostic bytes.Buffer
+		args := []string{"--profiles-file", path, "--profile", "chosen", "projects", "list", "--archived", "--cursor", "next.page"}
+		if code := cli.RunContext(t.Context(), args, nil, &out, &diagnostic); code != cli.ExitSuccess || !strings.Contains(out.String(), "project_tail") {
+			t.Fatalf("CLI page exited %d: %s %s", code, out.String(), diagnostic.String())
+		}
+	})
+}
+
+func TestProjectListContinuesSharedHandlesAcrossAdapters(t *testing.T) {
+	f := mutationFixture(t)
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/credentials") {
+			f.handler.ServeHTTP(w, r)
+			return
+		}
+		calls.Add(1)
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/projects/"+f.project+"/credentials" || r.URL.RawQuery != "credential_id=shared&cursor=part.two" {
+			t.Errorf("shared handles request changed: %s %s", r.Method, r.URL)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"items":[{"id":"shared","kind":"personal","permissions":["read"],"other_projects":["last"]}]}`))
+	}))
+	defer server.Close()
+	check := func(page client.ProjectCredentialList) {
+		t.Helper()
+		if len(page.Items) != 1 || page.Items[0].ID != "shared" || !reflect.DeepEqual(page.Items[0].OtherProjects, []string{"last"}) || page.Cursor != "" || page.Items[0].OtherProjectsCursor != "" {
+			t.Fatalf("shared projects: %+v", page)
+		}
+	}
+	session := connect(t, f.adapter(t, server.URL, f.sender), "")
+	var page client.ProjectCredentialList
+	decodeResult(t, call(t, session, "project_credentials_list", map[string]any{"credential_id": "shared", "cursor": "part.two"}), &page)
+	check(page)
+	diagnosticResult(t, call(t, session, "project_credentials_list", map[string]any{"credential_id": "shared"}), "invalid_arguments", false)
+	path := profiles(t, map[string]profile.Context{"chosen": {ServerURL: server.URL, InstanceID: f.store.InstanceID(), ProjectID: f.project, WorkerID: f.sender}}, f.credential)
+	var out, diagnostic bytes.Buffer
+	args := []string{"--profiles-file", path, "--profile", "chosen", "credentials", "list", "--credential-id", "shared", "--cursor", "part.two"}
+	var cliPage client.ProjectCredentialList
+	if code := cli.RunContext(t.Context(), args, nil, &out, &diagnostic); code != cli.ExitSuccess || json.Unmarshal(out.Bytes(), &cliPage) != nil {
+		t.Fatalf("CLI page exited %d: %s", code, diagnostic.String())
+	}
+	check(cliPage)
+	if calls.Load() != 2 {
+		t.Fatal("expected exactly one request per adapter")
+	}
 }

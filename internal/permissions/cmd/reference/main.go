@@ -10,9 +10,13 @@ import (
 
 func main() {
 	output := flag.String("output", "", "write the generated reference to this path")
+	levels := flag.Bool("levels", false, "emit tab-separated levels for an audit")
 	flag.Parse()
 
 	generated := permissions.Reference()
+	if *levels {
+		generated = permissions.Levels()
+	}
 	var err error
 	if *output == "" {
 		_, err = fmt.Print(generated)

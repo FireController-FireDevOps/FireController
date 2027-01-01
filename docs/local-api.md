@@ -20,7 +20,7 @@ The service creates an owner-only data directory when absent and stores its data
 
 The daemon supports only loopback listeners. Remote HTTPS access through deployment-owned reverse proxies has [hosted proof](hosting.md#executed-deployment-proof); the daemon does not terminate TLS itself. SQLite must use local storage, with one active service process; network-mounted databases and multiple active replicas are unsupported.
 
-Clients send `Authorization: Bearer <credential>` on API requests. Project creation and project listing require instance administration. Project access management accepts explicit project-management grants or an instance administrator. Project clients receive explicit `read`, `write` and `manage` permissions; `manage` implies read and write, while a writer is not implicitly a manager. `X-FC-Worker` selects an existing worker in the request's project for attribution; it never grants permission. Sending messages and changing seen/ack state require that worker selection.
+Clients send `Authorization: Bearer <credential>` on API requests. A personal bearer managing an active project can register a project. Native bearers can list projects they can read. An instance administrator can register and list all projects. Project access management accepts explicit project-management grants or an instance administrator. Project clients receive explicit `read`, `write` and `manage` permissions; `manage` implies read and write, while a writer is not implicitly a manager. `X-FC-Worker` selects an existing worker in the request's project for attribution; it never grants permission. Sending messages and changing seen/ack state require that worker selection.
 
 The authenticated `GET /api/v1/instance` returns the durable instance ID. Bound clients supply `X-FC-Instance` on every request; a mismatch returns `instance_mismatch` before domain reads, writes or provider work, including replacement after a client handshake. Missing headers remain supported for explicit administrative bootstrap. The local `fc context` command only reports configuration.
 
@@ -44,14 +44,14 @@ Receipt keys include their originating instance. Startup validates the current r
 
 | Endpoint | Request or result |
 | --- | --- |
-| `POST /api/v1/projects` | Administrator sends `{name, repository}` using `owner/repository`; returns compact project receipt. |
-| `GET /api/v1/projects` | Administrator reads a bounded project page. |
+| `POST /api/v1/projects` | [Register a project](project-lifecycle.md#registering-a-project) and optionally create its first worker. |
+| `GET /api/v1/projects` | Read a page of granted projects. Instance administrators see all projects. |
 | `GET /api/v1/projects/{project_id}` | Scoped project detail. |
 | `POST /api/v1/projects/{project_id}/workers` | Scoped write sends `{name}`; returns compact worker receipt. |
 | `GET /api/v1/projects/{project_id}/workers` | Scoped bounded worker page. |
 | `GET /api/v1/projects/{project_id}/workers/{worker_id}` | Scoped worker detail. |
-| `POST /api/v1/projects/{project_id}/credentials` | Project manager or instance administrator sends `{token_sha256, permissions, connector_worker_id?}`; see [connector credential mutations](#connector-credential-mutations). |
-| `GET /api/v1/projects/{project_id}/credentials` | List active grants as a manager or instance administrator, in fixed pages of up to 200 with no page-size parameter. See [list cursor rules](#output-limits-and-errors) for continuation and caller binding. |
+| `POST /api/v1/projects/{project_id}/credentials` | Project manager or instance administrator sends `{token_sha256, permissions, connector_worker_id?, any_worker?}`; see [connector credential mutations](#connector-credential-mutations). |
+| `GET /api/v1/projects/{project_id}/credentials` | List active grants as a manager or instance administrator, in [pages of up to 32 with separate shared-project cursors](project-lifecycle.md#adding-an-existing-login-or-connector). |
 | `PUT /api/v1/projects/{project_id}/credentials/{credential_id}` | Project manager or instance administrator sends `{expected_permissions, permissions}` with an idempotency key; stale permissions return `credential_permissions_changed`. |
 | `PUT /api/v1/projects/{project_id}/credentials/{credential_id}/workers` | Replace the static connector worker set; see [connector credential mutations](#connector-credential-mutations). |
 | `DELETE /api/v1/projects/{project_id}/credentials/{credential_id}` | Project manager or instance administrator revokes access; requires an idempotency key. |
@@ -166,7 +166,7 @@ The browser’s project-management ceiling intersects the encrypted initial mana
 
 ### Connector credential mutations
 
-Add optional `connector_worker_id` to the project credential grant to bind the credential to an active worker in the selected project. Use `"*"` only for an all-active-workers binding, including workers added later. With the field omitted, the grant is not a connector grant. The receipt includes the selected `connector_worker_id` when supplied. Connector grants cannot add the `manage` permission at creation, when granting access to another project, or through a later permissions update. Such requests return `400 validation_failed`. Personal credentials can still receive `manage`; an existing grant is not silently changed.
+For a read and write grant, choose `connector_worker_id` to bind the credential to an active worker in the selected project or `any_worker: true` to let a personal login act as every worker. Choose one when promoting an unbound reader to read and write as well. A login used across projects cannot be bound to one worker during promotion. Use `"*"` only for an all-active-workers binding, including workers added later. With the field omitted, the grant is not a connector grant. The receipt includes the selected `connector_worker_id` when supplied. Connector grants cannot add the `manage` permission at creation, when granting access to another project, or through a later permissions update. Such requests return `400 validation_failed`. Personal credentials can still receive `manage`; an existing grant is not silently changed.
 
 Changing the connector worker set uses `PUT /api/v1/projects/{project_id}/credentials/{credential_id}/workers` with an idempotency key and complete `{expected_worker_ids, worker_ids}` arrays. Both arrays take one to sixteen distinct IDs or `["*"]`; mixing `*` with IDs is `400 validation_failed`. The comparison ignores order. A stale expected set returns `409 connector_workers_changed` with `details.current_worker_ids`. No active matching connector grant returns `404 not_found`. A changed explicit set must contain only active workers from the same project, even when a retired worker is already in the current set (`409 worker_retired`). An unchanged set may retain its existing retired worker IDs. If a replacement leaves no retained binding for a retired worker, it removes that worker’s eligibility for the narrow [native receipt-only recovery](worker-retirement.md#receipt-recovery). The receipt returns `worker_ids` and `outcome` (`updated` or `unchanged`); the token, principal, permissions and other project bindings stay unchanged.
 

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -41,7 +42,7 @@ func TestProjectOwnerClientActualScopedManagement(t *testing.T) {
 	defer service.Close()
 	grant := func(token string, p []string) string {
 		sum := sha256.Sum256([]byte(token))
-		return f.call(t, "POST", "/api/v1/projects/"+f.project+"/credentials", f.admin, f.sender, map[string]any{"token_sha256": hex.EncodeToString(sum[:]), "permissions": p})["id"].(string)
+		return f.call(t, "POST", "/api/v1/projects/"+f.project+"/credentials", f.admin, f.sender, map[string]any{"token_sha256": hex.EncodeToString(sum[:]), "any_worker": slices.Contains(p, "write") && !slices.Contains(p, "manage"), "permissions": p})["id"].(string)
 	}
 	const ownerToken = "synthetic-private-manager-token"
 	grant(ownerToken, []string{"manage"})
@@ -250,7 +251,7 @@ func TestProjectHandleClientRepositoryAndWakeReceipts(t *testing.T) {
 		field := ""
 		if strings.HasSuffix(r.URL.Path, "/repository") {
 			field = "id"
-		} else if strings.HasSuffix(r.URL.Path, "/wake/report") {
+		} else if strings.HasSuffix(r.URL.Path, "/credentials") || strings.HasSuffix(r.URL.Path, "/wake/report") {
 			field = "project_id"
 		}
 		if field == "" || !foreign.Load() {
@@ -290,6 +291,32 @@ func TestProjectHandleClientRepositoryAndWakeReceipts(t *testing.T) {
 		t.Fatal("handle report did not preserve binding", report, err)
 	}
 
+	grantRequest := client.GrantProjectCredentialRequest{TokenSHA256: strings.Repeat("a", 64), Permissions: []string{"read"}}
+	granted, err := c.GrantProjectCredential(t.Context(), "handle-grant", grantRequest)
+	if err != nil || granted.ProjectID != f.project {
+		t.Fatal("valid handle grant receipt", err)
+	}
+	if _, err = c.UpdateProjectCredential(t.Context(), "handle-update", granted.ID, client.UpdateProjectCredentialRequest{ExpectedPermissions: []string{"read"}, Permissions: []string{"read", "write"}, AnyWorker: true}); err != nil {
+		t.Fatal("valid handle update receipt", err)
+	}
+	// A login remains available to add back only while another grant survives.
+	other := f.call(t, "POST", "/api/v1/projects", f.admin, "", map[string]any{"name": "other", "repository": "owner/other"})["id"].(string)
+	f.call(t, "POST", "/api/v1/projects/"+other+"/credentials/"+granted.ID, f.admin, "", map[string]any{"permissions": []string{"read"}})
+	if _, err = c.RevokeProjectCredential(t.Context(), "handle-revoke", granted.ID); err != nil {
+		t.Fatal("valid handle revoke receipt", err)
+	}
+	if _, err = c.AddProjectCredential(t.Context(), "handle-add", granted.ID, client.AddProjectCredentialRequest{Permissions: []string{"read"}}); err != nil {
+		t.Fatal("valid handle regrant receipt", err)
+	}
+	if _, err = c.ArchiveProject(t.Context(), "handle-archive"); err != nil {
+		t.Fatal("valid handle archive receipt", err)
+	}
+	if _, err = c.RestoreProject(t.Context(), "handle-restore"); err != nil {
+		t.Fatal("valid handle restore receipt", err)
+	}
+	if c.Identity().ProjectID != handle {
+		t.Fatal("grant changed the selected project binding")
+	}
 	lookupUnavailable.Store(true)
 	failedReport, err := c.FleetWakeReport(t.Context(), client.FleetWakeReportOptions{})
 	var lookupErr *client.Error
@@ -304,6 +331,11 @@ func TestProjectHandleClientRepositoryAndWakeReceipts(t *testing.T) {
 	lookupUnavailable.Store(false)
 
 	foreign.Store(true)
+	_, grantErr := c.GrantProjectCredential(t.Context(), "handle-grant", grantRequest)
+	var uncertain *client.Error
+	if !errors.As(grantErr, &uncertain) || uncertain.Code != "invalid_response" || !uncertain.OutcomeUnknown {
+		t.Fatal("foreign grant receipt did not retain uncertainty", grantErr)
+	}
 	_, err = c.FollowProjectRepository(t.Context(), "handle-rename", "neworg/repository")
 	var unknown *client.Error
 	if !errors.As(err, &unknown) || unknown.Code != "invalid_response" || !unknown.OutcomeUnknown {
@@ -311,4 +343,29 @@ func TestProjectHandleClientRepositoryAndWakeReceipts(t *testing.T) {
 	}
 	_, err = c.FleetWakeReport(t.Context(), client.FleetWakeReportOptions{})
 	checkError(t, err, "invalid_response")
+}
+
+func TestProjectOwnerGrantChecksBoundWorkerReceipt(t *testing.T) {
+	for _, tc := range []struct{ sent, got string }{{"worker-one", ""}, {"worker-one", "worker-two"}, {"", "worker-two"}} {
+		t.Run(tc.sent+"-"+tc.got, func(t *testing.T) {
+			service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/v1/instance" {
+					handshake(w)
+					return
+				}
+				var body client.GrantProjectCredentialRequest
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.ConnectorWorkerID != tc.sent {
+					t.Error("wrong worker in grant request")
+				}
+				write(w, http.StatusOK, client.ProjectCredentialReceipt{ID: "credential-one", PrincipalID: "principal-one", ProjectID: "project-one", Outcome: "granted", ConnectorWorkerID: tc.got})
+			}))
+			defer service.Close()
+			c := newClient(t, service)
+			_, err := c.GrantProjectCredential(t.Context(), "worker-check", client.GrantProjectCredentialRequest{TokenSHA256: strings.Repeat("a", 64), Permissions: []string{"read"}, ConnectorWorkerID: tc.sent})
+			var problem *client.Error
+			if !errors.As(err, &problem) || problem.Code != "invalid_response" || !problem.OutcomeUnknown {
+				t.Fatalf("mismatched worker receipt: %v", err)
+			}
+		})
+	}
 }

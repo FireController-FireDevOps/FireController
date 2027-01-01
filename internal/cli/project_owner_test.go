@@ -79,11 +79,16 @@ func TestProjectOwnerCLIExistingOperationsAndPrivateCredentialHash(t *testing.T)
 	if os.WriteFile(credentialFile, []byte(rawToken+"\n"), 0600) != nil {
 		t.Fatal("private token fixture")
 	}
+	invoke("credentials", "grant", "--token-sha256", strings.Repeat("d", 64), "--permission", "read", "--permission", "write", "--any-worker", "--key", "every-worker")
+	var connector client.ProjectCredentialReceipt
+	if err := json.Unmarshal([]byte(invoke("credentials", "grant", "--token-sha256", strings.Repeat("c", 64), "--permission", "read", "--connector-worker", worker, "--key", "grant-connector")), &connector); err != nil || connector.ID == "" || connector.ConnectorWorkerID != worker {
+		t.Fatal("connector grant lost its worker", err)
+	}
 	var grant client.ProjectCredentialReceipt
 	if json.Unmarshal([]byte(invoke("credentials", "grant", "--credential-file", credentialFile, "--permission", "read", "--key", "grant-reader")), &grant) != nil || grant.ID == "" {
 		t.Fatal(grant)
 	}
-	updateFile := file("permissions.json", client.UpdateProjectCredentialRequest{ExpectedPermissions: []string{"read"}, Permissions: []string{"read", "write"}})
+	updateFile := file("permissions.json", client.UpdateProjectCredentialRequest{AnyWorker: true, ExpectedPermissions: []string{"read"}, Permissions: []string{"read", "write"}})
 	invoke("credentials", "update", grant.ID, "--file", updateFile, "--key", "update-reader")
 	staleCode, staleOut, staleErr := mutationInvoke(t, profiles, "owner", "credentials", "update", grant.ID, "--file", updateFile, "--key", "stale-update")
 	if staleCode != cli.ExitConflict || staleOut != "" || !strings.Contains(staleErr, "returned current_permissions") {
@@ -106,7 +111,7 @@ func TestProjectOwnerCLIExistingOperationsAndPrivateCredentialHash(t *testing.T)
 }
 
 func TestProjectOwnerCLIHelpAndMalformedBeforeProfiles(t *testing.T) {
-	for _, op := range [][]string{{"reviews", "policy"}, {"reviews", "policy-configure"}, {"reviews", "execution-configure"}, {"workers", "create"}, {"credentials", "grant"}, {"credentials", "revoke"}, {"credentials", "update"}} {
+	for _, op := range [][]string{{"reviews", "policy"}, {"reviews", "policy-configure"}, {"reviews", "execution-configure"}, {"workers", "create"}, {"credentials", "grant"}, {"credentials", "add"}, {"credentials", "revoke"}, {"credentials", "update"}} {
 		code, out, stderr := run(append(op, "--help"), nil)
 		if code != 0 || stderr != "" || !strings.Contains(out, "documentation") {
 			t.Fatal(op, code, out, stderr)
@@ -259,8 +264,8 @@ func TestManagementGroupHelpIsStructuredAndLocal(t *testing.T) {
 		group, documentation string
 		operations           []string
 	}{
-		{"projects", "docs/project-lifecycle.md", []string{"projects list --help", "projects archive --help", "projects restore --help", "projects repository-set --help"}},
-		{"credentials", "docs/local-api.md", []string{"credentials list --help", "credentials label --help", "credentials grant --help", "credentials update --help", "credentials revoke --help"}},
+		{"projects", "docs/project-lifecycle.md", []string{"projects list --help", "projects create --help", "projects archive --help", "projects restore --help", "projects repository-set --help"}},
+		{"credentials", "docs/local-api.md", []string{"credentials list --help", "credentials label --help", "credentials grant --help", "credentials add --help", "credentials update --help", "credentials revoke --help"}},
 		{"workers", "docs/worker-retirement.md", []string{"workers create --help", "workers retirement --help", "workers retire --help", "workers list [--include-retired]", "workers wake-report --help", "workers pause-state --help", "workers pause-history --help", "workers pause --help", "workers resume --help"}},
 		{"reviews", "docs/review-execution.md", []string{"reviews policy --help", "reviews policy-configure --help", "reviews execution-configure --help", "reviews queue-add --help", "reviews queue-move --help", "reviews queue-remove --help", "reviews queue-restore --help", "reviews queue-reorder --help", "reviews start --help", "reviews run-read --help"}},
 	} {

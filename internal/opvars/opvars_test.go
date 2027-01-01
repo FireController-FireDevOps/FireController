@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -105,7 +106,7 @@ func (f *fixture) newProject(name string) string {
 
 func (f *fixture) grant(project, token string, permissions ...string) string {
 	sum := sha256.Sum256([]byte(token))
-	w := f.call("POST", "/api/v1/projects/"+project+"/credentials", f.admin, map[string]any{"token_sha256": hex.EncodeToString(sum[:]), "permissions": permissions})
+	w := f.call("POST", "/api/v1/projects/"+project+"/credentials", f.admin, map[string]any{"token_sha256": hex.EncodeToString(sum[:]), "any_worker": slices.Contains(permissions, "write") && !slices.Contains(permissions, "manage"), "permissions": permissions})
 	expect(f.t, w, 200)
 	return token
 }

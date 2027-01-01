@@ -22,6 +22,8 @@ const (
 	Standard Gate = iota
 	// Identity accepts any current credential and needs no project.
 	Identity
+	ProjectList
+	ProjectCreator
 	// ProjectLifecycle also admits a manager of an archived project.
 	ProjectLifecycle
 	// RetainedRead lets a manager read what an archived project keeps.

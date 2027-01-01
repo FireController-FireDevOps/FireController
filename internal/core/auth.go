@@ -292,6 +292,11 @@ func (s *Store) authorize(ctx context.Context, q querier, scope Scope, permissio
 	if binding := scope.automation; binding != nil && credential.id != binding.credential {
 		return Fail("forbidden", "The project automation authorization is no longer current.", 403)
 	}
+	// The unscoped inventory lists only current grants of the admitted
+	// native credential. It cannot select a worker or perform a project read.
+	if permission == "project_list" && scope.nativeBearer != nil && scope.ProjectID == "" && scope.WorkerID == "" && scope.automation == nil && !scope.BrowserSession() {
+		return nil
+	}
 	if credential.connector {
 		if scope.sessionProject != "" && !scope.picture || scope.WorkerID == "" {
 			return Fail("forbidden", "The credential does not grant this project operation.", 403)

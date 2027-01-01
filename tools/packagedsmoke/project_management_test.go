@@ -85,7 +85,7 @@ func TestPackagedProjectManagementSmoke(t *testing.T) {
 	var grant client.ProjectCredentialReceipt
 	decode(t, cli(managerProfile, "manager", "credentials", "grant", "--credential-file", readerFile, "--permission", "read", "--key", "grant-reader"), &grant)
 	permissionFile := filepath.Join(private, "permissions.json")
-	if err := os.WriteFile(permissionFile, []byte(`{"expected_permissions":["read"],"permissions":["read","write"]}`), 0600); err != nil {
+	if err := os.WriteFile(permissionFile, []byte(`{"expected_permissions":["read"],"permissions":["read","write"],"any_worker":true}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	first := cli(managerProfile, "manager", "credentials", "update", grant.ID, "--file", permissionFile, "--key", "update-reader")

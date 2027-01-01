@@ -33,7 +33,7 @@ These rows cover classified Client, Private and Public registrations, including 
 | `GET /api/v1/oauth/apps/{grant_id}/projects/{project_id}/workers` | private | read | Requires a current browser sign-in and management of the selected project. |
 | `GET /api/v1/oauth/authorization` | private | read | Requires a current browser sign-in for project or app data. OAuth error redirects may be returned without a sign-in. |
 | `GET /api/v1/oauth/authorization/projects/{project_id}/workers` | private | read | Requires a current browser sign-in, the pending request and management of the selected project. |
-| `GET /api/v1/projects` | private | instance admin | |
+| `GET /api/v1/projects` | private | read | A native bearer lists its granted projects. Instance administrators can list all projects. |
 | `GET /api/v1/projects/{project_id}` | client | read | |
 | `GET /api/v1/projects/{project_id}/browser-session` | private | read | Requires the selected current browser session. |
 | `GET /api/v1/projects/{project_id}/changes` | client | read | |
@@ -147,7 +147,7 @@ These rows cover classified Client, Private and Public registrations, including 
 | `POST /api/v1/oauth/authorization` | private | read | A current browser sign-in can decline. Approval also requires management for each selected project. OAuth error redirects may be returned without a sign-in. |
 | `POST /api/v1/operator/browser-credentials` | private | instance admin | |
 | `POST /api/v1/operator/connector-credentials` | private | instance admin | |
-| `POST /api/v1/projects` | private | instance admin | |
+| `POST /api/v1/projects` | private | manager | A native non-connector bearer must manage an active project, or hold instance administration. |
 | `POST /api/v1/projects/{project_id}/archive` | private | manager | May act on an archived project. |
 | `POST /api/v1/projects/{project_id}/browser-session` | private | read | Requires a non-connector bearer and the expected instance. |
 | `POST /api/v1/projects/{project_id}/browser-session/renew` | private | read | Requires the selected current browser session and same-origin request. |
@@ -302,10 +302,17 @@ Tools that call the service inherit native authorization. The MCP read-only anno
 | `presentation_read` | read | |
 | `presentation_replace` | manager | |
 | `presentation_revision_read` | read | |
+| `project_archive` | manager | May act on an archived project. |
+| `project_create` | manager | A native non-connector bearer must manage an active project, or hold instance administration. |
+| `project_credential_add` | manager | |
 | `project_credential_grant` | manager | |
+| `project_credential_label` | manager | |
 | `project_credential_revoke` | manager | |
 | `project_credential_update` | manager | |
+| `project_credentials_list` | manager | Also reads an archived project. |
+| `project_list` | read | A native bearer lists its granted projects. Instance administrators can list all projects. |
 | `project_repository_set` | manager | |
+| `project_restore` | manager | May act on an archived project. |
 | `project_role_history` | read | |
 | `project_role_set` | write | |
 | `project_roles_list` | read | |

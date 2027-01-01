@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -77,7 +78,7 @@ func (f *fixture) create(path string, body any) string {
 
 func (f *fixture) grant(project, token string, permissions ...string) string {
 	sum := sha256.Sum256([]byte(token))
-	return f.create("/api/v1/projects/"+project+"/credentials", map[string]any{"token_sha256": hex.EncodeToString(sum[:]), "permissions": permissions})
+	return f.create("/api/v1/projects/"+project+"/credentials", map[string]any{"token_sha256": hex.EncodeToString(sum[:]), "any_worker": slices.Contains(permissions, "write") && !slices.Contains(permissions, "manage"), "permissions": permissions})
 }
 
 func (f *fixture) grantConnector(worker, token string, permissions ...string) {

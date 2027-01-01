@@ -8,12 +8,14 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/FireController-FireDevOps/FireController/internal/clientbundle"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/oauth"
 	"github.com/FireController-FireDevOps/FireController/internal/pagepicture"
 	"github.com/FireController-FireDevOps/FireController/internal/permissions"
 	"github.com/FireController-FireDevOps/FireController/internal/removed"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 	"github.com/FireController-FireDevOps/FireController/internal/search"
 )
 
@@ -159,6 +161,40 @@ func TestMountedRouteInventory(t *testing.T) {
 		}
 		if seen[pattern] != "client" && seen[pattern] != "public" {
 			t.Fatalf("advertised route absent or private: %s", pattern)
+		}
+	}
+}
+
+// Check the optional registrations too. No provider operation or bundle
+// download is needed to mount their actual handlers.
+func TestMountedRouteInventoryWithOptions(t *testing.T) {
+	ctx := t.Context()
+	store, err := core.Open(ctx, filepath.Join(t.TempDir(), "private"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	cap := reviewexec.Capability{ID: "test-capability", Provider: "coderabbit", Account: "test-account", Channels: []string{"cli", "hosted"}, Fingerprint: strings.Repeat("f", 64)}
+	execution, err := reviewexec.New(store, []reviewexec.Capability{cap})
+	if err != nil {
+		t.Fatal(err)
+	}
+	execution.SetNamedCIWatchReader(cap.ID, 1, &reviewprovider.GitHub{})
+	mux := newDaemonRoutesWithPagePictures(ctx, store, execution, http.NotFoundHandler(), nil, pagepicture.Config{})
+	search.New(store, t.TempDir()).Register(mux)
+	oauth.New(store, "https://fixture.invalid").Register(mux)
+	clientbundle.Register(mux, store, &clientbundle.Catalog{}, ctx)
+	seen := make(map[string]bool)
+	for _, route := range mux.ClassifiedRoutes() {
+		rule, ok := permissions.HTTP(route.Pattern)
+		if !ok || rule.Class != route.Class || seen[route.Pattern] {
+			t.Fatalf("unclassified, mismatched or duplicate registration: %+v", route)
+		}
+		seen[route.Pattern] = true
+	}
+	for _, pattern := range permissions.HTTPPatterns() {
+		if !seen[pattern] {
+			t.Errorf("unmounted permission: %s", pattern)
 		}
 	}
 }

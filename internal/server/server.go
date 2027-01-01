@@ -158,14 +158,15 @@ func (a *api) createProject(w http.ResponseWriter, r *http.Request) {
 		Name            string   `json:"name"`
 		Repository      string   `json:"repository"`
 		Handle          string   `json:"handle,omitempty"`
+		WorkerName      string   `json:"worker_name,omitempty"`
 		WatchedBranches []string `json:"watched_branches,omitempty"`
 	}
 	if err = core.ReadJSON(w, r, &request); err != nil {
 		core.WriteError(w, err)
 		return
 	}
-	if !boundedText(request.Name, 200) || strings.IndexFunc(request.Name, unicode.IsControl) >= 0 || !validRepository(request.Repository) || request.Handle != "" && !core.ValidProjectHandle(request.Handle) || request.WatchedBranches != nil && !core.ValidWatchedBranches(request.WatchedBranches) {
-		core.WriteError(w, core.Fail("validation_failed", "Provide a bounded project name, an owner/repository GitHub reference, and an optional lowercase handle and up to ten distinct branch names.", 400))
+	if !boundedText(request.Name, 200) || strings.IndexFunc(request.Name, unicode.IsControl) >= 0 || !validRepository(request.Repository) || request.Handle != "" && !core.ValidProjectHandle(request.Handle) || request.WorkerName != "" && !boundedText(request.WorkerName, 200) || request.WatchedBranches != nil && !core.ValidWatchedBranches(request.WatchedBranches) {
+		core.WriteError(w, core.Fail("validation_failed", "Provide a bounded project name, an owner/repository GitHub reference, and an optional lowercase handle, an optional first worker name and up to ten distinct branch names.", 400))
 		return
 	}
 	k, err := key(r)
@@ -173,7 +174,9 @@ func (a *api) createProject(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, err)
 		return
 	}
-	mutation := core.Mutation{Operation: "projects.create", Target: "projects", Key: k, Request: request}
+	mutation := core.Mutation{Operation: "projects.create", Target: "projects", Key: k, Request: request, Authorize: func(ctx context.Context, tx *sql.Tx) error {
+		return a.store.AuthorizeProjectCreator(ctx, tx, scope)
+	}}
 	if receipt, found, err := a.store.Replay(r.Context(), scope, mutation); err != nil || found {
 		complete(w, receipt, err)
 		return
@@ -218,6 +221,9 @@ func (a *api) createProject(w http.ResponseWriter, r *http.Request) {
 		var existing string
 		err := tx.QueryRowContext(ctx, "SELECT id FROM projects WHERE github_repository_id=?", identity.ID).Scan(&existing)
 		if err == nil {
+			if !scope.Administrative() {
+				return nil, core.Fail("repository_already_configured", "This repository already belongs to a project. Ask its manager for access.", 409)
+			}
 			return nil, &core.Error{Code: "repository_already_configured", Message: "This repository already belongs to a project.", Status: 409, Details: map[string]string{"project_id": existing}}
 		}
 		if !errors.Is(err, sql.ErrNoRows) {
@@ -241,7 +247,22 @@ func (a *api) createProject(w http.ResponseWriter, r *http.Request) {
 		if err = core.AppendEvent(ctx, tx, eventScope, "projects.created", id, 1, map[string]string{"id": id}); err != nil {
 			return nil, err
 		}
-		return map[string]any{"id": id, "handle": handle, "revision": 1, "outcome": "created"}, nil
+		receipt := map[string]any{"id": id, "handle": handle, "revision": 1, "outcome": "created"}
+		manager, err := a.store.GrantProjectCreator(ctx, tx, scope, id)
+		if err != nil {
+			return nil, err
+		}
+		if manager != "" {
+			receipt["manager_credential_id"] = manager
+		}
+		if request.WorkerName != "" {
+			worker, err := core.InsertWorker(ctx, tx, eventScope, request.WorkerName)
+			if err != nil {
+				return nil, err
+			}
+			receipt["worker_id"] = worker
+		}
+		return receipt, nil
 	})
 	complete(w, result, err)
 }
@@ -297,10 +318,11 @@ func (a *api) listProjects(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	values := make([]projectValue, 0, limit+1)
-	err = a.store.Read(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
+	err = a.store.ReadProjectList(r.Context(), scope, func(ctx context.Context, tx *sql.Tx, credential string) error {
 		rows, err := tx.QueryContext(ctx, `SELECT p.id,h.handle,p.name,p.github_repository_id,p.repository,COALESCE(a.archived_at,'')
 			FROM projects p JOIN project_handles h ON h.project_id=p.id LEFT JOIN project_archives a ON a.project_id=p.id
-			WHERE p.id>? AND (? OR a.project_id IS NULL) ORDER BY p.id LIMIT ?`, after, includeArchived, limit+1)
+			WHERE p.id>? AND (?='' OR EXISTS(SELECT 1 FROM grants g WHERE g.credential_id=? AND g.project_id=p.id AND g.can_read=1))
+			AND (? OR a.project_id IS NULL) ORDER BY p.id LIMIT ?`, after, credential, credential, includeArchived, limit+1)
 		if err != nil {
 			return err
 		}

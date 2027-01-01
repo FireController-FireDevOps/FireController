@@ -53,3 +53,17 @@ func note(rule Rule) string {
 	}
 	return rule.Note + " "
 }
+
+// Levels generates deterministic tab-separated rows for before/after audits.
+func Levels() string {
+	var out strings.Builder
+	for _, pattern := range HTTPPatterns() {
+		rule := httpRoutes[pattern].Rule
+		fmt.Fprintf(&out, "HTTP\t%s\t%s\t%s\n", pattern, rule.Level, rule.Note)
+	}
+	for _, name := range MCPNames() {
+		rule := mcpTools[name].Rule
+		fmt.Fprintf(&out, "MCP\t%s\t%s\t%s\n", name, rule.Level, rule.Note)
+	}
+	return out.String()
+}

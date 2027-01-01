@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -40,10 +41,18 @@ func TestProjectManagerDelegatesOnlyItsProjectAndCannotCreateInstanceAuthority(t
 		t.Fatal("delegation created global administration", err)
 	}
 	require(t, request(f.handler, "POST", "/api/v1/projects/"+two+"/credentials", manager, "not-other-project", "", body), 403)
-	require(t, request(f.handler, "POST", "/api/v1/projects", manager, "not-global-create", "", `{"name":"Other","repository":"owner/three"}`), 403)
-	require(t, request(f.handler, "GET", "/api/v1/projects", manager, "", "", ""), 403)
+	// A manager may register a project and manages only that new project; it
+	// gains no instance authority and still sees only its own projects.
+	created := require(t, request(f.handler, "POST", "/api/v1/projects", manager, "own-create", "", `{"name":"Other","repository":"owner/three"}`), 200)
+	if err := f.store.DB().QueryRow(`SELECT is_admin FROM credentials WHERE id=?`, id).Scan(&admin); err != nil || admin != 0 {
+		t.Fatal("project registration created global administration", err)
+	}
+	if items := require(t, request(f.handler, "GET", "/api/v1/projects", manager, "", "", ""), 200)["items"].([]any); len(items) != 2 || items[0].(map[string]any)["id"] == two || items[1].(map[string]any)["id"] == two {
+		t.Fatalf("manager listed projects outside its grants: %v (created %v)", items, created["id"])
+	}
 	writer := "synthetic-ordinary-project-writer"
 	f.grant(t, one, writer, true)
+	require(t, request(f.handler, "POST", "/api/v1/projects", writer, "writer-cannot-create", "", `{"name":"Four","repository":"owner/four"}`), 403)
 	require(t, request(f.handler, "POST", "/api/v1/projects/"+one+"/credentials", writer, "writer-cannot-delegate", "", body), 403)
 	// Same-key replay must be reauthorized after management is withdrawn.
 	if _, err := f.store.DB().Exec(`UPDATE grants SET can_manage=0 WHERE credential_id=?`, id); err != nil {
@@ -139,7 +148,9 @@ func TestProjectManagerChangesExistingGrantWithExactPermissionCAS(t *testing.T) 
 	// The retained credential now administers this project's grants itself.
 	sum := sha256.Sum256([]byte("synthetic-delegation-after-promotion"))
 	require(t, request(f.handler, "POST", "/api/v1/projects/"+one+"/credentials", token, "promoted-client-own-project", "", `{"token_sha256":"`+hex.EncodeToString(sum[:])+`","permissions":["read"]}`), 200)
-	require(t, request(f.handler, "GET", "/api/v1/projects", token, "", "", ""), 403)
+	if items := require(t, request(f.handler, "GET", "/api/v1/projects", token, "", "", ""), 200)["items"].([]any); len(items) != 1 || items[0].(map[string]any)["id"] != one {
+		t.Fatalf("client listed projects outside its grants: %v", items)
+	}
 	require(t, request(f.handler, "PUT", path, manager, "stale-permission-guard", "", body), 409)
 	stale := request(f.handler, "PUT", path, manager, "another-stale-permission-guard", "", body)
 	if !strings.Contains(stale.Body.String(), "current_permissions") || strings.Contains(stale.Body.String(), hash) {
@@ -289,7 +300,7 @@ func TestProjectArchivePreservesCredentialLabelsAndWatchedBranches(t *testing.T)
 	shared := "synthetic-shared-access-token"
 	sharedID := f.grant(t, one, shared, true)
 	project := "/api/v1/projects/" + two
-	require(t, request(f.handler, "POST", project+"/credentials/"+sharedID, manager, "share-writer", "", `{"permissions":["read","write"]}`), 200)
+	require(t, request(f.handler, "POST", project+"/credentials/"+sharedID, manager, "share-writer", "", `{"permissions":["read","write"],"worker_ids":["*"]}`), 200)
 	require(t, request(f.handler, "PUT", project+"/credentials/"+sharedID+"/label", shared, "writer-label", "", `{"label":"Shared"}`), 403)
 	require(t, request(f.handler, "PUT", project+"/credentials/"+sharedID+"/label", manager, "manager-label", "", `{"label":"Shared"}`), 200)
 	assertSharedLabel := func() {
@@ -345,21 +356,29 @@ func TestProjectCredentialsContinueFromExactLastID(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := "/api/v1/projects/" + project + "/credentials"
-	first := require(t, request(f.handler, http.MethodGet, path, f.admin, "", "", ""), http.StatusOK)
-	items, ok := first["items"].([]any)
-	cursor, hasCursor := first["cursor"].(string)
-	if !ok || len(items) != 200 || first["has_more"] != true || !hasCursor || cursor == "" {
-		t.Fatal("first page did not return its bounded continuation")
-	}
-	if items[0].(map[string]any)["id"] != "credential_page_001" ||
-		items[199].(map[string]any)["id"] != "credential_page_200" {
-		t.Fatal("first page used the wrong ordering")
-	}
-	second := require(t, request(f.handler, http.MethodGet, path+"?cursor="+url.QueryEscape(cursor), f.admin, "", "", ""), http.StatusOK)
-	items, ok = second["items"].([]any)
-	if !ok || len(items) != 1 || second["has_more"] != false || second["cursor"] != nil ||
-		items[0].(map[string]any)["id"] != "credential_page_201" {
-		t.Fatal("continuation skipped, duplicated or overran the final grant")
+	next := path
+	for offset := 0; offset < 201; offset += 32 {
+		page := require(t, request(f.handler, http.MethodGet, next, f.admin, "", "", ""), http.StatusOK)
+		items, ok := page["items"].([]any)
+		if !ok || len(items) != min(32, 201-offset) {
+			t.Fatalf("wrong page length at offset %d: %d", offset, len(items))
+		}
+		for i, entry := range items {
+			if entry.(map[string]any)["id"] != fmt.Sprintf("credential_page_%03d", offset+i+1) {
+				t.Fatalf("credential at %d skipped or duplicated", offset+i)
+			}
+		}
+		if offset+len(items) == 201 {
+			if page["cursor"] != nil {
+				t.Fatal("unexpected continuation on final grant")
+			}
+			break
+		}
+		cursor, ok := page["cursor"].(string)
+		if !ok || cursor == "" {
+			t.Fatal("missing grant continuation")
+		}
+		next = path + "?cursor=" + url.QueryEscape(cursor)
 	}
 }
 

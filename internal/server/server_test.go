@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -64,8 +65,11 @@ func setupInDir(t *testing.T, dir string) *fixture {
 			return server.RepositoryIdentity{}, errors.New("private provider failure")
 		}
 		id := int64(1)
-		if repository == "owner/two" {
+		switch repository {
+		case "owner/two":
 			id = 2
+		case "owner/three":
+			id = 3
 		}
 		return server.RepositoryIdentity{ID: id, FullName: repository}, nil
 	}))
@@ -117,7 +121,7 @@ func (f *fixture) grant(t *testing.T, project, token string, write bool) string 
 	if write {
 		permissions = `["write","read"]`
 	}
-	value := require(t, request(f.handler, "POST", "/api/v1/projects/"+project+"/credentials", f.admin, core.NewID("key"), "", `{"token_sha256":"`+hex.EncodeToString(sum[:])+`","permissions":`+permissions+`}`), 200)
+	value := require(t, request(f.handler, "POST", "/api/v1/projects/"+project+"/credentials", f.admin, core.NewID("key"), "", `{"token_sha256":"`+hex.EncodeToString(sum[:])+`","any_worker":`+strconv.FormatBool(write)+`,"permissions":`+permissions+`}`), 200)
 	return value["id"].(string)
 }
 func count(t *testing.T, store *core.Store, table string) int {

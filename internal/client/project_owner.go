@@ -57,14 +57,17 @@ type WorkerCreateReceipt struct {
 	Outcome  string `json:"outcome"`
 }
 type GrantProjectCredentialRequest struct {
-	TokenSHA256 string   `json:"token_sha256"`
-	Permissions []string `json:"permissions"`
+	ConnectorWorkerID string   `json:"connector_worker_id,omitempty"`
+	AnyWorker         bool     `json:"any_worker,omitempty"`
+	TokenSHA256       string   `json:"token_sha256"`
+	Permissions       []string `json:"permissions"`
 }
 type ProjectCredentialReceipt struct {
-	ID          string `json:"id"`
-	PrincipalID string `json:"principal_id,omitempty"`
-	ProjectID   string `json:"project_id"`
-	Outcome     string `json:"outcome"`
+	ConnectorWorkerID string `json:"connector_worker_id,omitempty"`
+	ID                string `json:"id"`
+	PrincipalID       string `json:"principal_id,omitempty"`
+	ProjectID         string `json:"project_id"`
+	Outcome           string `json:"outcome"`
 }
 
 func ownerChannels(values []string) bool {
@@ -122,7 +125,7 @@ func ValidateCreateWorker(r CreateWorkerRequest) error {
 	return nil
 }
 func ValidateGrantProjectCredential(r GrantProjectCredentialRequest) error {
-	if len(r.TokenSHA256) != 64 || !lowerHex(r.TokenSHA256) || r.Permissions == nil || len(r.Permissions) < 1 || len(r.Permissions) > 3 {
+	if r.ConnectorWorkerID != "" && (r.AnyWorker || !validID(r.ConnectorWorkerID)) || len(r.TokenSHA256) != 64 || !lowerHex(r.TokenSHA256) || r.Permissions == nil || len(r.Permissions) < 1 || len(r.Permissions) > 3 {
 		return mutationValidation()
 	}
 	seen := map[string]bool{}
@@ -204,7 +207,7 @@ func (c *Client) GrantProjectCredential(ctx context.Context, key string, r Grant
 	if err := c.mutate(ctx, http.MethodPost, c.projectPath("credentials"), key, r, http.StatusOK, &v); err != nil {
 		return v, err
 	}
-	if !validID(v.ID) || !validID(v.PrincipalID) || v.ProjectID != c.identity.ProjectID || v.Outcome != "granted" {
+	if !validID(v.ID) || !validID(v.PrincipalID) || v.ConnectorWorkerID != r.ConnectorWorkerID || v.Outcome != "granted" || !c.validMutationProject(ctx, v.ProjectID) {
 		return ProjectCredentialReceipt{}, unknownMutation("invalid_response", "The credential receipt was invalid; retain the digest, permissions and key.", 200)
 	}
 	return v, nil
@@ -217,7 +220,7 @@ func (c *Client) RevokeProjectCredential(ctx context.Context, key, id string) (P
 	if err := c.mutate(ctx, http.MethodDelete, c.projectPath("credentials", id), key, struct{}{}, http.StatusOK, &v); err != nil {
 		return v, err
 	}
-	if v.ID != id || v.ProjectID != c.identity.ProjectID || v.PrincipalID != "" || v.Outcome != "revoked" {
+	if v.ID != id || v.PrincipalID != "" || v.Outcome != "revoked" || !c.validMutationProject(ctx, v.ProjectID) {
 		return ProjectCredentialReceipt{}, unknownMutation("invalid_response", "The revoke receipt was invalid; retain the credential ID and key.", 200)
 	}
 	return v, nil
@@ -226,6 +229,8 @@ func (c *Client) RevokeProjectCredential(ctx context.Context, key, id string) (P
 type UpdateProjectCredentialRequest struct {
 	ExpectedPermissions []string `json:"expected_permissions"`
 	Permissions         []string `json:"permissions"`
+	ConnectorWorkerID   string   `json:"connector_worker_id,omitempty"`
+	AnyWorker           bool     `json:"any_worker,omitempty"`
 }
 type ProjectCredentialUpdateReceipt struct {
 	ID          string   `json:"id"`
@@ -235,7 +240,7 @@ type ProjectCredentialUpdateReceipt struct {
 }
 
 func ValidateUpdateProjectCredential(id string, r UpdateProjectCredentialRequest) error {
-	if !validID(id) || ValidateGrantProjectCredential(GrantProjectCredentialRequest{TokenSHA256: strings.Repeat("a", 64), Permissions: r.ExpectedPermissions}) != nil || ValidateGrantProjectCredential(GrantProjectCredentialRequest{TokenSHA256: strings.Repeat("a", 64), Permissions: r.Permissions}) != nil {
+	if !validID(id) || ValidateGrantProjectCredential(GrantProjectCredentialRequest{TokenSHA256: strings.Repeat("a", 64), Permissions: r.ExpectedPermissions}) != nil || ValidateGrantProjectCredential(GrantProjectCredentialRequest{TokenSHA256: strings.Repeat("a", 64), Permissions: r.Permissions, ConnectorWorkerID: r.ConnectorWorkerID, AnyWorker: r.AnyWorker}) != nil {
 		return mutationValidation()
 	}
 	return nil
@@ -273,7 +278,7 @@ func (c *Client) UpdateProjectCredential(ctx context.Context, key, id string, r 
 		return v, projectCredentialError(err, id)
 	}
 	want := normalizedPermissions(r.Permissions)
-	if v.ID != id || v.ProjectID != c.identity.ProjectID || !oneReviewOf(v.Outcome, "updated", "unchanged") || !slices.Equal(v.Permissions, want) {
+	if v.ID != id || !oneReviewOf(v.Outcome, "updated", "unchanged") || !slices.Equal(v.Permissions, want) || !c.validMutationProject(ctx, v.ProjectID) {
 		return ProjectCredentialUpdateReceipt{}, unknownMutation("invalid_response", "The access update receipt was invalid; preserve original credential ID, permissions and key.", 200)
 	}
 	return v, nil

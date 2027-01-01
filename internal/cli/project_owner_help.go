@@ -4,11 +4,11 @@ func ownerManagementHelp(operation string) (operationHelpResponse, bool) {
 	out := operationHelpResponse{Usage: "<bound launcher> " + operation, Required: []string{}, Optional: []string{}, Semantics: []string{"Uses only the selected project and acting worker. Management capability never grants permission to merge or request unauthorized provider work.", "For mutations, retain the exact request, binding and explicit key after an unknown outcome; no automatic retry."}, Documentation: "docs/review-execution.md"}
 	switch operation {
 	case "projects help":
-		out.Optional = []string{"projects list --help", "projects archive --help", "projects restore --help", "projects repository-set --help"}
+		out.Optional = []string{"projects list --help", "projects create --help", "projects archive --help", "projects restore --help", "projects repository-set --help"}
 		out.Semantics = []string{"Local help only. Listing uses the bound credential's existing instance-administrator authority; archiving, restoring and following a repository rename target only the bound project."}
 		out.Documentation = "docs/project-lifecycle.md"
 	case "credentials help":
-		out.Optional = []string{"credentials list --help", "credentials label --help", "credentials grant --help", "credentials update --help", "credentials revoke --help"}
+		out.Optional = []string{"credentials list --help", "credentials label --help", "credentials grant --help", "credentials add --help", "credentials update --help", "credentials revoke --help"}
 		out.Semantics = []string{"Project-manager access changes use this bound project. Grant accepts only a digest or local private credential-file reference; update preserves an existing binding under an exact permission-set guard. No raw token arguments or instance administration."}
 		out.Documentation = "docs/local-api.md"
 	case "workers help":
@@ -50,10 +50,16 @@ func ownerManagementHelp(operation string) (operationHelpResponse, bool) {
 		out.Required = []string{"--name TEXT (1-200 UTF-8 bytes, no surrounding whitespace)", "--key KEY"}
 		out.Semantics = append(out.Semantics, "Project writer; create one named worker. Does not change the acting worker, create credentials or start an agent.")
 		out.Documentation = "docs/local-api.md"
+	case "projects create":
+		out.Usage += " --name TEXT --repository OWNER/REPO [--handle HANDLE] [--worker NAME] [--watch-branch B]... --key KEY"
+		out.Required = []string{"--name TEXT", "--repository OWNER/REPO", "--key KEY"}
+		out.Optional = []string{"--handle HANDLE", "--worker NAME (create the first worker)", "--watch-branch B (repeat for up to ten branches)"}
+		out.Semantics = append(out.Semantics, "Register a project with an instance administrator or personal credential managing an active project. The creator manages the new project.")
+		out.Documentation = "docs/project-lifecycle.md"
 	case "projects list":
 		out.Usage += " [--archived] [--limit N] [--cursor CURSOR]"
 		out.Optional = []string{"--archived (include archived projects)", "--limit (1-100)", "--cursor CURSOR"}
-		out.Semantics = []string{"Instance administrator; list projects using the selected binding's credential, without changing the binding. A continuation cursor must be used with the same archive filter; the response is one page."}
+		out.Semantics = []string{"List projects granted to the selected credential. Instance administrators see all projects. This leaves the binding unchanged. A continuation cursor must be used with the same archive filter; the response is one page."}
 		out.Documentation = "docs/project-lifecycle.md"
 	case "projects archive", "projects restore":
 		out.Usage += " --key KEY"
@@ -66,19 +72,26 @@ func ownerManagementHelp(operation string) (operationHelpResponse, bool) {
 		out.Semantics = append(out.Semantics, "Project manager; verifies the updated name belongs to the same GitHub repository ID. Changes only the bound project; no review request. Archives cannot be changed.")
 		out.Documentation = "docs/project-lifecycle.md"
 	case "credentials list":
-		out.Usage += " [--cursor CURSOR]"
-		out.Optional = []string{"--cursor CURSOR"}
-		out.Semantics = []string{"Project manager; read one bounded credential page (up to 200 grants) in the bound project, including archived projects. A continuation cursor belongs to the same manager credential and project. No secrets are returned."}
+		out.Usage += " [--cursor CURSOR [--credential-id ID]]"
+		out.Optional = []string{"--cursor CURSOR", "--credential-id ID"}
+		out.Semantics = []string{"Project managers can list up to 32 active grants per page, including on archived projects. Pass the page cursor alone for the next grants, or pass one row’s other_projects_cursor and --credential-id for more shared projects. Cursors require the same manager credential and project."}
 		out.Documentation = "docs/project-lifecycle.md"
 	case "credentials label":
 		out.Usage += " CREDENTIAL_ID (--label TEXT | --clear) --key KEY"
 		out.Required = []string{"CREDENTIAL_ID", "exactly one --label TEXT (1-80 UTF-8 bytes) or --clear", "--key KEY"}
 		out.Semantics = append(out.Semantics, "Project manager; set or explicitly clear an existing granted credential's instance-wide display label. The label grants no access. Archived projects cannot be changed. A fresh key that requests the current label returns unchanged.")
 		out.Documentation = "docs/project-lifecycle.md"
+	case "credentials add":
+		out.Usage += " CREDENTIAL_ID --permission P... [--worker ID]... --key KEY"
+		out.Required = []string{"CREDENTIAL_ID", "--permission (repeat for unique read/write/manage)", "--key KEY"}
+		out.Optional = []string{"--worker ID (repeat for up to 16 connector workers or use '*' alone)"}
+		out.Semantics = append(out.Semantics, "Grant an existing credential access to the selected project. Name workers for a connector. For a personal login with read and write, confirm every worker with --worker '*'. Otherwise omit --worker. Keep the existing token.")
+		out.Documentation = "docs/project-lifecycle.md"
 	case "credentials grant":
-		out.Usage += " (--token-sha256 HASH | --credential-file PATH) (--permission read [--permission write] | --permission manage) --key KEY"
+		out.Usage += " (--token-sha256 HASH | --credential-file PATH) (--permission read [--permission write] | --permission manage) [--connector-worker ID | --any-worker] --key KEY"
+		out.Optional = []string{"--connector-worker ID (bind a connector to one active worker)", "--any-worker (explicitly allow all workers for a personal writer)"}
 		out.Required = []string{"exactly one --token-sha256 (64 lowercase hex) or --credential-file (existing private absolute path)", "--permission (repeat for unique read/write/manage)", "--key KEY"}
-		out.Semantics = append(out.Semantics, "Project manager; create one distinct non-admin project credential grant. Only a SHA-256 digest is sent. An explicitly selected owner-private credential file is hashed locally; use a high-entropy token of 32-256 printable nonspace ASCII bytes after surrounding whitespace is trimmed. No raw token is accepted as an argument or printed. manage implies read/write. Existing credentials use update instead.")
+		out.Semantics = append(out.Semantics, "Project manager; create one distinct non-admin project credential grant. Only a SHA-256 digest is sent. An explicitly selected owner-private credential file is hashed locally; use a high-entropy token of 32-256 printable nonspace ASCII bytes after surrounding whitespace is trimmed. No raw token is accepted as an argument or printed. A read and write grant requires --connector-worker or --any-worker. manage implies read/write. Use add for access to another project and update for an existing grant.")
 		out.Documentation = "docs/local-api.md"
 	case "credentials revoke":
 		out.Usage += " CREDENTIAL_ID --key KEY"
