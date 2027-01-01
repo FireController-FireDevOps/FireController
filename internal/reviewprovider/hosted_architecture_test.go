@@ -488,3 +488,25 @@ func TestStandingSummaryInlineCodeTagSettles(t *testing.T) {
 		t.Fatal("unclosed tag accepted")
 	}
 }
+
+func TestArchitectureRowKeepsItsCode(t *testing.T) {
+	body := readArchitectureFixture(t, "coderabbit-review-architecture-170.md")
+	for _, fence := range []string{"```", "~~~"} {
+		code := fence + "go\n\tif x {\n" + architectureRowStart + "\n" + fence
+		rows, ok := architectureRows(strings.Replace(body, architectureRowEnd, code+"\n"+architectureRowEnd, 1))
+		if !ok || len(rows) != 1 || !strings.Contains(rows[0].Text, code) {
+			t.Fatal(fence, ok, rows)
+		}
+	}
+}
+
+func TestStandingArchitectureRefusesAFindingAfterTheList(t *testing.T) {
+	const list = "<!-- architecture_review_start -->\n**Architecture findings**\n- **Minor · security · observed:** One.\n\nClosing words.\n"
+	const end = "<!-- architecture_review_end -->"
+	if items, _, ok := standingArchitecture(list + "- an ordinary bullet\n" + end); !ok || len(items) != 1 {
+		t.Fatal(ok, items)
+	}
+	if _, _, ok := standingArchitecture(list + "- **Major · security · observed:** Two.\n" + end); ok {
+		t.Fatal("a later finding disappeared")
+	}
+}

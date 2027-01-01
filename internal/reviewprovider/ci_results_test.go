@@ -90,7 +90,11 @@ func TestStatusAppDelayedNotFoundCannotOverwritePositive(t *testing.T) {
 		id, err := g.statusAppID(t.Context(), "fixture-app", &actionsBudget{})
 		done <- result{id, err}
 	}()
-	<-first
+	select {
+	case <-first:
+	case early := <-done:
+		t.Fatalf("the lookup ended before it reached the server: %+v", early)
+	}
 	id, err := g.statusAppID(t.Context(), "fixture-app", &actionsBudget{})
 	close(release)
 	late := <-done
@@ -1131,4 +1135,30 @@ func TestCIResultsPaginationRejectsEncodedHeadAlias(t *testing.T) {
 	origin = server.URL
 	got, err := testGitHub(server, "").CIResults(t.Context(), "owner/repo", ciHead)
 	assertNoCIInventory(t, got, err)
+}
+
+// The App behind a status is extra proof. Without it that status earns no App
+// credit, but the results GitHub did give must not disappear.
+func TestUnavailableStatusAppKeepsTheResults(t *testing.T) {
+	status := ciStatusFixture(1)
+	status["creator"] = map[string]any{"login": "fixture-app[bot]", "type": "Bot"}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case ciStatusesPath:
+			_, _ = w.Write([]byte(ciJSON([]map[string]any{status})))
+		case "/apps/fixture-app":
+			w.WriteHeader(http.StatusServiceUnavailable)
+		case ciSuitesPath:
+			_ = json.NewEncoder(w).Encode(ciSuiteCountFixture(1))
+		case ciChecksPath:
+			_, _ = w.Write([]byte(`{"total_count":0,"check_runs":[]}`))
+		}
+	}))
+	defer server.Close()
+	g := testGitHub(server, "synthetic")
+	for name, read := range map[string]func(context.Context, string, string) (CIResultInventory, error){"results": g.CIResults} {
+		if got, err := read(t.Context(), "owner/repo", ciHead); err != nil || len(got.Statuses) != 1 || got.Statuses[0].AppID != 0 {
+			t.Errorf("%s: %+v, %v", name, got, err)
+		}
+	}
 }

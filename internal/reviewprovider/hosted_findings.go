@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -424,7 +425,9 @@ func (root ReviewComment) inlineLines() (*int64, *int64) {
 
 func (d *findingDecoder) inline(root ReviewComment) {
 	lines, sound := findingLines(root.Body)
-	if !sound {
+	// A footer is only recognised outside code and comments, so whatever is
+	// left open then lies in the later edits below it.
+	if !sound && !slices.ContainsFunc(lines, func(l findingLine) bool { return l.footer }) {
 		d.fail("finding_format_unsupported")
 	}
 	fields := findingFields{}

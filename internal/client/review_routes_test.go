@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/FireController-FireDevOps/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 )
 
 const routeClientID = "review_route_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -25,6 +26,7 @@ func sampleRouteDetail() client.ReviewRouteDetail {
 // Controlled response fixtures validate the client, not domain authority.
 func TestReviewRoutesClientExplicitDetailAndPagedRead(t *testing.T) {
 	detail := sampleRouteDetail()
+	detail.SourceFinding.Detail = strings.Repeat("\n", reviewprovider.MaxFindingDetailBytes) // the longest a review keeps
 	var calls atomic.Int64
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)

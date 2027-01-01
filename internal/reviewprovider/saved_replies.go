@@ -166,10 +166,12 @@ func (g *GitHub) readSavedReply(ctx context.Context, path string, query url.Valu
 		if !query.Has("head_sha") || query.Has("check_suite_id") || query.Has("event") {
 			return "", nil
 		}
-		if _ = json.Unmarshal(body, &identity); len(identity.Runs) == 0 {
-			return "", nil
+		// An empty or unreadable list names no repository; the reader judges it.
+		repositoryID := int64(1)
+		if _ = json.Unmarshal(body, &identity); len(identity.Runs) > 0 {
+			repositoryID = identity.Runs[0].Repository.ID
 		}
-		_, err := g.actionsHeadRuns(ctx, path, repository, identity.Runs[0].Repository.ID, query.Get("head_sha"), budget)
+		_, err := g.actionsHeadRuns(ctx, path, repository, repositoryID, query.Get("head_sha"), budget)
 		return "actions_runs", err
 	case match[7] == "check-runs":
 		if query.Get("filter") != "all" {

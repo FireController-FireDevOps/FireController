@@ -62,8 +62,9 @@ type summaryFallback struct {
 	kind, severity, path               string
 	group                              string // count key of the current file group
 	declared, decoded                  map[string]int
-	previous, listed, block            int // previous marker; this item's <li> and first <details>
-	pending                            int // range line of an unmarked grouped item
+	previous, listed, block            int    // previous marker; this item's <li> and first <details>
+	pending                            int    // range line of an unmarked grouped item
+	pendingSeverity                    string // the heading severity above that item
 	actionableLayout, actionableItem   bool
 	actionableExpected, actionableSeen int
 }
@@ -108,7 +109,7 @@ func (d *findingDecoder) markedSummary(review HostedReview) {
 			f.block = i
 		case f.path != "" && findingRange.MatchString(l.text):
 			f.flush(i - 1)
-			f.pending = i
+			f.pending, f.pendingSeverity = i, f.severity
 		}
 	}
 	if f.actionableExpected > 0 {
@@ -244,6 +245,19 @@ func (f *summaryFallback) marker(i int) {
 	f.emit(first, i, rangeLine, m[1])
 }
 
+// findingProse is the text of lines without their code examples, which may
+// show a location that is not the finding's own.
+func findingProse(lines []findingLine) string {
+	var out strings.Builder
+	for _, l := range lines {
+		if !l.code {
+			out.WriteString(l.text)
+			out.WriteByte('\n')
+		}
+	}
+	return out.String()
+}
+
 // flush closes an unmarked grouped item that ends at line last.
 func (f *summaryFallback) flush(last int) {
 	if f.pending < 0 {
@@ -252,7 +266,11 @@ func (f *summaryFallback) flush(last int) {
 	first := f.pending
 	f.pending, f.listed, f.block = -1, -1, -1
 	f.previous = last
+	// The heading that ended the item may already have set the next severity.
+	severity := f.severity
+	f.severity = f.pendingSeverity
 	f.emit(first, last, first, "")
+	f.severity = severity
 }
 
 func (f *summaryFallback) emit(first, last, rangeLine int, fingerprint string) {
@@ -277,9 +295,10 @@ func (f *summaryFallback) emit(first, last, rangeLine int, fingerprint string) {
 			finding.Severity = findingSeverity(m[1])
 		}
 	}
-	loc := fallbackHTMLLocation.FindStringSubmatch(text)
+	stated := findingProse(f.lines[first : last+1])
+	loc := fallbackHTMLLocation.FindStringSubmatch(stated)
 	if loc == nil {
-		loc = fallbackTickLocation.FindStringSubmatch(text)
+		loc = fallbackTickLocation.FindStringSubmatch(stated)
 	}
 	if loc == nil && f.path != "" && rangeLine >= 0 {
 		// Grouped items carry only "`first-last`: ..." under a file heading.

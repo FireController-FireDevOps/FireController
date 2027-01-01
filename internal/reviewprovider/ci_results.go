@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -309,8 +310,14 @@ func (g *GitHub) ciStatuses(ctx context.Context, path string, budget *actionsBud
 					continue
 				}
 				id, err := g.statusAppID(ctx, slug, budget)
+				if ctx.Err() != nil {
+					return nil, providerTransportError(ctx, nil, false)
+				}
 				if err != nil {
-					return nil, err
+					// An unproven App only withholds credit from this status. It
+					// must not hide the other results.
+					slog.WarnContext(ctx, "GitHub status App not identified", "slug", slug, "error", err)
+					continue
 				}
 				rows[i].AppID = id
 			}

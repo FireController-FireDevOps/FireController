@@ -27,6 +27,7 @@ const standingArchitectureStatus = "Architecture findings still apply to this re
 
 var architectureReviewHeader = regexp.MustCompile(`^### Architecture review \(([1-9][0-9]{0,2})\)$`)
 var architectureRowBadge = regexp.MustCompile(`^<sub><picture>.*alt="(Trivial|Minor|Major|Critical)".*</picture></sub> (.+)$`)
+var architectureFence = regexp.MustCompile("^(?:`{3,}|~{3,})")
 var architectureStandingItem = regexp.MustCompile(`^- \*\*(Trivial|Minor|Major|Critical) · ([a-z][a-z -]{0,40}) · ([a-z][a-z -]{0,40}):\*\* (.+)$`)
 
 var architectureRiskLabel = regexp.MustCompile(`^<summary><strong>Security architecture risk:</strong> <strong>` + standingPicture + ` (?:Minimal|Low|Moderate|High|Critical)</strong> · up to <code>([a-f0-9]{5})</code>(?: · Partial coverage)?</summary>$`)
@@ -356,16 +357,22 @@ func withoutInlineArchitectureContext(body string) (string, bool) {
 // legacyArchitectureRows reads the architecture rows of a review body. ok is false
 // when a declared count disagrees with its rows or a row cannot be read.
 func legacyArchitectureRows(body string) (rows []ArchitectureFinding, ok bool) {
-	declared, inRow, fence := -1, false, false
+	declared, inRow, fence := -1, false, ""
 	var row []string
 	for _, raw := range strings.Split(body, "\n") {
 		line := strings.TrimSuffix(raw, "\r")
 		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, "```") {
-			fence = !fence
-			continue
+		// Code inside a row is part of what the finding says.
+		code := fence != ""
+		if marks := architectureFence.FindString(trimmed); !code {
+			fence, code = marks, marks != ""
+		} else if strings.HasPrefix(marks, fence) && marks == trimmed {
+			fence = ""
 		}
-		if fence {
+		if code {
+			if inRow {
+				row = append(row, strings.TrimRight(line, " \t"))
+			}
 			continue
 		}
 		switch {
@@ -401,7 +408,7 @@ func legacyArchitectureRows(body string) (rows []ArchitectureFinding, ok bool) {
 			}
 		}
 	}
-	if inRow || fence || declared < 0 && len(rows) > 0 || declared >= 0 && declared != len(rows) {
+	if inRow || fence != "" || declared < 0 && len(rows) > 0 || declared >= 0 && declared != len(rows) {
 		return nil, false
 	}
 	return rows, true
@@ -429,6 +436,9 @@ func standingArchitecture(body string) (items []ArchitectureFinding, present, ok
 			}
 			listed, inList = true, true
 		case !inList:
+			if listed && architectureStandingItem.MatchString(line) {
+				return nil, true, false // a finding after the list ended
+			}
 		case line == "":
 			// A Markdown list can have blank lines between bullets.
 			gap = len(items) > 0

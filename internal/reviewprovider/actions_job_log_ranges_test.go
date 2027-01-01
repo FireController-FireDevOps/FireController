@@ -1,0 +1,118 @@
+package reviewprovider
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func readLogFixture(t *testing.T, log string, scanFrom int64) ActionsJobLog {
+	t.Helper()
+	g, stop := logStorage(t, log, false)
+	defer stop()
+	got, err := g.ReadActionsJobLog(t.Context(), "owner/repo", 20, 77, -1, scanFrom)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got
+}
+
+// The end of the log is read on its own first. What it lacks comes from the
+// start once both reads meet.
+func TestJobLogExcerptCombinesBothReads(t *testing.T) {
+	long := "FAILURE: " + strings.Repeat("x", 3<<20)
+	if got := readLogFixture(t, long, -1); got.TotalLines != 1 || got.Failures != 1 || len(got.Tail) != 1 || got.ResumeOffset != -1 || got.ScannedBytes != int64(len(long)) {
+		t.Errorf("one unfinished line longer than the end read: lines %d failures %d tail %d resume %d", got.TotalLines, got.Failures, len(got.Tail), got.ResumeOffset)
+	}
+
+	short := strings.Repeat("short\n", 45) + strings.Repeat(strings.Repeat("y", 512<<10)+"\n", 6)
+	if got := readLogFixture(t, short, -1); got.TotalLines != 51 || len(got.Tail) != JobLogTailLines || got.Tail[0].Offset != 11*6 {
+		t.Errorf("tail across both reads: lines %d tail %d", got.TotalLines, len(got.Tail))
+	}
+
+	var early strings.Builder
+	var offsets []int64
+	for range 8 {
+		offsets = append(offsets, int64(early.Len()))
+		early.WriteString("##[error]early\n" + strings.Repeat("quiet\n", 60))
+	}
+	early.WriteString(strings.Repeat("quiet\n", 500000))
+	got := readLogFixture(t, early.String(), -1)
+	var kept []int64
+	for _, window := range got.Excerpts {
+		kept = append(kept, FirstJobLogFailure(window))
+	}
+	if got.Failures != 8 || !slices.Equal(kept, []int64{offsets[0], offsets[1], offsets[4], offsets[5], offsets[6], offsets[7]}) || !slices.Equal(got.MoreMarks, offsets[2:4]) {
+		t.Errorf("windows of early failures: %v marks %v", kept, got.MoreMarks)
+	}
+}
+
+func TestJobLogResumeInsideALineSkipsItsRest(t *testing.T) {
+	const log = "before\nleft##[error] fail\nafter\n"
+	for from, want := range map[int64]int64{0: 0, 7: 7, 9: 26} {
+		got := readLogFixture(t, log, from)
+		if got.Tail[0].Offset != want || got.ResumeOffset != -1 || (got.Failures == 1) != (from <= 7) {
+			t.Errorf("scan from %d: %+v", from, got.Tail)
+		}
+	}
+}
+
+type failingBody struct{ io.Reader }
+
+func (b failingBody) Read(p []byte) (int, error) {
+	n, err := b.Reader.Read(p)
+	if err == io.EOF {
+		err = errors.New("connection lost")
+	}
+	return n, err
+}
+
+func TestJobLogEndReadCutShortResumesFromTheUnreadStart(t *testing.T) {
+	read := func(_ context.Context, _ *url.URL, _ string) (*http.Response, int64, int64, error) {
+		return &http.Response{StatusCode: http.StatusPartialContent, Body: io.NopCloser(failingBody{strings.NewReader("part\nwhole line\n")})}, 1000, 5000, nil
+	}
+	got, err := readJobLogExcerptWithRange(t.Context(), &url.URL{}, read)
+	if err != nil || got.ResumeOffset != 0 || len(got.Tail) != 1 {
+		t.Fatalf("%+v, %v", got, err)
+	}
+}
+
+func TestJobLogRangeMustCoverTheRequest(t *testing.T) {
+	for _, tc := range []struct {
+		spec, content, body string
+		status              int
+		ok                  bool
+	}{
+		{"bytes=0-2", "bytes 0-2/100", "abc", http.StatusPartialContent, true},
+		{"bytes=97-200", "bytes 97-99/100", "abc", http.StatusPartialContent, true},
+		{"bytes=97-", "bytes 97-99/100", "abc", http.StatusPartialContent, true},
+		{"bytes=-3", "bytes 97-99/100", "abc", http.StatusPartialContent, true},
+		{"bytes=100-", "bytes */100", "", http.StatusRequestedRangeNotSatisfiable, true},
+		{"bytes=-3", "bytes */0", "", http.StatusRequestedRangeNotSatisfiable, true},
+		{"bytes=0-2", "bytes 50-52/100", "abc", http.StatusPartialContent, false},
+		{"bytes=0-9", "bytes 0-2/100", "abc", http.StatusPartialContent, false},
+		{"bytes=0-99", "bytes 0-99/100", "ok\n", http.StatusPartialContent, false},
+		{"bytes=0-2", "bytes */100", "", http.StatusRequestedRangeNotSatisfiable, false},
+	} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Range", tc.content)
+			w.WriteHeader(tc.status)
+			_, _ = io.WriteString(w, tc.body)
+		}))
+		location, _ := url.Parse(server.URL)
+		response, _, _, err := jobLogRange(t.Context(), location, tc.spec)
+		if (err == nil) != tc.ok {
+			t.Errorf("%s answered by %q: %v", tc.spec, tc.content, err)
+		}
+		if response != nil {
+			response.Body.Close()
+		}
+		server.Close()
+	}
+}
