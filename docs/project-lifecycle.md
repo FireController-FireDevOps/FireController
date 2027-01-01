@@ -80,7 +80,6 @@ The repository is free again afterwards. The receipt (`id`, `handle`, `rows_remo
 
 Restoring from a deletion snapshot uses the ordinary [restore](backups.md) path with that file as the source database.
 
-
 ## Reviews
 
 A new project has no review execution configuration. Ask the instance administrator to bind the capability supported by this release and verify the readback before initiating a review.
