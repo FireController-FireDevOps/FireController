@@ -80,7 +80,7 @@ func TestValidatedSchemaIndependentFailureSurvivesDeploy(t *testing.T) {
 	_, m := newManagedFixture(t, 1)
 	ctx, cancel := context.WithCancelCause(t.Context())
 	defer cancel(nil)
-	err := validateProjectUpsertKeys(ctx, independentSchemaRead{m.store.DB(), cancel})
+	_, err := validateCatalog(ctx, independentSchemaRead{m.store.DB(), cancel})
 	backupCode(t, err, "backup_unavailable")
 	if managedStop(ctx, err) != backupphase.NoStop {
 		t.Fatal("independent schema SQL read became deploy stop", err)

@@ -26,7 +26,7 @@ type daemonStorageStartup struct {
 	boot             *instancehealth.Boot
 }
 
-func ensureDaemonStorage(ctx context.Context, store *core.Store, installProjection bool, startup ...daemonStorageStartup) error {
+func ensureDaemonStorage(ctx context.Context, store *core.Store, startup ...daemonStorageStartup) error {
 	// Backfill admission is a schema read and gets the same startup budget as
 	// other domain checks. There are no registered consumers in this lineage.
 	checkBackfills := func() error {
@@ -50,48 +50,16 @@ func ensureDaemonStorage(ctx context.Context, store *core.Store, installProjecti
 	if err := checkBackfills(); err != nil {
 		return err
 	}
-	if err := jobs.EnsureSchema(ctx, store); err != nil {
-		return err
-	}
-	if err := projectmap.EnsureSchema(ctx, store); err != nil {
-		return err
-	}
-	if err := presentation.EnsureSchema(ctx, store); err != nil {
-		return err
-	}
-	if err := inbox.EnsureSchema(ctx, store); err != nil {
-		return err
-	}
-	for _, ensure := range []func(context.Context, *core.Store) error{inbox.EnsureRolesSchema, coordimport.EnsureSchema, opvars.EnsureSchema, tracking.EnsureSchema, historycollect.EnsureSchema} {
+	for _, ensure := range []func(context.Context, *core.Store) error{
+		jobs.EnsureSchema, projectmap.EnsureSchema, presentation.EnsureSchema, inbox.EnsureSchema, inbox.EnsureRolesSchema,
+		coordimport.EnsureSchema, opvars.EnsureSchema, tracking.EnsureSchema, historycollect.EnsureSchema,
+		reviews.EnsureSchema, reviews.EnsureActiveQueueProjectionSchema, publicsite.EnsureSchema,
+		reviewexec.EnsureSchema, reviewexec.EnsureEvidenceSchema, reviewexec.EnsureAdjudicationSchema, reviewexec.EnsurePolicySchema,
+		instancehealth.EnsureSchema,
+	} {
 		if err := ensure(ctx, store); err != nil {
 			return err
 		}
-	}
-	if err := reviews.EnsureSchema(ctx, store); err != nil {
-		return err
-	}
-	if installProjection {
-		if err := reviews.EnsureActiveQueueProjectionSchema(ctx, store); err != nil {
-			return err
-		}
-	}
-	if len(startup) > 0 {
-		if err := validateStartupActiveQueueProjection(ctx, store, startup[0].migrationTimeout); err != nil {
-			return err
-		}
-	} else if err := reviews.ValidateInstalledActiveQueueProjectionSchema(ctx, store); err != nil {
-		return err
-	}
-	if err := publicsite.EnsureSchema(ctx, store); err != nil {
-		return err
-	}
-	for _, ensure := range []func(context.Context, *core.Store) error{reviewexec.EnsureSchema, reviewexec.EnsureEvidenceSchema, reviewexec.EnsureAdjudicationSchema, reviewexec.EnsurePolicySchema} {
-		if err := ensure(ctx, store); err != nil {
-			return err
-		}
-	}
-	if err := instancehealth.EnsureSchema(ctx, store); err != nil {
-		return err
 	}
 	if len(startup) > 0 && startup[0].boot != nil {
 		if err := startup[0].boot.SetStage(ctx, instancehealth.BootBackups); err != nil {

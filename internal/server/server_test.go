@@ -23,6 +23,7 @@ import (
 
 	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/fixturestore"
 	"github.com/FireController-FireDevOps/FireController/internal/inbox"
 	"github.com/FireController-FireDevOps/FireController/internal/jobs"
 	"github.com/FireController-FireDevOps/FireController/internal/presentation"
@@ -675,11 +676,10 @@ func TestWriteDeadlineInterruptsStagedSQLiteAndKeepsKeyRetryable(t *testing.T) {
 	for _, shortParent := range []bool{false, true} {
 		// workers.create stages its worker first, then AppendEvent executes this
 		// trigger. Both staged domain and event work must disappear on expiry.
-		domain := core.NewID("deadline")
-		createTrigger := []string{`CREATE TRIGGER deadline_probe AFTER INSERT ON events WHEN NEW.event_type='workers.created' BEGIN
+		createTrigger := `CREATE TRIGGER deadline_probe AFTER INSERT ON events WHEN NEW.event_type='workers.created' BEGIN
 SELECT sum(x) FROM (WITH RECURSIVE counter(x) AS (VALUES(0) UNION ALL SELECT x+1 FROM counter WHERE x<1000000000) SELECT x FROM counter);
-END`}
-		if err := f.store.EnsureSchema(context.Background(), domain, createTrigger); err != nil {
+END`
+		if _, err := f.store.DB().Exec(createTrigger); err != nil {
 			t.Fatal(err)
 		}
 		beforeWorkers, beforeEvents, beforeReceipts := count(t, f.store, "workers"), count(t, f.store, "events"), count(t, f.store, "receipts")
@@ -1298,6 +1298,8 @@ func TestAssignmentReplayRecoversAcrossInboxImport(t *testing.T) {
 		return ""
 	}
 
+	// These events have no job behind them, so they can only be old ones.
+	restore := fixturestore.BeforeAssignmentSenders(t, f.store)
 	append("job.assigned", "prefix", recipient, 1)
 	append("inbox.resync", "", recipient, 1)
 	append("job.unassigned", "first-gap", recipient, 2)
@@ -1438,6 +1440,7 @@ func TestAssignmentReplayRecoversAcrossInboxImport(t *testing.T) {
 	if page := finite(fresh, assignment, http.StatusOK); len(page.Items) != 0 || page.Cursor != fresh {
 		t.Fatalf("fresh recovery reused the expired assignment position: %+v", page)
 	}
+	restore(f.store)
 	if err := jobs.EnsureSchema(ctx, f.store); err != nil {
 		t.Fatal(err)
 	}

@@ -75,11 +75,6 @@ func buildReviewExecution(store *core.Store, dataDir string, catalog reviewrunti
 		}
 		provider.SetReadGate(func(ctx context.Context) error { return engine.SourceReadGate(ctx, group) })
 		if capability.NamedCIWatchReaderAccountID > 0 {
-			if !engine.NamedCIWatchEnabled() {
-				if err := core.EnsureNamedCIWatchSchema(context.Background(), store); err != nil {
-					return nil, nil, err
-				}
-			}
 			engine.SetNamedCIWatchReader(capability.ID, capability.NamedCIWatchReaderAccountID, provider)
 		}
 		var cli *reviewruntime.CLIDriver

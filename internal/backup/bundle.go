@@ -346,7 +346,7 @@ func inspectManifest(ctx context.Context, bundleDir string) (Manifest, error) {
 		return m, err
 	}
 	absolute, _ := filepath.Abs(bundleDir)
-	if err = validateArchivedSnapshot(ctx, absolute, m, false); err != nil {
+	if err = validateSnapshotContent(ctx, absolute, m, false); err != nil {
 		return m, err
 	}
 	return m, nil

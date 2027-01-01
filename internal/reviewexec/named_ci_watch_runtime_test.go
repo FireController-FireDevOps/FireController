@@ -43,9 +43,6 @@ func TestNamedCIWatchRuntimeStaticOptInAndRestartFences(t *testing.T) {
 	if err := f.store.EnsureOAuthSchema(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if err := core.EnsureNamedCIWatchSchema(t.Context(), f.store); err != nil {
-		t.Fatal(err)
-	}
 	if err := jobs.EnsureSchema(t.Context(), f.store); err != nil {
 		t.Fatal(err)
 	}

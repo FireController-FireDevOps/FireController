@@ -39,7 +39,9 @@ func workerPresenceFixture(t *testing.T) (*Store, Scope) {
 		query string
 		args  []any
 	}{
+		{"DELETE FROM active_worker_display", nil},
 		{"UPDATE workers SET id=?", []any{presenceID(1)}},
+		{"INSERT INTO active_worker_display SELECT project_id,id,name FROM workers", nil},
 		{"INSERT INTO workers VALUES('project',?,'second')", []any{presenceID(2)}},
 		{"INSERT INTO projects VALUES('other','other',2,'synthetic/other'); INSERT INTO project_handles VALUES('other','other'),('project','project')", nil},
 		{"INSERT INTO workers VALUES('other',?,'other')", []any{presenceID(1)}},
@@ -108,7 +110,7 @@ func presenceDurableHash(t *testing.T, s *Store) [32]byte {
 	}
 	rows.Close()
 	for _, name := range names {
-		rows, err := s.DB().Query(`SELECT * FROM "` + name + `" ORDER BY rowid`)
+		rows, err := s.DB().Query(`SELECT * FROM "` + name + `"`)
 		if err != nil {
 			t.Fatal(err)
 		}

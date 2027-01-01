@@ -125,7 +125,7 @@ func TestConnectorBackupPreservesBindingsAndRevokesInactiveCopy(t *testing.T) {
 	}
 	defer db.Close()
 	var copiedVersion, live int
-	if err = db.QueryRow(`PRAGMA user_version`).Scan(&copiedVersion); err != nil || copiedVersion != core.BaseSchemaVersion {
+	if err = db.QueryRow(`PRAGMA user_version`).Scan(&copiedVersion); err != nil || copiedVersion != core.SchemaVersion {
 		t.Fatal("restore migrated the base schema", copiedVersion, err)
 	}
 	if err = db.QueryRow(`SELECT count(*) FROM credentials WHERE revoked<>1`).Scan(&live); err != nil || live != 0 {
@@ -141,26 +141,17 @@ func TestConnectorBackupPreservesBindingsAndRevokesInactiveCopy(t *testing.T) {
 	}
 }
 
-func TestConnectorBackupRejectsResealedSchemaAndBindingCorruption(t *testing.T) {
-	definitions := core.ConnectorCredentialSchemaSQL()
+func TestConnectorBackupRejectsResealedBindingCorruption(t *testing.T) {
 	f, credential := connectorBackupFixture(t, core.MaxConnectorProjects)
 	bundle := restoreBundle(t, f)
 	cases := []struct{ name, statement string }{
-		{"future_base", `PRAGMA user_version=99`},
-		{"wrong_base_layout", fmt.Sprintf(`PRAGMA user_version=%d`, core.BaseSchemaVersion-1)},
-		{"missing_table", `DROP TABLE connector_credentials`},
-		{"extra_index", `CREATE INDEX connector_extra ON connector_credentials(worker_id)`},
 		{"admin_binding", `UPDATE credentials SET is_admin=1 WHERE id='` + credential + `'`},
 		{"revoked_admin_binding", `UPDATE credentials SET is_admin=1,revoked=1 WHERE id='` + credential + `'`},
 		{"missing_credential", `PRAGMA foreign_keys=OFF; DELETE FROM credentials WHERE id='` + credential + `'`},
 		{"missing_scoped_grant", `PRAGMA foreign_keys=OFF; DELETE FROM grants WHERE credential_id='` + credential + `'`},
 	}
-	for _, definition := range definitions[1:] {
-		name := strings.Fields(definition)[2]
-		cases = append(cases,
-			struct{ name, statement string }{"missing_" + name, `DROP TRIGGER ` + name},
-			struct{ name, statement string }{"changed_" + name, `DROP TRIGGER ` + name + `; CREATE TRIGGER ` + name + ` BEFORE UPDATE ON connector_credentials BEGIN SELECT 1; END`},
-		)
+	for _, name := range []string{"connector_binding_update", "connector_binding_insert"} {
+		definition := storedSchemaSQL(t, f.store.DB(), name)
 		if name == "connector_binding_update" {
 			cases = append(cases, struct{ name, statement string }{"wrong_worker_scope", `PRAGMA foreign_keys=OFF; DROP TRIGGER ` + name + `; UPDATE connector_credentials SET worker_id=(SELECT id FROM workers WHERE project_id<>connector_credentials.project_id LIMIT 1) WHERE credential_id='` + credential + `'; ` + definition})
 		}

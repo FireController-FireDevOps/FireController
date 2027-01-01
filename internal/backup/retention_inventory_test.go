@@ -12,8 +12,8 @@ func TestRetentionMetadataDistinguishesCancellationFromCorruption(t *testing.T) 
 	}
 	cancelled, cancel := context.WithCancel(t.Context())
 	cancel()
-	backupCode(t, validateRetentionMetadata(cancelled, f.store.DB(), 4), "backup_unavailable")
-	backupCode(t, validateRetentionMetadata(t.Context(), f.store.DB(), 4), "backup_invalid")
+	backupCode(t, validateRetentionMetadata(cancelled, f.store.DB()), "backup_unavailable")
+	backupCode(t, validateRetentionMetadata(t.Context(), f.store.DB()), "backup_invalid")
 }
 
 // A live retention pass that pruned superseded Hosted captures reports them;

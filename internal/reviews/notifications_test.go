@@ -137,10 +137,7 @@ func TestFollowerNoticeRolesAndContactFallback(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	assertNoticeRecipient(t, f, true, "participant") // Standalone schema.
-	exec(noticeRoleTableV1)
-	exec(noticeRoleHistoryV1)
-	exec(`INSERT INTO metadata(key,value) VALUES('schema:project_roles','1')`)
+	assertNoticeRecipient(t, f, true, "participant") // No roles are set.
 	exec(`INSERT INTO project_roles VALUES(?, 'contact', 'uninvolved',1,'test','2026-01-01T00:00:00Z'), (?, 'review-queue-owner', 'muted',1,'test','2026-01-01T00:00:00Z')`, f.project, f.project)
 	assertNoticeRecipient(t, f, true, "muted") // An active explicit project role takes precedence.
 	exec(`UPDATE project_roles SET worker_id='retired' WHERE project_id=? AND role='review-queue-owner'`, f.project)
@@ -154,7 +151,7 @@ func TestFollowerNoticeRolesAndContactFallback(t *testing.T) {
 
 func TestFollowerNoticeRefusesIncompleteRoleLedger(t *testing.T) {
 	f := noticeFixture(t, "open")
-	if _, err := f.store.DB().Exec(noticeRoleTableV1); err != nil {
+	if _, err := f.store.DB().Exec(`DROP TABLE project_role_history`); err != nil {
 		t.Fatal(err)
 	}
 	err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
@@ -552,56 +549,5 @@ func TestVerifiedMergeAfterDisplayObservationNotifiesTrackedPull(t *testing.T) {
 				t.Fatalf("state = %s, merge notices = %d, want merged and %d", merged.Pull.State, got, tc.want)
 			}
 		})
-	}
-}
-
-func TestTerminalSourceObservationsWithOptionalAttentionAbsent(t *testing.T) {
-	f := noticeFixtureWithInbox(t, "open", func(ctx context.Context, store *core.Store) error {
-		// Install the ordinary current Inbox fixture without ever installing
-		// the optional attention domain.
-		ddl := append(inbox.SchemaSQL(),
-			`INSERT INTO metadata(key,value) VALUES('`+inbox.NativeWorkerHandlingCutoverKey+`','0'),('`+inbox.WorkerCreationCutoverKey+`','0')`)
-		if err := store.EnsureSchemaVersion(ctx, "inbox", inbox.WorkerCreationSchemaVersion, ddl, nil); err != nil {
-			return err
-		}
-		if err := inbox.ValidateCurrentPhysicalSchema(ctx, store.DB()); err != nil {
-			return err
-		}
-		return inbox.ValidateAttentionCatalog(ctx, store.DB(), 0)
-	})
-	pull := sourcePull(1, "Selected PR title")
-	pull.State = "closed"
-	publish := func() SourcePublication {
-		t.Helper()
-		pins := sourcePins(t, f, 1)
-		var result SourcePublication
-		if err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
-			var err error
-			result, err = PublishVerifiedSourceStatus(ctx, tx, core.Scope{ProjectID: f.project, PrincipalID: "service-lifecycle-sync"},
-				701, pins, SourceStatus{Pull: pull, VerifiedRepository: reviewprovider.Repository{ID: 701, FullName: "owner/reviews"}}, "2026-12-01T00:12:00Z")
-			return err
-		}); err != nil {
-			t.Fatal(err)
-		}
-		return result
-	}
-	if got := publish(); got.ID == "" || noticeCount(t, f) != 1 {
-		t.Fatalf("terminal observation did not settle with a durable notice: %+v", got)
-	}
-	if got := publish(); got.ID != "" || noticeCount(t, f) != 1 {
-		t.Fatalf("replayed observation changed durable notices: %+v", got)
-	}
-	noticeState(t, f, "open")
-	noticeState(t, f, "closed") // compatibility terminal notification path
-	if n := noticeCount(t, f); n != 2 {
-		t.Fatalf("expected one notice for each closure, got %d", n)
-	}
-	var retained PullResponse
-	nativeRead(t, f, "/pulls/1", &retained)
-	if retained.Pull.State != "closed" {
-		t.Fatalf("terminal display state did not settle: %s", retained.Pull.State)
-	}
-	if err := inbox.ValidateAttentionCatalog(t.Context(), f.store.DB(), 0); err != nil {
-		t.Fatal(err)
 	}
 }

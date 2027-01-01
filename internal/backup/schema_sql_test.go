@@ -8,19 +8,31 @@ import (
 	"testing"
 )
 
-// Every backup step refuses a changed layout, whichever package owns the table.
-// Only an extra lookup index is accepted for now.
-func TestBackupRefusesAnyChangedSchema(t *testing.T) {
+// storedSchemaSQL returns the definition a database stores for one object, so
+// a test can remove a trigger, damage a row and put the same trigger back.
+func storedSchemaSQL(t *testing.T, db *sql.DB, name string) string {
+	t.Helper()
+	var definition string
+	if err := db.QueryRow(`SELECT sql FROM sqlite_schema WHERE name=?`, name).Scan(&definition); err != nil {
+		t.Fatal("missing stored definition", name, err)
+	}
+	return definition
+}
+
+// Startup and every backup step accept only the schema a new database gets.
+// The domain tests cover rows; this covers the layout for all of them.
+func TestBackupAndStartupRefuseAnyChangedSchema(t *testing.T) {
 	f := newRestoreFixture(t)
 	bundle := restoreBundle(t, f)
 	for name, change := range map[string]string{
-		"missing table":      `DROP TABLE job_checkpoints`,
+		"missing table":      `DROP TABLE job_visitors`,
 		"extra table":        `CREATE TABLE unexpected(id TEXT)`,
 		"extra column":       `ALTER TABLE jobs ADD COLUMN unexpected TEXT`,
 		"missing index":      `DROP INDEX workers_project_name`,
-		"extra unique index": `CREATE UNIQUE INDEX unexpected ON workers(project_id,name)`,
+		"extra index":        `CREATE INDEX unexpected ON jobs(title)`,
+		"extra unique index": `CREATE UNIQUE INDEX unexpected ON jobs(id)`,
 		"changed index":      `DROP INDEX workers_project_name; CREATE INDEX workers_project_name ON workers(name,project_id)`,
-		"missing trigger":    `DROP TRIGGER inbox_outbox_receipt_insert`,
+		"missing trigger":    `DROP TRIGGER active_worker_display_retire`,
 		"extra trigger":      `CREATE TRIGGER unexpected AFTER INSERT ON jobs BEGIN SELECT 1; END`,
 		"extra view":         `CREATE VIEW unexpected AS SELECT id FROM jobs`,
 		"missing stamp":      `DELETE FROM metadata WHERE key='schema:reviews'`,
@@ -38,6 +50,14 @@ func TestBackupRefusesAnyChangedSchema(t *testing.T) {
 			backupCode(t, err, "backup_invalid")
 			if _, err := os.Lstat(target); !os.IsNotExist(err) {
 				t.Fatal("a refused backup left files behind", err)
+			}
+			db, err := openSnapshot(t.Context(), filepath.Join(changed.Path, "firecontroller.sqlite"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			if _, err := validateCatalog(t.Context(), db); err == nil {
+				t.Fatal("startup accepted the changed schema")
 			}
 		})
 	}
@@ -130,43 +150,9 @@ func TestBackupRefusesEveryMissingOrChangedObject(t *testing.T) {
 	if err := check("SELECT 1"); err != nil {
 		t.Fatal("the unchanged schema was refused", err)
 	}
-	// Nothing checks these yet; one comparison of the whole layout will.
-	for _, name := range strings.Fields(`events_project_sequence review_adoption_obligations_list review_adoption_targets_scope
-		review_checkpoint_pending review_checkpoint_project_pending review_evidence_operation
-		review_finding_routes_incoming review_finding_routes_source_active review_hosted_observation_attempt
-		review_round_bindings_scope review_round_operations_scope review_selections_pending
-		review_selections_pending_channel review_source_refresh_ci_latest review_source_refresh_ci_target
-		review_source_refresh_coalesce review_source_refresh_pending review_source_refresh_project_pending
-		review_source_refresh_readiness review_source_refresh_target`) {
-		delete(changes, "without index "+name)
-		delete(changes, "with a changed index "+name)
-	}
-	for _, name := range strings.Fields(`credentials events inbox_attention inbox_contact_notices job_checklist_history job_checklists
-		job_checkpoints job_history job_updates jobs metadata note_revisions notes projects
-		review_adjudication_changes review_adjudication_state review_adoption_imports review_adoption_obligations
-		review_adoption_resolutions review_adoption_retargets review_adoption_sources review_adoption_targets
-		review_checkpoint_intents review_checkpoint_publications review_checkpoint_revisions
-		review_cli_capture_releases review_cli_preflight review_execution_config review_execution_evidence
-		review_execution_transitions review_finding_route_revisions review_finding_routes review_front_frames
-		review_hosted_allowance_queries review_hosted_capture_releases review_hosted_observation_prunes
-		review_hosted_observations review_hosted_preflight review_hosted_reply_waits review_hosted_unread_releases
-		review_operation_waits review_operations review_policy_config review_round_adoptions review_round_changes
-		review_round_completions review_round_controls review_round_operation_bindings review_selections
-		review_snapshots review_source_refreshes review_workspace worker_host_wake_claims worker_launches
-		worker_pause_history worker_pause_state worker_primary_job_history worker_primary_jobs worker_role_briefs
-		worker_wake_locations`) {
-		delete(changes, "with an extra unique index on "+name)
-	}
-	for _, name := range strings.Fields(`credential_labels credentials metadata project_watched_branches projects review_adjudication_changes
-		review_adjudication_state review_adoption_imports review_adoption_obligations review_adoption_resolutions
-		review_adoption_retargets review_adoption_sources review_adoption_targets review_checkpoint_intents
-		review_checkpoint_publications review_checkpoint_revisions review_execution_evidence
-		review_finding_route_revisions review_finding_routes review_front_frames review_hosted_observations
-		review_policy_config review_round_adoptions review_round_changes review_round_completions
-		review_round_controls review_round_operation_bindings review_selections review_source_refreshes`) {
-		delete(changes, "with empty values allowed in "+name)
-		delete(changes, "without the value checks in "+name)
-	}
+	// Older backups lack these two, and startup builds them.
+	delete(changes, "without index inbox_forwarded_delivery")
+	delete(changes, "without table named_ci_watches")
 	for name, change := range changes {
 		if check(change) == nil {
 			t.Error("accepted", name)

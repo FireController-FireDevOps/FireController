@@ -48,7 +48,7 @@ func TestMigrateCreatesSchemaAndIsIdempotent(t *testing.T) {
 	defer db.Close()
 	var base, boots int
 	var jobStamp string
-	if err = db.QueryRow(`PRAGMA user_version`).Scan(&base); err != nil || base != core.BaseSchemaVersion {
+	if err = db.QueryRow(`PRAGMA user_version`).Scan(&base); err != nil || base != core.SchemaVersion {
 		t.Fatalf("wrong base catalog: %d %v", base, err)
 	}
 	if err = db.QueryRow(`SELECT value FROM metadata WHERE key='schema:jobs'`).Scan(&jobStamp); err != nil || jobStamp != "14" {
@@ -325,7 +325,7 @@ func TestMigrateRefusesUnknownPendingBackfill(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = ensureDaemonStorage(t.Context(), store, false, daemonStorageStartup{migrationTimeout: core.DefaultSchemaMigrationTimeout})
+	err = ensureDaemonStorage(t.Context(), store, daemonStorageStartup{migrationTimeout: core.DefaultSchemaMigrationTimeout})
 	_ = store.Close()
 	var failure *core.Error
 	if !errors.As(err, &failure) || failure.Code != "schema_unsupported" {

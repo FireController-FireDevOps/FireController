@@ -418,6 +418,7 @@ func TestProtectiveHoldPreservesPendingWorkAndRollbackReplayAuthorization(t *tes
 	f := fresh(t)
 	b := batch()
 	p := f.preview(b)
+	f.exec(`DROP TABLE review_operations`)
 	f.exec(`CREATE TABLE review_operations(project_id TEXT,pull_number INTEGER,state TEXT)`)
 	f.exec(`INSERT INTO review_operations VALUES('project_one',3251,'active')`)
 	request := m.ApplyRequest{Batch: b, PreviewSHA256: p.PreviewSHA256}
@@ -603,12 +604,6 @@ func TestSnapshotCorruptionAndAbsenceAreFailClosed(t *testing.T) {
 	}
 	if open, err := h.HasOpen(t.Context(), old.DB(), "project_one", 1); err != nil || open {
 		t.Fatal("genuine absence did not return zero", err)
-	}
-	if _, err := old.DB().Exec(`CREATE TABLE review_adoption_partial(id TEXT)`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := h.ReadFacts(t.Context(), old.DB(), "project_one", 1); err == nil {
-		t.Fatal("partial domain swallowed")
 	}
 }
 

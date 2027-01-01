@@ -58,15 +58,14 @@ func TestAdministrationQueryCancellationIsUnavailableAndRetryable(t *testing.T) 
 				t.Fatal(err)
 			}
 			defer store.Close()
-			versions, err := validateSchema(t.Context(), store.DB(), false)
-			if err != nil {
+			if _, err := validateSchema(t.Context(), store.DB(), false); err != nil {
 				t.Fatal(err)
 			}
 			before := backupRows(t, store.DB())
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			reader := &administrationCancellationReader{sqlReader: store.DB(), cancel: cancel, phase: phase}
-			err = validateAdministrationContent(ctx, reader, versions)
+			err = validateAdministrationContent(ctx, reader)
 			if !reader.fired || !errors.Is(ctx.Err(), context.Canceled) {
 				t.Fatal("selected SQL query was not interrupted", err)
 			}
@@ -74,7 +73,7 @@ func TestAdministrationQueryCancellationIsUnavailableAndRetryable(t *testing.T) 
 			if !reflect.DeepEqual(before, backupRows(t, store.DB())) {
 				t.Fatal("validation changed source")
 			}
-			if err := validateAdministrationContent(t.Context(), store.DB(), versions); err != nil {
+			if err := validateAdministrationContent(t.Context(), store.DB()); err != nil {
 				t.Fatal("retry failed", err)
 			}
 		})
@@ -195,33 +194,6 @@ func TestAdministrationOperationCancellationIsUnavailableAndRetryable(t *testing
 	}
 }
 
-func TestAdministrationSchemaCancellationIsUnavailableAndRetryable(t *testing.T) {
-	for _, phase := range []string{"grants_schema"} {
-		t.Run(phase, func(t *testing.T) {
-			store, err := core.Open(t.Context(), filepath.Join(t.TempDir(), "source"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer store.Close()
-			before := backupRows(t, store.DB())
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
-			reader := &administrationCancellationReader{sqlReader: store.DB(), cancel: cancel, phase: phase}
-			_, err = validateSchema(ctx, reader, false)
-			if !reader.fired || !errors.Is(ctx.Err(), context.Canceled) {
-				t.Fatal("selected schema query not interrupted", err)
-			}
-			backupCode(t, err, "backup_unavailable")
-			if !reflect.DeepEqual(before, backupRows(t, store.DB())) {
-				t.Fatal("schema validation changed source")
-			}
-			if _, err := validateSchema(t.Context(), store.DB(), false); err != nil {
-				t.Fatal("retry failed", err)
-			}
-		})
-	}
-}
-
 // The actual managed scheduler must retain its earlier verified copy and use
 // the deploy interruption path when a private snapshot administration query stops.
 func TestManagedCreationAdministrationDeployStopRetainsSuccess(t *testing.T) {
@@ -294,7 +266,7 @@ func TestAdministrationIndependentFailureSurvivesRacingDeploy(t *testing.T) {
 			ctx, cancel := context.WithCancelCause(t.Context())
 			defer cancel(nil)
 			reader := administrationIndependentFailureReader{sqlReader: store.DB(), cancel: cancel, err: tc.failure}
-			err := validateAdministrationContent(ctx, reader, map[string]int{tc.version: 1})
+			err := validateAdministrationContent(ctx, reader)
 			if context.Cause(ctx) != backupphase.ErrCancelledByDeploy {
 				t.Fatal("selected failure did not race a deploy", err)
 			}

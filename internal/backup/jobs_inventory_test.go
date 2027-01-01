@@ -13,15 +13,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/FireController-FireDevOps/FireController/internal/adoptionholds"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
-	"github.com/FireController-FireDevOps/FireController/internal/inbox"
 	"github.com/FireController-FireDevOps/FireController/internal/jobs"
-	"github.com/FireController-FireDevOps/FireController/internal/presentation"
-	"github.com/FireController-FireDevOps/FireController/internal/projectmap"
-	"github.com/FireController-FireDevOps/FireController/internal/publicsite"
-	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
-	"github.com/FireController-FireDevOps/FireController/internal/reviews"
 	"github.com/FireController-FireDevOps/FireController/internal/server"
 )
 
@@ -131,10 +124,6 @@ func TestJobsInventoryCreateInspectInactiveRestore(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	var actual int
-	if err = db.QueryRow("SELECT value FROM metadata WHERE key='schema:jobs'").Scan(&actual); err != nil || actual != jobs.SchemaVersion {
-		t.Fatal("restore rewrote schema version", actual, err)
-	}
 	for i, statement := range statements {
 		if got := restoreRows(t, db, statement); !reflect.DeepEqual(got, want[i]) {
 			t.Fatalf("%s changed: %v versus %v", statement, got, want[i])
@@ -159,7 +148,8 @@ func TestInstalledV7ProgressBoundaryPreservesBlockerClearing(t *testing.T) {
 	if err := jobs.ValidateHistorySnapshot(ctx, tx); err == nil {
 		t.Fatal("ordinary history accepted a mismatched blocker")
 	}
-	if err := jobs.RecordInstalledV7ProgressBoundary(ctx, tx); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO metadata(key,value)
+	 SELECT 'jobs:installed_v7_progress_through_sequence',max(sequence) FROM job_progress_history`); err != nil {
 		t.Fatal(err)
 	}
 	if err := jobs.ValidateHistorySnapshot(ctx, tx); err != nil {
@@ -193,22 +183,8 @@ func TestJobsInventoryDoesNotAdmitMissingOwnedIndexOrFutureStamp(t *testing.T) {
 }
 
 func TestFullyInitializedCurrentInventoryRoundTrips(t *testing.T) {
-	f, _ := jobsInventoryFixture(t, presentation.EnsureSchema)
+	f, _ := jobsInventoryFixture(t)
 	ctx := t.Context()
-	for _, ensure := range []func(context.Context, *core.Store) error{
-		projectmap.EnsureSchema, inbox.EnsureSchema,
-		reviews.EnsureSchema, reviews.EnsureActiveQueueProjectionSchema,
-		publicsite.EnsureSchema, reviewexec.EnsureSchema, reviewexec.EnsureEvidenceSchema,
-		reviewexec.EnsureAdjudicationSchema, reviewexec.EnsurePolicySchema,
-		reviewexec.EnsureSourceRefreshSchema, reviewexec.EnsureCheckpointSchema,
-		reviewexec.EnsureFrontSchema, reviewexec.EnsureRoundSchema, reviewexec.EnsureSelectionSchema,
-		reviews.EnsureNotificationSchema, adoptionholds.EnsureSchema,
-		EnsureManagedSchema,
-	} {
-		if err := ensure(ctx, f.store); err != nil {
-			t.Fatal(err)
-		}
-	}
 	count := func(db *sql.DB) int {
 		t.Helper()
 		var n int
@@ -425,18 +401,6 @@ func TestJobsInventoryPreservesOpaqueSummaryWorker(t *testing.T) {
 func TestTypedWaitAuditCatalogCreateInspectInactiveRestore(t *testing.T) {
 	ctx := t.Context()
 	f, j := jobsInventoryFixture(t)
-	// Model a pre-v1 source before the new runtime installer is called.
-	if _, err := f.store.DB().ExecContext(ctx, "DROP TABLE job_typed_wait_audit_v1; DELETE FROM metadata WHERE key=?", "schema:"+jobs.TypedWaitAuditDomain); err != nil {
-		t.Fatal(err)
-	}
-	if err := ValidateSource(ctx, f.dir); err != nil {
-		t.Fatal("predecessor without audit domain should remain admissible", err)
-	}
-	for range 2 {
-		if err := jobs.EnsureTypedWaitAuditSchema(ctx, f.store); err != nil {
-			t.Fatal("private owner install and reopen must succeed", err)
-		}
-	}
 	reason := []byte(strings.Repeat("\u5b57&", 1024))
 	digest := sha256.Sum256(reason)
 	tx, err := f.store.DB().BeginTx(ctx, nil)
@@ -480,8 +444,7 @@ func TestTypedWaitAuditCatalogCreateInspectInactiveRestore(t *testing.T) {
 		t.Fatal("inactive restore changed sequence or reason bytes", err)
 	}
 
-	// Neither installed and incomplete nor an unstamped side schema can be
-	// treated as a legacy clean snapshot. No path may activate or repair it.
+	// An event whose stored reason is missing is refused.
 	requireInvalid := func() {
 		t.Helper()
 		var failure *core.Error
@@ -494,15 +457,4 @@ func TestTypedWaitAuditCatalogCreateInspectInactiveRestore(t *testing.T) {
 		t.Fatal(err)
 	}
 	requireInvalid()
-	if _, err = f.store.DB().ExecContext(ctx, "DROP TABLE job_typed_wait_audit_v1; DELETE FROM metadata WHERE key=?", "schema:"+jobs.TypedWaitAuditDomain); err != nil {
-		t.Fatal(err)
-	}
-	requireInvalid()
-	if err := jobs.EnsureTypedWaitAuditSchema(ctx, f.store); err == nil {
-		t.Fatal("migration must not adopt preexisting unattached audit marker")
-	}
-	var occupied int
-	if err := f.store.DB().QueryRowContext(ctx, "SELECT count(*) FROM sqlite_schema WHERE name=?", jobs.TypedWaitAuditTable).Scan(&occupied); err != nil || occupied != 0 {
-		t.Fatal("failed install left a table", occupied, err)
-	}
 }

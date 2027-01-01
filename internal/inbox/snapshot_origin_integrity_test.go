@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -16,6 +15,7 @@ import (
 
 	"github.com/FireController-FireDevOps/FireController/internal/backup"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/fixturestore"
 	"github.com/FireController-FireDevOps/FireController/internal/inbox"
 	"github.com/FireController-FireDevOps/FireController/internal/jobs"
 )
@@ -956,12 +956,8 @@ func TestInboxSnapshotBoundsReceiptRevisionsAndAssignmentPayloads(t *testing.T) 
 	if err := inbox.ValidateSnapshot(t.Context(), db); err == nil {
 		t.Fatal("snapshot accepted a non-text assignment recipient")
 	}
-	// The current assignment index parses the stored JSON on write. Cover
-	// supported indexed history here and keep the snapshot checks below on
-	// payloads the current schema can actually store.
-	if err := core.ValidateEventAssignmentIndex(t.Context(), db, true); err != nil {
-		t.Fatal("current assignment index did not validate:", err)
-	}
+	// The assignment index parses the stored JSON on write, so the checks
+	// below use payloads the database can store.
 	for _, fixture := range []struct {
 		name, payload string
 		revision      any
@@ -1328,36 +1324,6 @@ func TestInboxSnapshotValidatesRetainedMessageTimestamp(t *testing.T) {
 	}
 }
 
-func TestInboxStartupChecksRetainedOriginDefault(t *testing.T) {
-	for _, defaultValue := range []string{"worker", "controller"} {
-		t.Run(defaultValue, func(t *testing.T) {
-			ctx := t.Context()
-			store, err := core.Open(ctx, filepath.Join(t.TempDir(), "state"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer store.Close()
-			ddl := inbox.SchemaSQL()
-			ddl[1] = strings.Replace(ddl[1], "DEFAULT 'worker'", "DEFAULT '"+defaultValue+"'", 1)
-			ddl = append(ddl, "INSERT INTO metadata(key,value) VALUES('"+inbox.NativeWorkerHandlingCutoverKey+"','0'),('"+inbox.WorkerCreationCutoverKey+"','0')")
-			if err := store.EnsureSchemaVersion(ctx, "inbox", inbox.WorkerCreationSchemaVersion, ddl, nil); err != nil {
-				t.Fatal(err)
-			}
-			err = inbox.EnsureSchema(ctx, store)
-			if defaultValue == "worker" {
-				if err != nil {
-					t.Fatal("canonical current Inbox was refused:", err)
-				}
-				return
-			}
-			var failure *core.Error
-			if !errors.As(err, &failure) || failure.Code != "schema_invalid" {
-				t.Fatalf("wrong message default: got %v", err)
-			}
-		})
-	}
-}
-
 func TestInboxSnapshotRequiresRecipientOnPostCutoverNativeEvents(t *testing.T) {
 	for _, tc := range []struct{ action, event string }{
 		{"send", "message.sent"},
@@ -1710,10 +1676,7 @@ func TestInboxSnapshotLegacyTransferSenderAgreementAndSelfSuppression(t *testing
 			t.Fatal(err)
 		}
 	}
-	exec("DROP TRIGGER job_assignment_provenance_event; DROP TABLE job_assignment_provenance; DROP TABLE job_assignment_cutover; DELETE FROM metadata WHERE key='schema:job_assignment_provenance'")
-	if err := jobs.EnsureSchema(t.Context(), f.store); err != nil {
-		t.Fatal(err)
-	}
+	fixturestore.BeforeAssignmentSenders(t, f.store)(f.store)
 	var count int
 	if err := db.QueryRow("SELECT count(*) FROM job_assignment_provenance").Scan(&count); err != nil || count != 0 {
 		t.Fatalf("cutover fabricated legacy provenance: %d, %v", count, err)

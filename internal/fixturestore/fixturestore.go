@@ -120,6 +120,9 @@ func initializeFixtureIdentity(db *sql.DB, instance, signing, credential, princi
 	if admins != 1 {
 		return fmt.Errorf("fixture template identity: expected one bootstrap administrator, found %d", admins)
 	}
+	if _, err = tx.Exec(`UPDATE credential_dates SET credential_id=? WHERE credential_id=(SELECT id FROM credentials WHERE is_admin=1)`, credential); err != nil {
+		return err
+	}
 	result, err = tx.Exec(`UPDATE credentials SET id=?,principal_id=?,token_sha256=? WHERE is_admin=1 AND revoked=0`, credential, principal, tokenHash)
 	if err = requireRows(result, err, 1); err != nil {
 		return err
@@ -179,4 +182,50 @@ func Open(t testing.TB, dir, key string, ensures ...Ensure) *core.Store {
 		}
 	}
 	return store
+}
+
+// SchemaSQL returns the statements that create the named tables and indexes in
+// a new database, for tests that need a few of them outside a store.
+func SchemaSQL(t testing.TB, names ...string) string {
+	t.Helper()
+	db := Open(t, filepath.Join(t.TempDir(), "schema"), "schema").DB()
+	var statements strings.Builder
+	for _, name := range names {
+		var statement string
+		if err := db.QueryRowContext(t.Context(), "SELECT sql FROM sqlite_schema WHERE name=?", name).Scan(&statement); err != nil {
+			t.Fatalf("read the definition of %s: %v", name, err)
+		}
+		statements.WriteString(statement + ";\n")
+	}
+	return statements.String()
+}
+
+// BeforeAssignmentSenders takes away the tables that prove who assigned a job,
+// so that a test can write the events a database kept from before them. The
+// function it returns puts the tables back, with everything written so far
+// counted as older than them.
+func BeforeAssignmentSenders(t testing.TB, store *core.Store) (restore func(*core.Store)) {
+	t.Helper()
+	exec := func(store *core.Store, statement string) {
+		t.Helper()
+		if _, err := store.DB().ExecContext(t.Context(), statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var version string
+	if err := store.DB().QueryRowContext(t.Context(), `SELECT value FROM metadata WHERE key='schema:job_assignment_provenance'`).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	exec(store, `DROP TRIGGER job_assignment_provenance_event;
+		DROP TABLE job_assignment_provenance; DROP TABLE job_assignment_cutover;
+		DELETE FROM metadata WHERE key='schema:job_assignment_provenance'`)
+	return func(store *core.Store) {
+		t.Helper()
+		exec(store, SchemaSQL(t, "job_assignment_cutover", "job_assignment_provenance"))
+		exec(store, `INSERT INTO job_assignment_cutover(singleton,legacy_through_sequence)
+			VALUES(1,COALESCE((SELECT seq FROM sqlite_sequence WHERE name='events'),0))`)
+		exec(store, SchemaSQL(t, "job_assignment_cutover_insert", "job_assignment_cutover_update", "job_assignment_cutover_delete",
+			"job_assignment_provenance_update", "job_assignment_provenance_event"))
+		exec(store, `INSERT INTO metadata(key,value) VALUES('schema:job_assignment_provenance','`+version+`')`)
+	}
 }

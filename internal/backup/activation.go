@@ -17,7 +17,6 @@ import (
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/inbox"
-	"github.com/FireController-FireDevOps/FireController/internal/projectmap"
 	"github.com/FireController-FireDevOps/FireController/internal/reviews"
 )
 
@@ -262,7 +261,7 @@ func Activate(ctx context.Context, dataDir string, in ActivationRequest) (Activa
 		db.Close()
 		return zero, unavailable()
 	}
-	versions, err := validateSchema(ctx, tx, true)
+	_, err = validateSchema(ctx, tx, true)
 	if err == nil {
 		err = activationIntegrity(ctx, tx)
 	}
@@ -274,19 +273,12 @@ func Activate(ctx context.Context, dataDir string, in ActivationRequest) (Activa
 		err = checkActivationRequest(ctx, tx, status, in, hash)
 	}
 	if err == nil && status.State == "inactive" {
-		mapVersion, reviewVersion := versions["project_map"], versions["reviews"]
-		if mapVersion > 0 && mapVersion != projectmap.CurrentSchemaVersion ||
-			reviewVersion > 0 && reviewVersion != reviews.ReviewRetirementOwnershipSchemaVersion {
-			err = core.Fail("schema_unsupported", "The restored backup requires a Project Map or Reviews schema this service cannot open.", 409)
-		}
-	}
-	if err == nil && status.State == "inactive" && versions["reviews"] == reviews.ReviewRetirementOwnershipSchemaVersion {
-		err = validateActivationReviewProjections(ctx, tx, versions)
+		err = validateActivationReviewProjections(ctx, tx)
 	}
 	// A current Inbox can be schema-valid while its retained notice/event
 	// evidence disagrees. Check the same read-only preflight snapshot before
 	// opening the activation store; ordinary and already-active paths are unchanged.
-	if err == nil && status.State == "inactive" && versions["inbox"] == inbox.WorkerCreationSchemaVersion {
+	if err == nil && status.State == "inactive" {
 		if snapshotErr := inbox.ValidateSnapshot(ctx, tx); snapshotErr != nil {
 			err = invalid()
 			if checkContext(ctx) != nil || errors.Is(snapshotErr, inbox.ErrSnapshotReadUnavailable) {
@@ -302,8 +294,7 @@ func Activate(ctx context.Context, dataDir string, in ActivationRequest) (Activa
 	if status.State == "coordination_active" {
 		return activationSummary(status), nil
 	}
-	// Only a validated, existing restore reaches core.Open. Supported v1 receipt
-	// migration preserves predecessor origins before any activation transaction.
+	// Only a validated, existing restore reaches core.Open.
 	store, err := core.Open(ctx, dataDir)
 	if err != nil {
 		return zero, unavailable()
@@ -343,7 +334,7 @@ func activationSummary(status RecoveryStatus) ActivationSummary {
 	return ActivationSummary{InstanceID: status.InstanceID, SourceInstanceID: status.SourceInstanceID, BundleID: status.BundleID, State: status.State, ProvidersHeld: true, CredentialID: status.CredentialID, ActivatedAt: status.ActivatedAt}
 }
 
-func validateActivationReviewProjections(ctx context.Context, tx *sql.Tx, versions map[string]int) error {
+func validateActivationReviewProjections(ctx context.Context, tx *sql.Tx) error {
 	if err := reviews.ValidateDeliveryQueueReadiness(ctx, tx); err != nil {
 		var failure *core.Error
 		if checkContext(ctx) == nil && errors.As(err, &failure) && failure.Code == "schema_unsupported" {
@@ -353,13 +344,11 @@ func validateActivationReviewProjections(ctx context.Context, tx *sql.Tx, versio
 	}
 	// Readiness proves each required link exists, not that the immutable
 	// membership body and the retained topology agree with that link.
-	if versions[reviews.QueueMembershipDomain] != 0 {
-		if err := reviews.ValidateQueueMembershipSnapshot(ctx, tx, versions["review_execution"] != 0); err != nil {
-			if checkContext(ctx) == nil && errors.Is(err, reviews.ErrQueueMembershipInconsistent) {
-				return core.Fail("schema_unsupported", "A restored Delivery queue disagrees with retained membership.", 409)
-			}
-			return unavailable()
+	if err := reviews.ValidateQueueMembershipSnapshot(ctx, tx, true); err != nil {
+		if checkContext(ctx) == nil && errors.Is(err, reviews.ErrQueueMembershipInconsistent) {
+			return core.Fail("schema_unsupported", "A restored Delivery queue disagrees with retained membership.", 409)
 		}
+		return unavailable()
 	}
 	// Topology derives its retained window from the history floors. Prove
 	// those references in the same inactive snapshot before using them.
@@ -377,22 +366,10 @@ func validateActivationReviewProjections(ctx context.Context, tx *sql.Tx, versio
 		}
 		return unavailable()
 	}
-	for _, projection := range []struct {
-		domain   string
-		validate func(context.Context, reviews.HistoryQuery) error
-		optional bool
-	}{
-		{reviews.ActivityIndexDomain, reviews.ValidateActivityIndex, false},
-		{reviews.RunOrderBasisDomain, reviews.ValidateRunOrderBasis, false},
-		{reviews.CurrentNonworkerFrontDomain, reviews.ValidateCurrentNonworkerFront, true},
+	for _, validate := range []func(context.Context, reviews.HistoryQuery) error{
+		reviews.ValidateActivityIndex, reviews.ValidateRunOrderBasis, reviews.ValidateCurrentNonworkerFront,
 	} {
-		if projection.optional && versions[projection.domain] == 0 {
-			continue
-		}
-		if versions[projection.domain] != 1 {
-			return core.Fail("schema_unsupported", "The restored backup is missing a current Reviews projection.", 409)
-		}
-		if err := projection.validate(ctx, tx); err != nil {
+		if err := validate(ctx, tx); err != nil {
 			var failure *core.Error
 			if checkContext(ctx) == nil && errors.As(err, &failure) &&
 				(failure.Code == "schema_invalid" || failure.Code == "storage_unavailable") {

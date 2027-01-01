@@ -45,26 +45,20 @@ func resolveNativeBearer(ctx context.Context, q querier, digest string, checkOAu
 	static.found = err == nil
 
 	if checkOAuth {
-		installed, err := OAuthSchemaInstalled(ctx, q)
-		if err != nil {
-			return bearerCredential{}, nativeBearerIdentity{}, err
+		err := q.QueryRowContext(ctx, `SELECT coalesce(c.id,''),coalesce(c.principal_id,''),a.grant_id,
+			coalesce(c.revoked=0 AND c.is_admin=0 AND g.revoked=0 AND a.expires_at>?
+				AND EXISTS(SELECT 1 FROM connector_credentials b WHERE b.credential_id=c.id),0)
+			FROM oauth_access_tokens a
+			LEFT JOIN oauth_grants g ON g.id=a.grant_id
+			LEFT JOIN credentials c ON c.id=g.credential_id
+			WHERE a.token_sha256=?`, ReceiptTimestamp(time.Now()), digest).Scan(
+			&delegated.credential.id, &delegated.credential.principal, &delegated.grantID, &delegated.live,
+		)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return bearerCredential{}, nativeBearerIdentity{}, storageError(err)
 		}
-		if installed {
-			err := q.QueryRowContext(ctx, `SELECT coalesce(c.id,''),coalesce(c.principal_id,''),a.grant_id,
-				coalesce(c.revoked=0 AND c.is_admin=0 AND g.revoked=0 AND a.expires_at>?
-					AND EXISTS(SELECT 1 FROM connector_credentials b WHERE b.credential_id=c.id),0)
-				FROM oauth_access_tokens a
-				LEFT JOIN oauth_grants g ON g.id=a.grant_id
-				LEFT JOIN credentials c ON c.id=g.credential_id
-				WHERE a.token_sha256=?`, ReceiptTimestamp(time.Now()), digest).Scan(
-				&delegated.credential.id, &delegated.credential.principal, &delegated.grantID, &delegated.live,
-			)
-			if err != nil && !errors.Is(err, sql.ErrNoRows) {
-				return bearerCredential{}, nativeBearerIdentity{}, storageError(err)
-			}
-			delegated.found = err == nil
-			delegated.credential.connector = true
-		}
+		delegated.found = err == nil
+		delegated.credential.connector = true
 	}
 	// Do not switch identity flavor if the other record is revoked, expired,
 	// corrupt, or disagrees with its grant. Only true absence is absence.

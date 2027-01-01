@@ -13,70 +13,6 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/jobs"
 )
 
-// Bind schema-eight keys, checks, sequence allocation and indexes to the job
-// owner's exact DDL. Older bundles are inspected at their retained version.
-func validateUnifiedJobProgressPhysicalSchema(ctx context.Context, db sqlReader, retentionIndex bool) error {
-	mismatch := func() error {
-		if ctx.Err() != nil {
-			return unavailable()
-		}
-		return invalid()
-	}
-
-	expected := map[string]physicalSchemaObject{}
-	definitions := jobs.ProgressSchemaSQL()
-	if retentionIndex {
-		definitions = append(definitions, jobs.ProgressRetentionIndexSQL)
-	}
-	for _, definition := range definitions {
-		fields := strings.Fields(definition)
-		if len(fields) < 4 || fields[0] != "CREATE" {
-			return mismatch()
-		}
-		var kind, name string
-		switch fields[1] {
-		case "TABLE":
-			kind, name = "table", strings.SplitN(fields[2], "(", 2)[0]
-		case "INDEX":
-			kind, name = "index", fields[2]
-		default:
-			return mismatch()
-		}
-		if _, duplicate := expected[name]; duplicate {
-			return mismatch()
-		}
-		expected[name] = physicalSchemaObject{kind, historyDefinitionSQL(definition)}
-	}
-	if len(expected) != len(definitions) {
-		return mismatch()
-	}
-	return validateNamedPhysicalSchemaObjectsWithLimit(ctx, db, expected, []string{"job_progress", "job_progress_history"}, 8192, false, jobsInventoryReadError)
-}
-
-// Jobs v10 owns exactly this index. Earlier layouts are inspected and
-// restored unchanged, without installing the index during backup operations.
-func validateJobsWorkerStatusIndex(ctx context.Context, db sqlReader, version int) error {
-	var table, kind string
-	var definition sql.NullString
-	err := db.QueryRowContext(ctx, `SELECT tbl_name,type,CASE WHEN length(CAST(sql AS BLOB))<=4096 THEN sql END FROM sqlite_schema WHERE name='jobs_project_worker_status_order'`).Scan(&table, &kind, &definition)
-	if ctx.Err() != nil {
-		return unavailable()
-	}
-	if errors.Is(err, sql.ErrNoRows) {
-		if version < 10 {
-			return nil
-		}
-		return invalid()
-	}
-	if err != nil {
-		return jobsInventoryReadError(ctx, err)
-	}
-	if version < 10 || table != "jobs" || kind != "index" || !definition.Valid || historyDefinitionSQL(definition.String) != historyDefinitionSQL(jobs.WorkerStatusIndexSQL) {
-		return invalid()
-	}
-	return nil
-}
-
 func summaryIdentity(value string) bool {
 	return value != "" && len(value) <= 128 && utf8.ValidString(value) && value != "." && value != ".." && !strings.ContainsAny(value, "/\\%?#") && strings.IndexFunc(value, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) < 0
 }
@@ -188,58 +124,6 @@ func validateJobSummaryRows(ctx context.Context, db sqlReader) error {
 	return nil
 }
 
-func validateJobsOwnedSchema(ctx context.Context, db sqlReader, versions map[string]int) error {
-	version := versions["jobs"]
-	retention := versions[jobs.ProgressRetentionDomain]
-	assignment := versions[jobs.AssignmentProvenanceDomain]
-	audit := versions[jobs.TypedWaitAuditDomain]
-	changes := versions[jobs.JobChangesDomain]
-	if version != 0 && (version != jobs.SchemaVersion || retention != 1 || assignment != 1) ||
-		version == 0 && (retention != 0 || assignment != 0 || audit != 0 || changes != 0) {
-		return invalid()
-	}
-	if version == 0 {
-		if err := jobs.ValidateUninstalledJobsSchema(ctx, db); err != nil {
-			return jobsInventoryReadError(ctx, err)
-		}
-		if err := validateDomainPhysicalSchemaMode(ctx, db, false, []string{jobs.ProgressRetentionIndexSQL}, false, jobsInventoryReadError); err != nil {
-			return err
-		}
-	} else {
-		if err := jobs.ValidateCurrentJobsSchema(ctx, db); err != nil {
-			return validatedSchemaTransactionError(ctx, db, err)
-		}
-		if err := validateUnifiedJobProgressPhysicalSchema(ctx, db, true); err != nil {
-			return err
-		}
-	}
-	if assignment > 0 {
-		if err := validateJobAssignmentPhysicalSchema(ctx, db); err != nil {
-			return err
-		}
-	} else if err := validateDomainPhysicalSchemaMode(ctx, db, false, jobs.AssignmentProvenanceSchemaSQL(), false, jobsInventoryReadError, "job_assignment_cutover", "job_assignment_provenance"); err != nil {
-		return err
-	}
-	if err := validateDomainPhysicalSchemaMode(ctx, db, audit > 0, jobs.TypedWaitAuditSchemaSQL(), false,
-		jobsInventoryReadError, jobs.TypedWaitAuditTable); err != nil {
-		return err
-	}
-	if err := validateDomainPhysicalSchemaMode(ctx, db, changes > 0, jobs.JobChangesSchemaSQL(), false, jobsInventoryReadError, "job_change_entries"); err != nil {
-		return err
-	}
-	return validateJobsWorkerStatusIndex(ctx, db, version)
-}
-
-func validateJobAssignmentPhysicalSchema(ctx context.Context, db sqlReader) error {
-	if err := validateDomainPhysicalSchemaMode(ctx, db, true, jobs.AssignmentProvenanceSchemaSQL(), false, jobsInventoryReadError, "job_assignment_cutover", "job_assignment_provenance"); err != nil {
-		return err
-	}
-	if err := jobs.ValidateAssignmentProvenanceLayoutForBackup(ctx, db); err != nil {
-		return jobsInventoryReadError(ctx, err)
-	}
-	return nil
-}
-
 // The jobs validators report proven data mismatches with typed errors; raw
 // errors mean SQLite did not complete the verification. Do not tell an
 // operator the backup is invalid when that read never finished.
@@ -254,36 +138,28 @@ func jobsInventoryReadError(ctx context.Context, err error) error {
 	return unavailable()
 }
 
-func validateJobsOwnedRows(ctx context.Context, tx *sql.Tx, versions map[string]int) error {
-	if versions["jobs"] != 0 {
-		if err := jobs.ValidateHistorySnapshot(ctx, tx); err != nil {
-			return jobsInventoryReadError(ctx, err)
-		}
-		if err := validateJobSummaryRows(ctx, tx); err != nil {
-			return jobsInventoryReadError(ctx, err)
-		}
-		if err := jobs.ValidateProgressSnapshot(ctx, tx); err != nil {
-			return jobsInventoryReadError(ctx, err)
-		}
-		if err := jobs.ValidateBlockersSnapshot(ctx, tx); err != nil {
-			return jobsInventoryReadError(ctx, err)
-		}
-	}
-	if versions[jobs.AssignmentProvenanceDomain] > 0 {
-		boundary, err := core.ReadAssignmentEventBoundary(ctx, tx)
-		if err == nil {
-			err = boundary.ValidatePostCutoverAssignmentEvents(ctx, tx)
-		}
-		if err != nil {
+func validateJobsOwnedRows(ctx context.Context, tx *sql.Tx) error {
+	for _, validate := range []func() error{
+		func() error { return jobs.ValidateHistorySnapshot(ctx, tx) },
+		func() error { return validateJobSummaryRows(ctx, tx) },
+		func() error { return jobs.ValidateProgressSnapshot(ctx, tx) },
+		func() error { return jobs.ValidateBlockersSnapshot(ctx, tx) },
+		func() error {
+			boundary, err := core.ReadAssignmentEventBoundary(ctx, tx)
+			if err != nil {
+				return err
+			}
+			return boundary.ValidatePostCutoverAssignmentEvents(ctx, tx)
+		},
+	} {
+		if err := validate(); err != nil {
 			return jobsInventoryReadError(ctx, err)
 		}
 	}
-	if versions[jobs.JobChangesDomain] > 0 {
-		if err := validateJobChangeEntries(ctx, tx); err != nil {
-			return err
-		}
+	if err := validateJobChangeEntries(ctx, tx); err != nil {
+		return err
 	}
-	if err := jobs.ValidateTypedWaitAuditSnapshot(ctx, tx, versions[jobs.TypedWaitAuditDomain] > 0); err != nil {
+	if err := jobs.ValidateTypedWaitAuditSnapshot(ctx, tx, true); err != nil {
 		return jobsInventoryReadError(ctx, err)
 	}
 	return nil

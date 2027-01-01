@@ -32,23 +32,6 @@ const missingNativeWorkerHandling = `(send_seq > ?1 AND (
    OR (r.acknowledged=1 AND ack_seq IS NULL)
 )) OR (seen_seq > ?1 AND r.acknowledged=1 AND ack_seq IS NULL)`
 
-func inboxDefinition(sql string) string {
-	sql = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(sql), ";"))
-	// SQLite strips IF NOT EXISTS when storing CREATE statements and quotes
-	// a table name after ALTER TABLE RENAME. Canonicalize these header forms
-	// only: the exact body (including defaults) is part of the backup format.
-	for _, header := range []string{"CREATE TABLE ", "CREATE INDEX "} {
-		if rest, ok := strings.CutPrefix(sql, header); ok {
-			rest = strings.TrimPrefix(rest, "IF NOT EXISTS ")
-			if header == "CREATE TABLE " && strings.HasPrefix(rest, `"inbox_messages" (`) {
-				rest = "inbox_messages" + rest[len(`"inbox_messages"`):]
-			}
-			return header + rest
-		}
-	}
-	return sql
-}
-
 // ErrSnapshotReadUnavailable identifies a current snapshot whose schema or
 // content read could not complete because SQLite reported an operational error. It
 // carries no driver diagnostics or snapshot data.
@@ -72,32 +55,8 @@ func IsSnapshotReadUnavailable(err error) bool {
 	return false
 }
 
-type inboxSchemaReadUnavailable struct{ error }
-
-func (e inboxSchemaReadUnavailable) Unwrap() []error {
-	return []error{e.error, ErrSnapshotReadUnavailable}
-}
-
-// Retain the operational-read classification without exposing the driver error or
-// replacing the normalized storage error to which startup callers already map.
-func normalizeInboxSchemaReadError(err error) error {
-	normalized := core.NormalizeStorageError(err)
-	if IsSnapshotReadUnavailable(err) {
-		return inboxSchemaReadUnavailable{normalized}
-	}
-	return normalized
-}
-
 // Keep this content invariant separate from the installed physical catalog.
 const unsupportedReportWriterMessage = `kind IS NOT 'report' OR question_state IS NOT '' OR close_reason IS NOT ''`
-
-// HasNonReportMessages checks whether installed Inbox state needs a writer
-// that can advance question state without altering the retained schema.
-func HasNonReportMessages(ctx context.Context, q queryer) (bool, error) {
-	var unsupported bool
-	err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM inbox_messages WHERE `+unsupportedReportWriterMessage+`)`).Scan(&unsupported)
-	return unsupported, err
-}
 
 // ValidateSnapshot checks retained origin/receipt/conversation authority without
 // changing delivery evidence or manufacturing events for imported workers.
@@ -107,9 +66,6 @@ func ValidateSnapshot(ctx context.Context, q queryer) error {
 			return ErrSnapshotReadUnavailable
 		}
 		return core.Fail("storage_unavailable", "Stored inbox origins or conversation references are unavailable.", 500)
-	}
-	if err := ValidateCurrentPhysicalSchema(ctx, q); err != nil {
-		return invalid(err)
 	}
 	if err := validateOutboxProjection(ctx, q); err != nil {
 		return invalid(err)
@@ -468,18 +424,6 @@ func validateRetainedMessages(ctx context.Context, q queryer) error {
 var browserInboxID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$`)
 
 const installedV7AssignmentGaps = "inbox:installed_v7_assignment_gaps"
-
-// The installed writer could prune historical assignment revisions while
-// keeping their events. Seal the inherited absences inside the cutover so a
-// later disappearance cannot pass as a predecessor retention gap.
-func RecordInstalledV7AssignmentGaps(ctx context.Context, tx *sql.Tx, through int64) error {
-	digest, err := retainedAssignmentGaps(ctx, tx, through)
-	if err != nil {
-		return err
-	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO metadata(key,value) VALUES(?,?)`, installedV7AssignmentGaps, digest)
-	return err
-}
 
 func retainedAssignmentGaps(ctx context.Context, q queryer, through int64) (string, error) {
 	rows, err := q.QueryContext(ctx, `SELECT e.sequence,cur.revision IS NULL,e.revision>1 AND prev.revision IS NULL,

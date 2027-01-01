@@ -871,8 +871,7 @@ func TestObservationRetainsExecutionQueueRetirementReason(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Model the published execution configuration at the current Delivery snapshot.
-	if _, err := f.store.DB().Exec(`CREATE TABLE review_execution_config(project_id TEXT,revision INTEGER,body_json TEXT);
- INSERT INTO review_execution_config SELECT w.project_id,1,json_object('queue',qs.queue_version)
+	if _, err := f.store.DB().Exec(`INSERT INTO review_execution_config SELECT w.project_id,1,json_object('queue',qs.queue_version)
  FROM review_workspace w JOIN review_queue_snapshots qs USING(project_id,snapshot_id) WHERE w.project_id=?`, f.project); err != nil {
 		t.Fatal(err)
 	}

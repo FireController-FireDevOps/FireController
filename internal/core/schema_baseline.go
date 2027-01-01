@@ -9,8 +9,21 @@ package core
 // inboxForwardingIndex only indexes redelivery events, which are sparse.
 // instanceHealthIssuesTable and jobCreatorEventIndex are the baseline SQL that
 // instance_health step 6 (job blockers, 3a8fdd6f9) brings a version 5 database to.
-// InboxWakePendingIndexSQL keeps periodic inbox summaries off acknowledged history.
-const InboxWakePendingIndexSQL = `CREATE INDEX inbox_wake_pending ON inbox_messages(project_id,recipient_worker_id,sequence) WHERE outbox_state IN (1,2)`
+
+// InboxWaitingSQL is shared with the partial index. Include missing receipts
+// (state 0) so inbox reads still detect them. Seen worker reports are done.
+func InboxWaitingSQL(prefix string) string {
+	return prefix + "outbox_state<3 AND (" + prefix + "outbox_state<2 OR " + prefix + "kind='question' OR " + prefix + "origin_kind='controller')"
+}
+
+var inboxRecipientPendingIndexSQL = `CREATE INDEX inbox_recipient_pending ON inbox_messages(project_id,recipient_worker_id,sequence) WHERE ` + InboxWaitingSQL("")
+
+// A conversation is inserted before its first message. SQLite checks this
+// deferred foreign key when the message arrives, while the writer is held.
+const inboxConversationRootIndexSQL = `CREATE INDEX inbox_conversation_root_message ON inbox_conversations(project_id,root_message_id)`
+
+// InboxIndexStep upgrades inbox v16 to v17.
+var InboxIndexStep = []string{inboxRecipientPendingIndexSQL, inboxConversationRootIndexSQL, `DROP INDEX inbox_wake_pending`}
 
 const InboxBranchNoticeTableSQL = `CREATE TABLE inbox_branch_notices (
  project_id TEXT NOT NULL,
@@ -106,6 +119,7 @@ var baselineSchema = []string{
 	`CREATE TABLE project_handles(project_id TEXT PRIMARY KEY REFERENCES projects(id),handle TEXT NOT NULL UNIQUE CHECK(length(handle) BETWEEN 1 AND 63 AND handle=lower(handle) AND handle NOT GLOB '*[^a-z0-9-]*' AND substr(handle,1,1)<>'-' AND substr(handle,-1,1)<>'-'))`,
 	`CREATE TABLE worker_retirements(project_id TEXT NOT NULL REFERENCES projects(id),worker_id TEXT NOT NULL,retired_at TEXT NOT NULL,actor_id TEXT NOT NULL,PRIMARY KEY(project_id,worker_id),FOREIGN KEY(project_id,worker_id) REFERENCES workers(project_id,id))`,
 	`CREATE TABLE project_archives(project_id TEXT PRIMARY KEY REFERENCES projects(id),archived_at TEXT NOT NULL,actor_id TEXT NOT NULL)`,
+	credentialDatesTable, credentialCreatedTrigger,
 	`CREATE TABLE credential_labels(credential_id TEXT PRIMARY KEY REFERENCES credentials(id),label TEXT NOT NULL CHECK(length(label) BETWEEN 1 AND 80),updated_at TEXT NOT NULL,actor_id TEXT NOT NULL)`,
 	`CREATE TABLE project_watched_branches(project_id TEXT PRIMARY KEY REFERENCES projects(id),branches_json TEXT NOT NULL,revision INTEGER NOT NULL CHECK(revision>=1),actor_id TEXT NOT NULL,updated_at TEXT NOT NULL)`,
 	`CREATE TABLE jobs (
@@ -320,6 +334,7 @@ var baselineSchema = []string{
 	jobLogTableSQL,
 	jobLogJobIndexSQL,
 	jobRequestersTableSQL,
+	jobVisitorsTableSQL,
 	jobFilesTableSQL,
 	`CREATE TABLE worker_wake_locations (
  project_id TEXT NOT NULL,
@@ -837,7 +852,7 @@ var baselineSchema = []string{
  proof_note TEXT NOT NULL,
  resolved_at TEXT NOT NULL,
  route_json TEXT NOT NULL DEFAULT 'null',
- operational_proof_json TEXT NOT NULL DEFAULT 'null',
+ operational_proof_json TEXT NOT NULL DEFAULT 'null', corrected_severity TEXT NOT NULL DEFAULT '', severity_reason TEXT NOT NULL DEFAULT '',
  PRIMARY KEY (project_id,run_id,run_version_revision,source_finding_id),
  UNIQUE (project_id,run_id,run_version_revision,position),
  FOREIGN KEY (project_id,run_id,run_version_revision,pull_number) REFERENCES review_run_versions(project_id,id,version_revision,pull_number) ON UPDATE NO ACTION ON DELETE NO ACTION,
@@ -1101,6 +1116,7 @@ var baselineSchema = []string{
 	`CREATE INDEX workers_project_name ON workers(project_id,name)`,
 	`CREATE INDEX events_project_sequence ON events(project_id,sequence)`,
 	inboxForwardingIndex,
+	browserRevocationsTable,
 	namedCIWatchSchema,
 	namedCIWatchPendingIndex,
 	jobChangesRecentIndexSQL,
@@ -1128,7 +1144,8 @@ var baselineSchema = []string{
 	`CREATE INDEX tracking_items_parent ON tracking_items(project_id,parent_key,status)`,
 	`CREATE INDEX tracking_item_links_target ON tracking_item_links(project_id,target_type,target_ref,item_key)`,
 	`CREATE INDEX inbox_recipient_page ON inbox_messages(project_id,recipient_worker_id,sequence)`,
-	InboxWakePendingIndexSQL,
+	inboxRecipientPendingIndexSQL,
+	inboxConversationRootIndexSQL,
 	`CREATE INDEX inbox_conversation_page ON inbox_messages(project_id,conversation_id,sequence)`,
 	`CREATE INDEX inbox_sender_page ON inbox_messages(project_id,sender_worker_id,sequence)`,
 	`CREATE INDEX inbox_sender_unread_page ON inbox_messages(project_id,sender_worker_id,sequence) WHERE origin_kind='worker' AND outbox_state<2`,
@@ -1250,7 +1267,7 @@ var baselineSchema = []string{
 	`CREATE VIEW review_runs AS SELECT s.project_id AS project_id,s.snapshot_id AS snapshot_id,c.pull_number AS pull_number,c.run_order AS run_order,c.id AS id,v.source AS source,v.source_run_id AS source_run_id,v.channel AS channel,v.head_sha AS head_sha,v.reviewer AS reviewer,v.scope AS scope,v.outcome AS outcome,v.attributable AS attributable,v.complete AS complete,v.started_at AS started_at,v.finished_at AS finished_at,v.found AS found,v.accepted AS accepted,v.routed AS routed,v.finalized AS finalized,v.fixed AS fixed,v.coverage_limits_json AS coverage_limits_json,s.revision AS snapshot_revision,v.version_revision AS version_revision FROM review_snapshots s CROSS JOIN review_workspace w ON w.project_id=s.project_id AND w.snapshot_id=s.snapshot_id CROSS JOIN review_current_runs c ON c.project_id=s.project_id CROSS JOIN review_run_memberships m ON c.project_id=m.project_id AND c.id=m.id AND c.start_revision=m.start_revision AND c.pull_number=m.pull_number AND c.run_order=m.run_order CROSS JOIN review_run_versions v ON m.project_id=v.project_id AND m.id=v.id AND m.version_revision=v.version_revision AND m.pull_number=v.pull_number UNION ALL SELECT s.project_id AS project_id,s.snapshot_id AS snapshot_id,m.pull_number AS pull_number,m.run_order AS run_order,m.id AS id,v.source AS source,v.source_run_id AS source_run_id,v.channel AS channel,v.head_sha AS head_sha,v.reviewer AS reviewer,v.scope AS scope,v.outcome AS outcome,v.attributable AS attributable,v.complete AS complete,v.started_at AS started_at,v.finished_at AS finished_at,v.found AS found,v.accepted AS accepted,v.routed AS routed,v.finalized AS finalized,v.fixed AS fixed,v.coverage_limits_json AS coverage_limits_json,s.revision AS snapshot_revision,v.version_revision AS version_revision FROM review_snapshots s CROSS JOIN review_run_memberships m ON m.project_id=s.project_id AND m.start_revision<=s.revision AND (m.end_revision IS NULL OR s.revision<m.end_revision) CROSS JOIN review_run_versions v ON m.project_id=v.project_id AND m.id=v.id AND m.version_revision=v.version_revision AND m.pull_number=v.pull_number WHERE NOT EXISTS(SELECT 1 FROM review_workspace w WHERE w.project_id=s.project_id AND w.snapshot_id=s.snapshot_id)`,
 	`CREATE VIEW review_retired_pulls AS SELECT s.project_id AS project_id,s.snapshot_id AS snapshot_id,c.position AS position,c.number AS number,v.reason AS reason FROM review_snapshots s CROSS JOIN review_workspace w ON w.project_id=s.project_id AND w.snapshot_id=s.snapshot_id CROSS JOIN review_current_retired c ON c.project_id=s.project_id CROSS JOIN review_retired_memberships m ON c.project_id=m.project_id AND c.number=m.number AND c.start_revision=m.start_revision AND c.position=m.position CROSS JOIN review_retired_versions v ON m.project_id=v.project_id AND m.number=v.number AND m.version_revision=v.version_revision UNION ALL SELECT s.project_id AS project_id,s.snapshot_id AS snapshot_id,m.position AS position,m.number AS number,v.reason AS reason FROM review_snapshots s CROSS JOIN review_retired_memberships m ON m.project_id=s.project_id AND m.start_revision<=s.revision AND (m.end_revision IS NULL OR s.revision<m.end_revision) CROSS JOIN review_retired_versions v ON m.project_id=v.project_id AND m.number=v.number AND m.version_revision=v.version_revision WHERE NOT EXISTS(SELECT 1 FROM review_workspace w WHERE w.project_id=s.project_id AND w.snapshot_id=s.snapshot_id)`,
 	`CREATE VIEW review_attempts AS SELECT s.project_id AS project_id,s.snapshot_id AS snapshot_id,c.pull_number AS pull_number,c.position AS position,c.source AS source,c.source_attempt_id AS source_attempt_id,v.channel AS channel,v.head_sha AS head_sha,v.state AS state,v.started_at AS started_at,v.finished_at AS finished_at,v.duration_seconds AS duration_seconds,v.source_run_id AS source_run_id,v.trigger_id AS trigger_id,v.provider_review_id AS provider_review_id,v.reason AS reason FROM review_snapshots s CROSS JOIN review_workspace w ON w.project_id=s.project_id AND w.snapshot_id=s.snapshot_id CROSS JOIN review_current_attempts c ON c.project_id=s.project_id CROSS JOIN review_attempt_memberships m ON c.project_id=m.project_id AND c.source=m.source AND c.source_attempt_id=m.source_attempt_id AND c.start_revision=m.start_revision AND c.pull_number=m.pull_number AND c.position=m.position CROSS JOIN review_attempt_versions v ON m.project_id=v.project_id AND m.source=v.source AND m.source_attempt_id=v.source_attempt_id AND m.version_revision=v.version_revision AND m.pull_number=v.pull_number UNION ALL SELECT s.project_id AS project_id,s.snapshot_id AS snapshot_id,m.pull_number AS pull_number,m.position AS position,m.source AS source,m.source_attempt_id AS source_attempt_id,v.channel AS channel,v.head_sha AS head_sha,v.state AS state,v.started_at AS started_at,v.finished_at AS finished_at,v.duration_seconds AS duration_seconds,v.source_run_id AS source_run_id,v.trigger_id AS trigger_id,v.provider_review_id AS provider_review_id,v.reason AS reason FROM review_snapshots s CROSS JOIN review_attempt_memberships m ON m.project_id=s.project_id AND m.start_revision<=s.revision AND (m.end_revision IS NULL OR s.revision<m.end_revision) CROSS JOIN review_attempt_versions v ON m.project_id=v.project_id AND m.source=v.source AND m.source_attempt_id=v.source_attempt_id AND m.version_revision=v.version_revision AND m.pull_number=v.pull_number WHERE NOT EXISTS(SELECT 1 FROM review_workspace w WHERE w.project_id=s.project_id AND w.snapshot_id=s.snapshot_id)`,
-	`CREATE VIEW review_findings AS SELECT r.project_id,r.snapshot_id,r.pull_number,r.id AS run_id,f.position,f.source_finding_id,t.title,t.detail,t.severity,f.disposition,f.decision_reason,f.actor,f.decided_at,f.fix_sha,f.proof_note,f.resolved_at,f.route_json,f.operational_proof_json FROM review_runs r JOIN review_finding_versions f ON f.project_id=r.project_id AND f.run_id=r.id AND f.run_version_revision=r.version_revision AND f.pull_number=r.pull_number JOIN review_finding_texts t ON t.project_id=f.project_id AND t.run_id=f.run_id AND t.source_finding_id=f.source_finding_id AND t.text_revision=f.text_revision`,
+	ReviewFindingsViewSQL,
 	`CREATE TRIGGER review_adoption_targets_immutable BEFORE UPDATE ON review_adoption_targets BEGIN SELECT RAISE(ABORT,'immutable obligation scope'); END`,
 	`CREATE TRIGGER review_adoption_imports_retain BEFORE DELETE ON review_adoption_imports BEGIN SELECT RAISE(ABORT,'retain source import'); END`,
 	`CREATE TRIGGER review_adoption_imports_immutable BEFORE UPDATE ON review_adoption_imports BEGIN SELECT RAISE(ABORT,'immutable source import'); END`,
@@ -1378,17 +1395,17 @@ var baselineSchema = []string{
 var baselineDomainVersions = map[string]int{
 	"connector_events":                  2,
 	"coordination_import":               3,
-	"credential_labels":                 1,
+	"credential_labels":                 2,
 	"history_collection":                1,
-	"inbox":                             16,
+	"inbox":                             17,
 	"inbox_attention":                   4,
 	"instance_health":                   14,
 	"job_progress_retention":            1,
-	"jobs":                              27,
+	"jobs":                              28,
 	"managed_backup_publications":       2,
 	"managed_backup_unusable":           1,
 	"managed_backups":                   1,
-	"oauth":                             1,
+	"oauth":                             2,
 	"operator_variables":                1,
 	"project_archives":                  1,
 	"project_handles":                   1,
@@ -1433,7 +1450,7 @@ var baselineDomainVersions = map[string]int{
 	"review_source_refresh":             3,
 	"review_source_refusals":            4,
 	"review_source_retries":             2,
-	"reviews":                           15,
+	"reviews":                           16,
 	"worker_retirements":                1,
 }
 
@@ -1653,3 +1670,5 @@ const (
 	ReviewFindingRouteBasisSourceIndexSQL = `CREATE INDEX review_finding_routes_basis_source ON review_finding_routes(project_id,source_pull_number,id)`
 	ReviewFindingRouteBasisTargetIndexSQL = `CREATE INDEX review_finding_routes_basis_target ON review_finding_routes(project_id,target_pull_number,id)`
 )
+
+const ReviewFindingsViewSQL = `CREATE VIEW review_findings AS SELECT r.project_id,r.snapshot_id,r.pull_number,r.id AS run_id,f.position,f.source_finding_id,t.title,t.detail,coalesce(nullif(f.corrected_severity,''),t.severity) AS severity,t.severity AS original_severity,f.corrected_severity,f.severity_reason,f.disposition,f.decision_reason,f.actor,f.decided_at,f.fix_sha,f.proof_note,f.resolved_at,f.route_json,f.operational_proof_json FROM review_runs r JOIN review_finding_versions f ON f.project_id=r.project_id AND f.run_id=r.id AND f.run_version_revision=r.version_revision AND f.pull_number=r.pull_number JOIN review_finding_texts t ON t.project_id=f.project_id AND t.run_id=f.run_id AND t.source_finding_id=f.source_finding_id AND t.text_revision=f.text_revision`

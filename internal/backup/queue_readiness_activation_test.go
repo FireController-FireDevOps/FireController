@@ -17,11 +17,10 @@ func TestActivationReviewPreflightRequiresRetainedDeliveryLinks(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer tx.Rollback()
-		versions, err := validateSchema(ctx, tx, true)
-		if err != nil {
+		if _, err := validateSchema(ctx, tx, true); err != nil {
 			t.Fatal("fixture catalog must remain current", err)
 		}
-		return validateActivationReviewProjections(ctx, tx, versions)
+		return validateActivationReviewProjections(ctx, tx)
 	}
 	if err := check(); err != nil {
 		t.Fatal("linked current catalog must pass preflight", err)

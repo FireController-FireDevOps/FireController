@@ -154,15 +154,9 @@ func TestActiveQueueProjectionBuildFromRetainedFactsAndPinnedSeek(t *testing.T) 
 		t.Fatal(err)
 	}
 	defer tx.Rollback()
-	if err := ValidateActiveQueueProjectionLayout(t.Context(), tx, false); err != nil {
-		t.Fatal(err)
-	}
-	for _, object := range activeQueueCurrentSchema() {
-		if _, err = tx.Exec(object.SQL); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, err := tx.Exec(`INSERT INTO metadata(key,value) VALUES('schema:review_active_queue_projection','3')`); err != nil {
+	// Build the projection again from the retained facts.
+	if _, err := tx.Exec(`DELETE FROM review_active_queue_snapshots; DELETE FROM review_active_queue_roots;
+		DELETE FROM review_active_queue_versions; DELETE FROM review_active_queue_node_gc; DELETE FROM review_active_queue_nodes`); err != nil {
 		t.Fatal(err)
 	}
 	planRows2, err := tx.Query("EXPLAIN QUERY PLAN "+reviewqueueprojection.DetachPageSQL, project, 10, 2)
@@ -189,12 +183,6 @@ func TestActiveQueueProjectionBuildFromRetainedFactsAndPinnedSeek(t *testing.T) 
 		t.Fatalf("detachment does not seek linked revisions in floor order: %s", plan)
 	}
 	ctx := t.Context()
-	if err := ValidateActiveQueueProjectionLayout(ctx, tx, true); err != nil {
-		t.Fatal(err)
-	}
-	if err := ValidateActiveQueueProjectionLayout(ctx, tx, false); err == nil {
-		t.Fatal("predecessor layout accepted hidden projection")
-	}
 	if err := ValidateActiveQueueProjectionImage(ctx, tx, false); err == nil {
 		t.Fatal("snapshot without projection link accepted")
 	}
@@ -309,14 +297,6 @@ func TestActiveQueueProjectionBuildFromRetainedFactsAndPinnedSeek(t *testing.T) 
 	}
 	if err := validateActiveQueueProjectionSnapshot(ctx, tx, project, newest, false); err == nil {
 		t.Fatal("version with a missing projection root was accepted")
-	}
-
-	if err := tx.Rollback(); err != nil {
-		t.Fatal(err)
-	}
-	var leaked int
-	if err := db.QueryRow("SELECT count(*) FROM sqlite_schema WHERE name='review_active_queue_roots'").Scan(&leaked); err != nil || leaked != 0 {
-		t.Fatalf("projection DDL survived rollback: count=%d err=%v", leaked, err)
 	}
 }
 
@@ -447,37 +427,6 @@ func TestActiveQueueProjectionReactivatesUnlinkedVersion(t *testing.T) {
 	}
 	if err := ValidateActiveQueueProjectionImage(ctx, db, false); err != nil {
 		t.Fatal(err)
-	}
-}
-
-func TestValidateInstalledActiveQueueProjectionLeavesOptionalCatalogAbsent(t *testing.T) {
-	ctx := t.Context()
-	f := newAPIFixture(t)
-	db := f.store.DB()
-	if err := ValidateInstalledActiveQueueProjectionSchema(ctx, f.store); err != nil {
-		t.Fatalf("absent projection must not block startup: %v", err)
-	}
-	state := func() (stamp, objects int) {
-		t.Helper()
-		if err := db.QueryRow(`SELECT
-			(SELECT count(*) FROM metadata WHERE key='schema:review_active_queue_projection'),
-			(SELECT count(*) FROM sqlite_schema WHERE name GLOB 'review_active_queue_*')`).Scan(&stamp, &objects); err != nil {
-			t.Fatal(err)
-		}
-		return stamp, objects
-	}
-	if stamp, objects := state(); stamp != 0 || objects != 0 {
-		t.Fatalf("installed-only check created optional metadata or schema: %d/%d", stamp, objects)
-	}
-	if _, err := db.Exec(`CREATE TABLE review_active_queue_versions(id TEXT)`); err != nil {
-		t.Fatal(err)
-	}
-	err := ValidateInstalledActiveQueueProjectionSchema(ctx, f.store)
-	if err == nil {
-		t.Fatalf("partial projection was treated as ordinary absence: %v", err)
-	}
-	if stamp, objects := state(); stamp != 0 || objects != 1 {
-		t.Fatalf("refused partial projection was changed: %d/%d", stamp, objects)
 	}
 }
 
@@ -828,9 +777,6 @@ func TestActiveQueueTreePreservesPinnedCursorAndBoundsRealWrite(t *testing.T) {
 	if err := db.QueryRow(`SELECT count(*) FROM review_active_queue_positions`).Scan(&n); err != nil || n != 0 {
 		t.Fatalf("unexpected flat position rows=%d, %v", n, err)
 	}
-	if err := ValidateInstalledActiveQueueProjectionSchema(ctx, f.store); err != nil {
-		t.Fatal(err)
-	}
 	if got := read(continuation); !reflect.DeepEqual(oldTail, got) {
 		t.Fatalf("pinned cursor changed after startup validation: old=%+v new=%+v", oldTail, got)
 	}
@@ -1084,9 +1030,6 @@ func TestActiveQueueProjectionRepeatedSetupRetainsCurrentTree(t *testing.T) {
 		t.Fatalf("fresh setup retained %d roots, want 1", roots)
 	}
 	if err := EnsureActiveQueueProjectionSchema(ctx, f.store); err != nil {
-		t.Fatal(err)
-	}
-	if err := ValidateInstalledActiveQueueProjectionSchema(ctx, f.store); err != nil {
 		t.Fatal(err)
 	}
 	if after := currentTree(); after != before {

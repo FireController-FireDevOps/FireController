@@ -22,7 +22,7 @@ func TestCurrentExecutionRefusesComparisonAuthorityBeforeMutation(t *testing.T) 
 			err := EnsureSchema(t.Context(), f.store)
 			var typed *core.Error
 			code := "schema_invalid"
-			if version == "3" {
+			if version == "3" || version == "0" || version == "absent" {
 				code = "schema_unsupported"
 			}
 			if !errors.As(err, &typed) || typed.Code != code {
@@ -32,19 +32,5 @@ func TestCurrentExecutionRefusesComparisonAuthorityBeforeMutation(t *testing.T) 
 				t.Fatal("refused comparison authority changed schema or retained rows")
 			}
 		})
-	}
-}
-
-func TestCurrentExecutionRefusesMissingComparisonTable(t *testing.T) {
-	f, _, _, _ := coverageFixture(t, 0, false)
-	admissionSQL(t, f, `DROP TABLE review_comparison_proofs`)
-	before := snapshotTable(t, f, "sqlite_master") + snapshotTable(t, f, "metadata")
-	err := EnsureSchema(t.Context(), f.store)
-	var typed *core.Error
-	if !errors.As(err, &typed) || typed.Code != "schema_invalid" {
-		t.Fatalf("missing retained comparison table was not refused: %v", err)
-	}
-	if after := snapshotTable(t, f, "sqlite_master") + snapshotTable(t, f, "metadata"); before != after {
-		t.Fatal("missing comparison table refusal changed retained schema")
 	}
 }

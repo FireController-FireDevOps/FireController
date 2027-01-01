@@ -56,7 +56,7 @@ func readMigrationSchemaState(ctx context.Context, dir string) (migrationSchemaS
 	if err != nil {
 		return migrationSchemaState{}, core.NormalizeStorageError(err)
 	}
-	if version != 0 && version != core.BaseSchemaVersion {
+	if version != 0 && version != core.SchemaVersion {
 		return migrationSchemaState{}, core.Fail("schema_unsupported", "The database uses an unsupported FireController base schema.", 500)
 	}
 	if version == 0 {
@@ -227,7 +227,7 @@ func runMigrateCommand(ctx context.Context, args []string, stdout, stderr io.Wri
 			_ = store.Close()
 		}
 	}()
-	if err = ensureDaemonStorage(ctx, store, false, daemonStorageStartup{migrationTimeout: *domainTimeout}); err != nil {
+	if err = ensureDaemonStorage(ctx, store, daemonStorageStartup{migrationTimeout: *domainTimeout}); err != nil {
 		diagnosticError(stderr, err)
 		return 3
 	}
@@ -252,7 +252,7 @@ func runMigrateCommand(ctx context.Context, args []string, stdout, stderr io.Wri
 		diagnosticError(stderr, err)
 		return 3
 	}
-	if after.version != core.BaseSchemaVersion {
+	if after.version != core.SchemaVersion {
 		diagnostic(stderr, "schema_unsupported", "The database catalog changed during migration; retry with exclusive access.")
 		return 3
 	}

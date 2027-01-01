@@ -31,14 +31,9 @@ func TestNamedCIWatchBindingV8PreservesExplicitProjectAndWorker(t *testing.T) {
 	if err := s.EnsureOAuthSchema(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := EnsureNamedCIWatchSchema(ctx, s); err != nil {
-		t.Fatal(err)
-	}
 
 	// The test exercises real Store/HTTP authorization. The two other
 	// domains' read-only fixture projections are seeded without starting services.
-	multiConnectorExec(t, s, `CREATE TABLE worker_pause_state(project_id TEXT,worker_id TEXT,revision INTEGER,paused INTEGER,PRIMARY KEY(project_id,worker_id))`)
-	multiConnectorExec(t, s, `CREATE TABLE review_execution_config(project_id TEXT PRIMARY KEY,revision INTEGER,body_json TEXT)`)
 	for n := range 2 {
 		multiConnectorExec(t, s, `INSERT INTO review_execution_config VALUES(?,1,'{"capability_id":"reader"}')`, multiConnectorProject(n))
 	}
@@ -172,11 +167,11 @@ func TestNamedCIWatchBindingV8PreservesExplicitProjectAndWorker(t *testing.T) {
 	if err := s.DB().QueryRow("SELECT count(*) FROM synthetic_completion_notice WHERE stamp=?", *settled.SettledAt).Scan(&count); err != nil || count != 1 {
 		t.Fatalf("notification did not preserve the exact receipt timestamp: %d %v", count, err)
 	}
-	multiConnectorExec(t, s, `INSERT INTO worker_pause_state VALUES(?, 'worker', 1, 1)`, p)
+	multiConnectorExec(t, s, `INSERT INTO worker_pause_state VALUES(?, 'worker', 1, 1, 'paused')`, p)
 	if _, err := s.PreflightNamedCIWatchEnrollment(ctx, scope, pin); err == nil {
 		t.Fatal("temporarily paused worker passed preflight")
 	}
-	multiConnectorExec(t, s, `UPDATE worker_pause_state SET revision=2,paused=0 WHERE project_id=? AND worker_id='worker'`, p)
+	multiConnectorExec(t, s, `UPDATE worker_pause_state SET revision=2,paused=0,reason='' WHERE project_id=? AND worker_id='worker'`, p)
 	if _, err := s.ReadNamedCIWatchStatus(ctx, scope, id, pin); err == nil {
 		t.Fatal("pause/unpause epoch retained old consent")
 	}
