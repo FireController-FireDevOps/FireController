@@ -573,7 +573,8 @@ class RolloutSequenceTests(unittest.TestCase):
                  retention_mode=None, lease_environment=None, replacement_fds=(), artifact_fds=(),
                  tmp_size=None, require_idle=False, hosted_pending=False, strategy=None, invalid_strategy=False,
                  target_lock=True, running_image="old", running_lock=True, recovery_failure=False,
-                 running_identity=True, catalog=None, staged=False, catalog_loads=True, unknown_option=None):
+                 running_identity=True, catalog=None, staged=False, catalog_loads=True, unknown_option=None,
+                 picture_mode=None, expected_picture_args=None):
         image = "ghcr.io/example/controller@sha256:" + "a" * 64
         revision = "b" * 40
         original = {"metadata": {"resourceVersion": "7"}, "spec": {
@@ -652,7 +653,7 @@ class RolloutSequenceTests(unittest.TestCase):
             if args[0] == "logs":
                 checked = checks[args[1].removeprefix("pod/")]
                 locks = target_lock if checked == image else running_lock
-                known = ["data-dir", "listen", "retention-dry-run", "retention-enabled", *(
+                known = ["page-picture-service", "page-picture-origin", "page-pictures-enabled", "data-dir", "listen", "retention-dry-run", "retention-enabled", *(
                     token.lstrip("-").partition("=")[0] for token in [*(controller_args or []), "--remote-mcp-origin"])]
                 usage = "".join("  -%s string\n    \tuse it with --%s\n" % (name, unknown_option) for name in known if name != unknown_option)
                 return subprocess.CompletedProcess(command, 0, "git version\n" + usage + deployment.LOCK_MARK + ("1" if locks else "0") + "\n"
@@ -701,6 +702,8 @@ class RolloutSequenceTests(unittest.TestCase):
                     expected_args = deployment.remote_mcp_args(expected_args, remote_mode, "https://controller.example")
                 if retention_mode is not None:
                     expected_args = deployment.retention_args(expected_args, retention_mode)
+                if picture_mode is not None:
+                    expected_args = expected_picture_args
                 self.assertEqual(changed["spec"]["template"]["spec"]["containers"][0].get("args", []), expected_args)
                 current = changed
                 current["metadata"]["resourceVersion"] = "8"
@@ -724,6 +727,8 @@ class RolloutSequenceTests(unittest.TestCase):
                 argv.extend(["--switch-review-catalog", str(catalog)])
             if remote_mode is not None:
                 argv.extend(["--remote-mcp-mode", remote_mode])
+            if picture_mode is not None:
+                argv.extend(["--page-picture-mode", picture_mode])
             if retention_mode is not None:
                 argv.extend(["--retention-mode", retention_mode])
             output = io.StringIO()
@@ -869,6 +874,37 @@ class RolloutSequenceTests(unittest.TestCase):
         actions, http = self.exercise(preflight_failure=True)
         self.assertNotIn(("POST", "deployment-drain"), http)
         self.assertTrue(any(action[0] == "delete" for action in actions))
+        self.assertFalse(any(action[0] == "replace" for action in actions))
+
+    def test_page_picture_modes_replace_args_and_preflight_target_image(self):
+        unrelated = ["--data-dir", "/data", "--retention-interval=6h"]
+        current = unrelated + ["--page-picture-service=http://old:8090",
+                               "-page-picture-origin", "http://old", "--page-pictures-enabled=false"]
+        enabled = unrelated + ["--page-picture-service=http://firecontroller-page-pictures:8090",
+                               "--page-picture-origin=http://127.0.0.1", "--page-pictures-enabled=true"]
+        for mode, expected in (("enable", enabled), ("disable", unrelated)):
+            with self.subTest(mode=mode):
+                actions, http = self.exercise(picture_mode=mode, controller_args=current, expected_picture_args=expected)
+                self.assertEqual(sum(action[0] == "replace" for action in actions), 1)
+                self.assertIn(("POST", "deployment-drain"), http)
+
+        for option in ("page-picture-service", "page-picture-origin", "page-pictures-enabled"):
+            with self.subTest(option=option):
+                actions, http = self.exercise(picture_mode="enable", controller_args=unrelated, unknown_option=option)
+                self.assertNotIn(("POST", "deployment-drain"), http)
+                self.assertFalse(any(action[0] == "replace" for action in actions))
+
+    def test_missing_retained_managed_option_refuses_before_drain(self):
+        for option in ("backup-max-bytes", "health-push-url-file", "restore-proof-health-file", "merge-gate-config"):
+            with self.subTest(option=option):
+                value = "1" if option == "backup-max-bytes" else "/private/value"
+                actions, http = self.exercise(controller_args=["--" + option, value], unknown_option=option)
+                self.assertNotIn(("POST", "deployment-drain"), http)
+                self.assertTrue(any(action[0] == "delete" for action in actions))
+                self.assertFalse(any(action[0] == "replace" for action in actions))
+        actions, http = self.exercise(controller_args=["--data-dir", "--", "--merge-gate-config=/private/value"],
+                                      unknown_option="merge-gate-config")
+        self.assertNotIn(("POST", "deployment-drain"), http)
         self.assertFalse(any(action[0] == "replace" for action in actions))
 
     def test_an_option_the_new_image_does_not_know_stops_before_the_drain(self):
