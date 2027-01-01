@@ -17,6 +17,7 @@ type evaluatedReview struct {
 	blockingPull   int64
 	blockingReason string
 	fileLimitHolds []*SourcePlan
+	roundsComplete bool
 }
 
 func (f evaluatedReview) holdsPull(number int64) bool {
@@ -78,14 +79,14 @@ func (e *Engine) evaluateReadablePlan(ctx context.Context, q *sql.Tx, r Run, rep
 	if err != nil {
 		return evaluatedReview{}, err
 	}
-	if state.ExternalPending {
-		return evaluatedReview{state: "held", reason: "external_hosted_pending", plan: plan}, nil
-	}
-	if state.CaptureAttention {
-		return evaluatedReview{state: "held", reason: hostedCaptureAttentionHold, plan: plan}, nil
-	}
 	if state.Pending {
-		return evaluatedReview{state: "held", reason: "review_evidence_pending", plan: plan}, nil
+		reason := "review_evidence_pending"
+		if state.ExternalPending {
+			reason = "external_hosted_pending"
+		} else if state.CaptureAttention {
+			reason = hostedCaptureAttentionHold
+		}
+		return evaluatedReview{state: "held", reason: reason, plan: plan, roundsComplete: state.RoundsComplete}, nil
 	}
 	if state.RoundsConfigured && state.RoundsComplete || !state.RoundsConfigured && state.Covered {
 		return evaluatedReview{state: "complete", plan: plan}, nil
@@ -172,7 +173,7 @@ func (e *Engine) evaluateNextReview(ctx context.Context, q *sql.Tx, r Run, repo 
 		pending, err := open(ctx, number)
 		return requireNoSourceObligations(pending, err)
 	}
-	var firstHeld *evaluatedReview
+	var firstHeld, fallback evaluatedReview
 	var fileLimitHolds []*SourcePlan
 	for i := range prefix {
 		plan := &prefix[i]
@@ -203,14 +204,22 @@ func (e *Engine) evaluateNextReview(ctx context.Context, q *sql.Tx, r Run, repo 
 			result.plan = plan
 			return result, nil
 		}
-		if firstHeld == nil {
-			saved := result
-			firstHeld = &saved
+		// Keep closed PRs and outstanding work on finished lanes visible
+		// when nothing else waits. Neither should mask the first live hold.
+		if plan.Pull.State == "closed" || result.roundsComplete {
+			if fallback.state == "" {
+				fallback = result
+			}
+		} else if firstHeld.state == "" {
+			firstHeld = result
 		}
 	}
-	if firstHeld != nil {
+	if firstHeld.state == "" {
+		firstHeld = fallback
+	}
+	if firstHeld.state != "" {
 		firstHeld.fileLimitHolds = fileLimitHolds
-		return *firstHeld, nil
+		return firstHeld, nil
 	}
 	if !complete {
 		return evaluatedReview{state: "unknown", reason: "source_prefix_incomplete"}, nil
