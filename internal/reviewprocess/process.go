@@ -349,19 +349,27 @@ func (r *Runner) ReviewWithStart(ctx context.Context, workspace reviewworkspace.
 	key := keyFor(workspace)
 	r.mu.Lock()
 	permit := r.permits[key]
-	if permit != nil {
-		delete(r.permits, key)
-		delete(r.usageGeneration, key)
-	}
 	r.mu.Unlock()
-	if permit == nil || permit.workspace != key || r.now().Before(permit.issued) || r.now().Sub(permit.issued) > permitLifetime {
+	if permit == nil || permit.workspace != key {
 		return Capture{}, processError("permit_required", false)
 	}
+	// Failure during preparation still consumes this permit, never a newer one.
+	defer func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if r.permits[key] == permit {
+			delete(r.permits, key)
+			delete(r.usageGeneration, key)
+		}
+	}()
 	args := []string{"review", "--agent", "--committed", "--base", workspace.ComparisonRef}
 	if len(instructions) == 1 && filepath.IsAbs(instructions[0]) && !strings.HasPrefix(filepath.Clean(instructions[0])+string(filepath.Separator), filepath.Clean(workspace.Directory)+string(filepath.Separator)) {
 		args = append(args, "-c", instructions[0])
 	}
-	result := r.run(ctx, workspace.Directory, args, maxReviewOutput, maxErrorOutput, onStart)
+	result := r.runWithPermit(ctx, workspace.Directory, args, maxReviewOutput, maxErrorOutput, permit, onStart)
+	if errors.Is(result.err, errPermitWithdrawn) {
+		return result.capture, processError("permit_required", false)
+	}
 	if err := r.manager.Verify(ctx, workspace); err != nil {
 		if ctx.Err() != nil {
 			return result.capture, processError("process_failed", result.capture.Started)
@@ -380,6 +388,32 @@ type runResult struct {
 }
 
 func (r *Runner) run(ctx context.Context, directory string, args []string, stdoutLimit, stderrLimit int, onStart ...func(time.Time)) runResult {
+	return r.runWithPermit(ctx, directory, args, stdoutLimit, stderrLimit, nil, onStart...)
+}
+
+var errPermitWithdrawn = errors.New("review permit withdrawn")
+
+// Keep an unused permit revocable during HOME and pipe preparation. Only
+// process creation itself must be serialized with a concurrent refusal.
+func (r *Runner) start(command *exec.Cmd, permit *usagePermit) error {
+	if permit == nil {
+		return command.Start()
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	key := permit.workspace
+	if r.permits[key] != permit {
+		return errPermitWithdrawn
+	}
+	delete(r.permits, key)
+	delete(r.usageGeneration, key)
+	if age := r.now().Sub(permit.issued); age < 0 || age > permitLifetime {
+		return errPermitWithdrawn
+	}
+	return command.Start()
+}
+
+func (r *Runner) runWithPermit(ctx context.Context, directory string, args []string, stdoutLimit, stderrLimit int, permit *usagePermit, onStart ...func(time.Time)) runResult {
 	commandCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	command := exec.CommandContext(commandCtx, r.executable, args...)
@@ -413,7 +447,7 @@ func (r *Runner) run(ctx context.Context, directory string, args []string, stdou
 	defer errRead.Close()
 	defer errWrite.Close()
 	command.Stdout, command.Stderr = outWrite, errWrite
-	if err := command.Start(); err != nil {
+	if err := r.start(command, permit); err != nil {
 		return runResult{capture: Capture{Stdout: out.Bytes(), Stderr: stderr.Bytes(), ExitCode: -1}, err: err}
 	}
 	// The child now holds its own writer descriptors. Any later EOF must

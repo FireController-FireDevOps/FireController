@@ -1181,3 +1181,28 @@ esac`, usageJSON("owner/repo", "owner", 0, 4, 5, 10), started, release, usageJSO
 		t.Fatal("a review could start after the refusal", err)
 	}
 }
+
+func TestReviewPermitStillRevocableAtStart(t *testing.T) {
+	key := workspaceKey{repositoryCanonical: "owner/repo"}
+	now := time.Now()
+	for _, mode := range []string{"withdrawn", "replaced", "expired"} {
+		t.Run(mode, func(t *testing.T) {
+			permit := &usagePermit{workspace: key, issued: now}
+			r := Runner{now: func() time.Time { return now }, permits: map[workspaceKey]*usagePermit{key: permit}, usageGeneration: map[workspaceKey]uint64{key: 1}, refusedAt: map[string]uint64{}}
+			switch mode {
+			case "withdrawn":
+				r.dropOlderPermits(key, 2)
+			case "replaced":
+				r.permits[key] = &usagePermit{workspace: key, issued: now}
+			case "expired":
+				permit.issued = now.Add(-permitLifetime - time.Second)
+			}
+			if err := r.start(exec.Command("should-never-run"), permit); err != errPermitWithdrawn {
+				t.Fatal(err)
+			}
+			if (r.permits[key] != nil) != (mode == "replaced") {
+				t.Fatal("wrong remaining permit")
+			}
+		})
+	}
+}
