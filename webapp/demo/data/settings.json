@@ -136,7 +136,7 @@
     "type": "integer",
     "read_authority": "project_read",
     "write_authority": {
-      "project": "project_admin"
+      "project": "project_write"
     },
     "description": "Start full CI on review close only for the first this many PRs of each stack, counting the PR based on the delivery branch as 1. A deeper PR whose reviews closed waits for its place: once PRs below it merge and it moves up, its full run starts by itself. 0 means every depth.",
     "default": "0",
@@ -254,7 +254,7 @@
     "read_authority": "project_read",
     "write_authority": {
       "instance": "operations_manager",
-      "project": "project_admin"
+      "project": "project_write"
     },
     "description": "Seconds between metadata polls of an open PR. With signed webhooks the poll is a fallback of at least 600 seconds.",
     "default": "60",
@@ -277,7 +277,7 @@
     "read_authority": "project_read",
     "write_authority": {
       "instance": "operations_manager",
-      "project": "project_admin"
+      "project": "project_write"
     },
     "description": "Seconds between CI polls of an open PR. With signed webhooks the poll is a fallback of at least 900 seconds.",
     "default": "300",
@@ -321,7 +321,7 @@
     "read_authority": "project_read",
     "write_authority": {
       "instance": "operations_manager",
-      "project": "project_admin"
+      "project": "project_write"
     },
     "description": "Seconds a CLI review may spend preparing its source before it is retried.",
     "default": "120",
@@ -344,7 +344,7 @@
     "read_authority": "project_read",
     "write_authority": {
       "instance": "operations_manager",
-      "project": "project_admin"
+      "project": "project_write"
     },
     "description": "Seconds a Hosted review may spend preparing its source before it is retried.",
     "default": "300",
@@ -367,7 +367,7 @@
     "read_authority": "project_read",
     "write_authority": {
       "instance": "operations_manager",
-      "project": "project_admin"
+      "project": "project_write"
     },
     "description": "Seconds one review may run once it is dispatched. A CLI review still running then is stopped. A Hosted dispatch gets at most 1200.",
     "default": "2400",
@@ -390,7 +390,7 @@
     "read_authority": "project_read",
     "write_authority": {
       "instance": "operations_manager",
-      "project": "project_admin"
+      "project": "project_write"
     },
     "description": "Seconds one review workspace Git fetch may take.",
     "default": "60",

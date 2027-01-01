@@ -92,6 +92,41 @@ func TestReviewPolicyWriteAuthority(t *testing.T) {
 	}
 }
 
+// Every review setting is listed, so a new one has to be sorted on purpose.
+func TestEverydayReviewSettingsNeedOnlyProjectWrite(t *testing.T) {
+	managers := []string{
+		AutoRestack, IntegrationBranch, IntegrationReport, FullCIWorkflow, FullCILabel, FullCIStatus, FullCIMore,
+		HostedDispatch, CLIDispatch, SummaryPosts, BaseRepair,
+	}
+	writers := []string{
+		FullCIStackDepth, PollOpenSeconds, PollCISeconds, CLIPrepare, HostedPrepare, DispatchBudget, GitFetchBudget,
+		ReviewPaused, ReviewMode, ReviewQueueSort, ReviewChannels, AutomaticHosted, AutomaticCLI, AutoEnroll,
+		RequiredChannels, MaxReviewFiles, BlockOnIncoming, RoundDefaults, RoundSizeTiers,
+	}
+	want := map[string]string{}
+	for _, key := range managers {
+		want[key] = "project_admin"
+	}
+	for _, key := range writers {
+		want[key] = "project_write"
+	}
+	for _, d := range Settings() {
+		if !strings.HasPrefix(d.Key, Prefix+"review.") || !d.ValidScope("project") {
+			continue
+		}
+		if got := d.WriteAuthority["project"]; got != want[d.Key] {
+			t.Errorf("%s needs %q for a project value, want %q", d.Key, got, want[d.Key])
+		}
+		if d.ValidScope("instance") && d.WriteAuthority["instance"] != "operations_manager" {
+			t.Errorf("%s has instance authority %q", d.Key, d.WriteAuthority["instance"])
+		}
+		delete(want, d.Key)
+	}
+	if len(want) != 0 {
+		t.Error("review settings missing from the registry", want)
+	}
+}
+
 func TestJSONSettingWhitespacePreservesTextSafety(t *testing.T) {
 	for _, tc := range []struct {
 		key, list string

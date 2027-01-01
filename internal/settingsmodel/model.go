@@ -153,7 +153,9 @@ type spec struct {
 	min, max                        int
 	unit                            string
 	// text marks a free-form value its store validates; store names its
-	// record; write lowers project writes to project_write.
+	// record; write lowers project writes to project_write, for settings that
+	// only tune work and are easily put back. Stop switches, automatic pushes,
+	// CI wiring, access and spending stay with a project manager.
 	text         bool
 	store, write string
 }
@@ -172,18 +174,18 @@ var registry = []spec{
 	{key: FullCILabel, description: "PR label that asks the project's CI for its full checks, for example full-ci. FireController adds it before the rerun and removes it once the head's full-CI status is no longer pending, so later pushes start quick again. Empty turns this off.", boundary: "before_full_ci_rerun", def: "", text: true, scopes: projectScope},
 	{key: FullCIStatus, description: "Commit status context the project's CI sets on a PR head: pending after quick checks only, success or failure after the full checks, for example Full CI. Empty turns this off.", boundary: "before_full_ci_rerun", def: "", text: true, scopes: projectScope},
 	{key: FullCIMore, description: "More full-CI sets beside the one the three settings above name, as JSON, for example [{\"workflow\":\"smoke.yml\",\"label\":\"run-smoke\",\"status\":\"Smoke\"}]. Each works the same way on its own: when a queued PR's reviews close while the head's status is pending, FireController adds that label and reruns that workflow. As many sets as fit in 240 bytes, usually up to three, with labels and statuses distinct from each other and from the first set. Empty means none.", boundary: "before_full_ci_rerun", def: "", text: true, scopes: projectScope},
-	{key: FullCIStackDepth, description: "Start full CI on review close only for the first this many PRs of each stack, counting the PR based on the delivery branch as 1. A deeper PR whose reviews closed waits for its place: once PRs below it merge and it moves up, its full run starts by itself. 0 means every depth.", boundary: "before_full_ci_rerun", def: "0", scopes: projectScope, min: 0, max: 100, unit: "PRs"},
+	{key: FullCIStackDepth, description: "Start full CI on review close only for the first this many PRs of each stack, counting the PR based on the delivery branch as 1. A deeper PR whose reviews closed waits for its place: once PRs below it merge and it moves up, its full run starts by itself. 0 means every depth.", boundary: "before_full_ci_rerun", def: "0", scopes: projectScope, min: 0, max: 100, unit: "PRs", write: "project_write"},
 	{key: CLIDispatch, description: "Admit new CLI provider processes.", boundary: "before_cli_process_launch", def: On, values: []string{On, Hold}, scopes: bothScopes, stop: Hold},
 	{key: HostedDispatch, description: "Admit new Hosted allowance queries and review posts.", boundary: "before_hosted_allowance_query_or_review_post", def: On, values: []string{On, Hold}, scopes: bothScopes, stop: Hold},
 	{key: SummaryPosts, description: "Post review summaries to GitHub. Hold keeps finished summaries queued until released.", boundary: "before_review_summary_post", def: On, values: []string{On, Hold}, scopes: bothScopes, stop: Hold},
 	{key: BaseRepair, description: "Reapply a PR's own base branch when GitHub's recorded base commit is stale. Hold leaves the PR held for its owner.", boundary: "before_pull_base_repair", def: On, values: []string{On, Hold}, scopes: bothScopes, stop: Hold},
-	{key: PollOpenSeconds, description: "Seconds between metadata polls of an open PR. With signed webhooks the poll is a fallback of at least 600 seconds.", boundary: "next_pull_poll", def: "60", scopes: bothScopes, min: 10, max: day, unit: "seconds"},
-	{key: PollCISeconds, description: "Seconds between CI polls of an open PR. With signed webhooks the poll is a fallback of at least 900 seconds.", boundary: "next_ci_poll", def: "300", scopes: bothScopes, min: 10, max: day, unit: "seconds"},
+	{key: PollOpenSeconds, description: "Seconds between metadata polls of an open PR. With signed webhooks the poll is a fallback of at least 600 seconds.", boundary: "next_pull_poll", def: "60", scopes: bothScopes, min: 10, max: day, unit: "seconds", write: "project_write"},
+	{key: PollCISeconds, description: "Seconds between CI polls of an open PR. With signed webhooks the poll is a fallback of at least 900 seconds.", boundary: "next_ci_poll", def: "300", scopes: bothScopes, min: 10, max: day, unit: "seconds", write: "project_write"},
 	{key: PlanRescan, description: "Seconds between idle review planning passes. State changes still wake planning at once.", boundary: "next_idle_planning_pass", def: "15", scopes: instanceScope, min: 1, max: 300, unit: "seconds"},
-	{key: CLIPrepare, description: "Seconds a CLI review may spend preparing its source before it is retried.", boundary: "before_cli_preparation", def: "120", scopes: bothScopes, min: 30, max: 3600, unit: "seconds"},
-	{key: HostedPrepare, description: "Seconds a Hosted review may spend preparing its source before it is retried.", boundary: "before_hosted_preparation", def: "300", scopes: bothScopes, min: 30, max: 3600, unit: "seconds"},
-	{key: DispatchBudget, description: "Seconds one review may run once it is dispatched. A CLI review still running then is stopped. A Hosted dispatch gets at most 1200.", boundary: "before_review_dispatch", def: "2400", scopes: bothScopes, min: 60, max: 4 * 3600, unit: "seconds"},
-	{key: GitFetchBudget, description: "Seconds one review workspace Git fetch may take.", boundary: "before_workspace_fetch", def: "60", scopes: bothScopes, min: 10, max: 1800, unit: "seconds"},
+	{key: CLIPrepare, description: "Seconds a CLI review may spend preparing its source before it is retried.", boundary: "before_cli_preparation", def: "120", scopes: bothScopes, min: 30, max: 3600, unit: "seconds", write: "project_write"},
+	{key: HostedPrepare, description: "Seconds a Hosted review may spend preparing its source before it is retried.", boundary: "before_hosted_preparation", def: "300", scopes: bothScopes, min: 30, max: 3600, unit: "seconds", write: "project_write"},
+	{key: DispatchBudget, description: "Seconds one review may run once it is dispatched. A CLI review still running then is stopped. A Hosted dispatch gets at most 1200.", boundary: "before_review_dispatch", def: "2400", scopes: bothScopes, min: 60, max: 4 * 3600, unit: "seconds", write: "project_write"},
+	{key: GitFetchBudget, description: "Seconds one review workspace Git fetch may take.", boundary: "before_workspace_fetch", def: "60", scopes: bothScopes, min: 10, max: 1800, unit: "seconds", write: "project_write"},
 	{key: CLISlots, description: "Most CLI reviews the instance runs at once, across all logins.", boundary: "before_cli_admission", def: "4", scopes: instanceScope, min: 1, max: 16, unit: "count"},
 	// Backups refuse a capture released before 30 days, so the setting can only keep them longer.
 	{key: CaptureDays, description: "Days a finished review capture is kept before it is released.", boundary: "next_capture_prune", def: "30", scopes: instanceScope, min: 30, max: 3650, unit: "days"},

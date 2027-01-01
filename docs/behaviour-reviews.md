@@ -253,3 +253,9 @@
 - **Rule.** A decision can [correct severity](review-controls.md) while preserving the reviewer's rating. Lowering a Major requires a separate reason. Current counts and restrictions use the correction. Finalized summaries remain frozen.
 - **Origin.** Ben, 28 Dec 2026.
 - **Pinned by.** `internal/reviewexec/severity_correction_test.go`, `internal/reviews/severity_correction_test.go` and `webapp/src/review-finding-display.test.tsx`.
+
+## B120 Agents change everyday review settings themselves
+
+- **Rule.** A project writer can change how deep in a stack full CI runs, how often PRs and CI are polled, and the time limits on review preparation, dispatch and Git fetches, for its own project. The [history](settings.md#access-and-tools) names the sign-in that made each change. Stop switches, automatic pushes, CI wiring and instance values still need a manager.
+- **Origin.** The user, 1 Jan 2027. Which settings count as everyday was our choice.
+- **Pinned by.** `internal/settingsmodel/model_test.go`: `TestEverydayReviewSettingsNeedOnlyProjectWrite`; `internal/opvars/settings_test.go`: `TestProjectWriterChangesEverydayReviewSettings`.

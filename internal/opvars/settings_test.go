@@ -190,6 +190,42 @@ func TestDispatchSettingsCatalogResetAndHistory(t *testing.T) {
 	}
 }
 
+func TestProjectWriterChangesEverydayReviewSettings(t *testing.T) {
+	f := setup(t)
+	root := "/api/v1/projects/" + f.project + "/settings/"
+	set := func(key, token, scope string, value any, rev, status int) {
+		t.Helper()
+		expect(t, f.call(http.MethodPut, root+key, token, map[string]any{"scope": scope, "value": value, "expected_revision": rev}), status)
+	}
+	for _, key := range []string{
+		settingsmodel.FullCIStackDepth, settingsmodel.PollOpenSeconds, settingsmodel.PollCISeconds, settingsmodel.CLIPrepare,
+		settingsmodel.HostedPrepare, settingsmodel.DispatchBudget, settingsmodel.GitFetchBudget,
+	} {
+		t.Run(key, func(t *testing.T) {
+			set(key, f.reader, "project", "90", 0, 403)
+			set(key, f.writer, "project", "90", 0, 200)
+			set(key, f.manager, "project", "91", 1, 200)
+			set(key, f.writer, "project", nil, 2, 200)
+			w := f.call(http.MethodGet, root+key+"/history?scope=project", f.reader, nil)
+			expect(t, w, 200)
+			var page opvars.Page
+			decode(t, w, &page)
+			if len(page.Items) != 3 || page.Items[0].Set || page.Items[2].Value != "90" {
+				t.Fatal(page)
+			}
+			writer, manager := page.Items[2].ActorID, page.Items[1].ActorID
+			if writer == "" || writer == manager || page.Items[0].ActorID != writer {
+				t.Fatal("the history does not tell the writer from the manager", page)
+			}
+			if desc, _ := settingsmodel.Lookup(key); desc.ValidScope("instance") {
+				set(key, f.writer, "instance", "90", 0, 403)
+			}
+		})
+	}
+	set(settingsmodel.HostedDispatch, f.writer, "project", "hold", 0, 403)
+	set(settingsmodel.FullCIWorkflow, f.writer, "project", "ci.yml", 0, 403)
+}
+
 func TestIntegerSettingsKeepTheirBoundsAndScopes(t *testing.T) {
 	f := setup(t)
 	path := func(key string) string { return "/api/v1/projects/" + f.project + "/settings/" + key }
