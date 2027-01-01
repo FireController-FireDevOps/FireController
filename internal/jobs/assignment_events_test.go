@@ -429,7 +429,7 @@ func TestAssignmentEventCutoverFencesPredecessorWithoutRewritingHistory(t *testi
 	if err := a.store.DB().QueryRow(`SELECT MAX(sequence) FROM events`).Scan(&retainedMax); err != nil || retainedMax >= allocated {
 		t.Fatalf("test did not separate retained and allocated sequences: %d >= %d, %v", retainedMax, allocated, err)
 	}
-	restore()
+	restore(a.store)
 	before := contextState(t, a, "job_assignment_provenance", "job_assignment_cutover", "sqlite_sequence")
 	for _, statement := range []string{
 		`UPDATE job_assignment_cutover SET legacy_through_sequence=0 WHERE singleton=1`,

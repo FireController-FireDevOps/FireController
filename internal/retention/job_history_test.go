@@ -406,7 +406,7 @@ func TestPositiveLegacyAssignmentHistoryRetention(t *testing.T) {
 	restore := fixturestore.BeforeAssignmentSenders(t, store)
 	exec(`INSERT INTO events(project_id,event_type,resource_id,revision,actor_id,payload_json,created_at)
  VALUES('p','job.assigned','j',3,'actor','{"recipient_worker_id":"w1"}',?)`, old)
-	restore()
+	restore(store)
 	if err := jobs.EnsureSchema(ctx, store); err != nil {
 		t.Fatal(err)
 	}

@@ -1676,7 +1676,7 @@ func TestInboxSnapshotLegacyTransferSenderAgreementAndSelfSuppression(t *testing
 			t.Fatal(err)
 		}
 	}
-	fixturestore.BeforeAssignmentSenders(t, f.store)()
+	fixturestore.BeforeAssignmentSenders(t, f.store)(f.store)
 	var count int
 	if err := db.QueryRow("SELECT count(*) FROM job_assignment_provenance").Scan(&count); err != nil || count != 0 {
 		t.Fatalf("cutover fabricated legacy provenance: %d, %v", count, err)

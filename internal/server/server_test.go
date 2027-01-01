@@ -1440,7 +1440,7 @@ func TestAssignmentReplayRecoversAcrossInboxImport(t *testing.T) {
 	if page := finite(fresh, assignment, http.StatusOK); len(page.Items) != 0 || page.Cursor != fresh {
 		t.Fatalf("fresh recovery reused the expired assignment position: %+v", page)
 	}
-	restore()
+	restore(f.store)
 	if err := jobs.EnsureSchema(ctx, f.store); err != nil {
 		t.Fatal(err)
 	}
