@@ -49,7 +49,7 @@ export function ContextualNotes(target: NoteTarget & { initialPage?: Page<NoteSu
   if (!scope)
     return (
       <p className="notice" role="alert">
-        Choose one worker or job to view its pending notes.
+        Choose one worker or job to view its open notes.
       </p>
     );
   // Target/connection changes remount pagination rather than reusing a cursor.
@@ -69,21 +69,21 @@ function PendingNotes({ scope, initialPage }: { scope: NoteScope; initialPage?: 
       </p>
     );
   return (
-    <section className="panel contextual-notes" aria-label="Pending notes">
+    <section className="panel contextual-notes" aria-label="Open notes">
       <div className="contextual-notes-heading">
-        <h3>Pending notes</h3>
+        <h3>Open notes</h3>
         <Link to={allNotesPath(home, scope)}>View all notes and history</Link>
       </div>
       <ReadState error={error} loading={false} empty={false}>
         {pending ? (
-          <PageSkeleton rows={1} label="Loading pending notes" />
+          <PageSkeleton rows={1} label="Loading open notes" />
         ) : page?.items.length ? (
           <ContextualNoteRows notes={page.items} home={home} />
         ) : (
-          <p className="empty-line">No pending notes on this page.</p>
+          <p className="empty-line">No open notes on this page.</p>
         )}
       </ReadState>
-      <LoadMore read={query} label="pending notes" />
+      <LoadMore read={query} label="open notes" />
     </section>
   );
 }

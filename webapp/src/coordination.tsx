@@ -532,7 +532,7 @@ export function NoteContent({ value, home }: { value: Note; home: string }) {
       <NoteScope value={value} home={home} />
       <h3>Full body</h3>
       <EditorialMarkdown>{value.body}</EditorialMarkdown>
-      <h3>{value.status === 'dismissed' ? 'Dismissal reason' : 'Status reason'}</h3>
+      <h3>{value.status === 'dismissed' ? 'Why it was dropped' : 'Status reason'}</h3>
       <EditorialMarkdown>{value.status_reason || 'No status reason recorded.'}</EditorialMarkdown>
       <dl className="metadata">
         <div>

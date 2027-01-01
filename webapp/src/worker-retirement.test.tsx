@@ -56,7 +56,7 @@ describe('worker retirement views', () => {
     try {
       const html = f.render(<WorkerRetirementPanel worker={worker} />);
       expect(html).toContain('1 unfinished job<');
-      expect(html).toContain('2 pending notes');
+      expect(html).toContain('2 open notes');
       expect(html).toContain('1 message to forward');
       expect(html).toContain(`href="${home}/jobs?worker_id=worker_one&amp;status=open"`);
       expect(html).toContain(`href="${home}/notes?worker_id=worker_one&amp;include_assigned_jobs=true"`);
@@ -153,7 +153,7 @@ describe('worker retirement views', () => {
         />,
       );
       expect(html).toContain('25 unfinished jobs');
-      expect(html).not.toMatch(/job_0|Showing|\d pending note|to forward/u);
+      expect(html).not.toMatch(/job_0|Showing|\d open note|to forward/u);
     } finally {
       f.client.clear();
     }
