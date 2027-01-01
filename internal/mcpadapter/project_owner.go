@@ -26,7 +26,7 @@ type ownerManagementInvocation struct {
 
 func ownerManagementTool(name string) bool {
 	switch name {
-	case "project_create", "project_list", "project_credentials_list", "project_archive", "project_restore", "project_credential_add", "project_credential_label", "review_policy_read", "review_policy_configure", "review_execution_configure", "worker_create", "worker_retirement_read", "worker_retire", "project_credential_grant", "project_credential_revoke", "project_credential_update", "project_repository_set":
+	case "project_create", "project_list", "project_credentials_list", "project_archive", "project_restore", "project_delete", "project_credential_add", "project_credential_label", "review_policy_read", "review_policy_configure", "review_execution_configure", "worker_create", "worker_retirement_read", "worker_retire", "project_credential_grant", "project_credential_revoke", "project_credential_update", "project_repository_set":
 		return true
 	}
 	return false
@@ -131,7 +131,7 @@ func ownerManagementArguments(name string, raw json.RawMessage) (arguments, erro
 	}
 	delete(fields, "idempotency_key")
 	switch name {
-	case "project_archive", "project_restore", "project_credential_add", "project_credential_label":
+	case "project_archive", "project_restore", "project_delete", "project_credential_add", "project_credential_label":
 		if raw, ok := fields["target_project"]; ok {
 			if json.Unmarshal(raw, &in.project) != nil || !validID(in.project) {
 				return args, invalidArguments()
@@ -171,6 +171,13 @@ func ownerManagementArguments(name string, raw json.RawMessage) (arguments, erro
 		}
 		valid = ownerDecode(body, &input, "label") && client.ValidateCredentialLabel(in.id, input.Label) == nil
 		in.confirm = input.Label
+	case "project_delete":
+		var input struct {
+			ConfirmHandle string `json:"confirm_handle"`
+		}
+		valid = ownerDecode(body, &input, "confirm_handle") && input.ConfirmHandle != ""
+		in.confirm = input.ConfirmHandle
+
 	case "project_credential_add":
 		valid = ownerDecode(body, &in.add, "permissions") && client.ValidateAddProjectCredential(in.id, in.add) == nil
 	case "worker_retire", "project_credential_revoke", "project_archive", "project_restore":
@@ -202,6 +209,8 @@ func executeOwnerManagement(ctx context.Context, c *client.Client, in *ownerMana
 		return c.ListProjects(ctx, in.archived, client.PageOptions{Limit: 100, Cursor: in.cursor})
 	case "project_create":
 		return c.CreateProject(ctx, in.key, in.create)
+	case "project_delete":
+		return c.DeleteProject(ctx, in.key, in.confirm)
 	case "project_archive":
 		return c.ArchiveProject(ctx, in.key)
 	case "project_restore":
@@ -285,6 +294,7 @@ func ownerManagementDefinitions() []definition {
 	add("project_create", "Project manager: register a GitHub repository as a new project with your own (non-connector) credential, which becomes its manager. Optional worker_name creates the first worker. One repository belongs to one project. See docs/project-lifecycle.md.", map[string]any{"idempotency_key": key, "name": text(200), "repository": text(140), "handle": text(63), "worker_name": text(200), "watched_branches": branchList}, "idempotency_key", "name", "repository")
 	add("project_list", "List projects your credential can read (the instance administrator sees all). Archived projects are hidden unless include_archived. Continue with the returned cursor and the same archive filter.", map[string]any{"include_archived": map[string]any{"type": "boolean"}, "cursor": map[string]any{"type": "string", "maxLength": 4096}})
 	add("project_archive", "Project manager: hide a project and make it read-only for everyone, keeping all data and its repository. project_restore undoes it.", map[string]any{"idempotency_key": key, "target_project": target}, "idempotency_key")
+	add("project_delete", "Project manager: permanently delete a project and every record in it, freeing its repository. confirm_handle must equal the project's handle. The server snapshots the whole database first. The caller can retry the exact request after a lost response.", map[string]any{"idempotency_key": key, "confirm_handle": text(63), "target_project": target}, "idempotency_key", "confirm_handle")
 	add("project_restore", "Project manager: make an archived project visible and writable again.", map[string]any{"idempotency_key": key, "target_project": target}, "idempotency_key")
 	add("project_credentials_list", "Project manager: read one page of active credential grants. Use the returned cursor for more grants. With a credential_id, use its other_projects_cursor to read more shared projects.", map[string]any{"target_project": target, "cursor": map[string]any{"type": "string", "maxLength": 4096}, "credential_id": text(128)})
 	add("project_credential_add", "Project manager: give an existing login or connector (including an OAuth app) access to this project, keeping its token. Allowed for your own credential or one in another project you manage. A connector needs worker_ids (or [\"*\"] for all workers); a personal login takes [\"*\"] for read and write, since it then acts as every worker here, and otherwise none.", map[string]any{"idempotency_key": key, "credential_id": text(128), "permissions": permissions, "worker_ids": workerList, "target_project": target}, "idempotency_key", "credential_id", "permissions")

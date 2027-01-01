@@ -395,7 +395,7 @@ func (s *Store) browserScope(r *http.Request) (Scope, browserSessionClaims, erro
 	if err := s.checkExpectedInstance(r); err != nil {
 		return Scope{}, browserSessionClaims{}, err
 	}
-	var principal string
+	var principal, credentialID string
 	var err error
 	if claims.Picture {
 		var credential bearerCredential
@@ -403,9 +403,9 @@ func (s *Store) browserScope(r *http.Request) (Scope, browserSessionClaims, erro
 		if err != nil {
 			return Scope{}, browserSessionClaims{}, err
 		}
-		principal = credential.principal
+		principal, credentialID = credential.principal, credential.id
 	} else {
-		err = s.db.QueryRowContext(r.Context(), `SELECT principal_id FROM credentials WHERE token_sha256=? AND revoked=0 AND NOT EXISTS (SELECT 1 FROM connector_credentials WHERE credential_id=credentials.id)`, claims.CredentialHash).Scan(&principal)
+		err = s.db.QueryRowContext(r.Context(), `SELECT principal_id,id FROM credentials WHERE token_sha256=? AND revoked=0 AND NOT EXISTS (SELECT 1 FROM connector_credentials WHERE credential_id=credentials.id)`, claims.CredentialHash).Scan(&principal, &credentialID)
 	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return Scope{}, browserSessionClaims{}, bad
@@ -445,6 +445,7 @@ func (s *Store) browserScope(r *http.Request) (Scope, browserSessionClaims, erro
 	if err = s.authorize(r.Context(), s.db, scope, permission); err != nil {
 		return Scope{}, browserSessionClaims{}, err
 	}
+	s.observeCredential(credentialID)
 	return scope, claims, nil
 }
 

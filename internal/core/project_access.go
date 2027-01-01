@@ -33,7 +33,7 @@ func checkProjectNotArchived(ctx context.Context, q querier, project string) err
 
 // ProjectLifecycleScope is AdminScope (project manager or instance
 // administrator) that may also act on an archived project. Only archive,
-// and restore use it.
+// restore and delete use it.
 func (s *Store) ProjectLifecycleScope(r *http.Request) (Scope, error) {
 	scope, err := s.authenticate(r)
 	if err != nil {

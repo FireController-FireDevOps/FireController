@@ -83,12 +83,91 @@ func (a *api) changeProjectArchive(w http.ResponseWriter, r *http.Request, archi
 	complete(w, result, err)
 }
 
+// deleteProject permanently removes a project and everything in it after a
+// full database snapshot. The caller confirms by repeating the handle.
+func (a *api) deleteProject(w http.ResponseWriter, r *http.Request) {
+	base, err := a.store.Authenticate(r)
+	if err != nil {
+		core.WriteError(w, err)
+		return
+	}
+	if _, err = core.QueryKeys(r, "validation_failed"); err != nil {
+		core.WriteError(w, err)
+		return
+	}
+	var request struct {
+		ConfirmHandle string `json:"confirm_handle"`
+	}
+	if err = core.ReadJSON(w, r, &request); err != nil {
+		core.WriteError(w, err)
+		return
+	}
+	k, err := key(r)
+	if err != nil {
+		core.WriteError(w, err)
+		return
+	}
+	// The receipt lives outside the deleted project, keyed by its ID, so an
+	// exact retry after success still finds it once the project is gone.
+	mutation := core.Mutation{Operation: "projects.delete", Target: base.ProjectID, Key: k, Request: request}
+	if receipt, found, err := a.store.Replay(r.Context(), base.ProjectlessScope(), mutation); err != nil || found {
+		complete(w, receipt, err)
+		return
+	}
+	scope, err := apiroutes.Authorize(a.store, r)
+	if err != nil {
+		core.WriteError(w, err)
+		return
+	}
+	var handle string
+	if err = a.store.DB().QueryRowContext(r.Context(), `SELECT handle FROM project_handles WHERE project_id=?`, scope.ProjectID).Scan(&handle); err != nil {
+		core.WriteError(w, err)
+		return
+	}
+	if request.ConfirmHandle != handle {
+		core.WriteError(w, core.Fail("confirmation_mismatch", "Confirm deletion by sending this project's handle as confirm_handle.", 400))
+		return
+	}
+	receiptScope := scope.ProjectlessScope()
+	// A client that stops waiting must not leave a half-finished deletion:
+	// the snapshot and the deletion run to completion on their own deadline.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 10*time.Minute)
+	defer cancel()
+	if err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(11 * time.Minute)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		core.WriteError(w, err)
+		return
+	}
+	snapshot, err := a.store.SnapshotBeforeProjectDeletion(ctx, scope.ProjectID, handle)
+	if err != nil {
+		core.WriteError(w, err)
+		return
+	}
+	mutation.Budget = time.Minute
+	result, err := a.store.Mutate(ctx, receiptScope, mutation, func(ctx context.Context, tx *sql.Tx) (any, error) {
+		if err := a.store.AuthorizeProjectLifecycle(ctx, tx, scope); err != nil {
+			return nil, err
+		}
+		caller, err := a.store.CallerCredentialID(ctx, tx, scope)
+		if err != nil {
+			return nil, err
+		}
+		removed, err := core.DeleteProjectRows(ctx, tx, scope.ProjectID, caller)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"id": scope.ProjectID, "handle": handle, "outcome": "deleted", "rows_removed": removed, "snapshot": "project-deletions/" + snapshot}, nil
+	})
+	complete(w, result, err)
+}
+
 type projectCredential struct {
 	ID          string   `json:"id"`
 	Label       string   `json:"label,omitempty"`
 	Kind        string   `json:"kind"`
 	Permissions []string `json:"permissions"`
 	WorkerIDs   []string `json:"worker_ids,omitempty"`
+	CreatedAt   string   `json:"created_at,omitempty"`
+	LastUsedAt  string   `json:"last_used_at,omitempty"`
 	OAuthClient string   `json:"oauth_client,omitempty"`
 	Yours       bool     `json:"yours,omitempty"`
 	// OtherProjects lists the handles of this credential's other projects
@@ -147,8 +226,9 @@ func (a *api) listCredentials(w http.ResponseWriter, r *http.Request) {
 		const oauthClient = `COALESCE((SELECT oc.client_name FROM oauth_grants o JOIN oauth_clients oc ON oc.client_id=o.client_id WHERE o.credential_id=c.id AND o.revoked=0 LIMIT 1),'')`
 		rows, err := tx.QueryContext(ctx, `SELECT c.id,g.can_read,g.can_write,g.can_manage,
 			EXISTS(SELECT 1 FROM connector_credentials b WHERE b.credential_id=c.id),`+oauthClient+`,
-			COALESCE((SELECT l.label FROM credential_labels l WHERE l.credential_id=c.id),'')
-			FROM grants g JOIN credentials c ON c.id=g.credential_id
+			COALESCE((SELECT l.label FROM credential_labels l WHERE l.credential_id=c.id),''),
+			COALESCE(d.created_at,''),COALESCE(d.last_used_at,'')
+			FROM grants g JOIN credentials c ON c.id=g.credential_id LEFT JOIN credential_dates d ON d.credential_id=c.id
 			WHERE g.project_id=? AND c.is_admin=0 AND c.revoked=0 AND g.can_read=1 AND c.id>? AND (?='' OR c.id=?) ORDER BY c.id LIMIT ?`, scope.ProjectID, afterID, id, id, projectCredentialPageSize+1)
 		if err != nil {
 			return err
@@ -157,7 +237,7 @@ func (a *api) listCredentials(w http.ResponseWriter, r *http.Request) {
 			var item projectCredential
 			var read, write, manage int
 			var connector bool
-			if err = rows.Scan(&item.ID, &read, &write, &manage, &connector, &item.OAuthClient, &item.Label); err != nil {
+			if err = rows.Scan(&item.ID, &read, &write, &manage, &connector, &item.OAuthClient, &item.Label, &item.CreatedAt, &item.LastUsedAt); err != nil {
 				rows.Close()
 				return err
 			}

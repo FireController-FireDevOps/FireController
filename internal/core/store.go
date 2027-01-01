@@ -26,7 +26,8 @@ const SchemaVersion = 7
 type OpenOption func(*storeOptions) error
 
 type storeOptions struct {
-	transactionContext func(context.Context) context.Context
+	trackCredentialDates bool
+	transactionContext   func(context.Context) context.Context
 
 	schemaMigrationTimeout time.Duration
 	foregroundWorkTimeout  time.Duration
@@ -53,6 +54,10 @@ func WithTransactionContext(decorate func(context.Context) context.Context) Open
 }
 
 type Store struct {
+	credentialUses            chan credentialUse
+	stopCredentials           context.CancelFunc
+	credentialDone            chan struct{}
+	dataDir                   string
 	transactionContext        func(context.Context) context.Context
 	db                        *sql.DB
 	writer                    *sql.DB
@@ -85,6 +90,10 @@ func (s *Store) callbackContext(ctx context.Context) context.Context {
 func (s *Store) InstanceID() string { return s.instanceID }
 func (s *Store) DB() *sql.DB        { return s.db }
 func (s *Store) Close() error {
+	if s.stopCredentials != nil {
+		s.stopCredentials()
+		<-s.credentialDone
+	}
 	s.closeWorkerContact()
 	return errors.Join(s.changes.close(), s.db.Close(), s.writer.Close())
 }
@@ -195,6 +204,10 @@ func Open(ctx context.Context, dataDir string, options ...OpenOption) (*Store, e
 			_ = s.Close()
 			return nil, err
 		}
+	}
+	s.dataDir = filepath.Dir(absolute)
+	if configuration.trackCredentialDates {
+		s.trackCredentials()
 	}
 	return s, nil
 }

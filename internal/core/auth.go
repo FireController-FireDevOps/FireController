@@ -208,6 +208,7 @@ func (s *Store) authenticate(r *http.Request) (Scope, error) {
 	if len(clientSessions) == 1 {
 		scope.clientSession = clientSessions[0]
 	}
+	s.observeCredential(credential.id)
 	scope.PrincipalID = credential.principal
 	scope.connector = credential.connector
 	if err := s.checkExpectedInstance(r); err != nil {

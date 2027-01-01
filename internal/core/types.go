@@ -33,6 +33,8 @@ type Scope struct {
 }
 
 type Mutation struct {
+	// Budget allows a bounded longer transaction for project deletion after its snapshot.
+	Budget                 time.Duration
 	Operation, Target, Key string
 	Request                any
 	// Authorize optionally checks operation-specific permission before either

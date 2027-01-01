@@ -92,6 +92,7 @@ func (s *Store) ConnectorEventTarget(ctx context.Context, token, expected, proje
 		}
 		return ConnectorEventTarget{}, err
 	}
+	s.observeCredential(credential.id)
 	return ConnectorEventTarget{CredentialID: credential.id, PrincipalID: credential.principal, ProjectID: projectID, WorkerID: worker, identity: pin}, nil
 }
 

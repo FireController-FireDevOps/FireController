@@ -51,6 +51,7 @@ Receipt keys include their originating instance. Startup validates the current r
 | `GET /api/v1/projects/{project_id}/workers` | Scoped bounded worker page. |
 | `GET /api/v1/projects/{project_id}/workers/{worker_id}` | Scoped worker detail. |
 | `POST /api/v1/projects/{project_id}/credentials` | Project manager or instance administrator sends `{token_sha256, permissions, connector_worker_id?, any_worker?}`; see [connector credential mutations](#connector-credential-mutations). |
+| `DELETE /api/v1/projects/{project_id}` | [Delete a project](project-lifecycle.md#delete) after a snapshot, with a confirmed handle and an idempotency key. |
 | `GET /api/v1/projects/{project_id}/credentials` | List active grants as a manager or instance administrator, in [pages of up to 32 with separate shared-project cursors](project-lifecycle.md#adding-an-existing-login-or-connector). |
 | `PUT /api/v1/projects/{project_id}/credentials/{credential_id}` | Project manager or instance administrator sends `{expected_permissions, permissions}` with an idempotency key; stale permissions return `credential_permissions_changed`. |
 | `PUT /api/v1/projects/{project_id}/credentials/{credential_id}/workers` | Replace the static connector worker set; see [connector credential mutations](#connector-credential-mutations). |

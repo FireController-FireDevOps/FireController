@@ -468,6 +468,9 @@ func RunContext(ctx context.Context, args []string, env map[string]string, stdou
 
 func serviceRequestContext(ctx context.Context, call invocation) (context.Context, context.CancelFunc) {
 	timeout := serviceTimeout
+	if call.ownerManagement != nil && call.ownerManagement.operation == "projects delete" {
+		timeout = 10*time.Minute + serviceTimeout
+	}
 	if call.ciWatch != nil {
 		timeout = client.ReviewOperationBudget(call.ciWatch.seconds) + 2*serviceTimeout
 	}

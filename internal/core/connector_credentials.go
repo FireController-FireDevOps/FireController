@@ -397,5 +397,6 @@ func (s *Store) connectorAccessForIdentity(ctx context.Context, tx *sql.Tx, c be
 			access.MultiWorker = true
 		}
 	}
+	s.observeCredential(c.id)
 	return access, nil
 }

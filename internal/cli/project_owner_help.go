@@ -4,8 +4,8 @@ func ownerManagementHelp(operation string) (operationHelpResponse, bool) {
 	out := operationHelpResponse{Usage: "<bound launcher> " + operation, Required: []string{}, Optional: []string{}, Semantics: []string{"Uses only the selected project and acting worker. Management capability never grants permission to merge or request unauthorized provider work.", "For mutations, retain the exact request, binding and explicit key after an unknown outcome; no automatic retry."}, Documentation: "docs/review-execution.md"}
 	switch operation {
 	case "projects help":
-		out.Optional = []string{"projects list --help", "projects create --help", "projects archive --help", "projects restore --help", "projects repository-set --help"}
-		out.Semantics = []string{"Local help only. Listing uses the bound credential's existing instance-administrator authority; archiving, restoring and following a repository rename target only the bound project."}
+		out.Optional = []string{"projects list --help", "projects create --help", "projects archive --help", "projects restore --help", "projects delete --help", "projects repository-set --help"}
+		out.Semantics = []string{"Local help only. Listing shows the projects the credential can access. Archive, restore, delete and repository changes target only the bound project."}
 		out.Documentation = "docs/project-lifecycle.md"
 	case "credentials help":
 		out.Optional = []string{"credentials list --help", "credentials label --help", "credentials grant --help", "credentials add --help", "credentials update --help", "credentials revoke --help"}
@@ -61,6 +61,11 @@ func ownerManagementHelp(operation string) (operationHelpResponse, bool) {
 		out.Optional = []string{"--archived (include archived projects)", "--limit (1-100)", "--cursor CURSOR"}
 		out.Semantics = []string{"List projects granted to the selected credential. Instance administrators see all projects. This leaves the binding unchanged. A continuation cursor must be used with the same archive filter; the response is one page."}
 		out.Documentation = "docs/project-lifecycle.md"
+	case "projects delete":
+		out.Documentation = "docs/project-lifecycle.md#delete"
+		out.Usage += " --confirm HANDLE --key KEY"
+		out.Required = []string{"--confirm HANDLE", "--key KEY"}
+		out.Semantics = []string{"Permanently delete the bound project after a database snapshot. Confirm its handle. Retry an uncertain response with the same key and confirmation."}
 	case "projects archive", "projects restore":
 		out.Usage += " --key KEY"
 		out.Required = []string{"--key KEY"}

@@ -13,6 +13,7 @@ A project manager holds the selected project's `manage` grant. That grant is not
 | Read a selected project | Project read | `GET /api/v1/projects/{project_id}` |
 | Create a worker separately | Project write | `POST /api/v1/projects/{project_id}/workers`, bound `fc workers create`, private project settings |
 | Rename a worker | Project write | `POST /api/v1/projects/{project_id}/workers/{worker_id}/rename`, private worker details |
+| Delete a project | Project manager or instance administrator | `fc projects delete --confirm HANDLE --key KEY`, `project_delete` or HTTP |
 | Archive or restore a project | Project manager or instance administrator | The scoped archive and restore HTTP routes below |
 | List or label access | Project manager or instance administrator | Scoped credential list and label HTTP routes |
 | Add an existing credential to a project | Project manager or instance administrator | Scoped credential add HTTP route |
@@ -32,6 +33,8 @@ Use `fc credentials add CREDENTIAL_ID --permission read --key KEY` in the target
 `POST /api/v1/projects/{project_id}/credentials/{credential_id}` with `{permissions, worker_ids?}` gives an existing credential access to the project and keeps its token. It works for personal logins, static connector tokens and OAuth app connectors. A connector needs `worker_ids` (one to sixteen active workers, or `["*"]` for all workers including later ones). For a personal login with read and write, confirm all workers with `worker_ids: ["*"]` or `--worker '*'`. The login stays personal. Omit workers for read-only and manager logins. The caller must manage the target project and either be that credential or manage another project where the credential is already active. Instance administrators may also use this route. A credential that already has access here returns `credential_already_granted`; change it with the permission or worker-list updates instead. A previously revoked grant row is reused only while its credential remains active. Revoking the last active grant also revokes the credential; adding that credential again returns `404 not_found`, including for an instance administrator. Register a new credential instead.
 
 `GET /api/v1/projects/{project_id}/credentials` lists active grants for a manager: ID, label, `kind` (`personal` or `connector`), permissions, connector worker IDs, OAuth app name, whether it is the caller, and the handles of the credential's other projects that the caller can also read. Labels are display metadata for managers; the list does not return credential secrets.
+
+The optional `created_at` and `last_used_at` fields show when the credential was issued and when the server last recorded its use. The server samples use at most once an hour and may skip observations under load.
 
 Each page contains up to 32 credentials. Use the top-level `cursor` alone to get the next page. Each credential can show up to 32 shared projects. To continue one row, send its `other_projects_cursor` as `cursor` and its ID as `credential_id`. Only that credential is returned. For either list, a missing cursor means the list is complete. Each request checks access again. A cursor belongs to the same caller, project and list.
 
@@ -64,6 +67,19 @@ A rename or transfer may leave the recorded repository name stale. A manager of 
 - Archiving itself preserves the repository, data, grants and workers; restoring removes only the archive marker. Independent changes made while archived, such as an OAuth app disconnect or refresh-token revocation, are not undone. Revoked connector access must be re-established through the authorized connection setup.
 
 Archiving does not stop provider work that is already running. Pause review execution first if that matters.
+
+## Delete
+
+`DELETE /api/v1/projects/{project_id}` with `{"confirm_handle": HANDLE}` and an idempotency key works as follows.
+
+1. Writes a full database snapshot to `<data dir>/project-deletions/<handle>-<UTC time>.sqlite` (owner-private, newest five kept).
+2. Deletes, in one transaction, every row in any table with a `project_id` column, plus child rows without one that reference those rows, then the project. For a composite foreign key, every column must match the same parent row. Two projects can share a capture hash without sharing a release marker. Triggers on deletes are dropped and recreated with their exact SQL inside the same transaction: some forbid deletes, others would write records back for the project.
+3. Revokes affected non-administrator credentials only if no remaining project grant gives them read, write or manage access. A retained grant on an archived project still keeps the credential; archiving restricts project writes without removing the grant.
+
+The repository is free again afterwards. The receipt (`id`, `handle`, `rows_removed`, `snapshot`) is stored outside the deleted project, so an exact retry after success returns it. The deletion continues if the client stops waiting, and it may take minutes on a large database. The deleting transaction has one minute, and every other write waits for it. A project with several hundred thousand rows does not fit: after that minute the request fails with `overloaded` and nothing is deleted. Deleting the project that receives instance health alerts is refused with `project_is_operations_home` before rotating snapshots. The deleting transaction checks again in case the operations home changed.
+
+Restoring from a deletion snapshot uses the ordinary [restore](backups.md) path with that file as the source database.
+
 
 ## Reviews
 

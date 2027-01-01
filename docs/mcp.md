@@ -48,6 +48,7 @@ Startup validates configuration without opening the credential or contacting the
 | `project_create` | Register a repository with a name, explicit key and optional first worker. |
 | `project_list` | List authorized projects. Repeat the archive filter with the cursor. |
 | `project_archive` | Archive a project with an explicit key. |
+| `project_delete` | [Permanently delete](project-lifecycle.md#delete) a project after confirming its handle. |
 | `project_restore` | Restore an archived project with an explicit key. |
 | `project_credentials_list` | Read one [grant or shared project page](project-lifecycle.md#adding-an-existing-login-or-connector). |
 | `project_credential_add` | Add an existing credential with its ID, permissions and explicit key. |

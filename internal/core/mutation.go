@@ -86,7 +86,11 @@ func (s *Store) Mutate(ctx context.Context, scope Scope, m Mutation, fn func(con
 	}
 	// Both decisions use the same sample: scheduling between them cannot
 	// extend the two-phase foreground write budget.
-	workDeadline := admittedAt.Add(s.foregroundWorkTimeout)
+	budget := s.foregroundWorkTimeout
+	if m.Budget > budget {
+		budget = min(m.Budget, time.Minute)
+	}
+	workDeadline := admittedAt.Add(budget)
 	if deadline, ok := parent.Deadline(); ok && deadline.Before(workDeadline) {
 		workDeadline = deadline
 	}

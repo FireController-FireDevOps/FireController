@@ -48,13 +48,13 @@ func TestProjectLifecycleCLIBoundCredentialsPaginationAndReplay(t *testing.T) {
 	labelPath := path + "/credentials/" + member + "/label"
 	var mu sync.Mutex
 	lost := map[string]int{}
-	dropKeys := map[string]string{labelPath: "label-once", path + "/archive": "archive-once", path + "/restore": "restore-once"}
+	dropKeys := map[string]string{path: "delete-once", labelPath: "label-once", path + "/archive": "archive-once", path + "/restore": "restore-once"}
 	firstReceipts := map[string]string{}
 	service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		n := lost[r.URL.Path]
 		expectedKey, expected := dropKeys[r.URL.Path]
-		expected = expected && r.Header.Get("Idempotency-Key") == expectedKey && (r.Method == http.MethodPost || r.Method == http.MethodPut)
+		expected = expected && r.Header.Get("Idempotency-Key") == expectedKey && (r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodDelete)
 		drop := expected && n == 0
 		if expected {
 			lost[r.URL.Path] = n + 1
@@ -261,6 +261,14 @@ func TestProjectLifecycleCLIBoundCredentialsPaginationAndReplay(t *testing.T) {
 		(SELECT count(*) FROM events WHERE project_id=? AND event_type='projects.archived'),
 		(SELECT count(*) FROM events WHERE project_id=? AND event_type='projects.restored')`, project, project, project).Scan(&labelEvents, &archiveEvents, &restoreEvents); err != nil || labelEvents != 3 || archiveEvents != 1 || restoreEvents != 1 {
 		t.Fatalf("mutation replay duplicated events %d %d %d %v", labelEvents, archiveEvents, restoreEvents, err)
+	}
+	var handle string
+	if err := f.store.DB().QueryRowContext(t.Context(), "SELECT handle FROM project_handles WHERE project_id=?", project).Scan(&handle); err != nil {
+		t.Fatal(err)
+	}
+	var deleted client.ProjectDeleteReceipt
+	if err := json.Unmarshal([]byte(recoverMutation(path, "projects", "delete", "--confirm", handle, "--key", "delete-once")), &deleted); err != nil || deleted.ID != project || deleted.Outcome != "deleted" || deleted.Snapshot == "" {
+		t.Fatal(deleted, err)
 	}
 }
 

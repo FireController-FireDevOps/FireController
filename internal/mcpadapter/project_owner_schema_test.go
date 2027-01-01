@@ -12,6 +12,7 @@ func TestOwnerManagementSchemasNeverEmitNullRequired(t *testing.T) {
 		"review_policy_read": nil,
 		"project_create":     {"idempotency_key", "name", "repository"},
 		"project_list":       nil, "project_credentials_list": nil,
+		"project_delete":  {"idempotency_key", "confirm_handle"},
 		"project_archive": {"idempotency_key"}, "project_restore": {"idempotency_key"},
 		"project_credential_add":     {"idempotency_key", "credential_id", "permissions"},
 		"project_credential_label":   {"idempotency_key", "credential_id", "label"},
