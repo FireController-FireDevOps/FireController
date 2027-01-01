@@ -21,7 +21,7 @@ import generation_package
 SOURCE = 'e' * 40
 IMAGE = 'ghcr.io/example/firecontroller@sha256:' + 'a' * 64
 MEMBERS = {'manifest.json', 'fcd', 'rclone', 'deploy-helpers.tar'}
-HOST_FILES = {'deploy_host.py', 'kubernetes.py', 'browser_asset_binding.py', 'helper_generation.py'}
+HOST_FILES = {'deploy_host.py', 'kubernetes.py', 'browser_asset_binding.py', 'helper_generation.py', 'trial_start.py'}
 
 
 def digest(path):

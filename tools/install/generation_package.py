@@ -32,7 +32,7 @@ IMAGE = re.compile(r"[a-z0-9][a-z0-9.:-]*(/[a-z0-9][a-z0-9._-]*)+@sha256:[0-9a-f
 HELPERS = "deploy-helpers.tar"
 MANIFEST = "manifest.json"
 HOST_ENTRY = "deploy_host.py"
-HOST_MODULES = ("kubernetes.py", "browser_asset_binding.py", "helper_generation.py", HOST_ENTRY)
+HOST_MODULES = ("kubernetes.py", "browser_asset_binding.py", "helper_generation.py", "trial_start.py", HOST_ENTRY)
 MODES = {"fcd": 0o555, "rclone": 0o555, HELPERS: 0o444, MANIFEST: 0o444}
 LIMITS = {
     "fcd": platform_prerequisites.MAX_EXECUTABLE,
