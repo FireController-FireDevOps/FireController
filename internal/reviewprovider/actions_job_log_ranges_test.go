@@ -83,6 +83,41 @@ func TestJobLogEndReadCutShortResumesFromTheUnreadStart(t *testing.T) {
 	}
 }
 
+func TestJobLogLongLineKeepsItsMarkWhenCutInsideCarriageReturns(t *testing.T) {
+	got := readLogFixture(t, strings.Repeat("x", JobLogLineBytes)+strings.Repeat("\r", JobLogLineBytes)+"Z\n", 0)
+	if text := got.Tail[0].Text; !strings.HasSuffix(text, "…") {
+		t.Fatal("omitted text is not marked")
+	}
+}
+
+func TestJobLogPageStartsAtAWholeLine(t *testing.T) {
+	g, stop := logStorage(t, "alpha\nbeta\n", false)
+	defer stop()
+	for offset, want := range map[int64]int64{0: 0, 2: 6, 6: 6} {
+		got, err := g.ReadActionsJobLog(t.Context(), "owner/repo", 20, 77, offset, -1)
+		if err != nil || len(got.Page) == 0 || got.Page[0].Offset != want || got.NextOffset != -1 {
+			t.Errorf("page from %d: %+v, %v", offset, got.Page, err)
+		}
+	}
+}
+
+func TestJobLogBodyEndingBeforeItsRangeIsNotComplete(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Range", "bytes 0-99/100")
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = io.WriteString(w, "ok\n")
+		w.(http.Flusher).Flush() // no declared length
+	}))
+	defer server.Close()
+	location, _ := url.Parse(server.URL)
+	if got, err := readJobLogExcerpt(t.Context(), location); err != nil || got.ResumeOffset != 3 {
+		t.Errorf("excerpt: %+v, %v", got, err)
+	}
+	if got, err := readJobLogPage(t.Context(), location, 0); err != nil || got.NextOffset != 3 {
+		t.Errorf("page: %+v, %v", got, err)
+	}
+}
+
 func TestJobLogRangeMustCoverTheRequest(t *testing.T) {
 	for _, tc := range []struct {
 		spec, content, body string

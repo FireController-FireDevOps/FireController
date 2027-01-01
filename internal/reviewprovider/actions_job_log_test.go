@@ -205,7 +205,10 @@ func TestReadActionsJobLogReturnsTheEndAndAResumeOffsetWhenTheStartIsSlow(t *tes
 		t.Fatal(got.Failures, len(got.Excerpts), got.ResumeOffset, got.TotalBytes, err)
 	}
 	// Resuming scans the unscanned middle for failures from that offset.
-	middle := strings.Index(log, "early line\n") + len("early line\n")
+	middle := int(got.ResumeOffset)
+	if middle == 0 || log[middle-1] != '\n' {
+		t.Fatal("resume offset is not after a whole scanned line:", middle)
+	}
 	resumed, err := g.ReadActionsJobLog(t.Context(), "owner/repo", 20, 77, -1, int64(middle))
 	if err != nil || resumed.ResumeOffset != -1 || resumed.Failures != 1 || resumed.TotalBytes != int64(len(log)) || resumed.ScannedBytes != int64(len(log)-middle) {
 		t.Fatal(resumed.ResumeOffset, resumed.Failures, resumed.ScannedBytes, err)
