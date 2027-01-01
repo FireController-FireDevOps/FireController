@@ -61,3 +61,81 @@ func TestBackupAndStartupRefuseAnyChangedSchema(t *testing.T) {
 		})
 	}
 }
+
+// Removing any one object or version stamp refuses the database, so no package's
+// tables, indexes, triggers or views can go missing unnoticed.
+func TestBackupRefusesEveryMissingObject(t *testing.T) {
+	f := newRestoreFixture(t)
+	changes := map[string]string{}
+	rows, err := f.store.DB().Query(`SELECT type,name FROM sqlite_schema WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%'`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var kind, name string
+		if err := rows.Scan(&kind, &name); err != nil {
+			t.Fatal(err)
+		}
+		changes[kind+" "+name] = "DROP " + kind + " " + name
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	stamps, err := f.store.DB().Query(`SELECT key FROM metadata WHERE key LIKE 'schema:%'`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stamps.Close()
+	for stamps.Next() {
+		var key string
+		if err := stamps.Scan(&key); err != nil {
+			t.Fatal(err)
+		}
+		changes["stamp "+key] = "DELETE FROM metadata WHERE key='" + key + "'"
+	}
+	if err := stamps.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if len(changes) < 200 {
+		t.Fatal("the fixture has too few objects to prove anything", len(changes))
+	}
+	path := filepath.Join(restoreBundle(t, f).Path, "firecontroller.sqlite")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	copied := filepath.Join(t.TempDir(), "copy.sqlite")
+	if err := os.WriteFile(copied, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", "file:"+copied+"?_pragma=foreign_keys(0)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	check := func(change string) error {
+		tx, err := db.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		if _, err := tx.Exec(change); err != nil {
+			t.Fatal(change, err)
+		}
+		_, err = validateSchema(t.Context(), tx, false)
+		return err
+	}
+	if err := check("SELECT 1"); err != nil {
+		t.Fatal("the unchanged schema was refused", err)
+	}
+	// Older backups lack these two, and startup builds them.
+	delete(changes, "index inbox_forwarded_delivery")
+	delete(changes, "table named_ci_watches")
+	for name, change := range changes {
+		if check(change) == nil {
+			t.Error("accepted without", name)
+		}
+	}
+}
