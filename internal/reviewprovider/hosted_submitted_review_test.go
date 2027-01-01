@@ -477,3 +477,14 @@ func TestHostedSubmittedReviewRequiresEvidenceForAnEmptyInventory(t *testing.T) 
 		}
 	}
 }
+
+func TestLooseMetadataExcludesHTMLQuotes(t *testing.T) {
+	for _, line := range []string{"- **Run ID**: `" + submittedTestRun + "`", "* `engine/work.go`"} {
+		f := submittedTestFixture(t)
+		body := f.snapshot.Reviews[0].Body
+		body = strings.Replace(body, line, "<blockquote>\n"+line+"\n</blockquote>", 1)
+		if _, _, _, ok := parseSubmittedReviewLoose(body, f.intent.HeadSHA); ok {
+			t.Errorf("quoted metadata accepted: %s", line)
+		}
+	}
+}

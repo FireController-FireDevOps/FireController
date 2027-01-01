@@ -247,3 +247,24 @@ func TestHostedAdditionalFallbackKeepsUnreadGroups(t *testing.T) {
 		}
 	}
 }
+
+func TestFallbackPreservesDetailAndSeverity(t *testing.T) {
+	item := hfAdditionalItem("24-24", "Retain the detail.")
+	for name, summary := range map[string]string{
+		"detail":   hfAdditionalCategory(1, hfAdditionalGroup("source/file.go", "24-24", 1, item)),
+		"severity": hfOutsideCategory(1, hfOutside(2, "engine/queue.go", "12-15", "Retain the severity.")),
+	} {
+		t.Run(name, func(t *testing.T) {
+			extract := func(prefix string) HostedFinding {
+				return hfWant(t, hfNew(t, []string{hfInline(1)}, prefix+summary), true, 2).Findings[1]
+			}
+			a, b := extract(""), extract("A new banner.\n\n")
+			if name == "detail" && (b.Detail != a.Detail || a.Fingerprint != b.Fingerprint) {
+				t.Fatalf("additional item changed from %d to %d bytes", len(a.Detail), len(b.Detail))
+			}
+			if name == "severity" && (a.Severity != "low" || b.Severity != a.Severity) {
+				t.Fatal(a.Severity, b.Severity)
+			}
+		})
+	}
+}
