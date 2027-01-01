@@ -5,44 +5,7 @@ import (
 	"database/sql"
 	"errors"
 
-	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
-
-// ImportFirstCaptureSchemaSQL defines the independent v10 lookup for the true
-// first capture of each edited entry revision. The live planner proves that
-// row against both the approval index and the canonical source record.
-func ImportFirstCaptureSchemaSQL() string {
-	return `CREATE TABLE project_map_import_first_captures (
- project_id TEXT NOT NULL,
- source_key TEXT NOT NULL,
- item_key TEXT NOT NULL,
- entry_revision INTEGER NOT NULL CHECK(entry_revision>=2),
- entry_id TEXT NOT NULL,
- source_revision INTEGER NOT NULL CHECK(source_revision>=2),
- PRIMARY KEY(project_id,source_key,item_key,entry_revision),
- FOREIGN KEY(project_id,source_key,source_revision) REFERENCES project_map_import_history(project_id,source_key,revision) ON DELETE CASCADE,
- FOREIGN KEY(project_id,entry_id,entry_revision) REFERENCES project_map_entry_history(project_id,entry_id,revision)
- )`
-}
-
-const importFirstCaptureSourceRevisionIndexDDL = `CREATE INDEX project_map_first_capture_source_revision ON project_map_import_first_captures(project_id,source_key,source_revision)`
-
-// ImportFirstCaptureSourceRevisionIndexSchemaSQL is the derived v10 lookup
-// for source revision evidence independent of the earlier approval catalogs.
-func ImportFirstCaptureSourceRevisionIndexSchemaSQL() string {
-	return importFirstCaptureSourceRevisionIndexDDL
-}
-
-func requireImportFirstCaptureTable(ctx context.Context, q mapSchemaReader) error {
-	ok, err := mapSchemaDefinitionMatches(ctx, q, "project_map_import_first_captures", "table", ImportFirstCaptureSchemaSQL())
-	if err != nil {
-		return core.NormalizeStorageError(err)
-	}
-	if !ok {
-		return core.Fail("schema_invalid", "The required project-map first-capture table is missing or incompatible.", 500)
-	}
-	return nil
-}
 
 func insertImportFirstCapture(ctx context.Context, q interface {
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
@@ -83,40 +46,6 @@ func readImportFirstCapture(ctx context.Context, q importIdentityReader, project
 	}
 	first.EntryID, first.SourceRevision = entry.String, sourceRev.Int64
 	return first, nil
-}
-
-const importInitialCaptureSourceRevisionIndexDDL = `CREATE INDEX project_map_initial_capture_source_revision
- ON project_map_import_initial_captures(project_id,source_key,source_revision)`
-
-func ImportInitialCaptureSourceRevisionIndexSchemaSQL() string {
-	return importInitialCaptureSourceRevisionIndexDDL
-}
-
-// ImportInitialCaptureSchemaSQL is the independent v11 creation witness.
-// Keep the v10 edited-revision table and its authenticated layout unchanged.
-func ImportInitialCaptureSchemaSQL() string {
-	return `CREATE TABLE project_map_import_initial_captures (
- project_id TEXT NOT NULL,
- source_key TEXT NOT NULL,
- item_key TEXT NOT NULL,
- entry_id TEXT NOT NULL,
- entry_revision INTEGER NOT NULL CHECK(entry_revision=1),
- source_revision INTEGER NOT NULL CHECK(source_revision>=1),
- PRIMARY KEY(project_id,source_key,item_key),
- FOREIGN KEY(project_id,source_key,source_revision) REFERENCES project_map_import_history(project_id,source_key,revision) ON DELETE CASCADE,
- FOREIGN KEY(project_id,entry_id,entry_revision) REFERENCES project_map_entry_history(project_id,entry_id,revision)
- )`
-}
-
-func requireImportInitialCaptureTable(ctx context.Context, q mapSchemaReader) error {
-	ok, err := mapSchemaDefinitionMatches(ctx, q, "project_map_import_initial_captures", "table", ImportInitialCaptureSchemaSQL())
-	if err != nil {
-		return core.NormalizeStorageError(err)
-	}
-	if !ok {
-		return core.Fail("schema_invalid", "The required project-map initial-capture table is missing or incompatible.", 500)
-	}
-	return nil
 }
 
 func insertImportInitialCapture(ctx context.Context, q interface {

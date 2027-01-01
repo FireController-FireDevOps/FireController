@@ -681,7 +681,7 @@ func ValidateStartupCatalog(ctx context.Context, store *core.Store) error {
 		return core.NormalizeStorageError(err)
 	}
 	defer tx.Rollback()
-	if _, err := validateSchemaMode(ctx, tx, false, false, true); err != nil {
+	if _, err := validateSchema(ctx, tx, false); err != nil {
 		if err := ctx.Err(); err != nil {
 			return core.NormalizeStorageError(err)
 		}
@@ -853,18 +853,119 @@ func validateWritableIndexes(ctx context.Context, db sqlReader, allowDeclaredUni
 	return nil
 }
 
+// validateSchema accepts only the schema a new database gets: the same tables,
+// indexes, views and triggers, and the same domain versions. It then checks the
+// rows that the schema alone cannot constrain.
 func validateSchema(ctx context.Context, db sqlReader, allowInactive bool) (map[string]int, error) {
-	return validateSchemaMode(ctx, db, allowInactive, false, false)
-}
-
-func inventoryNames[T any](objects map[string]T) string {
-	encoded, _ := json.Marshal(slices.Collect(maps.Keys(objects)))
-	return string(encoded)
-}
-
-func validateSchemaMode(ctx context.Context, db sqlReader, allowInactive, historicalOffline, serving bool) (map[string]int, error) {
-	versions, err := readSchemaMode(ctx, db, allowInactive, historicalOffline, serving)
+	versions, err := readValidSchema(ctx, db, allowInactive)
 	return versions, ownedSchemaReadError(ctx, db, err)
+}
+
+// validateCatalog returns the schema version of every installed domain.
+func validateCatalog(ctx context.Context, db sqlReader) (map[string]int, error) {
+	var version int
+	if err := db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
+		return nil, classifySchemaInventoryRead(ctx, err)
+	}
+	if version != core.SchemaVersion {
+		return nil, invalid()
+	}
+	versions, err := readDomainVersions(ctx, db)
+	if err != nil {
+		return nil, err
+	}
+	want := core.BaselineDomainVersions()
+	// The restore history is added by the first restore.
+	if versions[core.RestoreHistoryDomain] != 0 {
+		want[core.RestoreHistoryDomain] = 1
+	}
+	if !maps.Equal(versions, want) {
+		return nil, invalid()
+	}
+	matches, err := core.MatchesBaselineSchema(ctx, db)
+	if err != nil {
+		return nil, classifySchemaInventoryRead(ctx, err)
+	}
+	if !matches {
+		return nil, invalid()
+	}
+	return versions, nil
+}
+
+func readDomainVersions(ctx context.Context, db sqlReader) (map[string]int, error) {
+	rows, err := db.QueryContext(ctx, `SELECT CASE WHEN length(CAST(key AS BLOB))<=128 THEN key END,CASE WHEN length(CAST(value AS BLOB))<=4096 THEN value END FROM metadata WHERE key LIKE 'schema:%' LIMIT 129`)
+	if err != nil {
+		return nil, classifySchemaInventoryRead(ctx, err)
+	}
+	defer rows.Close()
+	versions := map[string]int{}
+	for rows.Next() {
+		var key, value string
+		if err := rows.Scan(&key, &value); err != nil {
+			return nil, classifySchemaInventoryRead(ctx, err)
+		}
+		n, err := strconv.Atoi(value)
+		if err != nil || n <= 0 || strconv.Itoa(n) != value || len(versions) >= 128 || !strings.HasPrefix(key, "schema:") {
+			return nil, invalid()
+		}
+		versions[strings.TrimPrefix(key, "schema:")] = n
+	}
+	if err := rows.Err(); err != nil {
+		return nil, classifySchemaInventoryRead(ctx, err)
+	}
+	return versions, nil
+}
+
+func readValidSchema(ctx context.Context, db sqlReader, allowInactive bool) (map[string]int, error) {
+	versions, err := validateCatalog(ctx, db)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateProjectHandleRows(ctx, db); err != nil {
+		return nil, err
+	}
+	// Triggers constrain new bindings, not rows written before a restore.
+	var invalidBindings bool
+	if err := db.QueryRowContext(ctx, `SELECT
+		EXISTS(SELECT 1 FROM connector_credentials b JOIN credentials c ON c.id=b.credential_id WHERE c.is_admin<>0)
+		OR EXISTS(SELECT 1 FROM connector_credentials b WHERE b.worker_id<>'*' AND NOT EXISTS(
+			SELECT 1 FROM workers w WHERE w.project_id=b.project_id AND w.id=b.worker_id))
+		OR EXISTS(SELECT 1 FROM connector_credentials GROUP BY credential_id HAVING count(DISTINCT project_id)>?)
+		OR EXISTS(SELECT 1 FROM connector_credentials GROUP BY credential_id,project_id
+			HAVING count(*)>? OR (count(*)>1 AND max(worker_id='*')=1))`, core.MaxConnectorProjects, core.MaxConnectorWorkers).Scan(&invalidBindings); err != nil || invalidBindings {
+		return nil, snapshotReadError(ctx, db, err, invalid())
+	}
+	if err := validateRetentionMetadata(ctx, db); err != nil {
+		return nil, err
+	}
+	if err := validatePublicSiteIdentity(ctx, db); err != nil {
+		return nil, err
+	}
+	if err := validateJobUpdateIdentity(ctx, db); err != nil {
+		return nil, err
+	}
+	var empty int
+	err = db.QueryRowContext(ctx, `SELECT 1 FROM receipts WHERE instance_id='' LIMIT 1`).Scan(&empty)
+	if !errors.Is(err, sql.ErrNoRows) {
+		return nil, snapshotReadError(ctx, db, err, invalid())
+	}
+	if err := presentation.ValidateActiveWorkerDisplayRows(ctx, db); err != nil {
+		return nil, validatedSchemaTransactionError(ctx, db, err)
+	}
+	if err := inbox.ValidateNativeWorkerHandlingBoundary(ctx, db); err != nil {
+		return nil, inboxBoundaryError(ctx, err)
+	}
+	if err := inbox.ValidateWorkerCreationBoundary(ctx, db); err != nil {
+		return nil, inboxBoundaryError(ctx, err)
+	}
+	status, err := readRecoveryStatus(ctx, db)
+	if err != nil {
+		return nil, err
+	}
+	if status.State == "inactive" && !allowInactive {
+		return nil, invalid()
+	}
+	return versions, nil
 }
 
 // An owned schema transaction can prove a stopped read from the original SQL
@@ -881,981 +982,6 @@ func ownedSchemaReadError(ctx context.Context, db sqlReader, err error) error {
 		return stop.With(err)
 	}
 	return err
-}
-
-func readSchemaMode(ctx context.Context, db sqlReader, allowInactive, historicalOffline, serving bool) (map[string]int, error) {
-	var version int
-	if err := db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
-		return nil, classifySchemaInventoryRead(ctx, err)
-	}
-	if version != core.BaseSchemaVersion {
-		return nil, invalid()
-	}
-	if err := core.ValidateWorkerSchemaV6(ctx, db); err != nil {
-		return nil, validatedSchemaTransactionError(ctx, db, err)
-	}
-	// Grants and receipts accept SQLite-equivalent identifier casing. The
-	// connector table has its own exact physical check plus trigger checks.
-	tableLimit := len(tables) + 1
-	rows, err := db.QueryContext(ctx, `SELECT CASE WHEN length(CAST(name AS BLOB))<=128 THEN CASE
-	 WHEN name='grants' COLLATE NOCASE THEN 'grants' WHEN name='receipts' COLLATE NOCASE THEN 'receipts' ELSE name END END
-	 FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'
-	 AND (NOT ? OR name COLLATE NOCASE IN ('grants','receipts') OR name IN (SELECT value FROM json_each(?))) LIMIT ?`,
-		serving, inventoryNames(tables), tableLimit+1)
-	if err != nil {
-		return nil, classifySchemaInventoryRead(ctx, err)
-	}
-	actual := map[string]bool{}
-	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
-			rows.Close()
-			return nil, classifySchemaInventoryRead(ctx, err)
-		}
-		if len(actual) >= tableLimit || actual[name] {
-			rows.Close()
-			return nil, invalid()
-		}
-		actual[name] = true
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return nil, classifySchemaInventoryRead(ctx, err)
-	}
-	if !actual["metadata"] {
-		return nil, invalid()
-	}
-	rows, err = db.QueryContext(ctx, `SELECT CASE WHEN length(CAST(key AS BLOB))<=128 THEN key END,CASE WHEN length(CAST(value AS BLOB))<=4096 THEN value END FROM metadata
-	 WHERE key LIKE 'restore:%' OR (key LIKE 'schema:%' AND (NOT ? OR substr(key,8) IN (SELECT value FROM json_each(?)))) LIMIT 129`,
-		serving, inventoryNames(supportedDomains))
-	if err != nil {
-		return nil, classifySchemaInventoryRead(ctx, err)
-	}
-	versions := map[string]int{}
-	count := 0
-	for rows.Next() {
-		count++
-		var key, value string
-		if err := rows.Scan(&key, &value); err != nil {
-			rows.Close()
-			return nil, classifySchemaInventoryRead(ctx, err)
-		}
-		if count > 128 {
-			rows.Close()
-			return nil, invalid()
-		}
-		if strings.HasPrefix(key, "restore:") {
-			continue // Exact recovery state and history are validated below.
-		}
-		name := strings.TrimPrefix(key, "schema:")
-		current, ok := supportedDomains[name]
-		n, e := strconv.Atoi(value)
-		derivedV17 := historicalOffline && name == "reviews" && n == reviews.ReviewTopologySchemaVersion
-		if !ok || e != nil || (n != current && !derivedV17) || strconv.Itoa(n) != value {
-			rows.Close()
-			return nil, invalid()
-		}
-		versions[name] = n
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return nil, classifySchemaInventoryRead(ctx, err)
-	}
-	if err := validateDomainPhysicalSchemaMode(ctx, db, versions[core.NamedCIWatchDomain] > 0, core.NamedCIWatchSchemaSQL(), false, classifySchemaInventoryRead, "named_ci_watches"); err != nil {
-		return nil, err
-	}
-	if err := reviewexec.ValidateRetainedReviewCatalog(ctx, db, versions); err != nil {
-		return nil, validatedSchemaTransactionError(ctx, db, err)
-	}
-	if versions[inbox.AttentionDomain] != 0 && versions["inbox"] == 0 {
-		return nil, invalid()
-	}
-	if err := inbox.ValidateAttentionCatalog(ctx, db, versions[inbox.AttentionDomain]); err != nil {
-		return nil, validatedSchemaTransactionError(ctx, db, err)
-	}
-	historyInstalled := versions[historycollect.Domain] != 0
-	if err := historycollect.ValidateCatalog(ctx, db, historyInstalled); err != nil {
-		return nil, validatedSchemaTransactionError(ctx, db, err)
-	}
-	if historyInstalled {
-		if err := validateWritableIndexes(ctx, db, true, "history_collections", "history_collection_pages", "history_collection_seen"); err != nil {
-			return nil, err
-		}
-	}
-	if err := validateProjectUpsertKeys(ctx, db); err != nil {
-		return nil, err
-	}
-	// A compatible index set cannot establish which archive writes the
-	// table itself accepts. Require the installed table definition before
-	// independently allowing ordinary non-unique lookup indexes.
-	var archiveDefinitionValid bool
-	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_schema
-		WHERE type='table' AND name='project_archives' AND tbl_name='project_archives'
-		AND octet_length(sql)<=512*octet_length('a') AND sql=?)`, core.ProjectArchivesTableDDL).Scan(&archiveDefinitionValid); err != nil {
-		return nil, validatedSchemaTransactionError(ctx, db, err)
-	}
-	if !archiveDefinitionValid {
-		return nil, invalid()
-	}
-	if err := validateWritableIndexes(ctx, db, false, "credential_labels", "project_archives", "project_watched_branches"); err != nil {
-		return nil, err
-	}
-	oauthInstalled := versions[core.OAuthDomain] != 0
-	if err := core.ValidateOAuthCatalog(ctx, db, oauthInstalled); err != nil {
-		return nil, validatedSchemaTransactionError(ctx, db, err)
-	}
-	if oauthInstalled {
-		if err := validateWritableIndexes(ctx, db, true, "oauth_clients", "oauth_grants", "oauth_access_tokens"); err != nil {
-			return nil, err
-		}
-	}
-	eventsVersion := versions[core.ConnectorEventsDomain]
-	if eventsVersion != 0 && eventsVersion != core.ConnectorEventsSchemaVersion {
-		return nil, invalid()
-	}
-	if err := core.ValidateConnectorEventsCatalog(ctx, db, eventsVersion != 0); err != nil {
-		return nil, validatedSchemaTransactionError(ctx, db, err)
-	}
-	if eventsVersion != 0 {
-		if err := validateWritableIndexes(ctx, db, true, "connector_event_subscriptions"); err != nil {
-			return nil, err
-		}
-	}
-	healthVersion := versions[instancehealth.Domain]
-	if healthVersion != 0 && healthVersion != instancehealth.SchemaVersion {
-		return nil, invalid()
-	}
-	if err := instancehealth.ValidateCatalog(ctx, db, healthVersion != 0); err != nil {
-		return nil, validatedSchemaTransactionError(ctx, db, err)
-	}
-	reviewVersion := versions["reviews"]
-	if version := versions[reviews.QueueMembershipDomain]; version != 0 {
-		if version != 2 {
-			return nil, invalid()
-		}
-		if err := reviews.ValidateQueueMembershipSchema(ctx, db); err != nil {
-			return nil, validatedSchemaTransactionError(ctx, db, err)
-		}
-	} else {
-		if reviewVersion > 0 {
-			return nil, invalid()
-		}
-		if err := reviews.ValidateAbsentQueueMembershipSchema(ctx, db); err != nil {
-			return nil, validatedSchemaTransactionError(ctx, db, err)
-		}
-	}
-	if err := core.ValidateEventAssignmentIndex(ctx, db, versions["event_assignment_index"] > 0); err != nil {
-		return nil, validatedSchemaTransactionError(ctx, db, err)
-	}
-	assignmentExpiryIndexed := versions["event_assignment_expiry_index"] > 0
-	if assignmentExpiryIndexed && versions["event_assignment_index"] == 0 {
-		return nil, invalid()
-	}
-	if err := core.ValidateEventAssignmentExpiryIndex(ctx, db, assignmentExpiryIndexed); err != nil {
-		return nil, validatedSchemaTransactionError(ctx, db, err)
-	}
-	if err := core.ValidateEventMessageSendIndex(ctx, db, versions["event_message_send_index"] > 0); err != nil {
-		return nil, validatedSchemaTransactionError(ctx, db, err)
-	}
-	if err := core.ValidateEventReviewObservedIndex(ctx, db, versions["event_review_observed_index"] > 0); err != nil {
-		return nil, validatedSchemaTransactionError(ctx, db, err)
-	}
-	if err := core.ValidateEventJobReadyIndex(ctx, db, versions["event_job_ready_index"] > 0); err != nil {
-		return nil, validatedSchemaTransactionError(ctx, db, err)
-	}
-	if err := jobs.ValidateWakeApprovalLayout(ctx, db, versions[jobs.WakeApprovalDomain] > 0); err != nil {
-		return nil, validatedSchemaTransactionError(ctx, db, err)
-	}
-	workerDisplayOrderStamped := versions["worker_display_order"] > 0
-	// Presentation depends on Core's installed index. Its DDL alone does not
-	// establish ownership; the current daemon does not adopt an unstamped index.
-	if versions["project_presentation"] >= 3 && !workerDisplayOrderStamped {
-		return nil, invalid()
-	}
-	if err := core.ValidateWorkerDisplayOrderIndex(ctx, db, workerDisplayOrderStamped); err != nil {
-		return nil, snapshotReadError(ctx, db, err, invalid())
-	}
-	if inboxVersion := versions["inbox"]; inboxVersion != 0 && inboxVersion != inbox.WorkerCreationSchemaVersion {
-		return nil, invalid()
-	}
-	if err := validateRolesInventory(ctx, db, versions[inbox.RolesDomain] != 0); err != nil {
-		return nil, err
-	}
-	var hasInboxCreationCutover bool
-	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM metadata WHERE key=?)`,
-		inbox.WorkerCreationCutoverKey).Scan(&hasInboxCreationCutover); err != nil {
-		return nil, inboxSchemaInventoryError(ctx, err, versions["inbox"])
-	}
-	if hasInboxCreationCutover != (versions["inbox"] != 0) {
-		return nil, invalid()
-	}
-	// Current snapshots must satisfy the current physical Inbox contract
-	// before inspection, restoration or activation can accept them.
-	if versions["inbox"] == inbox.WorkerCreationSchemaVersion {
-		if err := inbox.ValidateCurrentPhysicalSchema(ctx, db); err != nil {
-			return nil, inboxSchemaInventoryError(ctx, err, versions["inbox"])
-		}
-	}
-	// An absent Inbox must leave its object and witness namespace available.
-	if versions["inbox"] == 0 {
-		if err := inbox.ValidateUninstalledSchema(ctx, db); err != nil {
-			return nil, inboxSchemaInventoryError(ctx, err, versions["inbox"])
-		}
-	}
-	if versions["project_handles"] != 1 {
-		return nil, invalid()
-	}
-	if valid, err := core.ProjectHandleTableValid(ctx, db); err != nil || !valid {
-		return nil, snapshotReadError(ctx, db, err, invalid())
-	}
-	if err := validateProjectHandleRows(ctx, db, versions["public_site"] > 0); err != nil {
-		return nil, err
-	}
-	connectorDefinitions := core.ConnectorCredentialSchemaSQL()
-	const name = "connector_credentials"
-	if valid, err := core.ConnectorCredentialTableValid(ctx, db); err != nil || !valid {
-		return nil, snapshotReadError(ctx, db, err, invalid())
-	}
-	var invalidBindings bool
-	if err := db.QueryRowContext(ctx, `SELECT
-		EXISTS(SELECT 1 FROM connector_credentials b JOIN credentials c ON c.id=b.credential_id WHERE c.is_admin<>0)
-		OR EXISTS(SELECT 1 FROM connector_credentials b WHERE b.worker_id<>'*' AND NOT EXISTS(
-			SELECT 1 FROM workers w WHERE w.project_id=b.project_id AND w.id=b.worker_id))
-		OR EXISTS(SELECT 1 FROM connector_credentials GROUP BY credential_id HAVING count(DISTINCT project_id)>?)
-		OR EXISTS(SELECT 1 FROM connector_credentials GROUP BY credential_id,project_id
-			HAVING count(*)>? OR (count(*)>1 AND max(worker_id='*')=1))`, core.MaxConnectorProjects, core.MaxConnectorWorkers).Scan(&invalidBindings); err != nil || invalidBindings {
-		return nil, snapshotReadError(ctx, db, err, invalid())
-	}
-	// Its exact current DDL has already been checked.
-	delete(actual, name)
-	// A later migration must be able to create its tables without a name
-	// collision. Tables are inventoried above; indexes and views share the
-	// SQLite namespace but were not part of that inventory.
-	for name, spec := range tables {
-		if (spec.domain != "project_map" && spec.domain != "coordination_import") ||
-			versions[spec.domain] >= spec.since {
-			continue
-		}
-		var occupied bool
-		if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_schema
-			WHERE name=? COLLATE NOCASE AND type IN ('table','index','view'))`, name).Scan(&occupied); err != nil || occupied {
-			return nil, snapshotReadError(ctx, db, err, invalid())
-		}
-	}
-	// v3 rebuilds the v1/v2 tables below, dropping their indexes. A
-	// reserved name must be free after that rebuild, including the
-	// editorial index name which v8 replaces. Otherwise that migration
-	// could silently drop an unrelated index on a surviving table.
-	mapVersion := versions["project_map"]
-	if err := projectmap.ValidateSectionCatalog(ctx, db, mapVersion); err != nil {
-		return nil, snapshotReadError(ctx, db, err, invalid())
-	}
-	if mapVersion < 3 {
-		var occupied bool
-		if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_schema
-			WHERE type IN ('table','index','view') AND (
-				(name COLLATE NOCASE IN ('project_map_entries_order','project_map_entries_kind_order')
-					AND NOT (?1 > 0 AND type='index' AND tbl_name='project_map_entries'))
-				OR (name='project_map_entries_editorial_order' COLLATE NOCASE
-					AND NOT (type='index' AND (
-						(?1 > 0 AND tbl_name IN ('project_map_entries','project_map_entry_history','job_workstreams','job_workstream_history'))
-						OR (?1 = 2 AND tbl_name='project_map_import_items')
-					)))
-			))`, mapVersion).Scan(&occupied); err != nil || occupied {
-			return nil, snapshotReadError(ctx, db, err, invalid())
-		}
-	}
-	if mapVersion >= 2 {
-		// Column and index PRAGMAs expose neither inline nor table CHECK
-		// constraints. The stable v2 source, item and history definitions
-		// allow later imports to update source and item revisions and append history.
-		// Ordinary non-unique lookup indexes are inventoried separately.
-		type tableDefinition struct{ name, ddl string }
-		tables := []tableDefinition{
-			{"project_map_import_sources", projectmap.ImportSourceTableSchemaSQL()},
-			{"project_map_import_items", projectmap.ImportItemTableSchemaSQL()},
-			{"project_map_import_history", projectmap.ImportHistoryTableSchemaSQL()},
-		}
-		if mapVersion >= 12 {
-			// Current startup and backup share the source-proof and identity
-			// write-index checks below; here require only the exact table definitions.
-			tables = append(tables,
-				tableDefinition{"project_map_import_source_proofs", projectmap.ImportSourceProofSchemaSQL()},
-				tableDefinition{"project_map_import_identities", projectmap.ImportIdentitySchemaSQL()},
-			)
-		}
-		for _, table := range tables {
-			var ddl sql.NullString
-			if err := db.QueryRowContext(ctx, `SELECT CASE WHEN length(CAST(sql AS BLOB))<=16384 THEN sql END
-				FROM sqlite_schema WHERE type='table' AND name=? AND tbl_name=?`, table.name, table.name).Scan(&ddl); err != nil ||
-				!ddl.Valid || !projectmap.SchemaDefinitionsMatch(ddl.String, table.ddl) {
-				return nil, snapshotReadError(ctx, db, err, invalid())
-			}
-		}
-		// Import revisions append history as well as updating the scoped
-		// source and item keys. Extra uniqueness can block a later revision
-		// even when all retained rows are consistent.
-		var canonical, extra bool
-		if err := db.QueryRowContext(ctx, `SELECT
-			EXISTS(SELECT 1 FROM pragma_index_list('project_map_import_sources') i
-				WHERE i."unique"=1 AND i.origin='pk' AND i.partial=0
-				AND (SELECT count(*) FROM pragma_index_xinfo(i.name) WHERE key=1)=2
-				AND EXISTS(SELECT 1 FROM pragma_index_xinfo(i.name) WHERE key=1 AND seqno=0 AND name='project_id' AND cid>=0 AND coll='BINARY' COLLATE NOCASE)
-				AND EXISTS(SELECT 1 FROM pragma_index_xinfo(i.name) WHERE key=1 AND seqno=1 AND name='source_key' AND cid>=0 AND coll='BINARY' COLLATE NOCASE)),
-			EXISTS(SELECT 1 FROM pragma_index_list('project_map_import_sources') i WHERE i."unique"=1 AND i.origin!='pk')
-			OR EXISTS(SELECT 1 FROM pragma_index_list('project_map_import_items') i WHERE i."unique"=1 AND i.origin!='pk')
-			OR EXISTS(SELECT 1 FROM pragma_index_list('project_map_import_history') i WHERE i."unique"=1 AND i.origin!='pk')`).Scan(&canonical, &extra); err != nil || !canonical || extra {
-			return nil, snapshotReadError(ctx, db, err, invalid())
-		}
-	}
-	if err := projectmap.ValidateImportLatestOccurrenceCatalog(ctx, db, mapVersion); err != nil {
-		return nil, snapshotReadError(ctx, db, err, invalid())
-	}
-	if mapVersion == projectmap.CurrentSchemaVersion {
-		if err := projectmap.ValidateCurrentSchema(ctx, db); err != nil {
-			return nil, validatedSchemaTransactionError(ctx, db, err)
-		}
-		if err := projectmap.ValidateCurrentImportWriteIndexes(ctx, db); err != nil {
-			return nil, snapshotReadError(ctx, db, err, invalid())
-		}
-		statements := []string{projectmap.ImportLatestOccurrenceSchemaSQL(), projectmap.ImportLatestOccurrenceSourceRevisionIndexSchemaSQL()}
-		if err := validateDomainPhysicalSchema(ctx, db, statements, "project_map_import_latest_occurrences"); err != nil {
-			return nil, snapshotReadError(ctx, db, err, err)
-		}
-	}
-	if mapVersion >= 4 && mapVersion < 12 {
-		if err := validateDomainPhysicalSchema(ctx, db, []string{projectmap.ImportIdentitySchemaSQL()}, "project_map_import_identities"); err != nil {
-			return nil, snapshotReadError(ctx, db, err, err)
-		}
-	}
-	// Reserve derived index names across the entire schema, not just on
-	// the canonical owner tables. Older snapshots of a compatible schema
-	// version can lack indexes added after their writer.
-	var hasEntryRevisionIndex, hasLatestApprovalIndex, hasSourceRevisionIndex, hasFirstCaptureSourceRevisionIndex, hasInitialCaptureSourceRevisionIndex bool
-	if err := db.QueryRowContext(ctx, `SELECT
-		EXISTS(SELECT 1 FROM sqlite_schema WHERE name='project_map_approval_entry_revision' COLLATE NOCASE),
-		EXISTS(SELECT 1 FROM sqlite_schema WHERE name='project_map_latest_approval_source_revision' COLLATE NOCASE),
-		EXISTS(SELECT 1 FROM sqlite_schema WHERE name='project_map_approval_source_revision' COLLATE NOCASE),
-		EXISTS(SELECT 1 FROM sqlite_schema WHERE name='project_map_first_capture_source_revision' COLLATE NOCASE),
-		EXISTS(SELECT 1 FROM sqlite_schema WHERE name='project_map_initial_capture_source_revision' COLLATE NOCASE)`).
-		Scan(&hasEntryRevisionIndex, &hasLatestApprovalIndex, &hasSourceRevisionIndex, &hasFirstCaptureSourceRevisionIndex, &hasInitialCaptureSourceRevisionIndex); err != nil {
-		return nil, snapshotReadError(ctx, db, err, invalid())
-	}
-	if (hasEntryRevisionIndex || hasLatestApprovalIndex || hasSourceRevisionIndex) && versions["project_map"] < 9 {
-		return nil, invalid()
-	}
-	if hasFirstCaptureSourceRevisionIndex && versions["project_map"] < 10 {
-		return nil, invalid()
-	}
-	if hasInitialCaptureSourceRevisionIndex && versions["project_map"] < 11 {
-		return nil, invalid()
-	}
-	// Older v11 backups may omit the derived live-mapping lookup. If
-	// present, require the canonical owner, exact name, and layout.
-	var itemRevisionName, itemRevisionKind, itemRevisionOwner string
-	var itemRevisionDDL sql.NullString
-	err = db.QueryRowContext(ctx, `SELECT name,type,tbl_name,
-		CASE WHEN length(CAST(sql AS BLOB))<=16384 THEN sql END
-		FROM sqlite_schema WHERE name='project_map_import_item_source_revision' COLLATE NOCASE`).
-		Scan(&itemRevisionName, &itemRevisionKind, &itemRevisionOwner, &itemRevisionDDL)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return nil, snapshotReadError(ctx, db, err, invalid())
-	}
-	if err == nil && (versions["project_map"] < 11 || itemRevisionName != "project_map_import_item_source_revision" ||
-		itemRevisionKind != "index" || itemRevisionOwner != "project_map_import_items" || !itemRevisionDDL.Valid ||
-		!projectmap.SchemaDefinitionsMatch(itemRevisionDDL.String, projectmap.ImportItemSourceRevisionIndexSchemaSQL())) {
-		return nil, invalid()
-	}
-
-	if versions["project_map"] >= 5 {
-		statements := []string{projectmap.ImportApprovalSchemaSQL()}
-		if hasLatestApprovalIndex {
-			statements = append(statements, projectmap.ImportLatestApprovalSourceRevisionIndexSchemaSQL())
-		}
-		if err := validateProjectMapImportPhysicalSchema(ctx, db, mapVersion, statements, "project_map_import_approvals"); err != nil {
-			return nil, snapshotReadError(ctx, db, err, err)
-		}
-	}
-	var membershipIndexName, membershipIndexKind, membershipIndexOwner string
-	var membershipIndexDDL sql.NullString
-	var membershipIndexCount int64
-	err = db.QueryRowContext(ctx, `SELECT name,type,tbl_name,
- CASE WHEN length(CAST(sql AS BLOB))<=16384 THEN sql END,COUNT(*) OVER ()
- FROM sqlite_schema WHERE name='project_map_import_membership_source_revision' COLLATE NOCASE`).
-		Scan(&membershipIndexName, &membershipIndexKind, &membershipIndexOwner, &membershipIndexDDL, &membershipIndexCount)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return nil, snapshotReadError(ctx, db, err, invalid())
-	}
-	hasMembershipIndex := err == nil
-	if hasMembershipIndex && (versions["project_map"] < 11 || membershipIndexCount != 1 ||
-		membershipIndexName != "project_map_import_membership_source_revision" || membershipIndexKind != "index" ||
-		membershipIndexOwner != "project_map_import_membership" || !membershipIndexDDL.Valid ||
-		!projectmap.SchemaDefinitionsMatch(membershipIndexDDL.String, projectmap.ImportMembershipSourceRevisionIndexSchemaSQL())) {
-		return nil, invalid()
-	}
-	if versions["project_map"] >= 6 {
-		statements := []string{projectmap.ImportMembershipSchemaSQL()}
-		if hasMembershipIndex {
-			statements = append(statements, projectmap.ImportMembershipSourceRevisionIndexSchemaSQL())
-		}
-		if err := validateProjectMapImportPhysicalSchema(ctx, db, mapVersion, statements, "project_map_import_membership"); err != nil {
-			return nil, snapshotReadError(ctx, db, err, err)
-		}
-	}
-	if versions["project_map"] >= 7 {
-		statements := []string{projectmap.ImportApprovalHistorySchemaSQL()}
-		// Earlier v9 writers did not install this derived index. If present,
-		// the versioned inventory requires its exact name, owner and DDL.
-		if hasEntryRevisionIndex {
-			statements = append(statements, projectmap.ImportApprovalEntryRevisionIndexSchemaSQL())
-		}
-		// Older v9 snapshots may omit the derived source-revision index.
-		// If present, require the canonical definition and owner.
-		if hasSourceRevisionIndex {
-			statements = append(statements, projectmap.ImportApprovalRevisionIndexSchemaSQL())
-		}
-		if err := validateProjectMapImportPhysicalSchema(ctx, db, mapVersion, statements, "project_map_import_approval_history"); err != nil {
-			return nil, snapshotReadError(ctx, db, err, err)
-		}
-	}
-	if mapVersion >= 9 && mapVersion < 12 {
-		if err := validateDomainPhysicalSchema(ctx, db, []string{projectmap.ImportSourceProofSchemaSQL()}, "project_map_import_source_proofs"); err != nil {
-			return nil, snapshotReadError(ctx, db, err, err)
-		}
-	}
-	if versions["project_map"] >= 10 {
-		statements := []string{projectmap.ImportFirstCaptureSchemaSQL()}
-		// Earlier v10 writers did not install this derived index. When it
-		// exists, its exact owner and definition are required.
-		if hasFirstCaptureSourceRevisionIndex {
-			statements = append(statements, projectmap.ImportFirstCaptureSourceRevisionIndexSchemaSQL())
-		}
-		if err := validateProjectMapImportPhysicalSchema(ctx, db, mapVersion, statements, "project_map_import_first_captures"); err != nil {
-			return nil, snapshotReadError(ctx, db, err, err)
-		}
-	}
-	if versions["project_map"] >= 11 {
-		statements := []string{projectmap.ImportInitialCaptureSchemaSQL()}
-		if hasInitialCaptureSourceRevisionIndex {
-			statements = append(statements, projectmap.ImportInitialCaptureSourceRevisionIndexSchemaSQL())
-		}
-		if err := validateProjectMapImportPhysicalSchema(ctx, db, mapVersion, statements, "project_map_import_initial_captures"); err != nil {
-			return nil, snapshotReadError(ctx, db, err, err)
-		}
-	}
-	if version := versions[coordimport.Domain]; version != 0 {
-		if err = coordimport.ValidatePhysicalSchema(ctx, db); err != nil {
-			return nil, coordinationImportInventoryError(ctx, err)
-		}
-	}
-
-	if err = validateJobsOwnedSchema(ctx, db, versions); err != nil {
-		return nil, err
-	}
-	if err = validateTriggers(ctx, db, versions["review_comparison"], versions["review_route_policy"], versions["review_adoption_obligations"], versions["inbox"], versions["project_presentation"], versions[reviews.QueueWindowCacheDomain], connectorDefinitions, versions[jobs.AssignmentProvenanceDomain], versions["review_applicability"], versions["review_evidence"], serving); err != nil {
-		return nil, snapshotReadError(ctx, db, err, err)
-	}
-	if err = validateRetentionMetadata(ctx, db, versions["reviews"]); err != nil {
-		return nil, err
-	}
-	if serving {
-		err = validateHistoryViewsForScope(ctx, db, reviewVersion, true)
-	} else {
-		err = validateHistoryViewsForVersion(ctx, db, reviewVersion)
-	}
-	if err != nil {
-		return nil, err
-	}
-	hasRetentionIndexes := versions["review_retention_indexes"] > 0
-	if hasRetentionIndexes && versions["reviews"] < 4 {
-		return nil, invalid()
-	}
-	// The current history and the optional retention indexes are installed
-	// in separate transactions. If the index stamp is absent, their names
-	// must still be available for the later installation.
-	if !hasRetentionIndexes && versions["reviews"] >= reviews.ReviewSizeCompletionSchemaVersion {
-		if err = validateDomainPhysicalSchemaPresence(ctx, db, false, reviews.SnapshotReferenceIndexSchemaSQL()); err != nil {
-			return nil, err
-		}
-	}
-	switch versions["reviews"] {
-	case reviews.ReviewTopologySchemaVersion:
-		if err := reviews.ValidateTopologyV17Schema(ctx, db); err != nil {
-			return nil, validatedSchemaTransactionError(ctx, db, err)
-		}
-	case reviews.ReviewRetirementOwnershipSchemaVersion:
-		if err := reviews.ValidateCurrentSchema(ctx, db); err != nil {
-			return nil, validatedSchemaTransactionError(ctx, db, err)
-		}
-	}
-	if versions["reviews"] >= 4 {
-		if err = validateHistoryPhysicalSchemaForVersion(ctx, db, reviewVersion, hasRetentionIndexes); err != nil {
-			return nil, err
-		}
-	}
-	// The witness is part of reviews v16, not an optional independently
-	// stamped projection. Earlier images cannot contain any of its objects.
-	if versions["reviews"] >= reviews.ReviewSizeCompletionSchemaVersion {
-		err = validateDomainPhysicalSchema(ctx, db, reviews.ReviewSizeCompletionSchemaSQL(), "review_size_completions")
-	} else {
-		err = reviews.ReviewSizeCompletionLayout(ctx, db, false)
-	}
-	if err != nil {
-		return nil, snapshotReadError(ctx, db, err, invalid())
-	}
-	// Topology belongs only to reviews v17. The owning layout recognizes
-	// reserved names globally, even on unrelated tables in older images.
-	requiresTopology := versions["reviews"] >= reviews.ReviewTopologySchemaVersion
-	err = reviews.ReviewTopologyLayout(ctx, db, requiresTopology)
-	if err == nil && requiresTopology {
-		err = validateDomainPhysicalSchema(ctx, db, reviews.ReviewTopologySchemaSQL(), "review_topology_claims")
-	}
-	if err != nil {
-		return nil, snapshotReadError(ctx, db, err, invalid())
-	}
-	for _, object := range []struct {
-		installed bool
-		name      string
-		schema    []string
-	}{
-		{versions["review_evidence"] >= 5, "review_activity_evidence", []string{reviewexec.ActivityEvidenceTableSQL}},
-		{versions["review_evidence"] >= 6, "review_cli_evidence_recovery", reviewexec.CLIEvidenceRecoverySchemaSQL()},
-		{versions["review_hosted_submission_evidence"] > 0, "review_hosted_submission_evidence", []string{reviewexec.HostedSubmissionEvidenceTableSQL}},
-	} {
-		if err = validateDomainPhysicalSchemaPresence(ctx, db, object.installed, object.schema, object.name); err != nil {
-			return nil, snapshotReadError(ctx, db, err, invalid())
-		}
-	}
-	definitions := reviewexec.ExternalRoundCreditSchemaSQL()
-	if err := validateDomainPhysicalSchemaPresence(ctx, db, versions["review_rounds"] >= 6, definitions, "review_round_external_credits", "review_round_external_members"); err != nil {
-		return nil, err
-	}
-	if err = validateExternalHostedEvidenceIndexes(ctx, db, versions["review_evidence"]); err != nil {
-		return nil, err
-	}
-	if version := versions["review_comparison"]; version > 0 {
-		if version != 2 {
-			return nil, invalid()
-		}
-		if err = validateComparisonPhysicalSchema(ctx, db); err != nil {
-			return nil, err
-		}
-	}
-	if versions["review_applicability"] > 0 {
-		if versions["review_comparison"] == 0 || versions["review_evidence"] == 0 || versions["review_adjudication"] == 0 {
-			return nil, invalid()
-		}
-		definitions := reviewexec.ApplicabilitySchemaSQL()
-		objects := map[string]physicalSchemaObject{
-			"review_applicability":        {"table", historyDefinitionSQL(definitions[0])},
-			"review_applicability_target": {"index", historyDefinitionSQL(definitions[1])},
-		}
-		if err = validatePhysicalSchemaObjects(ctx, db, objects, []string{"review_applicability"}); err != nil {
-			return nil, err
-		}
-	}
-	if versions["review_queue_priority"] > 0 {
-		if versions["review_execution"] == 0 {
-			return nil, invalid()
-		}
-		if err := validateDomainPhysicalSchema(ctx, db, []string{reviews.QueuePrioritySchema}, "review_queue_priority"); err != nil {
-			return nil, err
-		}
-	}
-	if versions["review_scheduling"] > 0 {
-		if versions["review_selection"] == 0 || versions["review_execution"] == 0 {
-			return nil, invalid()
-		}
-		if err := validateRetainedReviewLayout(ctx, db, reviewexec.SchedulingSchemaSQL(), "review_scheduling", "review_pull_scheduling", "review_automatic_selections"); err != nil {
-			return nil, err
-		}
-	} else {
-		// Reserve the current scheduling names even when the domain is absent.
-		var occupied bool
-		if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE lower(name) IN (
-			'review_scheduling','review_pull_scheduling','review_automatic_selections',
-			'review_automatic_selections_settled','review_automatic_selections_pull'))`).Scan(&occupied); err != nil || occupied {
-			return nil, snapshotReadError(ctx, db, err, invalid())
-		}
-	}
-	if versions["review_intent_rebindings"] == 0 {
-		// Reserve the current rebinding objects when the domain is absent.
-		var occupied bool
-		if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE lower(name) IN (
-			'review_intent_rebindings','review_intent_root'))`).Scan(&occupied); err != nil || occupied {
-			return nil, snapshotReadError(ctx, db, err, invalid())
-		}
-	}
-	for _, item := range []struct {
-		domain      string
-		definitions []string
-	}{
-		{"review_source_retries", reviewexec.SourceRetrySchemaStatements()},
-		{"review_intent_rebindings", reviewexec.IntentRebindingSchemaStatements()},
-		{"review_selection_decision_history", reviewexec.DecisionHistorySchemaStatements()},
-		{"review_hosted_continuations", reviewexec.HostedContinuationSchemaStatements()},
-	} {
-		if versions[item.domain] == 0 {
-			continue
-		}
-		if versions["review_execution"] < 10 || item.domain == "review_hosted_continuations" && versions["review_scheduling"] == 0 {
-			return nil, invalid()
-		}
-		if err := validateRetainedReviewLayout(ctx, db, item.definitions, item.domain); err != nil {
-			return nil, err
-		}
-	}
-	{
-		var kind, owner string
-		var definition sql.NullString
-		err := db.QueryRowContext(ctx, `SELECT type,tbl_name,CASE WHEN length(CAST(sql AS BLOB))<=4096 THEN sql END FROM sqlite_schema WHERE name='review_observed_event_owner' COLLATE NOCASE`).Scan(&kind, &owner, &definition)
-		required := versions[reviewexec.ReviewObservedEventIndexDomain] > 0
-		if required {
-			if err != nil || kind != "index" || owner != "events" || !definition.Valid || historyDefinitionSQL(definition.String) != historyDefinitionSQL(reviewexec.ReviewObservedEventIndexSQL) {
-				return nil, snapshotReadError(ctx, db, err, invalid())
-			}
-		} else if !errors.Is(err, sql.ErrNoRows) {
-			return nil, snapshotReadError(ctx, db, err, invalid())
-		}
-	}
-	if versions["review_route_policy"] > 0 {
-		if err = validateRoutePolicyPhysicalSchema(ctx, db); err != nil {
-			return nil, err
-		}
-	}
-	if versions["project_management"] != 1 || versions["worker_retirements"] != 1 {
-		return nil, invalid()
-	}
-	if err := core.ValidateProjectGrantsDefinition(ctx, db); err != nil {
-		return nil, snapshotReadError(ctx, db, err, invalid())
-	}
-	if valid, err := core.WorkerRetirementTableValid(ctx, db); err != nil || !valid {
-		return nil, snapshotReadError(ctx, db, err, invalid())
-	}
-	if version := versions[presentation.Domain]; version != 0 {
-		if version != presentation.SchemaVersion {
-			return nil, invalid()
-		}
-		if err := presentation.ValidateCurrentSchema(ctx, db); err != nil {
-			return nil, validatedSchemaTransactionError(ctx, db, err)
-		}
-	} else if err := presentation.ValidateUninstalledSchema(ctx, db); err != nil {
-		return nil, snapshotReadError(ctx, db, err, invalid())
-	}
-	if execution, indexes, refusals := versions["review_execution"], versions["review_execution_indexes"], versions["review_source_refusals"]; execution != 0 || indexes != 0 || refusals != 0 {
-		if execution != 12 || indexes != 4 || refusals != 4 {
-			return nil, invalid()
-		}
-		if err = reviewexec.ValidateExecutionCatalog(ctx, db); err != nil {
-			return nil, validatedSchemaTransactionError(ctx, db, err)
-		}
-	}
-	for name := range actual {
-		if _, ok := tables[name]; !ok {
-			return nil, invalid()
-		}
-	}
-	projectionVersion := versions[reviews.ActiveQueueProjectionDomain]
-	if projectionVersion > 0 && (projectionVersion != 3 || (versions["reviews"] != reviews.ReviewTopologySchemaVersion && versions["reviews"] != reviews.ReviewRetirementOwnershipSchemaVersion)) {
-		return nil, invalid()
-	}
-	if err := reviews.ValidateActiveQueueProjectionLayout(ctx, db, projectionVersion > 0); err != nil {
-		return nil, snapshotReadError(ctx, db, err, invalid())
-	}
-
-	hasExternalHostedIdentity := versions[reviews.ExternalHostedIdentityDomain] > 0
-	if hasExternalHostedIdentity && versions["reviews"] < 11 {
-		return nil, invalid()
-	}
-	if err := reviews.ValidateExternalHostedIdentityLayout(ctx, db, hasExternalHostedIdentity); err != nil {
-		return nil, snapshotReadError(ctx, db, err, invalid())
-	}
-
-	if versions[managedRetentionDomain] > 0 && versions["managed_backups"] == 0 {
-		return nil, invalid()
-	}
-	if err := validateDomainPhysicalSchemaPresence(ctx, db, versions[managedRetentionDomain] > 0,
-		[]string{managedRetentionSchemaSQL}, "managed_backup_retention_scopes"); err != nil {
-		return nil, snapshotReadError(ctx, db, err, err)
-	}
-
-	hasManagedUnusable := versions[managedUnusableDomain] > 0
-	if hasManagedUnusable && versions["managed_backups"] == 0 {
-		return nil, invalid()
-	}
-	if err := validateDomainPhysicalSchemaMode(ctx, db, hasManagedUnusable,
-		[]string{managedUnusableSchemaSQL}, false, managedUnusableInventoryReadError, "managed_backup_unusable"); err != nil {
-		return nil, err
-	}
-
-	for _, domain := range []struct {
-		version     string
-		definitions []string
-		tables      []string
-	}{
-		{reviews.ActivityIndexDomain, reviews.ActivityIndexSchemaSQL(), []string{"review_activity_current", "review_activity_undated"}},
-		{reviews.RunOrderBasisDomain, reviews.RunOrderBasisSchemaSQL(), []string{"review_run_order_bases", "review_run_order_transitions", "review_worker_run_front", "review_worker_run_totals", "review_delivery_child_candidates"}},
-		{reviews.CurrentNonworkerFrontDomain, reviews.CurrentNonworkerFrontSchemaSQL(), []string{"review_nonworker_front_pulls", "review_nonworker_run_front"}},
-		{"review_hosted_request_times", reviews.HostedRequestTimeSchemaSQL(), []string{"review_hosted_request_times"}},
-		{"review_notifications", reviews.NotificationSchemaSQL(), []string{"review_pr_followers"}},
-		{opvars.Domain, opvars.SchemaSQL(), []string{"operator_variable_history"}},
-		{tracking.Domain, tracking.SchemaSQL(), tracking.TableNames()},
-	} {
-		installed := versions[domain.version] > 0
-		// Startup can install these domains even from a supported older
-		// reviews snapshot. Their reserved names must be free if unstamped.
-		addedAtStartup := domain.version == opvars.Domain || domain.version == tracking.Domain
-		if installed || addedAtStartup || versions["reviews"] >= reviews.ReviewSizeCompletionSchemaVersion {
-			if err := validateDomainPhysicalSchemaPresence(ctx, db, installed, domain.definitions, domain.tables...); err != nil {
-				return nil, snapshotReadError(ctx, db, err, err)
-			}
-		}
-	}
-
-	for name, spec := range tables {
-		expected := spec.domain == "" || versions[spec.domain] >= spec.since
-		if name == "review_hosted_discovery_state" && versions["reviews"] == 10 {
-			expected = actual[name]
-		}
-		if spec.domain == "reviews" && versions["reviews"] >= 4 {
-			switch name {
-			case "review_pulls", "review_runs", "review_findings", "review_attempts", "review_retired_pulls":
-				expected = false
-			}
-		}
-		if actual[name] != expected {
-			return nil, invalid()
-		}
-		if !expected {
-			continue
-		}
-		columns := spec.columns
-		if name == "review_retired_versions" && versions["reviews"] >= reviews.ReviewRetirementOwnershipSchemaVersion {
-			columns += " delivery_owned"
-		}
-		if name == "review_current_totals" && versions["reviews"] >= 9 {
-			columns += " hosted_run_count cli_run_count subagent_run_count manual_run_count"
-		}
-		if name == "review_attempt_versions" && versions["reviews"] >= 8 {
-			columns += " reason"
-		}
-		if name == "review_active_queue_snapshots" && projectionVersion >= 2 {
-			columns += " snapshot_revision"
-		}
-
-		if name == "review_finding_versions" && versions["reviews"] >= 13 {
-			columns += " operational_proof_json"
-		}
-		if name == "review_finding_versions" && versions["reviews"] >= 14 {
-			columns = "project_id run_id run_version_revision pull_number position source_finding_id text_revision disposition decision_reason actor decided_at fix_sha proof_note resolved_at route_json operational_proof_json"
-		}
-		if name == "review_pull_versions" && versions["reviews"] >= 7 {
-			columns += " metadata_json"
-		}
-		if name == "review_round_controls" && versions["review_rounds"] >= 2 {
-			columns += " initial_dry initially_tapered origin_source origin_key origin_sha256"
-		}
-		if name == "review_round_controls" && versions["review_rounds"] >= 3 {
-			columns += " maximum_unbounded"
-		}
-		receiptPK := map[string]int{}
-		if name == "receipts" {
-			if err := core.ValidateRetainedReceiptSchema(ctx, db); err != nil {
-				return nil, snapshotReadError(ctx, db, err, invalid())
-			}
-			for i, key := range []string{"instance_id", "principal_id", "project_id", "operation", "target", "key"} {
-				receiptPK[key] = i + 1
-			}
-		}
-		if name == "review_operations" {
-			if versions[spec.domain] >= 2 {
-				columns += " capability_fingerprint"
-			}
-			if versions[spec.domain] >= 3 {
-				columns += " policy_revision"
-			}
-			if versions[spec.domain] >= 7 {
-				columns += " allow_out_of_order"
-			}
-			if versions[spec.domain] >= 8 {
-				columns += " override_file_limit"
-			}
-		}
-		if name == "review_runs" && versions[spec.domain] >= 2 {
-			columns += " snapshot_revision"
-		}
-		if name == "review_findings" && versions[spec.domain] >= 3 {
-			columns += " route_json"
-		}
-		if name == "review_source_refreshes" {
-			if versions[spec.domain] >= 2 {
-				columns += " include_ci ci_observation_json"
-			}
-			if versions[spec.domain] >= 3 {
-				columns += " include_readiness review_state_json"
-			}
-		}
-		if name == "review_execution_reservations" && versions[spec.domain] >= 11 {
-			columns += " execution_ended_at"
-		}
-		if name == "review_execution_transitions" && versions["review_source_refusals"] > 0 {
-			columns += " source_refusal_json"
-		}
-		if name == "review_source_retries" && versions["review_source_retries"] >= 2 {
-			columns += " timing_state"
-		}
-		if name == "review_scheduling" && versions["review_scheduling"] >= 2 {
-			columns += " automatic_cli"
-		}
-		if name == "review_operations" && versions["review_intent_rebindings"] > 0 {
-			columns += " intent_predecessor_id"
-		}
-		columnRows, e := db.QueryContext(ctx, `PRAGMA table_xinfo("`+name+`")`)
-		if e != nil {
-			return nil, tableInventoryReadError(ctx, name, e)
-		}
-		present := map[string]bool{}
-		for columnRows.Next() {
-			var cid, notnull, pk, hidden int
-			var col, kind string
-			var defaultValue any
-			if e = columnRows.Scan(&cid, &col, &kind, &notnull, &defaultValue, &pk, &hidden); e != nil {
-				columnRows.Close()
-				return nil, tableInventoryReadError(ctx, name, e)
-			}
-			if hidden != 0 {
-				columnRows.Close()
-				return nil, invalid()
-			}
-			if name == "grants" {
-				// The shared canonical DDL check above permits equivalent
-				// case on unquoted SQLite grant identifiers.
-				col = strings.ToLower(col)
-				if col == "can_manage" && (!strings.EqualFold(kind, "INTEGER") || notnull != 1 || defaultValue != "0" || pk != 0) {
-					columnRows.Close()
-					return nil, invalid()
-				}
-			}
-			if name == "receipts" {
-				// The retained DDL check verified equivalent identifier spelling.
-				col = strings.ToLower(col)
-				var expectedDefault any
-				if col == "created_at" {
-					expectedDefault = "''"
-				}
-				if kind != "TEXT" || notnull != 1 || defaultValue != expectedDefault || pk != receiptPK[col] {
-					columnRows.Close()
-					return nil, invalid()
-				}
-			}
-			if name == "restore_history" && !recoveryHistoryColumn(col, kind, notnull, pk, hidden, defaultValue) {
-				columnRows.Close()
-				return nil, invalid()
-			}
-			if (name == "worker_primary_jobs" || name == "worker_primary_job_history" || name == "worker_pause_state" || name == "worker_pause_history") && !workerStateColumn(name, col, kind, notnull, pk, defaultValue) {
-				columnRows.Close()
-				return nil, invalid()
-			}
-			if (name == "notes" || name == "note_revisions") && !noteColumn(name, col, kind, notnull, pk, defaultValue) {
-				columnRows.Close()
-				return nil, invalid()
-			}
-			if spec.domain == "project_map" && !projectMapColumn(name, col, kind, notnull, pk, defaultValue) {
-				columnRows.Close()
-				return nil, invalid()
-			}
-			if spec.domain == "project_presentation" && !presentationColumn(name, col, kind, notnull, pk, defaultValue) {
-				columnRows.Close()
-				return nil, invalid()
-			}
-			if spec.domain == "public_site" && !publicSiteColumn(name, col, kind, notnull, pk, defaultValue) {
-				columnRows.Close()
-				return nil, invalid()
-			}
-			if (name == "job_updates" || name == "job_checklists" || name == "job_checklist_history") && !jobProgressColumn(name, col, kind, notnull, pk, defaultValue) {
-				columnRows.Close()
-				return nil, invalid()
-			}
-			if name == "review_operations" && (col == "allow_out_of_order" || col == "override_file_limit") && !reviewOrderColumn(kind, notnull, pk, defaultValue) {
-				columnRows.Close()
-				return nil, invalid()
-			}
-			if name == "review_execution_reservations" && notnull != 1 {
-				columnRows.Close()
-				return nil, invalid()
-			}
-			present[col] = true
-		}
-		e = errors.Join(columnRows.Err(), columnRows.Close())
-		if e != nil {
-			return nil, tableInventoryReadError(ctx, name, e)
-		}
-		required := strings.Fields(columns)
-		if len(present) != len(required) {
-			return nil, invalid()
-		}
-		for _, col := range required {
-			if !present[col] {
-				return nil, invalid()
-			}
-		}
-		if err = validateForeignKeys(ctx, db, name); err != nil {
-			return nil, err
-		}
-		if name == "project_publications" {
-			if err = validatePublicSiteIdentity(ctx, db); err != nil {
-				return nil, err
-			}
-		}
-		if name == "job_updates" {
-			if err = validateJobUpdateIdentity(ctx, db); err != nil {
-				return nil, err
-			}
-		}
-		if name == "review_execution_attempts" && versions[spec.domain] >= 9 {
-			if err = validateAttemptIndexSchema(ctx, db); err != nil {
-				return nil, err
-			}
-		}
-		if name == "review_execution_reservations" && versions[spec.domain] >= 10 {
-			if err = validateReservationScopeSchema(ctx, db); err != nil {
-				return nil, err
-			}
-		}
-		if name == "review_operations" && versions[spec.domain] >= 7 {
-			if err = validateReviewOrderPhysicalSchema(ctx, db); err != nil {
-				return nil, snapshotReadError(ctx, db, err, err)
-			}
-		}
-	}
-	var empty int
-	err = db.QueryRowContext(ctx, `SELECT 1 FROM receipts WHERE instance_id='' LIMIT 1`).Scan(&empty)
-	if !errors.Is(err, sql.ErrNoRows) {
-		return nil, snapshotReadError(ctx, db, err, invalid())
-	}
-	if versions["project_presentation"] >= 3 {
-		if err = presentation.ValidateActiveWorkerDisplayRows(ctx, db); err != nil {
-			return nil, validatedSchemaTransactionError(ctx, db, err)
-		}
-	}
-	if versions["inbox"] != 0 {
-		if err := inbox.ValidateNativeWorkerHandlingBoundary(ctx, db); err != nil {
-			return nil, inboxSchemaInventoryError(ctx, err, versions["inbox"])
-		}
-		if err := inbox.ValidateWorkerCreationBoundary(ctx, db); err != nil {
-			return nil, inboxSchemaInventoryError(ctx, err, versions["inbox"])
-		}
-	}
-	status, err := readRecoveryStatus(ctx, db)
-	if err != nil {
-		return nil, err
-	}
-	if status.State == "inactive" && !allowInactive {
-		return nil, invalid()
-	}
-	return versions, nil
 }
 
 // ValidateSource is a read-only preflight for operator commands before core.Open.
@@ -2023,7 +1149,7 @@ func validateSnapshotContentMode(ctx context.Context, dataDir string, m Manifest
 	if err := checkContext(ctx); err != nil {
 		return err
 	}
-	versions, err := validateSchemaMode(ctx, tx, allowInactive, historicalOffline, false)
+	versions, err := validateSchema(ctx, tx, allowInactive)
 	if err != nil {
 		return err
 	}

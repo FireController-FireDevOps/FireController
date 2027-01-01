@@ -32,27 +32,6 @@ func EnsureSchema(ctx context.Context, store *core.Store) error {
 	return store.EnsureSchema(ctx, Domain)
 }
 
-var currentSchema = []core.SchemaObject{
-	{Type: "table", Name: "operator_variable_history", Table: "operator_variable_history", SQL: `CREATE TABLE operator_variable_history (
- project_id TEXT NOT NULL,
- key TEXT NOT NULL,
- revision INTEGER NOT NULL CHECK(revision>=1),
- value TEXT,
- actor_id TEXT NOT NULL,
- created_at TEXT NOT NULL,
- PRIMARY KEY(project_id,key,revision)
- )`},
-}
-
-func matchSchemaDDL(actual, expected string) bool {
-	return actual == expected
-}
-
-// SchemaSQL returns the exact storage layout used by startup and backup.
-func SchemaSQL() []string {
-	return []string{currentSchema[0].SQL}
-}
-
 // Variable is one effective value after resolving a project override over the
 // instance value.
 type Variable struct {

@@ -10,24 +10,6 @@ import (
 	"strconv"
 )
 
-// ImportApprovalSchemaSQL is the canonical v5 latest approval inventory. It is
-// derived independently from the immutable source history, not the mutable
-// pointer it protects. Omission from one revision does not erase an approval.
-func ImportApprovalSchemaSQL() string {
-	return `CREATE TABLE project_map_import_approvals (
- project_id TEXT NOT NULL,
- source_key TEXT NOT NULL,
- item_key TEXT NOT NULL,
- entry_id TEXT NOT NULL,
- entry_revision INTEGER NOT NULL CHECK(entry_revision>=1),
- source_revision INTEGER NOT NULL CHECK(source_revision>=1),
- PRIMARY KEY(project_id,source_key,item_key),
- FOREIGN KEY(project_id,source_key,item_key) REFERENCES project_map_import_identities(project_id,source_key,item_key) ON DELETE CASCADE,
- FOREIGN KEY(project_id,entry_id,entry_revision) REFERENCES project_map_entry_history(project_id,entry_id,revision),
- FOREIGN KEY(project_id,source_key,source_revision) REFERENCES project_map_import_history(project_id,source_key,revision)
- );`
-}
-
 const importApprovalEntryIDProjection = `CASE WHEN typeof(entry_id)='text' AND octet_length(entry_id)<=?*` + importTextStorageScale + ` THEN entry_id END`
 const importEntryRevisionProjection = `CASE WHEN typeof(entry_revision)='integer' THEN entry_revision END`
 const importSourceRevisionProjection = `CASE WHEN typeof(source_revision)='integer' THEN source_revision END`
@@ -75,25 +57,6 @@ func advanceImportApproval(ctx context.Context, q importApprovalWriter, project,
 		return unavailable()
 	}
 	return nil
-}
-
-const importApprovalRevisionIndexDDL = `CREATE INDEX project_map_approval_source_revision ON project_map_import_approval_history(project_id,source_key,source_revision)`
-
-// ImportApprovalHistorySchemaSQL is the canonical v7 immutable per-item view
-// of the mappings in each retained source revision. The key also serves the
-// runtime latest-approval seek without loading an old source document.
-func ImportApprovalHistorySchemaSQL() string {
-	return `CREATE TABLE project_map_import_approval_history (
- project_id TEXT NOT NULL,
- source_key TEXT NOT NULL,
- item_key TEXT NOT NULL,
- source_revision INTEGER NOT NULL CHECK(source_revision>=1),
- entry_id TEXT NOT NULL,
- entry_revision INTEGER NOT NULL CHECK(entry_revision>=1),
- PRIMARY KEY(project_id,source_key,item_key,source_revision),
- FOREIGN KEY(project_id,source_key,source_revision) REFERENCES project_map_import_history(project_id,source_key,revision) ON DELETE CASCADE,
- FOREIGN KEY(project_id,entry_id,entry_revision) REFERENCES project_map_entry_history(project_id,entry_id,revision)
- );`
 }
 
 func recordImportApprovalHistory(ctx context.Context, q importApprovalWriter, project, source string, m ImportMapping) error {
@@ -165,20 +128,6 @@ func readImportApprovalHistoryBefore(ctx context.Context, q importIdentityReader
 		FROM project_map_import_approval_history
 		WHERE project_id=? AND source_key=? AND item_key=? AND source_revision<?
 		ORDER BY source_revision DESC LIMIT 1`, importApprovalEntryIDBytes, project, source, key, before))
-}
-
-// ImportSourceProofSchemaSQL separates canonical history bytes from their
-// transactionally maintained integrity witness. Mapping and entry witnesses
-// still have their own exact indexes and corresponding foreign keys.
-func ImportSourceProofSchemaSQL() string {
-	return `CREATE TABLE project_map_import_source_proofs (
- project_id TEXT NOT NULL,
- source_key TEXT NOT NULL,
- revision INTEGER NOT NULL CHECK(revision>=1),
- record_sha256 TEXT NOT NULL CHECK(length(record_sha256)=64),
- PRIMARY KEY(project_id,source_key,revision),
- FOREIGN KEY(project_id,source_key,revision) REFERENCES project_map_import_history(project_id,source_key,revision) ON DELETE CASCADE
- );`
 }
 
 func importSourceProof(raw, actor, worker, at string) string {

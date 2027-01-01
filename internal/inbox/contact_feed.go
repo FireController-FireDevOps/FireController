@@ -12,18 +12,8 @@ import (
 )
 
 // ContactFeedRecipient returns only the current inbox-eligible project contact.
-// Missing optional Roles storage or an inactive contact means no delivery.
+// An inactive contact means no delivery.
 func ContactFeedRecipient(ctx context.Context, tx *sql.Tx, project string) (string, error) {
-	var installed bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM metadata WHERE key='schema:project_roles')`).Scan(&installed); err != nil {
-		return "", err
-	}
-	if !installed {
-		return "", ValidateAbsentRolesSchema(ctx, tx)
-	}
-	if err := ValidateRolesSchema(ctx, tx); err != nil {
-		return "", err
-	}
 	var worker string
 	err := tx.QueryRowContext(ctx, `SELECT r.worker_id FROM project_roles r
  JOIN workers w ON w.project_id=r.project_id AND w.id=r.worker_id

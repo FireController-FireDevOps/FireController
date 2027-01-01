@@ -68,9 +68,6 @@ func workerOrderMembersExist(ctx context.Context, tx *sql.Tx, project string, id
 	return count == len(ids), nil
 }
 
-// WorkerDisplayNameIndexSQL retains SQLite's existing lower(name) ordering.
-const WorkerDisplayNameIndexSQL = core.PresentationWorkerDisplayNameIndexSQL
-
 // UnconfiguredWorkerRank is above every allowed zero-based presentation rank.
 const UnconfiguredWorkerRank = presentationmodel.MaxWorkerOrderEntries
 

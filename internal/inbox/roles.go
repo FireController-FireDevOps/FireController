@@ -71,9 +71,6 @@ func readRole(ctx context.Context, q roleQuerier, project, role string) (Role, e
 // vacant or held by a retired worker. A paused holder still counts: pause
 // stops new work, not messages.
 func RoleHolder(ctx context.Context, tx *sql.Tx, project, role string) (string, error) {
-	if err := ValidateRolesSchema(ctx, tx); err != nil {
-		return "", err
-	}
 	value, err := readRole(ctx, tx, project, role)
 	if err != nil || value.State != "held" {
 		return "", err
@@ -151,9 +148,6 @@ func (h *handler) listRolesHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	items := []Role{}
 	err = h.store.Read(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
-		if err := ValidateRolesSchema(ctx, tx); err != nil {
-			return err
-		}
 		rows, err := tx.QueryContext(ctx, `SELECT `+roleColumns+` FROM project_roles r WHERE r.project_id=? ORDER BY r.role LIMIT ?`, scope.ProjectID, maxRoles+1)
 		if err != nil {
 			return err
@@ -219,9 +213,6 @@ func (h *handler) setRoleHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result, err := h.store.Mutate(r.Context(), scope, core.Mutation{Operation: "projects.role", Target: role, Key: key, Request: request}, func(ctx context.Context, tx *sql.Tx) (any, error) {
-		if err := ValidateRolesSchema(ctx, tx); err != nil {
-			return nil, err
-		}
 		current, err := readRole(ctx, tx, scope.ProjectID, role)
 		if err != nil {
 			return nil, err
@@ -338,9 +329,6 @@ func (h *handler) roleHistoryHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	items := []RoleChange{}
 	err = h.store.Read(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
-		if err := ValidateRolesSchema(ctx, tx); err != nil {
-			return err
-		}
 		query := `SELECT revision,coalesce(worker_id,''),actor_id,actor_worker_id,created_at FROM project_role_history WHERE project_id=? AND role=?`
 		args := []any{scope.ProjectID, role}
 		if anchor != "" {
