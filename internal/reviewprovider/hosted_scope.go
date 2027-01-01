@@ -35,6 +35,7 @@ type hostedComparisonScanner struct {
 	fence                     byte
 	fenceLength               int
 	head, parent, merge, base string
+	extractOnly               bool
 }
 
 func (s *hostedComparisonScanner) inPre() bool {
@@ -57,7 +58,7 @@ func (s *hostedComparisonScanner) text(text, line string) bool {
 		return false
 	}
 	start, end := strings.Trim(declaration[1], "`"), strings.Trim(declaration[2], "`")
-	if end != s.head || start != s.parent && start != s.merge || s.base != "" && start != s.base {
+	if end != s.head || !s.extractOnly && start != s.parent && start != s.merge || s.base != "" && start != s.base {
 		return false
 	}
 	s.base = start
@@ -229,17 +230,20 @@ func ResolveHostedComparison(publication HostedPublication, headSHA, parentSHA, 
 		}
 		return z.BaseSHA, true
 	}
-	if len(publication.Batches) == 0 || len(publication.Batches) > 200 {
+	scanner := hostedComparisonScanner{head: headSHA, parent: parentSHA, merge: mergeBaseSHA}
+	return scanner.batchBase(publication.Batches)
+}
+
+// An archive reader has no admission anchor. Extract a declared range there,
+// then check it against the original request inside the writer transaction.
+func (s *hostedComparisonScanner) batchBase(batches []HostedReview) (string, bool) {
+	if len(batches) == 0 || len(batches) > 200 {
 		return "", false
 	}
-	scanner := hostedComparisonScanner{head: headSHA, parent: parentSHA, merge: mergeBaseSHA}
-	for _, batch := range publication.Batches {
-		if !validBody(batch.Body) {
-			return "", false
-		}
-		if !scanner.body(batch.Body) {
+	for _, batch := range batches {
+		if !validBody(batch.Body) || !s.body(batch.Body) {
 			return "", false
 		}
 	}
-	return scanner.base, scanner.base != ""
+	return s.base, s.extractOnly || s.base != ""
 }

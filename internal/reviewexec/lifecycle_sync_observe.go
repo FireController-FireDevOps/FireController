@@ -397,7 +397,8 @@ func (e *Engine) observeLifecycle(ctx context.Context, target lifecycleTarget, s
 					providerErr = externalHostedUnproven()
 				}
 				externalDeferred = held
-				if externalAdded = len(runs) > 0; externalAdded {
+				externalAdded = len(runs) > 0 || len(late) > 0
+				if len(runs) > 0 {
 					unsupported, err := publishExternalHostedInputsBounded(ctx, tx, target, runs, late, appendLimit)
 					if unsupported && providerErr == nil {
 						providerErr = externalHostedUnproven()
@@ -410,7 +411,7 @@ func (e *Engine) observeLifecycle(ctx context.Context, target lifecycleTarget, s
 		})
 	})
 	if err == nil && externalAdded {
-		e.wakeMergeGate() // A new external result holds its PR.
+		e.wakeMergeGate() // A new result can hold the PR. A recovered one can clear it.
 	}
 	if err == nil && published {
 		if collectCI {

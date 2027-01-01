@@ -25,7 +25,7 @@ func TestExternalHostedArchiveUnrelatedClockDoesNotPoisonProviderInventory(t *te
 	f.snapshot.IssueComments = []IssueComment{command}
 	f.snapshot.ObservedAt, _ = time.Parse(time.RFC3339, "2026-11-01T11:15:18Z")
 	original := externalDiscover(t, f)
-	if len(original) != 1 || !original[0].Inventory.Complete || original[0].TriggerCommentID != command.ID {
+	if len(original) != 1 || !original[0].Inventory.Complete || original[0].TriggerCommentID != command.ID || original[0].NativeAttemptID != f.intent.AttemptID {
 		t.Fatal("fixture lacks real inventory and unique native hint", original)
 	}
 	for _, mode := range []string{"reversed unrelated interval", "future unrelated interval"} {
@@ -43,7 +43,7 @@ func TestExternalHostedArchiveUnrelatedClockDoesNotPoisonProviderInventory(t *te
 				t.Fatal("unrelated chatter poisoned actual provider inventory", err)
 			}
 			want := original[0]
-			want.TriggerCommentID, want.NativeOperationID = 0, ""
+			want.TriggerCommentID, want.NativeOperationID, want.NativeAttemptID = 0, "", ""
 			if !reflect.DeepEqual(got[0], want) || !reflect.DeepEqual(before, fixtureJSON(t, snapshot)) {
 				t.Fatal("native hint claimed unknown chronology or source facts changed", got)
 			}

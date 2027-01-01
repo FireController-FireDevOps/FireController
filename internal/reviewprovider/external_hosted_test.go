@@ -269,7 +269,7 @@ func TestExternalHostedOneCommandCannotClaimMultipleRunSources(t *testing.T) {
 	command := IssueComment{ID: 301, Author: f.poster, Body: body, CreatedAt: f.earliest, UpdatedAt: f.earliest}
 	f.snapshot.IssueComments = []IssueComment{command}
 	positive := externalDiscover(t, f)
-	if len(positive) != 1 || positive[0].TriggerCommentID != command.ID || positive[0].NativeOperationID != f.intent.OperationID {
+	if len(positive) != 1 || positive[0].TriggerCommentID != command.ID || positive[0].NativeOperationID != f.intent.OperationID || positive[0].NativeAttemptID != f.intent.AttemptID {
 		t.Fatal("unique source did not retain hint", positive)
 	}
 	// A later standing-zero source at the same head cannot share the command
@@ -283,12 +283,12 @@ func TestExternalHostedOneCommandCannotClaimMultipleRunSources(t *testing.T) {
 		t.Fatal("provider source suppressed", runs)
 	}
 	for i, run := range runs {
-		if run.TriggerCommentID != 0 || run.NativeOperationID != "" || !run.Inventory.Complete || run.HeadSHA != f.intent.HeadSHA {
+		if run.TriggerCommentID != 0 || run.NativeOperationID != "" || run.NativeAttemptID != "" || !run.Inventory.Complete || run.HeadSHA != f.intent.HeadSHA {
 			t.Fatal("one command attributed to multiple results", run)
 		}
 		if i == 0 {
 			expected := positive[0]
-			expected.TriggerCommentID, expected.NativeOperationID = 0, ""
+			expected.TriggerCommentID, expected.NativeOperationID, expected.NativeAttemptID = 0, "", ""
 			if !reflect.DeepEqual(run, expected) {
 				t.Fatal("positive source identity or finding inventory changed")
 			}
@@ -398,5 +398,18 @@ func TestExternalHostedSubmittedConflictPrecedesUnsupportedInventoryInEitherOrde
 				t.Fatal("repeat discovery changed retained conflict")
 			}
 		})
+	}
+}
+
+func TestStandingArchiveKeepsOriginalRangeWithoutClaimingNativeEvidence(t *testing.T) {
+	s, intent, _, bot, _ := standingTestFixture(t)
+	s.IssueComments = s.IssueComments[:2]
+	runs, err := DiscoverExternalHosted(s, bot)
+	if err != nil || len(runs) != 1 {
+		t.Fatal(runs, err)
+	}
+	r := runs[0]
+	if r.ReviewedBaseSHA != strings.Repeat("b", 40) || r.HeadSHA != intent.HeadSHA || r.NativeAttemptID != intent.AttemptID || r.TriggerCommentID != s.IssueComments[0].ID || r.Inventory.Publication.StandingZero != nil || !r.Inventory.Complete {
+		t.Fatal(r)
 	}
 }

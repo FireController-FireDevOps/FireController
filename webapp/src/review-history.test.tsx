@@ -464,6 +464,19 @@ describe('per-PR inline retained review history', () => {
     expect(none).toContain('No findings recorded for this run.');
     expect(none).not.toContain('Found:');
   });
+  it('keeps a completed Hosted result on its original commit when the PR moves', () => {
+    const page = (value: ReviewRunSummary) => markup(<ReviewRunView />, { value: detail(value), runView: true });
+    const hosted = run('posted', 'hosted');
+    const earlier = page({ ...hosted, head_sha: '1234567890' });
+    expect(earlier).toContain('Hosted reviewed 12345678. This PR is at head.');
+    expect(earlier).toContain('another review may be needed');
+    expect(earlier).toContain('<code>1234567890</code>');
+    expect(page(hosted)).toContain('If retargeting changed');
+    expect(page(hosted)).not.toContain('Hosted reviewed');
+    expect(page({ ...hosted, channel: 'cli', head_sha: 'old' })).not.toContain('Hosted reviewed');
+    expect(page({ ...hosted, head_sha: '' })).toContain('Head association is unknown.');
+  });
+
   it('shows review duration only when original timing is known and ordered', () => {
     expect(reviewDuration(run('timed'))).toBe('1m 0s');
     expect(reviewDuration({ ...run('unknown'), started_at: '' })).toBeUndefined();
