@@ -75,6 +75,9 @@ type GitHubApp struct {
 	credentials   map[string]installationCredential
 	actor         statusCreator
 	unknownWrites map[string]unknownWrite
+	// recovered: a success for this commit may still have been on its way when
+	// the last process ended, until this time.
+	recovered map[string]time.Time
 }
 
 type unknownWrite struct {
@@ -124,7 +127,17 @@ func NewGitHubApp(appID int64, installations map[string]int64, privateKeyPEM []b
 		slot:          make(chan struct{}, 1),
 		credentials:   make(map[string]installationCredential),
 		unknownWrites: make(map[string]unknownWrite),
+		recovered:     make(map[string]time.Time),
 	}, nil
+}
+
+// Recover keeps the wait for unconfirmed successes across a restart. Each
+// approval in the gate's journal may have been sent just before the last
+// process ended.
+func (a *GitHubApp) Recover(repo string, gate *Reconciler) {
+	for sha := range gate.ledger {
+		a.recovered[strings.ToLower(repo)+"/"+sha] = a.now().Add(unknownWriteLimit)
+	}
 }
 
 func githubAppKey(data []byte) (*rsa.PrivateKey, error) {
@@ -195,6 +208,12 @@ func (a *GitHubApp) Publish(ctx context.Context, repo string, check Check) error
 		default:
 			return errors.New("GitHub merge gate context is owned by a different status claim")
 		}
+	}
+	if until, ok := a.recovered[key]; ok {
+		if current.State != "success" && a.now().Before(until) {
+			return errors.New("GitHub merge gate status from before the restart is still unconfirmed")
+		}
+		delete(a.recovered, key)
 	}
 	if unknown, ok := a.unknownWrites[key]; ok {
 		if current.ID == 0 || current.statusPayload != unknown.statusPayload {

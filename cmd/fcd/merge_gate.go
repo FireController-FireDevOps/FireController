@@ -135,6 +135,9 @@ func loadMergeGateConfig(path, dataDir string) (mergeGateConfig, error) {
 	if config.publisher, err = mergegate.NewGitHubApp(file.AppID, installations, key, nil); err != nil {
 		return invalid()
 	}
+	for _, p := range config.projects {
+		config.publisher.Recover(p.project.Repository, p.gate)
+	}
 	return config, nil
 }
 
