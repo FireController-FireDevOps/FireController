@@ -97,6 +97,7 @@ type Runner struct {
 	permits         map[workspaceKey]*usagePermit
 	usageGeneration map[workspaceKey]uint64
 	nextGeneration  uint64
+	refusedAt       map[string]uint64 // latest refused check per repository
 	usageTimeout    time.Duration
 	now             func() time.Time
 	home            string // configured HOME, the source of login files
@@ -157,7 +158,7 @@ func New(manager *reviewworkspace.Manager, executable string, authenticationEnvi
 	}
 	env = append(env, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_TERMINAL_PROMPT=0", "GIT_PAGER=cat", "LANG=C.UTF-8", "NO_COLOR=1")
 	home := authenticationEnvironment["HOME"]
-	runner := &Runner{home: home, manager: manager, executable: resolved, env: env, now: time.Now, usageTimeout: usageTimeout, permits: map[workspaceKey]*usagePermit{}, usageGeneration: map[workspaceKey]uint64{}}
+	runner := &Runner{home: home, manager: manager, executable: resolved, env: env, now: time.Now, usageTimeout: usageTimeout, permits: map[workspaceKey]*usagePermit{}, usageGeneration: map[workspaceKey]uint64{}, refusedAt: map[string]uint64{}}
 	for _, option := range options {
 		if option == nil {
 			return nil, processError("configuration_invalid", false)
@@ -233,7 +234,9 @@ func (r *Runner) Usage(ctx context.Context, workspace reviewworkspace.Workspace,
 			}
 		case <-commandCtx.Done():
 		}
-		if errors.Is(commandCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
+		// An answer that arrived in time stays good, even if storing a refreshed
+		// login afterwards ran past the deadline.
+		if err != nil && errors.Is(commandCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
 			return Usage{}, &Error{Code: "usage_unavailable", FailureStage: FailureStageTimeout}
 		}
 	}
@@ -265,14 +268,21 @@ func (r *Runner) Usage(ctx context.Context, workspace reviewworkspace.Workspace,
 		r.dropOlderPermits(key, generation)
 		return usage, processError("rate_limited", false)
 	}
+	// A later check of this repository may have been refused while this older one
+	// was still being answered.
+	if generation < r.refusedAt[key.repositoryCanonical] {
+		return Usage{}, processError("usage_unavailable", false)
+	}
 	r.permits[key] = &usagePermit{workspace: key, issued: r.now()}
 	return usage, nil
 }
 
 // dropOlderPermits is called under r.mu. Included reviews and billing belong to
 // the repository, so a check that refuses them also withdraws the unused permits
-// that other workspaces of that repository got from earlier checks.
+// that other workspaces of that repository got from earlier checks. Earlier
+// checks still being answered may not issue one either.
 func (r *Runner) dropOlderPermits(key workspaceKey, generation uint64) {
+	r.refusedAt[key.repositoryCanonical] = max(r.refusedAt[key.repositoryCanonical], generation)
 	for other := range r.permits {
 		if other.repositoryCanonical == key.repositoryCanonical && r.usageGeneration[other] < generation {
 			delete(r.permits, other)
@@ -555,6 +565,12 @@ func parseUsage(data []byte, expectedRepository, expectedOrganization string) (U
 	if json.Unmarshal(root["billingPeriod"], &billing) != nil || billing == nil || hasAliases(billing, "state", "reason", "usageBillingStatus") {
 		return zero, processError("usage_unavailable", false)
 	}
+	var billingState, billingStatus string
+	billingKnown := decodeExact(billing, "state", &billingState) == nil && decodeExact(billing, "usageBillingStatus", &billingStatus) == nil && billingState == "available"
+	// Active billing refuses the repository even when the quota lookup failed.
+	if billingKnown && billingStatus == "active" {
+		return zero, &Error{Code: "usage_unavailable", billingActive: true}
+	}
 	if event.Status == "unavailable" || event.Status == "partial" {
 		var quota map[string]json.RawMessage
 		if json.Unmarshal(root["includedReviews"], &quota) == nil &&
@@ -565,14 +581,7 @@ func parseUsage(data []byte, expectedRepository, expectedOrganization string) (U
 	if event.Status != "complete" && event.Status != "partial" {
 		return zero, processError("usage_unavailable", false)
 	}
-	var billingState, billingStatus string
-	if decodeExact(billing, "state", &billingState) != nil || decodeExact(billing, "usageBillingStatus", &billingStatus) != nil || billingState != "available" {
-		return zero, processError("usage_unavailable", false)
-	}
-	if billingStatus == "active" {
-		return zero, &Error{Code: "usage_unavailable", billingActive: true}
-	}
-	if billingStatus != "inactive" {
+	if !billingKnown || billingStatus != "inactive" {
 		return zero, processError("usage_unavailable", false)
 	}
 	var raw json.RawMessage
