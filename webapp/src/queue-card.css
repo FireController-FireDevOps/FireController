@@ -740,11 +740,14 @@
 .review-split.review-queue-controls > :is(.review-merge-toggle, .review-merge-help-anchor) {
   grid-column: 3;
 }
-/* The note takes the buttons' width and never widens their columns. */
+/* Long reasons and notes wrap within the buttons' width without resizing them. */
+.review-queue-controls > .review-pull-scheduling > .review-scheduling-warning,
 .review-queue-controls > .review-merge-note {
   grid-column: 1 / -1;
   width: 0;
   min-width: 100%;
+}
+.review-queue-controls > .review-merge-note {
   margin: 2px 0 0;
   color: var(--fc-parked_text, #685637);
   font-size: var(--text-s);
@@ -879,7 +882,9 @@
   opacity: 0.6;
 }
 .review-pull-schedule .review-scheduling-warning {
-  font-size: 0.7rem;
+  font-size: var(--text-s);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
 }
 .review-pull-schedule .review-scheduling-editor {
   right: auto;

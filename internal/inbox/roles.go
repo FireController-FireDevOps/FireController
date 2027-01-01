@@ -32,16 +32,6 @@ const (
 	maxRoles             = 64
 )
 
-// The coordinator role was called "contact" and addressed as "project". An
-// agent that still has the old wording is told the new name: setting "contact"
-// would otherwise create a role nothing reads. Remove both refusals once the
-// rename has been live for a week.
-const oldRoleName, oldCoordinatorRecipient = "contact", "project"
-
-func renamedRole(message string) error {
-	return core.Fail("validation_failed", message, http.StatusBadRequest)
-}
-
 var roleName = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
 
 // ValidRoleName reports whether a role name is a lowercase slug.
@@ -114,8 +104,6 @@ func RoleHolder(ctx context.Context, tx *sql.Tx, project, role string) (string, 
 // its current assignee). It reports whether the address was indirect.
 func resolveRecipient(ctx context.Context, tx *sql.Tx, project, address string) (string, bool, error) {
 	switch {
-	case address == oldCoordinatorRecipient || address == "role:"+oldRoleName:
-		return "", true, renamedRole(`Nothing was sent. The project contact is now called the coordinator; send to "coordinator" instead.`)
 	case address == CoordinatorRecipient || strings.HasPrefix(address, "role:"):
 		role := RoleCoordinator
 		if address != CoordinatorRecipient {
@@ -271,10 +259,6 @@ func (h *handler) setRoleHTTP(w http.ResponseWriter, r *http.Request) {
 	role := r.PathValue("role")
 	if !ValidRoleName(role) {
 		core.WriteError(w, core.Fail("validation_failed", "Role names are lowercase slugs: a letter, then letters, digits or hyphens, at most 63.", http.StatusBadRequest))
-		return
-	}
-	if role == oldRoleName {
-		core.WriteError(w, renamedRole("The contact role is now called coordinator; set that role instead."))
 		return
 	}
 	var raw struct {
