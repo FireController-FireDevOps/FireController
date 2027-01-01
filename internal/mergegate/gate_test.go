@@ -71,8 +71,16 @@ func (f *gateFixture) MergeGateProject(context.Context, string) (reviewexec.Merg
 	return f.project, nil
 }
 
+func (f *gateFixture) pull(number int64) reviewprovider.MergeGatePull {
+	i := slices.IndexFunc(f.pulls, func(p reviewprovider.MergeGatePull) bool { return p.Number == number })
+	if i < 0 {
+		panic(fmt.Sprintf("the gate asked for PR #%d, which is not open", number))
+	}
+	return f.pulls[i]
+}
+
 func (f *gateFixture) MergeGateReviewReasons(_ context.Context, _ reviewexec.MergeGateProject, number int64) ([]string, error) {
-	if f.pulls[number-1].BaseRef != "main" {
+	if f.pull(number).BaseRef != "main" {
 		return nil, errors.New("the gate must judge a front PR")
 	}
 	if number == f.badReview {
@@ -104,7 +112,7 @@ func (f *gateFixture) OpenMergeGatePulls(context.Context, reviewprovider.Reposit
 }
 
 func (f *gateFixture) PullCICandidate(_ context.Context, _ string, _, number int64, head string) (reviewprovider.CICandidate, error) {
-	p := f.pulls[number-1]
+	p := f.pull(number)
 	candidate := reviewprovider.CICandidate{
 		State: "complete", MergeState: "verified", RepositoryID: f.repo.ID, Repository: f.repo.FullName,
 		PullNumber: number, HeadSHA: head, BaseSHA: p.BaseSHA, BaseRef: p.BaseRef,
@@ -549,6 +557,26 @@ func TestMergeGatePublishesOneStatusForSharedTestMerge(t *testing.T) {
 	f.reconcile(t, gate)
 	if f.statuses[sha] != approved {
 		t.Fatalf("passing PRs did not restore the shared approval: %+v", f.statuses[sha])
+	}
+}
+
+// The test merge the gate read can differ from the one the open-PR list names.
+func TestMergeGateHoldsAHeadThatIsAnotherPRsTestMerge(t *testing.T) {
+	f := newGateFixture()
+	head := f.pulls[0].HeadSHA
+	other := f.pulls[0]
+	other.Number, other.HeadRef, other.HeadSHA, other.MergeHint = 3, "copy", gateSHA("7"), gateSHA("8")
+	f.pulls = append(f.pulls, other)
+	f.project.Configuration.Queue, f.badReview = []int64{1, 3}, 3
+	f.changeCandidate = func(c *reviewprovider.CICandidate) {
+		if c.PullNumber == 3 {
+			c.MergeSHA = head
+		}
+	}
+	gate := &Reconciler{}
+	f.reconcile(t, gate)
+	if state := gate.States()[1]; state.Approved || !strings.Contains(state.Holding, "#3 has the same commit") || f.statuses[head].Conclusion == "success" {
+		t.Fatalf("reported an approval its held head can't use: %+v %+v", state, f.statuses)
 	}
 }
 
