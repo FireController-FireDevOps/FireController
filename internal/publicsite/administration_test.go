@@ -246,9 +246,20 @@ func TestProjectManagerPublicationHTTPWorkflowWithoutInstanceAdministration(t *t
 	}); w.Code != http.StatusOK {
 		t.Fatalf("project manager grant: %d", w.Code)
 	}
-	if w := f.call(t, "POST", "/api/v1/projects", manager, "assert-no-instance-admin", map[string]string{"name": "No", "repository": "synthetic/not-created"}); w.Code != http.StatusForbidden {
-		t.Fatalf("manager must not have instance-admin authority: %d", w.Code)
+	// Managers may register a project. Check instance authority directly,
+	// without selecting a project that the manager is allowed to administer.
+	if w := f.call(t, "POST", "/api/v1/projects", manager, "register-as-manager", map[string]string{"name": "Second", "repository": "synthetic/second"}); w.Code != http.StatusOK {
+		t.Fatalf("manager registration: %d", w.Code)
 	}
+	instance := httptest.NewRequest(http.MethodPost, "/api/v1/projects", nil).WithContext(t.Context())
+	instance.Header.Set("X-FC-Instance", f.store.InstanceID())
+	instance.Header.Set("Authorization", "Bearer "+f.admin)
+	if _, err := f.store.AdminScope(instance); err != nil {
+		t.Fatal("instance administrator refused", err)
+	}
+	instance.Header.Set("Authorization", "Bearer "+manager)
+	_, err := f.store.AdminScope(instance)
+	requirePublicationError(t, err, "forbidden")
 	base := f.base() + "/publication"
 	if w := f.call(t, "GET", base, manager, "", nil); w.Code != http.StatusOK {
 		t.Fatalf("manager read: %d", w.Code)
