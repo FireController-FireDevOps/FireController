@@ -116,7 +116,7 @@ describe('read-only coordination rendering', () => {
     const html = render(<NoteContent value={note} home={home} />);
     expect(html).toContain('Full body');
     expect(html).toContain('FULL_PRIVATE_BODY &lt;script&gt;instruction()&lt;/script&gt;\nExact\ttext');
-    expect(html).toContain('Dismissal reason');
+    expect(html).toContain('Why it was dropped');
     expect(html).toContain('Reason &lt;img src=x&gt;\nSecond line\ttab');
     expect(html).toContain('<dt>Worker</dt>');
     expect(html).toContain('>Builder</a>');
@@ -272,7 +272,7 @@ describe('worker pending-note placement', () => {
           </QueryClientProvider>,
         );
         if (workerProject !== 'project_one') {
-          expect(html).not.toContain('Pending notes');
+          expect(html).not.toContain('Open notes');
           expect(html).not.toContain('Preview &lt;img src=x&gt;');
           return;
         }
@@ -285,8 +285,8 @@ describe('worker pending-note placement', () => {
           expect(html).toContain('Rename</button>');
           expect(html).toContain('Edit</button>');
         }
-        expect(html.indexOf('Current role brief')).toBeLessThan(html.indexOf('Pending notes'));
-        expect(html.indexOf('Pending notes')).toBeLessThan(html.indexOf('<h3>Settings</h3>'));
+        expect(html.indexOf('Current role brief')).toBeLessThan(html.indexOf('Open notes'));
+        expect(html.indexOf('Open notes')).toBeLessThan(html.indexOf('<h3>Settings</h3>'));
         expect(html).toContain('Preview &lt;img src=x&gt;');
         expect(html).toContain('Primary job');
         expect(html).not.toContain('Notes for this worker');

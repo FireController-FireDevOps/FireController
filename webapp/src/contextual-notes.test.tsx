@@ -67,7 +67,7 @@ function renderPanel(
   }
 }
 
-describe('contextual pending notes', () => {
+describe('contextual open notes', () => {
   it('requires exactly one valid target and never expands worker assignments', () => {
     expect(contextualNoteScope({ workerId: 'worker_one' })).toEqual({
       worker_id: 'worker_one',
@@ -80,20 +80,20 @@ describe('contextual pending notes', () => {
   it('omits the fetched-empty panel but keeps concise loading and safe failure visible', () => {
     const settled = renderPanel(empty, undefined, { jobId: 'job_one' });
     expect(settled).toContain('Notes history');
-    expect(settled).not.toContain('Pending notes');
+    expect(settled).not.toContain('Open notes');
     const loading = renderPanel();
-    expect(loading).toContain('Pending notes');
-    expect(loading).toContain('role="status"><span class="visually-hidden">Loading pending notes</span>');
+    expect(loading).toContain('Open notes');
+    expect(loading).toContain('role="status"><span class="visually-hidden">Loading open notes</span>');
     expect(loading).not.toContain('Loading…');
     const failed = renderPanel(undefined, new Error('PRIVATE_RAW_ERROR'));
-    expect(failed).toContain('Pending notes');
+    expect(failed).toContain('Open notes');
     expect(failed).toContain('role="alert"');
     expect(failed).not.toContain('PRIVATE_RAW_ERROR');
     expect(failed).toContain('View all notes and history');
   });
   it('offers Load more only when more notes are waiting', () => {
     expect(renderPanel({ items: [note], has_more: true, cursor: 'cursor_next' })).toContain(
-      '>Load more pending notes</button>',
+      '>Load more open notes</button>',
     );
     expect(renderPanel({ items: [note], has_more: false })).not.toContain('Load more');
     expect(renderPanel(undefined, new Error('PRIVATE_RAW_ERROR'))).not.toContain('Load more');
@@ -116,7 +116,7 @@ describe('contextual pending notes', () => {
     expect(html).toContain('href="/projects/project_one/notes/note_one"');
     expect(html).toContain('Read note');
     expect(html).toContain('status=all&amp;worker_id=worker_one');
-    expect(html).toContain('>Load more pending notes</button>');
+    expect(html).toContain('>Load more open notes</button>');
     expect(html).not.toMatch(/Worker selector|Job selector|Revision|include_assigned_jobs|<script/u);
     expect(html.replace(/<[^>]*>/gu, '')).not.toContain('worker_one');
     const job = renderPanel({ items: [{ ...note, worker_id: '', job_id: 'job_one' }], has_more: false }, undefined, {

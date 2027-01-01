@@ -9,7 +9,7 @@ import type { Worker, WorkerRetirement } from './types';
 
 const blockerNames = {
   jobs: ['unfinished job', 'unfinished jobs'],
-  notes: ['pending note', 'pending notes'],
+  notes: ['open note', 'open notes'],
   messages: ['message to forward', 'messages to forward'],
 };
 export function RetirementBlockers({ value, home }: { value: WorkerRetirement; home: string }) {
@@ -37,8 +37,8 @@ export function RetirementBlockers({ value, home }: { value: WorkerRetirement; h
         {value.retired
           ? 'Retired. Existing history is retained.'
           : value.can_retire
-            ? 'No unfinished jobs or pending notes block retirement.'
-            : 'Reassign or close unfinished jobs and resolve or reassign pending notes before retiring this worker.'}
+            ? 'No unfinished jobs or open notes block retirement.'
+            : 'Reassign or close unfinished jobs and resolve or reassign open notes before retiring this worker.'}
       </p>
       {groups.length > 0 && (
         <ul>

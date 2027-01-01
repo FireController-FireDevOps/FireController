@@ -246,9 +246,17 @@ try {
   // Each stream request's resume cursor, to prove reconnects continue exactly
   // where the last snapshot left off instead of skipping or replaying events.
   const metadataCursors = [];
-  const snapshotCursor = path => page.waitForResponse(response =>
-    response.request().method() === 'GET' && new URL(response.url()).pathname === path && response.status() === 200)
-    .then(response => response.json()).then(value => value.event_cursor);
+  // Read the next snapshot on its way to the page: after a navigation the
+  // browser can drop a response's body before the test reads it.
+  const snapshotCursor = path => new Promise((resolve, reject) => {
+    page.route(url => url.pathname === path, async route => {
+      if (route.request().method() !== 'GET') { await route.fallback(); return; }
+      const answer = await route.fetch();
+      if (answer.status() === 200) resolve((await answer.json()).event_cursor);
+      else reject(new Error('snapshot refused'));
+      await route.fulfill({response:answer});
+    }, {times:1}).catch(reject);
+  });
   let deliveryReads = 0, jobBriefReads = 0, jobArchiveReads = 0, reviewRunReads = 0;
   let reviewAttemptReads = 0, reviewPullReads = 0, reviewOperationReads = 0;
   let presenceReads = 0, presenceFinished = 0, presenceResponses = 0, presenceHTTPStatus = 0, presenceFailed = 0, presenceHeaderErrors = 0, contactHistoryReads = 0;
@@ -866,7 +874,7 @@ try {
   const emptyWorkerHistory = page.getByRole('link', {name:'All notes', exact:true});
   await emptyWorkerHistory.waitFor();
   checkpoint = 'worker-history-empty';
-  need(await page.getByRole('region', {name:'Pending notes', exact:true}).count() === 0 && noteArchiveReads === 0);
+  need(await page.getByRole('region', {name:'Open notes', exact:true}).count() === 0 && noteArchiveReads === 0);
   need(await emptyWorkerHistory.getAttribute('href') === home + '/notes?worker_id=' + config.worker + '&status=all');
   const workerArchive = page.waitForResponse(value => value.request().method() === 'GET' && new URL(value.url()).pathname === prefix + '/notes' && new URL(value.url()).searchParams.get('status') === 'all' && new URL(value.url()).searchParams.get('limit') === '20' && !new URL(value.url()).searchParams.has('cursor') && new URL(value.url()).searchParams.get('worker_id') === config.worker);
   checkpoint = 'worker-history-open';
@@ -896,7 +904,7 @@ try {
   await page.getByText('Live note detail <literal> updated', {exact:true}).waitFor();
 
   beginPhase('contextual-notes');
-  const pendingPanel = page.getByRole('region', {name:'Pending notes', exact:true});
+  const pendingPanel = page.getByRole('region', {name:'Open notes', exact:true});
   const archiveReadsBeforeEmptyJob = noteArchiveReads;
   await openTab(page, 'Jobs');
   await page.getByRole('link', {name:'Live job detail updated', exact:true}).click();
@@ -1929,11 +1937,12 @@ try {
   let committed, releaseSend;
   const committedSend = new Promise(resolve=>{committed=resolve;});
   const releaseResponse = new Promise(resolve=>{releaseSend=resolve;});
-  let originalWire, retryWire, heldReceipt;
+  let originalWire, retryWire, heldReceipt, retryReceipt;
   await page.route(config.origin+prefix+'/messages',async route=>{
     if (route.request().method()!=='POST') {await route.continue();return;}
     const wire={key:route.request().headers()['idempotency-key'],body:route.request().postData(),worker:route.request().headers()['x-fc-worker']};
-    if (originalWire) {retryWire=wire;await route.continue();return;}
+    // Read the retry's answer here: the browser can drop the body before the test reads it.
+    if (originalWire) {retryWire=wire;const answer=await route.fetch();retryReceipt=await answer.json();await route.fulfill({response:answer});return;}
     originalWire=wire;
     const response=await route.fetch();
     need(response.status()===201);
@@ -1965,7 +1974,7 @@ try {
   const retryResponse=page.waitForResponse(r=>r.request().method()==='POST' && new URL(r.url()).pathname===prefix+'/messages');
   await retry.click();
   const recovered=await retryResponse;
-  need(recovered.status()===201 && (await recovered.json()).id===heldReceipt.id);
+  need(recovered.status()===201 && retryReceipt.id===heldReceipt.id);
   checkpoint = 'retry-identity';
   need(JSON.stringify(originalWire)===JSON.stringify(retryWire));
   checkpoint = 'conversation-body';
