@@ -18,7 +18,7 @@ Retained capture references are checked against the engine's canonical immutable
 
 ## Storage schema
 
-The daemon serves the current SQLite catalog at user version 8. Backup creation, inspection and inactive restore verify that version and the current catalog of each installed domain. Every table, index and trigger must match the current layout exactly.
+The daemon serves the current SQLite catalog at user version 8. Backup creation, inspection and inactive restore verify that version and the current catalog of each installed domain. Every table, index and trigger must match the current layout exactly. A missing metadata table makes the backup invalid. Check its presence before reading domain stamps.
 
 The daemon opens only databases with the current layout and [converts no older one](hosting.md#databases-from-older-versions). Backup inspection and restore compare the whole catalog the same way, are read-only with respect to the source bundle and perform no schema conversion.
 
