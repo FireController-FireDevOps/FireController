@@ -185,7 +185,14 @@ OR (o.state='held' AND EXISTS(SELECT 1 FROM review_execution_reservations r WHER
 	} else if count > 0 {
 		return "review_evidence_pending", nil
 	}
-	// Closing a lane does not settle a Hosted review someone else asked for.
+	// Closing a lane does not settle a CLI review that stopped early but saved findings. It has no
+	// completed-round proof, so closing its lane would otherwise hide them.
+	if err := tx.QueryRowContext(ctx, undecidedPartialCLI, projectID, number).Scan(&active); err != nil {
+		return "", err
+	} else if active {
+		return "review_evidence_pending", nil
+	}
+	// Nor does it settle a Hosted review someone else asked for.
 	if pending, err := selectionExternalHostedPending(ctx, tx, projectID, project.RepositoryID, number); err != nil {
 		return "", err
 	} else if pending {

@@ -3,6 +3,7 @@ package reviewexec
 import (
 	"context"
 	"database/sql"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +15,11 @@ func recordPartialRoundCapture(t *testing.T, f *attemptFixture, usable, exitProv
 	t.Helper()
 	receipt := f.enqueue(t, attemptProject, "partial-round-op", "cli", 2, 1)
 	roundBind(t, f, receipt.ID)
+	return receipt.ID, recordPartialCapture(t, f, receipt, usable, exitProven)
+}
+
+func recordPartialCapture(t *testing.T, f *attemptFixture, receipt Receipt, usable, exitProven bool) string {
+	t.Helper()
 	a := f.start(t, attemptProject, receipt)
 	anchor := attemptAnchor(attemptProject, 2)
 	anchor.ParentSHA = anchor.BaseSHA
@@ -54,7 +60,7 @@ func recordPartialRoundCapture(t *testing.T, f *attemptFixture, usable, exitProv
 	if err != nil || op.State != "failed" || op.Reason != wantReason {
 		t.Fatalf("live settlement = %+v, %v; want failed/%s", op, err, wantReason)
 	}
-	return receipt.ID, evidence.ID
+	return evidence.ID
 }
 
 func TestFinalizedUsablePartialKeepsFindingsWithoutSpendingRound(t *testing.T) {
@@ -97,6 +103,36 @@ func TestFinalizedUsablePartialKeepsFindingsWithoutSpendingRound(t *testing.T) {
 	if err = ValidateRoundSnapshot(t.Context(), f.store.DB()); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// A CLI review that stopped early leaves no completed-round proof, so closing
+// its lane must not hide the findings it saved from the merge gate.
+func TestMergeGateHoldsForFindingsOfAnUnfinishedCLIReview(t *testing.T) {
+	f := attemptProjectionFixture(t, true)
+	assessmentPolicy(t, f, 1, []string{"cli"}, []string{})
+	receipt := f.enqueue(t, attemptProject, "partial-round-op", "cli", 2, 1)
+	evidence := recordPartialCapture(t, f, receipt, true, true)
+	zero := int64(0)
+	if _, err := f.e.ConfigureRoundControl(t.Context(), f.scope(t, attemptProject, f.admin, true), "close-partial-lane", 2, "cli",
+		RoundControlRequest{ExpectedRevision: &zero, Action: "close"}); err != nil {
+		t.Fatal(err)
+	}
+	project, err := f.e.MergeGateProject(t.Context(), attemptProject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	holds := func(want ...string) {
+		t.Helper()
+		got, err := f.e.MergeGateReviewReasons(t.Context(), project, 2)
+		if err != nil || !slices.Equal(got, want) {
+			t.Fatalf("merge gate reasons %v, want %v: %v", got, want, err)
+		}
+	}
+	holds("review_evidence_pending")
+	adjudicationDecide(t, f, evidence, "accept-partial", 0, 0, "accepted")
+	holds("review_evidence_pending")
+	adjudicationDecide(t, f, evidence, "reject-partial", 1, 0, "rejected")
+	holds()
 }
 
 func TestDiagnosticPartialWithMismatchedFindingCountDoesNotReserveRound(t *testing.T) {
