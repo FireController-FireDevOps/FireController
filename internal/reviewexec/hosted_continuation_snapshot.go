@@ -24,6 +24,7 @@ type hostedContinuation struct {
 }
 
 const continuationColumns = `root_attempt,project_id,root_operation,release_revision,capture_sha256,anchor_json,scheduling_revision,configuration_revision,policy_revision,accepted_sequence,not_before,coalesce(child_selection,''),coalesce(child_operation,'')`
+
 func scanContinuation(row interface{ Scan(...any) error }) (*hostedContinuation, error) {
 	c := new(hostedContinuation)
 	var revision, scheduling, configuration, policy, event any

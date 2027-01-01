@@ -5,8 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"strconv"
-
-	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
 // ValidateSnapshot checks all retained presentation bindings in the caller's

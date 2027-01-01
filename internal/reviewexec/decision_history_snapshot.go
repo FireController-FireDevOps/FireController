@@ -30,6 +30,7 @@ type SelectionDecision struct {
 	LastSeenAt         string                       `json:"last_seen_at"`
 	Occurrences        int64                        `json:"occurrences"`
 }
+
 func validSelectionDecision(d SelectionDecision) bool {
 	if d.Phase != "selection" && d.Phase != "automatic_plan" || !identifier.MatchString(d.Outcome) || len(d.Outcome) > 128 || d.Reason != "" && (!identifier.MatchString(d.Reason) || len(d.Reason) > 128) || d.SelectionID != "" && !validRunID(d.SelectionID) || d.SelectedPullNumber < 0 || d.SelectedPullNumber > 2147483647 || len(d.Candidates) > decisionCandidatesLimit {
 		return false

@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-
 )
 
 func insertImportFirstCapture(ctx context.Context, q interface {

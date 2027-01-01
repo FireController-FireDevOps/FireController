@@ -10,50 +10,9 @@ import (
 
 const Domain = "project_presentation"
 const SchemaVersion = 3
-	{Type: "index", Name: "active_worker_display_order", Table: "active_worker_display", SQL: `CREATE INDEX active_worker_display_order ON active_worker_display(project_id,lower(name),id)`},
-	{Type: "trigger", Name: "active_worker_display_create", Table: "workers", SQL: core.ProjectPresentationV3CreateTriggerSQL},
-	{Type: "trigger", Name: "active_worker_display_rename", Table: "workers", SQL: core.ProjectPresentationV3RenameTriggerSQL},
-	{Type: "trigger", Name: "active_worker_display_retire", Table: "worker_retirements", SQL: core.ProjectPresentationV3RetireTriggerSQL},
-	{Type: "trigger", Name: "active_worker_display_unretire", Table: "worker_retirements", SQL: core.ProjectPresentationV3UnretireTriggerSQL},
-}
 
 func EnsureSchema(ctx context.Context, store *core.Store) error {
 	return store.EnsureSchema(ctx, Domain)
-}
-	for _, object := range append(append([]core.SchemaObject(nil), presentationTables...), activeWorkerDisplaySchema...) {
-		var occupied bool
-		if err := reader.QueryRowContext(ctx, `SELECT EXISTS(
-			SELECT 1 FROM sqlite_schema WHERE name=? COLLATE NOCASE)`, object.Name).Scan(&occupied); err != nil {
-			return core.NormalizeStorageError(err)
-		}
-		if occupied {
-			return core.Fail("schema_invalid", "An uninstalled Presentation schema has a reserved object name.", 500)
-		}
-	}
-	return nil
-}
-	for _, objects := range [][]core.SchemaObject{presentationTables, activeWorkerDisplaySchema} {
-		if err := core.ValidateSchemaObjects(ctx, reader, Domain, objects, matchPresentationDDL); err != nil {
-			return err
-		}
-	}
-	return validateActiveWorkerDisplayObjects(ctx, reader)
-}
-	// The canonical table declares the only implicit index; the explicit
-	// ordering index is verified above. Additional attached objects can
-	// impose constraints or extend writes from ordinary worker operations.
-	var extras bool
-	if err := reader.QueryRowContext(ctx, `SELECT EXISTS(
-		SELECT 1 FROM sqlite_schema WHERE tbl_name='active_worker_display' COLLATE NOCASE
-		AND type IN ('index','trigger') AND NOT (
-			type='index' AND (sql IS NULL OR name='active_worker_display_order')
-		))`).Scan(&extras); err != nil {
-		return core.NormalizeStorageError(err)
-	}
-	if extras {
-		return core.Fail("schema_invalid", "Active worker display projection has unexpected schema objects.", 500)
-	}
-	return nil
 }
 
 // ValidateActiveWorkerDisplayRows requires an exact derived copy in both

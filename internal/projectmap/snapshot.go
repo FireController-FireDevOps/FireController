@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"strconv"
 )
+
 func validateEntryHistory(ctx context.Context, tx *sql.Tx, current Entry) error {
 	rows, err := tx.QueryContext(ctx, `SELECT `+entryRevisionColumns+` FROM project_map_entry_history WHERE project_id=? AND entry_id=? ORDER BY revision`, maxProjectMapIDBytes, maxEntryStampBytes, maxEntryBytes, current.ProjectID, current.ID)
 	if err != nil {
