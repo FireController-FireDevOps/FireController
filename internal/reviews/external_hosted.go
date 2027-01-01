@@ -12,9 +12,10 @@ import (
 	"strings"
 	"time"
 
+	"net/http"
+
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/publicsite"
-	"net/http"
 )
 
 var externalHostedIdentity = regexp.MustCompile(`^(?:run|publication):[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$`)
@@ -426,18 +427,6 @@ func ReadExternalHostedFinalizedRunProof(ctx context.Context, q HistoryQuery, pr
 func ExternalHostedFinalizedRunAccepted(ctx context.Context, q HistoryQuery, project string, pull int64, id string) (int64, error) {
 	proof, err := ReadExternalHostedFinalizedRunProof(ctx, q, project, pull, id)
 	return proof.Accepted, err
-}
-
-func HostedRequestTimeSchemaSQL() []string {
-	return []string{`CREATE TABLE review_hosted_request_times (
- project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
- run_id TEXT NOT NULL,
- pull_number INTEGER NOT NULL CHECK(pull_number>0),
- head_sha TEXT NOT NULL,
- source_run_id TEXT NOT NULL,
- requested_at TEXT NOT NULL,
- PRIMARY KEY(project_id,run_id)
-)`}
 }
 
 type requestTimeViewKey struct{}

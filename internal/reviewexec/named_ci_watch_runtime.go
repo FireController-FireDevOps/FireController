@@ -61,9 +61,6 @@ func (e *Engine) setNamedCIWatchReader(capability string, account int64, provide
 	e.namedCIWatches.readers[capability] = namedCIWatchReader{provider, existing.Fingerprint, account}
 }
 
-// NamedCIWatchEnabled reports whether any operator-selected reader was installed.
-func (e *Engine) NamedCIWatchEnabled() bool { return e.namedCIWatches != nil }
-
 func unavailableNamedCIWatch() error {
 	return core.Fail("named_ci_watch_unavailable", "Durable named CI watches are not enabled for this reader.", 409)
 }

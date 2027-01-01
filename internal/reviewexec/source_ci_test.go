@@ -91,9 +91,6 @@ func TestSourceCIOptionCoalescingFingerprintAndRestart(t *testing.T) {
 	}
 	_, err := f.e.EnqueueSourceRefresh(t.Context(), f.scope(t, attemptProject, f.writer, false), "plain", sourceCIRequest())
 	attemptCode(t, err, "idempotency_conflict")
-	if err = EnsureSourceRefreshSchema(t.Context(), f.store); err != nil {
-		t.Fatal(err)
-	}
 	got := refreshRead(t, f, plain.ID)
 	if got.IncludeCI || got.CI != nil || got.State != "queued" {
 		t.Fatal("restart changed the plain source operation", got)

@@ -6,20 +6,6 @@ import (
 	"errors"
 )
 
-// ImportIdentitySchemaSQL is the canonical project_map v4 identity index.
-func ImportIdentitySchemaSQL() string {
-	return `CREATE TABLE project_map_import_identities (
- project_id TEXT NOT NULL,
- source_key TEXT NOT NULL,
- item_key TEXT NOT NULL,
- entry_id TEXT NOT NULL,
- PRIMARY KEY(project_id,source_key,item_key),
- UNIQUE(project_id,entry_id),
- FOREIGN KEY(project_id,source_key) REFERENCES project_map_import_sources(project_id,source_key) ON DELETE CASCADE,
- FOREIGN KEY(project_id,entry_id) REFERENCES project_map_entries(project_id,id) ON DELETE CASCADE
- );`
-}
-
 const insertImportIdentity = `INSERT INTO project_map_import_identities(project_id,source_key,item_key,entry_id) VALUES(?,?,?,?)`
 
 // SQLite measures CAST(TEXT AS BLOB) in the database encoding. Keep SQL
@@ -56,21 +42,6 @@ func decodeImportIdentity(row rowScanner) (string, bool, error) {
 		return "", false, unavailable()
 	}
 	return id.String, true, nil
-}
-
-// ImportMembershipSchemaSQL is the v6 witness derived from the first canonical
-// source-history occurrence. It has no dependency on the mutable import catalog.
-func ImportMembershipSchemaSQL() string {
-	return `CREATE TABLE project_map_import_membership (
- project_id TEXT NOT NULL,
- source_key TEXT NOT NULL,
- item_key TEXT NOT NULL,
- entry_id TEXT NOT NULL,
- source_revision INTEGER NOT NULL CHECK(source_revision>=1),
- PRIMARY KEY(project_id,source_key,item_key),
- UNIQUE(project_id,entry_id),
- FOREIGN KEY(project_id,source_key,source_revision) REFERENCES project_map_import_history(project_id,source_key,revision) ON DELETE CASCADE
- );`
 }
 
 const insertImportMembership = `INSERT INTO project_map_import_membership(project_id,source_key,item_key,entry_id,source_revision) VALUES(?,?,?,?,?)`

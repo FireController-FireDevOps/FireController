@@ -1,14 +1,15 @@
 package backup
 
 import (
-	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
-	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
-	"github.com/FireController-FireDevOps/FireController/internal/reviewruntime"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewruntime"
 )
 
 func TestHostedWaitCanonicalBackupRestore(t *testing.T) {

@@ -11,9 +11,6 @@ import (
 func TestHostedReplyWaitProjectionOrdersEqualCreationByID(t *testing.T) {
 	f := newAttemptFixture(t)
 	f.configure(t, attemptProject, "test-capability", 0, false)
-	if err := EnsureRetainedReviewSchema(t.Context(), f.store); err != nil {
-		t.Fatal(err)
-	}
 	o := f.enqueue(t, attemptProject, "equal-time-wait", "hosted", 2, 1)
 	attempt := f.start(t, attemptProject, o)
 	if _, err := f.e.Advance(t.Context(), attemptProject, attempt.ID, attempt.Revision, "held", HostedReplyWaitReason, ""); err != nil {
@@ -127,9 +124,6 @@ func TestHostedReplyWaitPositiveDeadline(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newAttemptFixture(t)
 			f.configure(t, attemptProject, "test-capability", 0, false)
-			if err := EnsureRetainedReviewSchema(t.Context(), f.store); err != nil {
-				t.Fatal(err)
-			}
 			o := f.enqueue(t, attemptProject, "deadline-wait", "hosted", 2, 1)
 			a := f.start(t, attemptProject, o)
 			if _, err := f.e.Advance(t.Context(), attemptProject, a.ID, a.Revision, "held", HostedReplyWaitReason, ""); err != nil {

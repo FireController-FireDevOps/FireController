@@ -22,7 +22,7 @@ func BenchmarkCurrentSummaryAttemptPreparation(b *testing.B) {
 	if err := EnsureSchema(ctx, store); err != nil {
 		b.Fatal(err)
 	}
-	query := currentSummaryAttemptQuery(summaryAttemptColumns)
+	query := currentSummaryAttemptQuery
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		statement, err := store.DB().PrepareContext(ctx, query)
@@ -37,47 +37,45 @@ func BenchmarkCurrentSummaryAttemptPreparation(b *testing.B) {
 
 func TestCurrentSummaryAttemptLookupUsesBoundedIndexes(t *testing.T) {
 	f := currentSummaryGuardFixture(t)
-	for _, columns := range []string{summaryAttemptColumns, summaryAttemptColumnsV7 + `,''`} {
-		rows, err := f.store.DB().QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+currentSummaryAttemptQuery(columns), f.project, 1, "cli")
-		if err != nil {
+	rows, err := f.store.DB().QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+currentSummaryAttemptQuery, f.project, 1, "cli")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var plan strings.Builder
+	for rows.Next() {
+		var id, parent, unused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+			rows.Close()
 			t.Fatal(err)
 		}
-		var plan strings.Builder
-		for rows.Next() {
-			var id, parent, unused int
-			var detail string
-			if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
-				rows.Close()
-				t.Fatal(err)
-			}
-			plan.WriteString(detail)
-			plan.WriteByte('\n')
-		}
-		err = rows.Err()
-		rows.Close()
-		if err != nil {
-			t.Fatal(err)
-		}
-		text := plan.String()
-		for alias, identity := range map[string]string{
-			"o": "(project_id=? AND pull_number=? AND channel=?)",
-			"c": "(project_id=? AND source=? AND source_attempt_id=?)",
-			"m": "(project_id=? AND source=? AND source_attempt_id=? AND start_revision=?)",
-			"v": "(project_id=? AND source=? AND source_attempt_id=? AND version_revision=?)",
-		} {
-			found := false
-			for _, line := range strings.Split(text, "\n") {
-				if strings.Contains(line, "SEARCH "+alias+" USING INDEX ") && strings.Contains(line, identity) && (alias != "o" || strings.Contains(line, "review_current_attempt_order_latest")) {
-					found = true
-				}
-			}
-			if !found {
-				t.Fatalf("winner query lost full indexed identity for %s %s:\n%s", alias, identity, text)
+		plan.WriteString(detail)
+		plan.WriteByte('\n')
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := plan.String()
+	for alias, identity := range map[string]string{
+		"o": "(project_id=? AND pull_number=? AND channel=?)",
+		"c": "(project_id=? AND source=? AND source_attempt_id=?)",
+		"m": "(project_id=? AND source=? AND source_attempt_id=? AND start_revision=?)",
+		"v": "(project_id=? AND source=? AND source_attempt_id=? AND version_revision=?)",
+	} {
+		found := false
+		for _, line := range strings.Split(text, "\n") {
+			if strings.Contains(line, "SEARCH "+alias+" USING INDEX ") && strings.Contains(line, identity) && (alias != "o" || strings.Contains(line, "review_current_attempt_order_latest")) {
+				found = true
 			}
 		}
-		if strings.Contains(text, "SCAN ") || strings.Contains(text, "TEMP B-TREE") {
-			t.Fatalf("winner query scans or sorts retained history:\n%s", text)
+		if !found {
+			t.Fatalf("winner query lost full indexed identity for %s %s:\n%s", alias, identity, text)
 		}
+	}
+	if strings.Contains(text, "SCAN ") || strings.Contains(text, "TEMP B-TREE") {
+		t.Fatalf("winner query scans or sorts retained history:\n%s", text)
 	}
 }
 

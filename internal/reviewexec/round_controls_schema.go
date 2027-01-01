@@ -1,16 +1,6 @@
 package reviewexec
 
-import (
-	"context"
-
-	"github.com/FireController-FireDevOps/FireController/internal/core"
-)
-
-// EnsureRoundSchema installs explicit additional-round accounting. It never
-// derives grants or completion credit from existing execution/imported history.
-func EnsureRoundSchema(ctx context.Context, store *core.Store) error {
-	return store.EnsureSchemaVersion(ctx, "review_rounds", roundSchemaVersion, RoundSchemaSQL(), nil)
-}
+import ()
 
 const roundSchemaVersion = 6
 

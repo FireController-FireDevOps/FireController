@@ -10,12 +10,7 @@ import (
 // ValidateSnapshot checks retained logical bindings during operator backup and
 // inspection. Ordinary map reads never scan archives. The caller owns a single
 // read transaction and schema/foreign-key validation.
-const editorialLegacyIndexDDL = `CREATE INDEX project_map_entries_editorial_order ON project_map_entries(project_id,archived,COALESCE(json_extract(state_json,'$.position'),0),id);`
-
 func ValidateSnapshot(ctx context.Context, tx *sql.Tx) error {
-	if err := validateSectionSchema(ctx, tx); err != nil {
-		return err
-	}
 	rows, err := tx.QueryContext(ctx, `SELECT project_id,id FROM project_map_entries ORDER BY project_id,id`)
 	if err != nil {
 		return err
@@ -170,85 +165,6 @@ func validateJobHistory(ctx context.Context, tx *sql.Tx, project, job string) er
 	}
 	if count != current.Revision || last.WorkstreamID != current.WorkstreamID || last.WorkstreamTitle != current.WorkstreamTitle {
 		return unavailable()
-	}
-	return nil
-}
-
-// The v3 CHECK and expression index are required for restored section writes
-// and bounded editorial reads. Keep their authority with the migration DDL;
-// the backup inventory independently validates columns, keys and foreign keys.
-func validateSectionSchema(ctx context.Context, tx *sql.Tx) error {
-	version, err := readImportSchemaVersion(ctx, tx)
-	if err != nil {
-		return err
-	}
-	if err := ValidateImportLatestOccurrenceCatalog(ctx, tx, version); err != nil {
-		return err
-	}
-	if err := ValidateSectionCatalog(ctx, tx, version); err != nil {
-		return err
-	}
-	if version >= 9 {
-		ok, err := mapSchemaDefinitionMatches(ctx, tx, "project_map_import_source_proofs", "table", ImportSourceProofSchemaSQL())
-		if err != nil {
-			return err
-		}
-		if !ok {
-			return unavailable()
-		}
-	}
-	if version >= 10 {
-		if err := requireImportFirstCaptureTable(ctx, tx); err != nil {
-			return err
-		}
-	}
-	if version >= 11 {
-		return requireImportInitialCaptureTable(ctx, tx)
-	}
-	return nil
-}
-
-// ValidateSectionCatalog checks the version-selected section table and editorial
-// index without scanning retained rows. Inactive-copy activation uses the same
-// catalog proof as snapshot validation before allowing writes.
-func ValidateSectionCatalog(ctx context.Context, q mapSchemaReader, version int) error {
-	if version < 3 {
-		return nil
-	}
-	index := editorialLegacyIndexDDL
-	if version >= 8 {
-		index = editorialIndexDDL
-	}
-	for _, object := range []struct{ name, kind, sql string }{
-		{"project_map_entries", "table", mapEntriesSectionDDL()},
-		{"project_map_entries_editorial_order", "index", index},
-	} {
-		ok, err := mapSchemaDefinitionMatches(ctx, q, object.name, object.kind, object.sql)
-		if err != nil {
-			return err
-		}
-		if !ok {
-			return unavailable()
-		}
-	}
-	// The authenticated table DDL declares only its primary key as unique.
-	// A separate unique constraint can reject future writes even when all
-	// retained entries are consistent. Non-unique lookup indexes are harmless.
-	extraUnique, err := mapExtraUnique(ctx, q, "project_map_entries")
-	if err != nil {
-		return err
-	}
-	if extraUnique {
-		return unavailable()
-	}
-	if version >= 12 {
-		extraUnique, err := mapExtraUnique(ctx, q, "project_map_entry_history")
-		if err != nil {
-			return err
-		}
-		if extraUnique {
-			return unavailable()
-		}
 	}
 	return nil
 }

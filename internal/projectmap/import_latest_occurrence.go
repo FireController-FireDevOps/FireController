@@ -6,25 +6,6 @@ import (
 	"errors"
 )
 
-// ImportLatestOccurrenceSchemaSQL defines the v12 witness derived from
-// canonical source history, independently of live mappings and approvals.
-func ImportLatestOccurrenceSchemaSQL() string {
-	return `CREATE TABLE project_map_import_latest_occurrences (
- project_id TEXT NOT NULL,
- source_key TEXT NOT NULL,
- item_key TEXT NOT NULL,
- source_revision INTEGER NOT NULL CHECK(typeof(source_revision)='integer' AND source_revision>=1),
- PRIMARY KEY(project_id,source_key,item_key),
- FOREIGN KEY(project_id,source_key,source_revision) REFERENCES project_map_import_history(project_id,source_key,revision) ON DELETE CASCADE
- );`
-}
-
-// ImportLatestOccurrenceSourceRevisionIndexSchemaSQL defines the bounded
-// source revision seek used to detect retained evidence ahead of a source head.
-func ImportLatestOccurrenceSourceRevisionIndexSchemaSQL() string {
-	return `CREATE INDEX project_map_import_latest_occurrence_source_revision ON project_map_import_latest_occurrences(project_id,source_key,source_revision)`
-}
-
 const importLatestOccurrenceColumns = `CASE WHEN typeof(source_revision)='integer' AND source_revision>=1 THEN source_revision END`
 
 func readImportLatestOccurrence(ctx context.Context, q importIdentityReader, project, source, item string) (int64, bool, error) {

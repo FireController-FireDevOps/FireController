@@ -115,48 +115,6 @@ func historyOwnerCoverageQueryAtFloor(table, floor string) string {
 SELECT 1 FROM visibility WHERE children>0 AND parents=0 LIMIT 1`
 }
 
-// ReviewSizeCompletionLayout checks exact additive objects without changing
-// the independent v4–v15 history definitions. Backup calls this with the
-// retained reviews version and separately validates the interval contents.
-func ReviewSizeCompletionLayout(ctx context.Context, q HistoryQuery, required bool) error {
-	incompatible := func() error {
-		return core.Fail("schema_incompatible", "The retained review size witness does not match its schema version.", 500)
-	}
-	for _, ddl := range ReviewSizeCompletionSchemaSQL() {
-		parts := strings.Fields(ddl)
-		kind, name := strings.ToLower(parts[1]), parts[2]
-		if kind == "unique" {
-			kind, name = "index", parts[3]
-		}
-		var actualKind, actualDDL string
-		var matches int
-		err := q.QueryRowContext(ctx, `SELECT type,CASE WHEN length(CAST(sql AS BLOB))<=4096 THEN sql ELSE '' END,
- COUNT(*) OVER () FROM sqlite_schema WHERE name=? COLLATE NOCASE LIMIT 1`, name).Scan(&actualKind, &actualDDL, &matches)
-		if errors.Is(err, sql.ErrNoRows) && !required {
-			continue
-		}
-		if errors.Is(err, sql.ErrNoRows) {
-			return incompatible()
-		}
-		if err != nil {
-			return err
-		}
-		if !required || matches != 1 || kind != actualKind || reviewSchemaDefinition(ddl) != reviewSchemaDefinition(actualDDL) {
-			return incompatible()
-		}
-	}
-	var unexpected bool
-	if err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE tbl_name='review_size_completions' COLLATE NOCASE
- AND sql IS NOT NULL AND NOT ((type='table' AND name='review_size_completions')
- OR (type='index' AND name IN ('review_size_completions_open','review_size_completions_ended'))))`).Scan(&unexpected); err != nil {
-		return err
-	}
-	if unexpected {
-		return incompatible()
-	}
-	return nil
-}
-
 // ValidateReviewSizeCompletion proves the retained sparse result from the
 // authoritative membership edges, without using the writer's state machine.
 // For a given pull, the visible-owner count and eligible-run count are

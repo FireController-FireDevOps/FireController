@@ -14,16 +14,6 @@ const removeRoundExternalLedger = `DROP TABLE review_round_external_members; DRO
 
 func lowerRoundTaper(t *testing.T, f *restoreFixture) {
 	t.Helper()
-	before := backupRows(t, f.store.DB())
-	if err := reviewexec.EnsureRoundSchema(t.Context(), f.store); err != nil {
-		t.Fatal("upgrade populated round schema", err)
-	}
-	after := backupRows(t, f.store.DB())
-	for table, rows := range before {
-		if table != "metadata" && after[table] != rows {
-			t.Fatal("schema upgrade changed retained rows", table)
-		}
-	}
 	e, err := reviewexec.New(f.store, []reviewexec.Capability{
 		{ID: "restore-cap", Provider: "coderabbit", Account: "fixture-account", Channels: []string{"hosted"}, Fingerprint: strings.Repeat("f", 64)},
 		{ID: "bundle-cli", Provider: "coderabbit", Account: "cli-account", Channels: []string{"cli"}},

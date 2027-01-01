@@ -1,17 +1,6 @@
 package reviewexec
 
-import (
-	"context"
-	"database/sql"
-	"github.com/FireController-FireDevOps/FireController/internal/core"
-)
-
-func EnsureFrontSchema(ctx context.Context, store *core.Store) error {
-	if err := store.EnsureSchema(ctx, "review_fronts", FrontSchemaSQL()); err != nil {
-		return err
-	}
-	return store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error { return validateFrontDefinition(ctx, tx) })
-}
+import ()
 
 // FrontSchemaSQL is independent canonical DDL for the optional current cache.
 func FrontSchemaSQL() []string {

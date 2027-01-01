@@ -7,24 +7,6 @@ import (
 	"errors"
 )
 
-// TreeNodeTable defines one immutable record per content-addressed subtree.
-// The explicit edges permit indexed orphan collection without parsing blobs.
-const TreeNodeTable = `CREATE TABLE review_active_queue_nodes (
- project_id TEXT NOT NULL REFERENCES projects(id),
- id BLOB NOT NULL CHECK(typeof(id)='blob' AND length(id)=32),
- left_id BLOB,
- right_id BLOB,
- contents BLOB NOT NULL CHECK(typeof(contents)='blob' AND length(contents) BETWEEN 81 AND 1105),
- PRIMARY KEY(project_id,id),
- FOREIGN KEY(project_id,left_id) REFERENCES review_active_queue_nodes(project_id,id),
- FOREIGN KEY(project_id,right_id) REFERENCES review_active_queue_nodes(project_id,id),
- CHECK(left_id IS NULL OR (typeof(left_id)='blob' AND length(left_id)=32)),
- CHECK(right_id IS NULL OR (typeof(right_id)='blob' AND length(right_id)=32))
-) WITHOUT ROWID`
-
-const TreeLeftIndex = `CREATE INDEX review_active_queue_nodes_left ON review_active_queue_nodes(project_id,left_id) WHERE left_id IS NOT NULL`
-const TreeRightIndex = `CREATE INDEX review_active_queue_nodes_right ON review_active_queue_nodes(project_id,right_id) WHERE right_id IS NOT NULL`
-
 type TreeQuery interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }
@@ -110,25 +92,6 @@ func (s SQLTree) Put(id NodeID, n Node) error {
 	}
 	return nil
 }
-
-const TreeRootsTable = `CREATE TABLE review_active_queue_roots (
- project_id TEXT NOT NULL,
- version_id TEXT NOT NULL,
- root_id BLOB,
- PRIMARY KEY(project_id,version_id),
- FOREIGN KEY(project_id,version_id) REFERENCES review_active_queue_versions(project_id,id) ON DELETE CASCADE,
- FOREIGN KEY(project_id,root_id) REFERENCES review_active_queue_nodes(project_id,id),
- CHECK(root_id IS NULL OR (typeof(root_id)='blob' AND length(root_id)=32))
-) WITHOUT ROWID`
-
-const TreeRootIndex = `CREATE INDEX review_active_queue_roots_node ON review_active_queue_roots(project_id,root_id) WHERE root_id IS NOT NULL`
-
-const TreeGCTable = `CREATE TABLE review_active_queue_node_gc (
- project_id TEXT NOT NULL,
- node_id BLOB NOT NULL,
- PRIMARY KEY(project_id,node_id),
- FOREIGN KEY(project_id,node_id) REFERENCES review_active_queue_nodes(project_id,id)
-) WITHOUT ROWID`
 
 // RootID decodes SQLite's nullable root pointer without accepting an encoded
 // zero sentinel as a real reachable identifier.
