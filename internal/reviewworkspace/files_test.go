@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -412,7 +413,7 @@ func TestCoversChangedFilesStrictClaimsAndCompleteRawFastPath(t *testing.T) {
 	if covered, err := m.CoversChangedFiles(ctx, w, raw); err == nil || covered {
 		t.Fatal("cancelled coverage accepted")
 	}
-	if status, err := m.QualifyChangedFileCoverage(ctx, w, raw); err == nil || status != reviewworkspace.ChangedFileCoverageUnavailable {
+	if status, err := m.QualifyChangedFileCoverage(ctx, w, raw); err == nil || status != reviewworkspace.ChangedFileCoverageUnavailable || !reviewworkspace.IsOperationalError(err) || !errors.Is(err, context.Canceled) {
 		t.Fatal("cancelled comparison did not report unavailable proof", status, err)
 	}
 	if covered, err := m.CoversChangedFiles(nil, w, raw); err == nil || covered {

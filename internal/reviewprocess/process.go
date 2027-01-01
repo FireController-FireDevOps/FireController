@@ -97,6 +97,7 @@ type Runner struct {
 	permits         map[workspaceKey]*usagePermit
 	usageGeneration map[workspaceKey]uint64
 	nextGeneration  uint64
+	nextCheck       uint64            // provider process start order, including retries
 	refusedAt       map[string]uint64 // latest refused check per repository
 	usageTimeout    time.Duration
 	now             func() time.Time
@@ -106,6 +107,7 @@ type Runner struct {
 }
 
 type usagePermit struct {
+	check     uint64
 	workspace workspaceKey
 	issued    time.Time
 }
@@ -217,7 +219,8 @@ func (r *Runner) Usage(ctx context.Context, workspace reviewworkspace.Workspace,
 	if commandCtx.Err() != nil {
 		return Usage{}, processError("usage_unavailable", false)
 	}
-	usage, err := r.readUsage(commandCtx, workspace, expectedRepository, expectedOrganization)
+	var check uint64
+	usage, err := r.readUsage(commandCtx, workspace, expectedRepository, expectedOrganization, &check)
 	var failure *Error
 	if errors.As(err, &failure) && failure.FailureStage == FailureStageLookupFailed {
 		// Both reads share the operator's original allowance-check deadline.
@@ -227,7 +230,7 @@ func (r *Runner) Usage(ctx context.Context, workspace reviewworkspace.Workspace,
 		case <-timer.C:
 			if commandCtx.Err() == nil {
 				if verifyErr := r.manager.Verify(commandCtx, workspace); verifyErr == nil {
-					usage, err = r.readUsage(commandCtx, workspace, expectedRepository, expectedOrganization)
+					usage, err = r.readUsage(commandCtx, workspace, expectedRepository, expectedOrganization, &check)
 				} else if commandCtx.Err() == nil {
 					return Usage{}, processError("source_changed", false)
 				}
@@ -246,7 +249,7 @@ func (r *Runner) Usage(ctx context.Context, workspace reviewworkspace.Workspace,
 		}
 		if errors.As(err, &failure) && failure.billingActive {
 			r.mu.Lock()
-			r.dropOlderPermits(key, generation)
+			r.dropOlderPermits(key, check)
 			r.mu.Unlock()
 		}
 		return Usage{}, err
@@ -265,15 +268,15 @@ func (r *Runner) Usage(ctx context.Context, workspace reviewworkspace.Workspace,
 	// Negative allowance is retained by callers too, so it must share the
 	// same latest-query fence as a positive one-use permit.
 	if usage.Remaining == 0 {
-		r.dropOlderPermits(key, generation)
+		r.dropOlderPermits(key, check)
 		return usage, processError("rate_limited", false)
 	}
 	// A later check of this repository may have been refused while this older one
 	// was still being answered.
-	if generation < r.refusedAt[key.repositoryCanonical] {
+	if check < r.refusedAt[key.repositoryCanonical] {
 		return Usage{}, processError("usage_unavailable", false)
 	}
-	r.permits[key] = &usagePermit{workspace: key, issued: r.now()}
+	r.permits[key] = &usagePermit{workspace: key, check: check, issued: r.now()}
 	return usage, nil
 }
 
@@ -281,18 +284,19 @@ func (r *Runner) Usage(ctx context.Context, workspace reviewworkspace.Workspace,
 // the repository, so a check that refuses them also withdraws the unused permits
 // that other workspaces of that repository got from earlier checks. Earlier
 // checks still being answered may not issue one either.
-func (r *Runner) dropOlderPermits(key workspaceKey, generation uint64) {
-	r.refusedAt[key.repositoryCanonical] = max(r.refusedAt[key.repositoryCanonical], generation)
-	for other := range r.permits {
-		if other.repositoryCanonical == key.repositoryCanonical && r.usageGeneration[other] < generation {
+func (r *Runner) dropOlderPermits(key workspaceKey, check uint64) {
+	r.refusedAt[key.repositoryCanonical] = max(r.refusedAt[key.repositoryCanonical], check)
+	for other, permit := range r.permits {
+		if other.repositoryCanonical == key.repositoryCanonical && permit.check < check {
 			delete(r.permits, other)
 			delete(r.usageGeneration, other)
 		}
 	}
 }
 
-func (r *Runner) readUsage(ctx context.Context, workspace reviewworkspace.Workspace, repository, organization string) (Usage, error) {
+func (r *Runner) readUsage(ctx context.Context, workspace reviewworkspace.Workspace, repository, organization string, check *uint64) (Usage, error) {
 	result := r.run(ctx, workspace.Directory, []string{"usage", "--agent"}, maxUsageOutput, maxErrorOutput)
+	*check = result.check
 	if result.err == nil && result.capture.Started && (result.capture.ExitCode == 0 || result.capture.ExitCode == 1) {
 		usage, err := parseUsage(result.capture.Stdout, repository, organization)
 		if errors.Is(err, errUsageLookupFailed) {
@@ -383,6 +387,7 @@ func (r *Runner) ReviewWithStart(ctx context.Context, workspace reviewworkspace.
 }
 
 type runResult struct {
+	check   uint64
 	capture Capture
 	err     error
 }
@@ -396,9 +401,6 @@ var errPermitWithdrawn = errors.New("review permit withdrawn")
 // Keep an unused permit revocable during HOME and pipe preparation. Only
 // process creation itself must be serialized with a concurrent refusal.
 func (r *Runner) start(command *exec.Cmd, permit *usagePermit) error {
-	if permit == nil {
-		return command.Start()
-	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	key := permit.workspace
@@ -447,7 +449,19 @@ func (r *Runner) runWithPermit(ctx context.Context, directory string, args []str
 	defer errRead.Close()
 	defer errWrite.Close()
 	command.Stdout, command.Stderr = outWrite, errWrite
-	if err := r.start(command, permit); err != nil {
+	var check uint64
+	if permit == nil {
+		// Workspace generations order calls. Repository allowance orders
+		// provider checks, since verification or a retry can reverse them.
+		r.mu.Lock()
+		r.nextCheck++
+		check = r.nextCheck
+		err = command.Start()
+		r.mu.Unlock()
+	} else {
+		err = r.start(command, permit)
+	}
+	if err != nil {
 		return runResult{capture: Capture{Stdout: out.Bytes(), Stderr: stderr.Bytes(), ExitCode: -1}, err: err}
 	}
 	// The child now holds its own writer descriptors. Any later EOF must
@@ -494,7 +508,7 @@ func (r *Runner) runWithPermit(ctx context.Context, directory string, args []str
 		return runResult{capture: capture, err: errOutputOrProcess}
 	}
 	clean = capture.Exited
-	return runResult{capture: capture}
+	return runResult{capture: capture, check: check}
 }
 
 // Closing our read handles on timeout or cancellation unblocks the copies;

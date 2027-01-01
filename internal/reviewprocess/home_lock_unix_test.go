@@ -125,3 +125,40 @@ func TestSharedLoginLeaseRejectsLinkedLock(t *testing.T) {
 		t.Fatalf("link target changed: %q %v", data, err)
 	}
 }
+
+func TestCompletedRunRemovesReadOnlyHomeDirectories(t *testing.T) {
+	root, shared := t.TempDir(), t.TempDir()
+	r := Runner{homeRoot: root, home: shared}
+	_, release, err := r.prepareHome()
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil || len(entries) != 1 {
+		t.Fatal("missing run home", err)
+	}
+	dir := filepath.Join(root, entries[0].Name(), ".coderabbit")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "stats"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(shared, filepath.Join(dir, "link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(shared, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	release(false, true)
+	if entries, err := os.ReadDir(root); err != nil || len(entries) != 0 {
+		t.Error("completed home was retained", err)
+	}
+	if info, err := os.Stat(shared); err != nil || info.Mode().Perm() != 0o750 {
+		t.Error("shared directory changed", err)
+	}
+}

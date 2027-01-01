@@ -60,6 +60,24 @@ type runHome struct {
 	linked map[string]bool
 }
 
+// removeRunHome runs only after the owned processes have stopped. If a
+// read-only directory blocked removal, restore access to directories only.
+// WalkDir does not descend into links, including links to the shared home.
+func removeRunHome(dir string) error {
+	if err := os.RemoveAll(dir); !errors.Is(err, fs.ErrPermission) {
+		return err
+	}
+	if err := filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || !entry.IsDir() {
+			return err
+		}
+		return os.Chmod(path, 0o700)
+	}); err != nil {
+		return err
+	}
+	return os.RemoveAll(dir)
+}
+
 // prepareHome returns the child environment for one run and its release.
 // Release keeps a changed login only after a clean exit.
 func (r *Runner) prepareHome() ([]string, func(clean, removable bool), error) {
@@ -76,7 +94,7 @@ func (r *Runner) prepareHome() ([]string, func(clean, removable bool), error) {
 		return nil, nil, err
 	}
 	cleanup := func() {
-		if err := os.RemoveAll(h.dir); err != nil {
+		if err := removeRunHome(h.dir); err != nil {
 			slog.Warn("Isolated review home cleanup failed", "reason", "run_cleanup_failed")
 		}
 	}
