@@ -246,8 +246,29 @@ func TestProjectManagerPublicationHTTPWorkflowWithoutInstanceAdministration(t *t
 	}); w.Code != http.StatusOK {
 		t.Fatalf("project manager grant: %d", w.Code)
 	}
-	if w := f.call(t, "POST", "/api/v1/projects", manager, "assert-no-instance-admin", map[string]string{"name": "No", "repository": "synthetic/not-created"}); w.Code != http.StatusForbidden {
+	// A manager can register a second project, but only an instance
+	// administrator can issue a browser credential spanning both projects.
+	created := f.call(t, "POST", "/api/v1/projects", manager, "register-as-manager", map[string]string{"name": "Second", "repository": "synthetic/second"})
+	var second struct {
+		ID string `json:"id"`
+	}
+	if created.Code != http.StatusOK || json.Unmarshal(created.Body.Bytes(), &second) != nil || second.ID == "" || second.ID == f.project {
+		t.Fatalf("manager registration: %d", created.Code)
+	}
+	const issue = "/api/v1/operator/browser-credentials"
+	digest := sha256.Sum256([]byte("synthetic-publication-reader-both-projects"))
+	body := map[string]any{
+		"token_sha256": hex.EncodeToString(digest[:]),
+		"projects": []map[string]any{
+			{"project_id": f.project, "permissions": []string{"read"}},
+			{"project_id": second.ID, "permissions": []string{"read"}},
+		},
+	}
+	if w := f.call(t, "POST", issue, manager, "assert-no-instance-admin", body); w.Code != http.StatusForbidden {
 		t.Fatalf("manager must not have instance-admin authority: %d", w.Code)
+	}
+	if w := f.call(t, "POST", issue, f.admin, "issue-as-instance-admin", body); w.Code != http.StatusOK {
+		t.Fatalf("instance administrator refused: %d", w.Code)
 	}
 	base := f.base() + "/publication"
 	if w := f.call(t, "GET", base, manager, "", nil); w.Code != http.StatusOK {

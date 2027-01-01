@@ -44,7 +44,6 @@ type ProjectSummary struct {
 	RepositoryID int64  `json:"github_repository_id"`
 	Repository   string `json:"repository"`
 	ArchivedAt   string `json:"archived_at,omitempty"`
-	Published    bool   `json:"published,omitempty"`
 }
 
 type ProjectList struct {

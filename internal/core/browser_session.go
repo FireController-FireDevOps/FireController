@@ -286,9 +286,12 @@ func (s *Store) renewBrowserSessionWithEncoder(r *http.Request, clock func() tim
 	if !browserSessionExpiryValid(claims.ExpiresAt, now) {
 		return BrowserSession{}, nil, Fail("unauthorized", "The browser session has expired; connect again.", 401)
 	}
-	// Keep the original family deadline and never shorten an already valid
-	// expiry when the clock moves slightly backwards.
-	claims.ExpiresAt = min(claims.Deadline, max(claims.ExpiresAt, now.Add(browserSessionLifetime).Unix()))
+	// A page picture may ask for renewal on opening but keeps its original
+	// two-minute expiry. Only a normal sign-in has a sliding idle deadline.
+	if !claims.Picture {
+		// Never shorten a valid expiry after a small clock rollback.
+		claims.ExpiresAt = min(claims.Deadline, max(claims.ExpiresAt, now.Add(browserSessionLifetime).Unix()))
+	}
 	expires := time.Unix(claims.ExpiresAt, 0).UTC()
 	cookie := browserSessionCookie(r, claims.SessionID)
 	cookie.Value, err = encodeBrowserSessionThroughExpiry(cookie.Name, claims, encode)
