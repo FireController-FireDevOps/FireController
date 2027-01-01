@@ -32,7 +32,12 @@ const partsOf = (entry: ProjectMapEntry): Part[] =>
     .map(({ name, state }) => ({ name, level: Math.max(0, partStates.indexOf(state)) }))
     .sort((a, b) => b.level - a.level);
 
-const Label = ({ entry }: { entry: ProjectMapEntry }) => (entry.state ? <Chip>{entry.state}</Chip> : null);
+/** A short status stays a pill; existing longer states stay readable as text. */
+function Label({ entry: { state } }: { entry: ProjectMapEntry }) {
+  if (!state) return null;
+  const short = state.length <= 20 && state.trim().split(/\s+/u).length <= 3;
+  return <p className="landing-state">{short ? <Chip title={state}>{state}</Chip> : state}</p>;
+}
 
 /** Visitors get links in the text as plain words, as in the public About text. */
 function Prose({ entry, level }: { entry: ProjectMapEntry; level: 4 | 5 }) {
@@ -140,10 +145,9 @@ function Goal({ goal, overview }: { goal: ProjectMapEntry; overview: ProjectMapO
   return (
     <section className="landing-goal" aria-labelledby="landing-goal">
       <div className="landing-goal-words">
-        <p className="landing-eyebrow">
-          Where it’s heading <Label entry={goal} />
-        </p>
+        <p className="landing-eyebrow">Where it’s heading</p>
         <h3 id="landing-goal">{goal.title}</h3>
+        <Label entry={goal} />
         <Prose entry={goal} level={4} />
       </div>
       <Stats overview={overview} />
@@ -199,26 +203,25 @@ function Areas({ areas }: { areas: ProjectMapEntry[] }) {
       <div className="landing-areas">
         {items.map(({ entry, parts }) => (
           <article key={entry.id}>
-            <h4>
-              {entry.title} <Label entry={entry} />
-            </h4>
+            <h4>{entry.title}</h4>
             {parts.length > 0 && (
-              <>
-                <p className="landing-count">
-                  <strong>
-                    {parts.filter((part) => part.level >= 2).length}
-                    <small>/{parts.length}</small>
-                  </strong>{' '}
-                  proven
-                </p>
-                <ul className="landing-blocks">
-                  {parts.map(({ name, level }, index) => (
-                    <li key={index} className={`level-${level}`} title={`${name}: ${levelWords[level]}`}>
-                      <span className="visually-hidden">{`${name}: ${levelWords[level]}`}</span>
-                    </li>
-                  ))}
-                </ul>
-              </>
+              <p className="landing-count">
+                <strong>
+                  {parts.filter((part) => part.level >= 2).length}
+                  <small>/{parts.length}</small>
+                </strong>{' '}
+                proven
+              </p>
+            )}
+            <Label entry={entry} />
+            {parts.length > 0 && (
+              <ul className="landing-blocks">
+                {parts.map(({ name, level }, index) => (
+                  <li key={index} className={`level-${level}`} title={`${name}: ${levelWords[level]}`}>
+                    <span className="visually-hidden">{`${name}: ${levelWords[level]}`}</span>
+                  </li>
+                ))}
+              </ul>
             )}
             <Prose entry={entry} level={5} />
           </article>
@@ -240,15 +243,14 @@ function Pieces({ pieces }: { pieces: ProjectMapEntry[] }) {
           return (
             <article key={piece.id}>
               <header>
-                <h4>
-                  {piece.title} <Label entry={piece} />
-                </h4>
+                <h4>{piece.title}</h4>
                 {steps.length > 0 && (
                   <span>
                     {steps.filter((step) => step.state === 'done').length} of {steps.length} done
                   </span>
                 )}
               </header>
+              <Label entry={piece} />
               <div className="landing-segments" aria-hidden="true">
                 {steps.map((step, index) => (
                   <i key={index} className={`is-${step.state}`} />
