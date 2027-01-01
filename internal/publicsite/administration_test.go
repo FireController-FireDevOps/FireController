@@ -246,20 +246,30 @@ func TestProjectManagerPublicationHTTPWorkflowWithoutInstanceAdministration(t *t
 	}); w.Code != http.StatusOK {
 		t.Fatalf("project manager grant: %d", w.Code)
 	}
-	// Managers may register a project. Check instance authority directly,
-	// without selecting a project that the manager is allowed to administer.
-	if w := f.call(t, "POST", "/api/v1/projects", manager, "register-as-manager", map[string]string{"name": "Second", "repository": "synthetic/second"}); w.Code != http.StatusOK {
-		t.Fatalf("manager registration: %d", w.Code)
+	// A manager can register a second project, but only an instance
+	// administrator can issue a browser credential spanning both projects.
+	created := f.call(t, "POST", "/api/v1/projects", manager, "register-as-manager", map[string]string{"name": "Second", "repository": "synthetic/second"})
+	var second struct {
+		ID string `json:"id"`
 	}
-	instance := httptest.NewRequest(http.MethodPost, "/api/v1/projects", nil).WithContext(t.Context())
-	instance.Header.Set("X-FC-Instance", f.store.InstanceID())
-	instance.Header.Set("Authorization", "Bearer "+f.admin)
-	if _, err := f.store.AdminScope(instance); err != nil {
-		t.Fatal("instance administrator refused", err)
+	if created.Code != http.StatusOK || json.Unmarshal(created.Body.Bytes(), &second) != nil || second.ID == "" || second.ID == f.project {
+		t.Fatalf("manager registration: %d", created.Code)
 	}
-	instance.Header.Set("Authorization", "Bearer "+manager)
-	_, err := f.store.AdminScope(instance)
-	requirePublicationError(t, err, "forbidden")
+	const issue = "/api/v1/operator/browser-credentials"
+	digest := sha256.Sum256([]byte("synthetic-publication-reader-both-projects"))
+	body := map[string]any{
+		"token_sha256": hex.EncodeToString(digest[:]),
+		"projects": []map[string]any{
+			{"project_id": f.project, "permissions": []string{"read"}},
+			{"project_id": second.ID, "permissions": []string{"read"}},
+		},
+	}
+	if w := f.call(t, "POST", issue, manager, "assert-no-instance-admin", body); w.Code != http.StatusForbidden {
+		t.Fatalf("manager must not have instance-admin authority: %d", w.Code)
+	}
+	if w := f.call(t, "POST", issue, f.admin, "issue-as-instance-admin", body); w.Code != http.StatusOK {
+		t.Fatalf("instance administrator refused: %d", w.Code)
+	}
 	base := f.base() + "/publication"
 	if w := f.call(t, "GET", base, manager, "", nil); w.Code != http.StatusOK {
 		t.Fatalf("manager read: %d", w.Code)
