@@ -91,7 +91,7 @@ const jobs: DemoJob[] = [
     brief: 'Two devices can disagree about where the reader is. Pick the newer place without losing the older one.',
     summary: 'The rule is written. It cannot be tried until offline reading is in.',
     next: 'Start once offline reading merges.',
-    blocker: 'Waiting for six things, one of each kind.',
+    blocker: 'Waiting for nine things, one of each kind.',
     blockers: [
       { id: 'job_blocker_1', kind: 'job', job_id: id('job', `${at}/offline`) },
       { id: 'job_blocker_2', kind: 'pr_merged', pull_number: 48 },
@@ -106,6 +106,9 @@ const jobs: DemoJob[] = [
       },
       { id: 'job_blocker_4', kind: 'person', worker_id: w('designer') },
       { id: 'job_blocker_5', kind: 'text', text: 'Decide how long an old reading place is kept.' },
+      { id: 'job_blocker_7', kind: 'job_changed', job_id: id('job', `${at}/icons`), since_revision: 4 },
+      { id: 'job_blocker_8', kind: 'date', until: minutes(3 * days) },
+      { id: 'job_blocker_9', kind: 'codex_usage', worker_id: w('builder') },
     ],
     checklist: [
       ['Write the rule', true],
@@ -126,6 +129,16 @@ const jobs: DemoJob[] = [
     approved: 'Redraw all 14 icons in the thicker style.',
     created: 20 * days,
     updated: 12 * days,
+  },
+  {
+    key: 'themes',
+    title: 'Let readers make their own colours',
+    status: 'parked',
+    brief: 'Readers could pick their own background and text colours. Nice to have one day.',
+    summary: 'Only an idea so far.',
+    blockers: [{ id: 'job_blocker_1', kind: 'idea' }],
+    created: 15 * days,
+    updated: 15 * days,
   },
   {
     key: 'shortcuts',
