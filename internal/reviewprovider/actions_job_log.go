@@ -482,7 +482,7 @@ func scanJobLogPageWithin(ctx context.Context, body io.Reader, start, total, off
 		if out.NextOffset >= streamLimit {
 			out.NextOffset = -1
 		}
-	} else if out.NextOffset < 0 && end >= offset && end < total {
+	} else if out.NextOffset < 0 && end >= offset && (end < total || total < 0 && err != nil && !out.Truncated && len(out.Page) > 0) {
 		out.NextOffset = end // the fetched range or the deadline ended first
 	}
 	if ranged {

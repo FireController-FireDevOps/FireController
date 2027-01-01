@@ -80,7 +80,7 @@ func (m *Manager) pruneSweepWithRename(ctx context.Context, disposable func(cont
 	for _, resuming := range []bool{true, false} {
 		dir, err := root.Open(".")
 		if err != nil {
-			return 0, nil, err
+			return removed, nil, err
 		}
 		defer dir.Close()
 		for {

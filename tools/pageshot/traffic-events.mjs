@@ -15,12 +15,18 @@ export async function openStream(profile) {
     redirect: 'error',
     signal: AbortSignal.timeout(10000),
   });
-  if (!snapshot.ok) throw new Error();
+  if (!snapshot.ok) {
+    await snapshot.body?.cancel().catch(() => {});
+    throw new Error();
+  }
   const cursor = (await snapshot.json()).event_cursor;
   const url = prefix + '/project-events/stream?' + new URLSearchParams({ cursor, limit: '25' });
   const signal = AbortSignal.timeout(620000);
   const response = await fetch(url, { headers, redirect: 'error', signal });
-  if (!response.ok || !response.headers.get('content-type')?.startsWith('text/event-stream')) throw new Error();
+  if (!response.ok || !response.headers.get('content-type')?.startsWith('text/event-stream')) {
+    await response.body?.cancel().catch(() => {});
+    throw new Error();
+  }
   return response;
 }
 
