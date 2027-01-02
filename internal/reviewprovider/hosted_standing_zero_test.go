@@ -1200,6 +1200,28 @@ func TestHostedStandingRiskDetailsCoverage(t *testing.T) {
 	}
 }
 
+func TestHostedStandingRiskDetailsRejectsAdditionalDeclarations(t *testing.T) {
+	// Test local parser state, without constructing any attributable review.
+	stack := []string{"details", "dl", "dd"}
+	for name, declaration := range map[string]string{
+		"second assessed commit": "Assessed commit `cccccccccccc`.",
+		"second label":           "**Merge Risk:**",
+		"second label marker":    "<!-- final_review_risk_label",
+		"second coverage":        "<!-- final_review_risk_coverage:",
+	} {
+		t.Run(name, func(t *testing.T) {
+			parser := standingRiskParser{detailedLabel: true, phase: 6, assessedCommit: "cccccccccccc"}
+			if _, ok := parser.line(declaration, stack); ok {
+				t.Fatal("additional declaration was not refused")
+			}
+		})
+	}
+	parser := standingRiskParser{detailedLabel: true, phase: 6}
+	if _, ok := parser.line("Ordinary assessment prose.", stack); !ok {
+		t.Fatal("ordinary prose was refused")
+	}
+}
+
 func TestHostedStandingZeroRequiresPromisedArchitectureFindings(t *testing.T) {
 	body := standingTestBody(strings.Repeat("a", 40), strings.Repeat("b", 40))
 	body = strings.Replace(body, "No actionable comments were generated in the recent review. 🎉", "", 1)

@@ -86,6 +86,17 @@ func (p *standingRiskParser) line(line string, stack []string) (handled, ok bool
 		return false, true
 	}
 	ancestry := strings.Join(stack, "/")
+	// The explicit details presentation has one assessed commit and one
+	// label, consumed before coverage. Do not let additional declarations
+	// fall through as assessment prose or ordinary hidden comments.
+	if p.detailedLabel && p.phase >= 4 && p.phase <= 6 {
+		if strings.Contains(line, "final_review_risk_label") || strings.HasPrefix(line, "**Merge Risk:**") || strings.HasPrefix(line, "<summary><strong>Merge Risk:") {
+			return false, false
+		}
+		if strings.HasPrefix(line, "Assessed commit ") && (p.phase != 4 || p.assessedCommit != "") {
+			return false, false
+		}
+	}
 	if strings.HasPrefix(line, "<!-- final_review_risk_coverage:") {
 		proof := standingCoverage.FindStringSubmatch(line)
 		if p.phase != 5 || ancestry != p.owner() || proof == nil || !strings.HasPrefix(proof[1], p.prefix) || proof[1] != proof[2] || !p.root && (proof[3] != "") != p.assessedOnly {
