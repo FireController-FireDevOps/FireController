@@ -23,6 +23,11 @@ func TestCIMainJobProjectionDistinguishesQueuedWaitingRunningAndNotObserved(t *t
 	run.Status, attempt.Status = "in_progress", "in_progress"
 	attempt.Jobs[0].Status, attempt.Jobs[0].StartedAt = "in_progress", now
 	assert("running", 80)
+	// A display label is readable but does not identify an exact provider job.
+	attempt.Jobs[0].NameDisplayOnly = true
+	assert("not_observed", 0)
+	attempt.Jobs[0].NameDisplayOnly = false
+	assert("running", 80)
 	attempt.Jobs[0].Name = "Other job"
 	assert("not_observed", 0)
 }

@@ -818,7 +818,33 @@ func scanUnrangedJobLogExcerptFromWithin(ctx context.Context, body io.Reader, fr
 }
 
 func scanUnrangedJobLogExcerptFromWithinFraming(ctx context.Context, body io.Reader, from, streamLimit int64, unframed bool) (ActionsJobLog, error) {
-	out, end, err := scanJobLogWithin(body, 0, -1, false, unframed, streamLimit)
+	// An ignored range starts at byte zero. Discard the prefix within the
+	// original stream allowance, retaining just its last framing byte.
+	prefix := min(from, streamLimit)
+	var consumed int64
+	skipFirst := false
+	if prefix > 0 {
+		var err error
+		consumed, err = io.CopyN(io.Discard, body, prefix-1)
+		if err == nil {
+			var previous [1]byte
+			var n int
+			n, err = io.ReadFull(body, previous[:])
+			consumed += int64(n)
+			skipFirst = previous[0] != '\n'
+		}
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				if unframed {
+					return ActionsJobLog{}, invalidResponse(false, http.StatusOK)
+				}
+				return ActionsJobLog{TotalBytes: consumed, NextOffset: -1, ResumeOffset: -1, scanFrom: consumed, streamBytes: consumed}, nil
+			}
+			return ActionsJobLog{}, providerTransportError(ctx, err, false)
+		}
+	}
+	out, end, err := scanJobLogWithin(body, consumed, -1, skipFirst, unframed, streamLimit-consumed)
+	out.streamBytes += consumed
 	// No new bytes at the requested resume point: do not advertise a cursor
 	// that would only repeat an earlier or the same scan.
 	if err != nil && (out.ScannedBytes == 0 || end <= from) {

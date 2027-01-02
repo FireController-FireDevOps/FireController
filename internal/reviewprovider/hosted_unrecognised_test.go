@@ -448,3 +448,15 @@ func TestRawFindingIdentityUsesRetainedDetail(t *testing.T) {
 		t.Fatal("different source was treated as identical")
 	}
 }
+
+func TestRawItemsKeepOrdinarySiblingWrappersSeparate(t *testing.T) {
+	body := "<ul><li>First observation</li> <li>Second observation</li></ul>"
+	lines, ok := findingLines(body)
+	if !ok {
+		t.Fatal("fixture was unreadable")
+	}
+	want := []string{"<li>First observation</li>", "<li>Second observation</li>"}
+	if got := rawItems(body, lines, 0, len(lines)); !slices.Equal(got, want) {
+		t.Fatalf("ordinary siblings not retained: %q", got)
+	}
+}
