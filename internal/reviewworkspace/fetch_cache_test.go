@@ -129,9 +129,17 @@ os.execv(%q,[%q]+a)
 		t.Fatal(err)
 	}
 	cache, _ := manager.CachePath(77)
-	fetchFixtureGit(t, dir, "init", "--quiet", "--bare", "--template=", cache)
-	if err := os.Chmod(cache, 0o700); err != nil {
+	// Establish the same writer baseline as a fresh initialized cache.
+	// This fixture deliberately does not populate the selected objects until
+	// after initialization so each test still controls its initial closure.
+	if err := os.Mkdir(cache, 0o700); err != nil {
 		t.Fatal(err)
+	}
+	manager.fetchGate <- struct{}{}
+	initErr := manager.initializeCache(t.Context(), 77, cache)
+	<-manager.fetchGate
+	if initErr != nil {
+		t.Fatal(initErr)
 	}
 	if provisionLocal {
 		if err := os.CopyFS(filepath.Join(cache, "objects"), os.DirFS(filepath.Join(source, ".git", "objects"))); err != nil {
@@ -484,7 +492,7 @@ func TestFetchNegotiatesFromEarlierPinsWhenHistoriesAlternate(t *testing.T) {
 	}
 	// Exactly the new commit, tree and blob came down, not the history again.
 	newest, size := "", 0
-	packs, _ := filepath.Glob(filepath.Join(f.cache, "objects", "pack", "*.idx"))
+	packs := fixturePackPaths(t, f.cache, ".idx")
 	for _, pack := range packs {
 		listed := fetchFixtureGit(t, f.source, "verify-pack", "-v", pack)
 		if strings.Contains(listed, next) {

@@ -53,15 +53,25 @@ func (s *pruneScanCursor) advance() {
 	}
 }
 
+// advanceCompletedNegative records a finished, negative eligibility result.
+// A positive result remains pending until the caller finishes its existing
+// custody and removal checks. Call only after eligibility returned no error.
+func (s *pruneScanCursor) advanceCompletedNegative(allowed bool) {
+	if !allowed {
+		s.advance()
+	}
+}
+
 // A scheduled owner may hold one stream between passes. Its directory
 // identity is checked against the currently opened owned root on every pass;
 // neither buffered names nor entry types grant later cleanup authority.
 type pruneScanSession struct {
-	rootInfo       os.FileInfo
-	dir            *os.File
-	cursor         pruneScanCursor
-	phase          int // retired trees first, then ordinary checkouts
-	restartRetired bool
+	rootInfo             os.FileInfo
+	dir                  *os.File
+	cursor               pruneScanCursor
+	phase                int // retired trees first, then ordinary checkouts
+	restartRetired       bool
+	eligibilityRecordErr error // held for the logical sweep, never an eligibility result
 }
 
 func (s *pruneScanSession) verifyRoot(root *os.Root) error {
@@ -131,4 +141,31 @@ func (s *pruneScanSession) finishPass(ctx context.Context, fatal error) {
 	if s.restartRetired || fatal != nil && (ctx.Err() == nil || !errors.Is(fatal, ctx.Err())) {
 		s.close()
 	}
+}
+
+// advanceRecordError records only an explicitly classified record-local
+// failure. An unreadable record is not a positive eligibility decision.
+func (s *pruneScanSession) advanceRecordError(ctx context.Context, err error) bool {
+	_, marked := err.(interface {
+		error
+		CheckoutEligibilityRecordError()
+	})
+	if ctx.Err() != nil || !marked {
+		return false
+	}
+	if s.eligibilityRecordErr == nil {
+		s.eligibilityRecordErr = err
+	}
+	s.cursor.advance()
+	return true
+}
+
+// Keep the scan position on an item-local error, but report it to the caller
+// in the error slot that prevents any independent maintenance.
+func (s *pruneScanSession) finishPassReport(ctx context.Context, fatal, recordErr error) error {
+	s.finishPass(ctx, fatal)
+	if recordErr != nil {
+		return errors.Join(fatal, recordErr)
+	}
+	return fatal
 }

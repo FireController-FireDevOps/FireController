@@ -85,13 +85,26 @@ func (m *Manager) Fetch(ctx context.Context, repositoryID int64, canonicalReposi
 		return errMaterialize
 	}
 
+	if err := m.requireCacheWriterAvailable(repositoryID); err != nil {
+		return err
+	}
+	qualified, err := m.readCacheWriterBaseline(repositoryID)
+	if err != nil {
+		return errCacheWriterUnproven
+	}
 	_, statErr := os.Lstat(cache)
-	if errors.Is(statErr, os.ErrNotExist) {
+	fresh := errors.Is(statErr, os.ErrNotExist)
+	if fresh {
+		if qualified {
+			return errCacheWriterUnproven
+		}
 		if err = os.Mkdir(cache, 0o700); err != nil {
 			return errMaterialize
 		}
 	} else if statErr != nil {
 		return errConfiguration
+	} else if !qualified {
+		return errCacheWriterUnproven
 	}
 	if privateDirectory(cache, false) != nil {
 		return errConfiguration
@@ -105,24 +118,34 @@ func (m *Manager) Fetch(ctx context.Context, repositoryID int64, canonicalReposi
 	if readErr != nil && !errors.Is(readErr, io.EOF) || closeErr != nil {
 		return errMaterialize
 	}
-	// A failed initialization may leave only our empty private directory. Retry
-	// that case without deleting anything or reinitializing nonempty state.
-	if len(entries) == 0 {
-		if err := m.initializeCache(operationCtx, cache); err != nil {
+	// Establish the writer protocol only for this fresh, still-empty cache.
+	// An existing directory without a baseline is not evidence of quiescence.
+	if fresh {
+		if len(entries) != 0 {
+			return errCacheWriterUnproven
+		}
+		if err := m.initializeCache(operationCtx, repositoryID, cache); err != nil {
 			return err
+		}
+	} else {
+		if len(entries) == 0 {
+			return errCacheWriterUnproven
+		}
+		bare, verifyErr := m.fetchOutput(operationCtx, cache, "", "--git-dir="+cache, "rev-parse", "--is-bare-repository")
+		if verifyErr != nil || bare != "true" {
+			return errMaterialize
 		}
 	}
 	gitDir := "--git-dir=" + cache
-	bare, verifyErr := m.fetchOutput(operationCtx, cache, "", gitDir, "rev-parse", "--is-bare-repository")
-	if verifyErr != nil || bare != "true" {
-		return errMaterialize
-	}
 
 	if !m.completeFetchObjects(operationCtx, cache, gitDir, candidateSHA, baseSHA) {
 		clearStoppedDownloads(cache)
 		remote := "https://github.com/" + canonicalRepository + ".git"
 		fetch := []string{gitDir, "fetch", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", "--", remote, candidateSHA, baseSHA}
-		if _, err = m.fetchPacked(operationCtx, cache, token, fetch...); err != nil {
+		if _, err = m.fetchPacked(operationCtx, repositoryID, cache, token, fetch...); err != nil {
+			if errors.Is(err, errCacheWriterUnproven) {
+				return err
+			}
 			// A download built on a missing file fails outright. An intact cache
 			// means the failure was GitHub's or the network's: do not repeat it.
 			if _, damaged := m.fetchOutput(operationCtx, cache, "", gitDir, "rev-list", "--objects", "--missing=error", "--quiet", "--all"); damaged == nil || operationCtx.Err() != nil {
@@ -133,7 +156,13 @@ func (m *Manager) Fetch(ctx context.Context, repositoryID int64, canonicalReposi
 			// Git told GitHub it already has history whose files are damaged or
 			// gone, so they were not sent. Download it all once instead.
 			fetch = slices.Insert(fetch, 2, "--refetch")
-			if _, err = m.fetchPacked(operationCtx, cache, token, fetch...); err != nil || !m.completeFetchObjects(operationCtx, cache, gitDir, candidateSHA, baseSHA) {
+			if _, err = m.fetchPacked(operationCtx, repositoryID, cache, token, fetch...); err != nil {
+				if errors.Is(err, errCacheWriterUnproven) {
+					return err
+				}
+				return errMaterialize
+			}
+			if !m.completeFetchObjects(operationCtx, cache, gitDir, candidateSHA, baseSHA) {
 				return errMaterialize
 			}
 		}
@@ -143,23 +172,45 @@ func (m *Manager) Fetch(ctx context.Context, repositoryID int64, canonicalReposi
 	// The exact objects are already verified, so a pin that cannot be written,
 	// such as behind a lock file left by a killed Git, must not refuse them.
 	for _, pin := range []struct{ ref, sha string }{{"refs/firecontroller/cache/candidate", candidateSHA}, {"refs/firecontroller/cache/base", baseSHA}} {
-		_, _ = m.fetchOutput(operationCtx, cache, "", gitDir, "update-ref", pin.ref, pin.sha)
+		if _, err, _ := m.cacheWriterOutput(operationCtx, repositoryID, cache, "", gitDir, "update-ref", pin.ref, pin.sha); errors.Is(err, errCacheWriterUnproven) {
+			return err
+		}
 	}
-	m.keepRecentPins(operationCtx, cache, gitDir, candidateSHA, baseSHA)
-	return nil
+	return m.keepRecentPins(operationCtx, repositoryID, cache, gitDir, candidateSHA, baseSHA)
 }
 
 // initializeCache builds the bare repository beside the cache and renames it
-// into place. Git killed or out of space part way then leaves the cache path
-// empty and retryable, not a half-made repository that refuses every fetch.
-func (m *Manager) initializeCache(ctx context.Context, cache string) error {
+// into place. Keep the fresh initialization hold until the complete cache is
+// verified and its writer protocol baseline has been durably established.
+func (m *Manager) initializeCache(ctx context.Context, repositoryID int64, cache string) error {
+	attemptID := newCacheWriterAttemptID()
+	if m.persistCacheWriterHold(repositoryID, attemptID) != nil {
+		return errCacheWriterUnproven
+	}
+	candidate, err := m.prepareCacheWriterBaseline(repositoryID, attemptID)
+	if err != nil {
+		return errCacheWriterUnproven
+	}
 	staged, err := os.MkdirTemp(m.root, ".cache-init-")
 	if err != nil {
 		return errMaterialize
 	}
-	defer os.RemoveAll(staged)
-	if _, err := m.fetchOutput(ctx, m.root, "", "init", "--bare", "--template=", "--", staged); err != nil {
-		return errMaterialize
+	confirmed := false
+	defer func() {
+		if confirmed {
+			_ = os.RemoveAll(staged)
+		}
+	}()
+	_, err, receipt := m.fetchOutputWithReceipt(ctx, m.root, "", "init", "--bare", "--template=", "--", staged)
+	confirmed = receipt.writerCompletion == cacheWriterConfirmedAbsent || receipt.writerCompletion == cacheWriterConfirmedNotStarted
+	if err != nil {
+		if confirmed && m.settleCacheWriterHold(repositoryID, attemptID, receipt.writerCompletion) == nil {
+			return errMaterialize
+		}
+		return errCacheWriterUnproven
+	}
+	if receipt.writerCompletion != cacheWriterConfirmedAbsent {
+		return errCacheWriterUnproven
 	}
 	if privateDirectory(staged, false) != nil {
 		return errConfiguration
@@ -168,13 +219,21 @@ func (m *Manager) initializeCache(ctx context.Context, cache string) error {
 	if os.Remove(cache) != nil || os.Rename(staged, cache) != nil {
 		return errMaterialize
 	}
+	bare, err := m.fetchOutput(ctx, cache, "", "--git-dir="+cache, "rev-parse", "--is-bare-repository")
+	if err != nil || bare != "true" {
+		return errMaterialize
+	}
+	if m.establishCacheWriterBaseline(repositoryID, attemptID, receipt.writerCompletion, candidate) != nil ||
+		m.settleCacheWriterHold(repositoryID, attemptID, receipt.writerCompletion) != nil {
+		return errCacheWriterUnproven
+	}
 	return nil
 }
 
 // clearStoppedDownloads removes the partial packs of fetches that were killed.
 // Git only prunes them once a cache holds many complete packs, so a download
-// that keeps timing out would fill the disk. The caller holds the fetch gate,
-// so no Git process is still writing one.
+// that keeps timing out would fill the disk. The caller holds the fetch gate
+// and has established the absence of any retained writer hold.
 func clearStoppedDownloads(cache string) {
 	packs := filepath.Join(cache, "objects", "pack")
 	entries, err := os.ReadDir(packs)
@@ -190,9 +249,9 @@ func clearStoppedDownloads(cache string) {
 
 // fetchPacked tracks only artifacts introduced by this serialized fetch attempt.
 // Only a positive process-absence receipt permits attempt cleanup.
-func (m *Manager) fetchPacked(ctx context.Context, cache, token string, args ...string) (string, error) {
+func (m *Manager) fetchPacked(ctx context.Context, repositoryID int64, cache, token string, args ...string) (string, error) {
 	before := snapshotPackArtifacts(cache)
-	output, err, receipt := m.fetchOutputWithReceipt(ctx, cache, token, args...)
+	output, err, receipt := m.cacheWriterOutput(ctx, repositoryID, cache, token, args...)
 	if err != nil {
 		removeNewPackArtifacts(before, receipt, isFetchKeep)
 	}
@@ -338,14 +397,17 @@ const (
 // Pull requests on separate histories take turns in one cache; with only the
 // latest pair to negotiate from, each turn downloaded the other history whole.
 // It is best effort: losing one costs a larger download, never a wrong source.
-func (m *Manager) keepRecentPins(ctx context.Context, cache, gitDir string, pins ...string) {
+func (m *Manager) keepRecentPins(ctx context.Context, repositoryID int64, cache, gitDir string, pins ...string) error {
 	directory := filepath.Join(cache, filepath.FromSlash(recentPinRefs))
 	now := time.Now()
 	for _, sha := range pins {
 		if ctx.Err() != nil {
-			return
+			return nil
 		}
-		if _, err := m.fetchOutput(ctx, cache, "", gitDir, "update-ref", recentPinRefs+sha, sha); err != nil {
+		if _, err, _ := m.cacheWriterOutput(ctx, repositoryID, cache, "", gitDir, "update-ref", recentPinRefs+sha, sha); err != nil {
+			if errors.Is(err, errCacheWriterUnproven) {
+				return err
+			}
 			continue
 		}
 		// An unchanged ref is not rewritten, so mark this use explicitly.
@@ -353,11 +415,11 @@ func (m *Manager) keepRecentPins(ctx context.Context, cache, gitDir string, pins
 		_ = os.Chtimes(filepath.Join(directory, sha), now, now)
 	}
 	if ctx.Err() != nil {
-		return
+		return nil
 	}
 	entries, err := os.ReadDir(directory)
 	if err != nil {
-		return
+		return nil
 	}
 	type pin struct {
 		name string
@@ -367,7 +429,7 @@ func (m *Manager) keepRecentPins(ctx context.Context, cache, gitDir string, pins
 	for _, entry := range entries {
 		info, err := entry.Info()
 		if err != nil {
-			return
+			return nil
 		}
 		if lowerHex(entry.Name(), 40) {
 			kept = append(kept, pin{entry.Name(), info.ModTime()})
@@ -382,10 +444,14 @@ func (m *Manager) keepRecentPins(ctx context.Context, cache, gitDir string, pins
 		return kept[i].used.After(kept[j].used)
 	})
 	for i := recentPinLimit; i < len(kept); i++ {
-		if _, err := m.fetchOutput(ctx, cache, "", gitDir, "update-ref", "-d", recentPinRefs+kept[i].name); err != nil {
-			return
+		if _, err, _ := m.cacheWriterOutput(ctx, repositoryID, cache, "", gitDir, "update-ref", "-d", recentPinRefs+kept[i].name); err != nil {
+			if errors.Is(err, errCacheWriterUnproven) {
+				return err
+			}
+			return nil
 		}
 	}
+	return nil
 }
 
 func (m *Manager) completeFetchObjects(ctx context.Context, cache, gitDir, candidateSHA, baseSHA string) bool {
@@ -442,6 +508,12 @@ func (m *Manager) fetchOutput(ctx context.Context, directory, token string, args
 	return m.gitOutput(ctx, directory, token, nil, args...)
 }
 
+func (m *Manager) cacheWriterOutput(ctx context.Context, repositoryID int64, directory, token string, args ...string) (string, error, fetchProcessReceipt) {
+	return m.withCacheWriterHold(repositoryID, func() (string, error, fetchProcessReceipt) {
+		return m.fetchOutputWithReceipt(ctx, directory, token, args...)
+	})
+}
+
 func (m *Manager) fetchOutputWithReceipt(ctx context.Context, directory, token string, args ...string) (string, error, fetchProcessReceipt) {
 	var receipt fetchProcessReceipt
 	output, err := m.gitOutputWithReceipt(ctx, directory, token, nil, &receipt, args...)
@@ -469,13 +541,19 @@ func (m *Manager) gitOutputWithReceipt(ctx context.Context, directory, token str
 	}
 	command.WaitDelay = time.Second
 	cleanup := configureFetchProcess(command)
+	runReturned := false
 	defer func() {
-		finishFetchProcess(cleanup, func() bool { return confirmFetchProcessAbsent(command) }, receipt, resultErr != nil)
+		confirm := func() bool { return confirmFetchProcessAbsent(command) }
+		finishFetchProcess(cleanup, confirm, receipt, resultErr != nil)
+		recordCacheWriterCompletion(receipt, runReturned, command.Process != nil)
+		qualifySuccessfulCacheWriter(receipt, runReturned, command.Process != nil, resultErr != nil, confirm)
 	}()
 	var stdout bytes.Buffer
 	command.Stdout = &boundedWriter{writer: &stdout, remaining: fetchOutputLimit, cancel: cancel}
 	command.Stderr = &boundedWriter{writer: ioDiscard{}, remaining: fetchOutputLimit, cancel: cancel}
-	if err := command.Run(); err != nil || commandCtx.Err() != nil {
+	err := command.Run()
+	runReturned = true
+	if err != nil || commandCtx.Err() != nil {
 		return "", errMaterialize
 	}
 	if !utf8.Valid(stdout.Bytes()) {
