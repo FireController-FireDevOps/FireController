@@ -18,6 +18,12 @@ type RetryTimingEvidence struct {
 	NotBefore  time.Time `json:"not_before,omitempty"`
 }
 
+// GitHubSourceRetryTiming exposes the exact supported provider floor for
+// other GitHub consumers without reusing the rounded legacy hint.
+func GitHubSourceRetryTiming(header http.Header, now time.Time) RetryTimingEvidence {
+	return sourceRetryTiming(header, now)
+}
+
 // Give an exhausted primary bucket a small margin after its whole-second
 // reset. GitHub can still return the old window at the reset boundary.
 func sourceRetryTiming(header http.Header, now time.Time) RetryTimingEvidence {
