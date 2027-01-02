@@ -62,6 +62,10 @@ func publicationCommandRejected(snapshot HostedPublicationSnapshot, result Hoste
 // trigger and that reply means the command ran; later activity (replies to
 // routed threads, other reviews) cannot undo an explicit refusal.
 func publicationChatLimited(snapshot HostedPublicationSnapshot, result HostedPublication, provider, posting Author, closing time.Time) bool {
+	return publicationChatLimitedWithHistory(snapshot, result, provider, posting, closing, nil)
+}
+
+func publicationChatLimitedWithHistory(snapshot HostedPublicationSnapshot, result HostedPublication, provider, posting Author, closing time.Time, settled map[int64]PriorHostedRequest) bool {
 	inside := func(at time.Time) bool {
 		return at.After(result.Trigger.CreatedAt) && (closing.IsZero() || at.Before(closing))
 	}
@@ -84,6 +88,9 @@ func publicationChatLimited(snapshot HostedPublicationSnapshot, result HostedPub
 				refusals = append(refusals, refusal{comment.CreatedAt, comment.UpdatedAt, login != ""})
 			}
 		} else if publicationChatRequest(comment.Body) {
+			if previous, ok := settled[comment.ID]; ok && exactPriorHostedRequest(comment, result.Trigger, posting, previous) {
+				continue
+			}
 			at := comment.CreatedAt
 			if comment.CreatedAt.Before(result.Trigger.CreatedAt) {
 				// An earlier question may still explain a current refusal. Its

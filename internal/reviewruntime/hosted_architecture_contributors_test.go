@@ -77,13 +77,15 @@ func TestRetainHostedOptionalArchitectureKeepsPrimary(t *testing.T) {
 				t.Fatal("primary proof and finding changed")
 			}
 			if mode != "same comparison" && mode != "long title" {
-				if !reflect.DeepEqual(c.Hosted.ReviewIDs, []int64{primary.ID}) || len(c.Review.Findings) != 1 ||
+				if !reflect.DeepEqual(c.Hosted.ReviewIDs, []int64{primary.ID}) || len(c.Hosted.SupplementalReviews) != 0 || len(c.Review.Findings) != 1 ||
 					c.FinishedAt != primary.SubmittedAt.Format(time.RFC3339Nano) {
 					t.Fatalf("unsupported supplemental row changed primary: %+v", c.Hosted)
 				}
 				return
 			}
-			if !reflect.DeepEqual(c.Hosted.ReviewIDs, []int64{primary.ID, contributor.ID}) || len(c.Review.Findings) != 2 ||
+			if !reflect.DeepEqual(c.Hosted.ReviewIDs, []int64{primary.ID}) || len(c.Hosted.SupplementalReviews) != 1 ||
+				c.Hosted.SupplementalReviews[0].ReviewID != contributor.ID || c.Hosted.SupplementalReviews[0].HeadSHA != attempt.Anchor.CandidateSHA ||
+				c.Hosted.SupplementalReviews[0].BaseSHA != attempt.Anchor.ParentSHA || len(c.Review.Findings) != 2 ||
 				c.Review.ReportedFindings != 2 || len(c.Hosted.Sources) != 2 ||
 				c.Hosted.Sources[1].Kind != "architecture" || c.Hosted.Sources[1].ReviewID != contributor.ID ||
 				c.Review.Findings[1].Path != "" || !strings.Contains(c.Review.Findings[1].Detail, "receipt ordering") ||

@@ -48,33 +48,20 @@ type ActionsAttempt struct {
 }
 
 // JobsWithoutMachine names the jobs GitHub never gave a machine when they are
-// the only reason the attempt did not pass, so nothing in it was tested and
-// found wrong. One job may have failed as well if it started only after every
-// other job had ended: such a job (FireController's validate) reports on the
-// others and fails because of them. Any other failure returns nil.
+// the only reason the attempt did not pass. A job's timing does not prove it
+// merely summarized other jobs; any failed job leaves the cause unqualified.
 func (a ActionsAttempt) JobsWithoutMachine() []string {
 	var names []string
-	var summary *ActionsJob
-	var ended time.Time
-	for i, job := range a.Jobs {
+	for _, job := range a.Jobs {
 		switch {
 		case job.NoRunner:
 			names = append(names, job.Name)
 		case job.Conclusion == "skipped":
 			continue
 		case job.Conclusion == "success" || job.Conclusion == "neutral":
-		case job.Conclusion == "failure" && summary == nil:
-			summary = &a.Jobs[i]
-			continue
 		default:
 			return nil
 		}
-		if job.CompletedAt.After(ended) {
-			ended = job.CompletedAt
-		}
-	}
-	if summary != nil && (ended.IsZero() || summary.StartedAt.Before(ended)) {
-		return nil
 	}
 	return names
 }
