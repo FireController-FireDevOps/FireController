@@ -553,6 +553,11 @@ func standingArchitecture(body string) (items []ArchitectureFinding, present, ok
 			// A visible severity row must be read as a finding, never as
 			// continuation text or the line that terminates the list.
 			return nil, true, false
+		case gap && len(items) > 0 && strings.HasPrefix(body[l.start:l.end], "  "):
+			// Indented prose belongs to the current bullet, not the closing
+			// narrative. Preserve the paragraph boundary in its detail.
+			items[len(items)-1].Text += "\n\n" + line
+			gap = false
 		case gap:
 			inList = false
 		case len(items) > 0:
