@@ -761,3 +761,89 @@ func TestGitHubAppReportsAnotherAccountsStatus(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestGitHubAppWaitsAsLongAsARateLimitAsks(t *testing.T) {
+	check := Check{SHA: githubTestSHA, ExternalID: "comparison-4", Summary: "Review in progress"}
+	calls, limited := 0, true
+	fixture := newGitHubTestFixture(t, func(request *http.Request) (*http.Response, error) {
+		calls++
+		if limited {
+			response := githubTestResponse(t, http.StatusTooManyRequests, map[string]any{})
+			response.Header.Set("Retry-After", "120")
+			return response, nil
+		}
+		return githubTestInventory(t, githubTestStatus(check)), nil
+	})
+	if err := fixture.app.Publish(t.Context(), "owner/repo", check); err == nil || calls != 1 {
+		t.Fatal("a rate-limited read did not fail once", calls, err)
+	}
+	limited = false
+	fixture.now = fixture.now.Add(119 * time.Second)
+	if err := fixture.app.Publish(t.Context(), "Owner/Repo", check); err == nil || calls != 1 {
+		t.Fatal("the gate asked again before the limit ended", calls, err)
+	}
+	fixture.now = fixture.now.Add(time.Second)
+	if err := fixture.app.Publish(t.Context(), "owner/repo", check); err != nil || calls != 2 {
+		t.Fatal("the gate did not go on after the limit", calls, err)
+	}
+}
+
+func TestGitHubAppRetainsExactProviderRetryFloor(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		status  int
+		headers http.Header
+		wait    time.Duration
+	}{
+		{"long-retry", http.StatusTooManyRequests, http.Header{"Retry-After": {"7200"}}, 2 * time.Hour},
+		{"later-primary-reset", http.StatusTooManyRequests, http.Header{"Retry-After": {"1"}, "X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {fmt.Sprint(githubTestTime.Add(90 * time.Second).Unix())}}, 95 * time.Second},
+		{"http-date", http.StatusTooManyRequests, http.Header{"Retry-After": {githubTestTime.Add(90 * time.Second).UTC().Format(http.TimeFormat)}}, 90 * time.Second},
+		{"no-timing", http.StatusTooManyRequests, http.Header{}, time.Minute},
+		{"ordinary-forbidden", http.StatusForbidden, http.Header{}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			check := Check{SHA: githubTestSHA, ExternalID: "comparison-4", Summary: "Review in progress"}
+			calls := 0
+			f := newGitHubTestFixture(t, func(request *http.Request) (*http.Response, error) {
+				calls++
+				if calls == 1 {
+					response := githubTestResponse(t, tc.status, map[string]any{})
+					response.Header = tc.headers.Clone()
+					return response, nil
+				}
+				return githubTestInventory(t, githubTestStatus(check)), nil
+			})
+			if err := f.app.Publish(t.Context(), "owner/repo", check); err == nil || calls != 1 {
+				t.Fatal("expected one refused request")
+			}
+			if tc.wait > 0 {
+				f.now = f.now.Add(tc.wait - time.Nanosecond)
+				if err := f.app.Publish(t.Context(), "owner/repo", check); err == nil || calls != 1 {
+					t.Fatal("request admitted before the provider floor", calls, err)
+				}
+				f.now = f.now.Add(time.Nanosecond)
+			}
+			if err := f.app.Publish(t.Context(), "owner/repo", check); err != nil || calls != 2 {
+				t.Fatal("request did not resume at the established floor", calls, err)
+			}
+		})
+	}
+}
+
+func TestGitHubAppDoesNotShortenUnsupportedRetryFloor(t *testing.T) {
+	check := Check{SHA: githubTestSHA, ExternalID: "comparison-4", Summary: "Review in progress"}
+	calls := 0
+	f := newGitHubTestFixture(t, func(request *http.Request) (*http.Response, error) {
+		calls++
+		response := githubTestResponse(t, http.StatusTooManyRequests, map[string]any{})
+		response.Header.Set("Retry-After", "172800")
+		return response, nil
+	})
+	if err := f.app.Publish(t.Context(), "owner/repo", check); err == nil || calls != 1 {
+		t.Fatal("expected one refused request")
+	}
+	f.now = f.now.Add(25 * time.Hour)
+	if err := f.app.Publish(t.Context(), "owner/repo", check); err == nil || calls != 1 || !strings.Contains(err.Error(), "unsupported provider retry timing") {
+		t.Fatal("unsupported floor was shortened", calls, err)
+	}
+}

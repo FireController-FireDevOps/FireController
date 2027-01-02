@@ -20,9 +20,6 @@ import (
 func TestCurrentRunFrontOrderingAcrossAttemptOnlyPublications(t *testing.T) {
 	f, token, path := subagentFixture(t)
 	ctx := t.Context()
-	if err := f.store.EnsureSchema(ctx, RunOrderBasisDomain, RunOrderBasisSchemaSQL()); err != nil {
-		t.Fatal(err)
-	}
 	first := subagentInput()
 	first.FinishedAt = "2026-01-01T02:00:00.000000001Z"
 	second := first
@@ -75,14 +72,13 @@ func TestCurrentRunFrontOrderingAcrossAttemptOnlyPublications(t *testing.T) {
 		newerWorker.ID, olderWorker.ID,
 	}
 
-	// Model an offline predecessor/reset in the disposable fixture only:
-	// remove the entire optional projection, not its canonical inputs.
+	// Remove the derived rows, not the runs they come from.
 	beforeReset := currentNonworkerFrontRows(t, f, 7)
 	if len(beforeReset) != len(incoming) {
 		t.Fatalf("before reset: got %d derived members, want %d", len(beforeReset), len(incoming))
 	}
-	dropCurrentNonworkerFrontForFixture(t, f)
-	checkPreSchema := func() {
+	clearCurrentNonworkerFront(t, f)
+	checkWithoutRows := func() {
 		t.Helper()
 		var complete RunsResponse
 		nativeRead(t, f, runsRoute+"?limit=20", &complete)
@@ -97,17 +93,10 @@ func TestCurrentRunFrontOrderingAcrossAttemptOnlyPublications(t *testing.T) {
 		}
 		var tail RunsResponse
 		if next := nativeRead(t, f, pinnedRoute, &tail); string(next) != string(priorTail) {
-			t.Fatal("pre-schema physical V1 continuation moved")
+			t.Fatal("physical V1 continuation moved")
 		}
 	}
-	checkPreSchema()
-	if err := EnsureSchema(ctx, f.store); err != nil {
-		t.Fatal(err)
-	}
-	if rows := currentNonworkerFrontRows(t, f, 7); len(rows) != 0 {
-		t.Fatalf("schema reinstallation unexpectedly swept historical pulls: %v", rows)
-	}
-	checkPreSchema()
+	checkWithoutRows()
 
 	// Each publication builds on the preceding suffix count. Keep the
 	// sequence together so a filtered subtest cannot skip that setup.
@@ -251,7 +240,7 @@ func TestCurrentNonworkerFrontRealSQLiteWork(t *testing.T) {
 	}
 }
 
-func dropCurrentNonworkerFrontForFixture(t *testing.T, f *apiFixture) {
+func clearCurrentNonworkerFront(t *testing.T, f *apiFixture) {
 	t.Helper()
 	tx, err := f.store.DB().BeginTx(t.Context(), nil)
 	if err != nil {
@@ -259,9 +248,8 @@ func dropCurrentNonworkerFrontForFixture(t *testing.T, f *apiFixture) {
 	}
 	defer tx.Rollback()
 	for _, stmt := range []string{
-		"DROP TABLE review_nonworker_run_front",
-		"DROP TABLE review_nonworker_front_pulls",
-		"DELETE FROM metadata WHERE key='schema:'||'" + CurrentNonworkerFrontDomain + "'",
+		"DELETE FROM review_nonworker_run_front",
+		"DELETE FROM review_nonworker_front_pulls",
 	} {
 		if _, err := tx.ExecContext(t.Context(), stmt); err != nil {
 			t.Fatal(err)
@@ -297,7 +285,6 @@ func currentNonworkerFrontRows(t *testing.T, f *apiFixture, pull int64) [][6]any
 func TestCurrentNonworkerFrontRetainedOversizedFallback(t *testing.T) {
 	f, token, path := subagentFixture(t)
 	ctx := t.Context()
-	dropCurrentNonworkerFrontForFixture(t, f)
 	worker := subagentRecord(t, f, token, path, "front-oversized-worker", subagentInput())
 	pull := nativePull(7)
 	for i := range maxPullRuns {
@@ -323,9 +310,7 @@ func TestCurrentNonworkerFrontRetainedOversizedFallback(t *testing.T) {
 	var tail RunsResponse
 	pinnedRoute := route + "?limit=3&cursor=" + url.QueryEscape(first.Cursor)
 	beforeTail := nativeRead(t, f, pinnedRoute, &tail)
-	if err := EnsureSchema(ctx, f.store); err != nil {
-		t.Fatal(err)
-	}
+	clearCurrentNonworkerFront(t, f)
 	// An ordinary worker publication folds the accumulated rows into the prefix.
 	subagentRecord(t, f, token, path, "front-oversized-fold", subagentInput())
 	for i := range 2 {

@@ -25,7 +25,7 @@ func TestQueueMembershipPruningPreservesProjectLocalConfigurationHistory(t *test
 		}
 	}
 	put(`INSERT INTO projects(id,name,github_repository_id,repository) VALUES ('p','Fixture P',1,'fixture/p'),('q','Fixture Q',2,'fixture/q')`)
-	put(`CREATE TABLE review_execution_config(project_id TEXT, revision INTEGER, body_json TEXT, PRIMARY KEY(project_id,revision))`)
+	put(`DROP TABLE IF EXISTS review_execution_config; CREATE TABLE review_execution_config(project_id TEXT, revision INTEGER, body_json TEXT, PRIMARY KEY(project_id,revision))`)
 	keep, err := reviews.RetainQueueMembership(ctx, store.DB(), "p", []int64{1})
 	if err != nil {
 		t.Fatal(err)

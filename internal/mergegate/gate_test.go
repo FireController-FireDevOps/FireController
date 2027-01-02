@@ -188,8 +188,10 @@ func (f *gateFixture) checkApproval(t *testing.T, merge, held string) {
 	if len(f.ciReads) != 1 {
 		t.Fatalf("CI reads = %v, want one", f.ciReads)
 	}
-	if got := f.statuses[merge].Conclusion == "success" && f.statuses[gateSHA("a")].Conclusion == "success"; got != (held == "") {
-		t.Fatalf("approved = %t, want held %q: %+v", got, held, f.statuses)
+	for _, sha := range []string{merge, gateSHA("a")} {
+		if got := f.statuses[sha].Conclusion == "success"; got != (held == "") {
+			t.Fatalf("%s approved = %t, want held %q: %+v", sha, got, held, f.statuses)
+		}
 	}
 	if p := githubStatusPayload(f.repo.FullName, f.statuses[merge]); held != "" &&
 		(p.State != "pending" || !strings.Contains(p.Description, held) || len(gate.ledger) != 0) {

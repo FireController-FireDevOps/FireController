@@ -123,18 +123,14 @@ func historyMigrationDatabaseDigest(t *testing.T, f *apiFixture) [32]byte {
 	copy(digest[:], h.Sum(nil))
 	return digest
 }
-func TestCurrentStartupRejectsExistingHistoryReferenceCorruption(t *testing.T) {
+func TestHistoryReferencesRejectAMissingCurrentPull(t *testing.T) {
 	f := newAPIFixture(t)
 	f.observe(t, reviewRequest(0, []PullInput{nativePull(7)}), "current-history-reference")
 	if _, err := f.store.DB().ExecContext(t.Context(), `DELETE FROM review_current_pulls WHERE project_id=?`, f.project); err != nil {
 		t.Fatal(err)
 	}
-	before := historyMigrationDatabaseDigest(t, f)
-	if err := EnsureSchema(t.Context(), f.store); err == nil {
-		t.Fatal("startup accepted incomplete current history references")
-	}
-	if after := historyMigrationDatabaseDigest(t, f); after != before {
-		t.Fatal("failed startup modified schema or history")
+	if err := ValidateHistoryReferences(t.Context(), f.store.DB()); err == nil {
+		t.Fatal("incomplete current history references were accepted")
 	}
 }
 

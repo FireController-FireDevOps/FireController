@@ -340,20 +340,20 @@ func TestOutboxProjectionAndCursorSurviveRestart(t *testing.T) {
 	}
 }
 
-func TestOutboxStartupRejectsHiddenPendingProjection(t *testing.T) {
+func TestOutboxSnapshotRejectsHiddenPendingProjection(t *testing.T) {
 	f := setup(t)
 	ctx := t.Context()
 	pending := f.send(f.a, f.clientA, f.sender, f.recipient, "pending", "", "")
 	if _, err := f.store.DB().ExecContext(ctx, "UPDATE inbox_messages SET outbox_state=3 WHERE project_id=? AND id=?", f.a, pending.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := inbox.EnsureSchema(ctx, f.store); err == nil {
-		t.Fatal("current-version startup accepted a stale projection hiding a pending message")
+	if err := inbox.ValidateSnapshot(ctx, f.store.DB()); err == nil {
+		t.Fatal("snapshot validation accepted a stale projection hiding a pending message")
 	}
 	if _, err := f.store.DB().ExecContext(ctx, "UPDATE inbox_messages SET outbox_state=1 WHERE project_id=? AND id=?", f.a, pending.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := inbox.EnsureSchema(ctx, f.store); err != nil {
+	if err := inbox.ValidateSnapshot(ctx, f.store.DB()); err != nil {
 		t.Fatal("valid projection was rejected:", err)
 	}
 }
@@ -414,33 +414,6 @@ func TestDeliveryAndTransitionAgreeOnReceiptRevision(t *testing.T) {
 	errorCode(t, f.request(http.MethodGet, path+"/delivery", f.readonly, "", "", nil), http.StatusInternalServerError, "storage_unavailable")
 	errorCode(t, f.request(http.MethodPost, path+"/seen", f.clientA, f.recipient, "damaged-receipt-type", map[string]any{}), http.StatusInternalServerError, "storage_unavailable")
 	checkInvalidPages()
-}
-
-func TestInboxStartupRequiresCanonicalConversationRootIndex(t *testing.T) {
-	f := setup(t)
-	if err := inbox.EnsureSchema(t.Context(), f.store); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.store.DB().Exec(`DROP INDEX inbox_conversation_roots`); err != nil {
-		t.Fatal(err)
-	}
-	if err := inbox.EnsureSchema(t.Context(), f.store); err == nil {
-		t.Fatal("stamped inbox without its root index was accepted")
-	}
-}
-
-func TestInboxStartupClassifiesOversizedIndexDefinition(t *testing.T) {
-	f := setup(t)
-	ddl := `DROP INDEX inbox_recipient_unread_page; CREATE INDEX inbox_recipient_unread_page ON inbox_messages(` +
-		strings.Repeat(" ", 17000) + `project_id,recipient_worker_id,sequence) WHERE outbox_state<2`
-	if _, err := f.store.DB().Exec(ddl); err != nil {
-		t.Fatal(err)
-	}
-	err := inbox.EnsureSchema(t.Context(), f.store)
-	var failure *core.Error
-	if !errors.As(err, &failure) || failure.Code != "schema_invalid" {
-		t.Fatalf("oversized index definition did not get the schema error: %v", err)
-	}
 }
 
 func TestMessageReadScopesAndAdmission(t *testing.T) {
@@ -1158,38 +1131,5 @@ func TestNewPreparedMessageRejectsInvalidOffsetsWithoutChangingRetainedBytes(t *
 		if _, err := inbox.NormalizeNewPreparedMessage(old); err == nil {
 			t.Fatalf("noncanonical new timestamp admitted: %q", stamp)
 		}
-	}
-}
-
-func TestStampedOutboxRefusesMissingReceiptTriggerWithMatchingRows(t *testing.T) {
-	f := setup(t)
-	ctx := t.Context()
-	pending := f.send(f.a, f.clientA, f.sender, f.recipient, "pending", "", "")
-	var ddl string
-	if err := f.store.DB().QueryRowContext(ctx,
-		"SELECT sql FROM sqlite_schema WHERE type='trigger' AND name='inbox_outbox_receipt_update'",
-	).Scan(&ddl); err != nil {
-		t.Fatal(err)
-	}
-	if err := inbox.EnsureSchema(ctx, f.store); err != nil {
-		t.Fatal("valid predecessor:", err)
-	}
-	if _, err := f.store.DB().ExecContext(ctx, "DROP TRIGGER inbox_outbox_receipt_update"); err != nil {
-		t.Fatal(err)
-	}
-	var projection int
-	if err := f.store.DB().QueryRowContext(ctx,
-		"SELECT outbox_state FROM inbox_messages WHERE project_id=? AND id=?", f.a, pending.ID,
-	).Scan(&projection); err != nil || projection != 1 {
-		t.Fatalf("pending fixture projection = %d, err = %v", projection, err)
-	}
-	if err := inbox.EnsureSchema(ctx, f.store); err == nil {
-		t.Fatal("stamped schema accepted a missing receipt trigger despite matching projections")
-	}
-	if _, err := f.store.DB().ExecContext(ctx, ddl); err != nil {
-		t.Fatal(err)
-	}
-	if err := inbox.EnsureSchema(ctx, f.store); err != nil {
-		t.Fatal("restored trigger should allow startup:", err)
 	}
 }

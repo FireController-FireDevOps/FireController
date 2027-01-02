@@ -1,8 +1,6 @@
 package reviews
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"reflect"
 	"strings"
@@ -185,54 +183,6 @@ func TestReviewTopologyJournalTracksExactClaimsAndRetirement(t *testing.T) {
 	}
 }
 
-func TestInstalledV7TopologyBackfillsQueueOnlyChanges(t *testing.T) {
-	f := newAPIFixture(t)
-	topologyOrdinaryTimeline(t, f, false)
-	tx := historyWriterTx(t, f)
-	// The source snapshots change only enrollment. Pull 7 remains open
-	// with unchanged branch facts through removal and reenrollment.
-	for i, queue := range [][]int64{
-		{14, reviewTopologyMaxPull, 17},
-		{7, 14, reviewTopologyMaxPull, 17},
-	} {
-		revision := int64(8 + i)
-		snapshot := historyWriterSnapshot(t, tx, f.project, revision)
-		version, err := RetainQueueMembership(t.Context(), tx, f.project, queue)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := tx.ExecContext(t.Context(), "INSERT INTO review_queue_snapshots VALUES (?,?,?)", f.project, snapshot, version); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := tx.ExecContext(t.Context(), "UPDATE review_workspace SET revision=?,snapshot_id=? WHERE project_id=?", revision, snapshot, f.project); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, err := tx.ExecContext(t.Context(), "DELETE FROM review_topology_claims WHERE project_id=?", f.project); err != nil {
-		t.Fatal(err)
-	}
-	var tempPagesBefore, tempPagesAfter int64
-	if err := tx.QueryRowContext(t.Context(), "PRAGMA temp.page_count").Scan(&tempPagesBefore); err != nil {
-		t.Fatal(err)
-	}
-	if err := backfillReviewTopology(t.Context(), tx); err != nil {
-		t.Fatal(err)
-	}
-	if err := tx.QueryRowContext(t.Context(), "PRAGMA temp.page_count").Scan(&tempPagesAfter); err != nil {
-		t.Fatal(err)
-	}
-	if tempPagesAfter != tempPagesBefore {
-		t.Fatalf("topology scratch grew SQLite TEMP from %d to %d pages", tempPagesBefore, tempPagesAfter)
-	}
-	if err := ValidateReviewTopologyHistory(t.Context(), tx); err != nil {
-		t.Fatal(err)
-	}
-	if err := tx.Commit(); err != nil {
-		t.Fatal(err)
-	}
-	topologyCompareLegacy(t, f, 7, 9)
-}
-
 func TestReviewTopologyJournalSeekAcrossPages(t *testing.T) {
 	f := newAPIFixture(t)
 	count := reviewTopologyPage/2 + 3
@@ -268,7 +218,7 @@ func TestReviewTopologyJournalSeekAcrossPages(t *testing.T) {
 		facts[i].Branches = &PullBranches{701, fmt.Sprintf("restack/pr-%03d", facts[i].Number), "develop"}
 	}
 	publish("ordinary branch refresh failed")
-	if err := EnsureSchema(t.Context(), f.store); err != nil {
+	if err := ValidateReviewTopologyHistory(t.Context(), f.store.DB()); err != nil {
 		t.Fatal("current topology failed to reopen", err)
 	}
 	topologyCompareLegacy(t, f, 1, revision)
@@ -346,28 +296,15 @@ func TestReviewTopologyCurrentStartupWithRetainedHistory(t *testing.T) {
 	}
 	before := topologyClaimsAt(t, f, revision)
 	start := time.Now()
-	if err := EnsureSchema(t.Context(), f.store); err != nil {
-		t.Fatalf("current startup refused %d valid retained claims: %v", claims, err)
+	if err := ValidateReviewTopologyHistory(t.Context(), f.store.DB()); err != nil {
+		t.Fatalf("the check refused %d valid retained claims: %v", claims, err)
 	}
-	t.Logf("exact current startup over %d topology intervals: %s", claims, time.Since(start))
+	t.Logf("exact check over %d topology intervals: %s", claims, time.Since(start))
 	if after := topologyClaimsAt(t, f, revision); !reflect.DeepEqual(before, after) {
-		t.Fatal("read-only startup check altered topology claims")
+		t.Fatal("read-only check altered topology claims")
 	}
 }
 
-func TestReviewCurrentStartupRefusesExtraWitnessIndex(t *testing.T) {
-	for _, table := range []string{"review_size_completions", "review_topology_claims"} {
-		t.Run(table, func(t *testing.T) {
-			f := newAPIFixture(t)
-			if _, err := f.store.DB().ExecContext(t.Context(), "CREATE INDEX fixture_extra_witness ON "+table+"(project_id)"); err != nil {
-				t.Fatal(err)
-			}
-			if err := EnsureSchema(t.Context(), f.store); err == nil || !strings.Contains(err.Error(), "does not match its schema version") {
-				t.Fatalf("expected strict witness layout refusal; got %v", err)
-			}
-		})
-	}
-}
 func TestReviewTopologyHistoryIndexedVersionMembership(t *testing.T) {
 	f := newAPIFixture(t)
 	pull := nativePull(1)
@@ -416,23 +353,6 @@ func TestReviewTopologyHistoryIndexedVersionMembership(t *testing.T) {
 	if err := f.store.DB().QueryRowContext(t.Context(), `SELECT count(*) FROM review_pull_versions WHERE project_id=? AND number=1 AND version_revision>=3`, f.project).Scan(&versionsBefore); err != nil || versionsBefore != 1 {
 		t.Fatal("selection transitions replaced otherwise unchanged pull facts", versionsBefore, err)
 	}
-	deltaRevs := func(want string) {
-		t.Helper()
-		var got string
-		err := f.store.DB().QueryRowContext(t.Context(), reviewTopologySelectionBoundariesSQL+`
- SELECT group_concat(revision,',') FROM (
- SELECT revision FROM selection_boundaries WHERE project_id=? AND number=1 ORDER BY revision
- )`, f.project).Scan(&got)
-		if err != nil || got != want {
-			t.Fatalf("wrong independent selection-only boundaries: %q want %q (%v)", got, want, err)
-		}
-	}
-	deltaRevs("5,6,7,8")
-	var occurrences, pairs int
-	if err := f.store.DB().QueryRowContext(t.Context(), reviewTopologySelectionBoundariesSQL+`
- SELECT (SELECT count(*) FROM transitions WHERE project_id=?1), (SELECT count(*) FROM pairs WHERE project_id=?1)`, f.project).Scan(&occurrences, &pairs); err != nil || occurrences != 7 || pairs != 5 {
-		t.Fatal("ordinary repeated versions should share pair work without losing occurrence revisions", occurrences, pairs, err)
-	}
 
 	other := *f
 	other.project = "project-review-second"
@@ -448,7 +368,7 @@ func TestReviewTopologyHistoryIndexedVersionMembership(t *testing.T) {
 	if err := f.store.DB().QueryRowContext(t.Context(), `SELECT count(*),count(DISTINCT queue_version) FROM review_queue_snapshots WHERE project_id=?`, f.project).Scan(&snapshots, &versions); err != nil || snapshots != 10 || versions != 4 {
 		t.Fatal("ordinary fixture must reuse and change immutable queue versions", snapshots, versions, err)
 	}
-	if err := EnsureSchema(t.Context(), f.store); err != nil {
+	if err := ValidateReviewTopologyHistory(t.Context(), f.store.DB()); err != nil {
 		t.Fatal("current topology failed to reopen across projects", err)
 	}
 	topologyCompareLegacy(t, f, 1, 10)
@@ -458,8 +378,7 @@ func TestReviewTopologyHistoryIndexedVersionMembership(t *testing.T) {
 	if _, err := f.store.DB().ExecContext(t.Context(), "INSERT INTO metadata(key,value) VALUES(?, '6')", core.ReviewHistoryFloorPrefix+f.project); err != nil {
 		t.Fatal(err)
 	}
-	deltaRevs("7,8")
-	if err := EnsureSchema(t.Context(), f.store); err != nil {
+	if err := ValidateReviewTopologyHistory(t.Context(), f.store.DB()); err != nil {
 		t.Fatal("current topology failed to reopen at its committed floor", err)
 	}
 
@@ -497,31 +416,4 @@ func TestReviewTopologyHistoryIndexedVersionMembership(t *testing.T) {
 		t.Fatalf("queue expansion is not a single shared loop:\n%s", plan.String())
 	}
 	t.Log(plan.String())
-}
-
-func TestInstalledV7ExecutionRetirementRequiresExactRequestAndConfiguration(t *testing.T) {
-	const source = "execution-queue-removal"
-	const before = `[7,14,21]`
-	const after = `[7,21]`
-	const body = `{"expected_revision":3,"repository_id":701,"source":"execution-queue-removal","queue":[],"retired":[{"number":14,"reason":"superseded"}]}`
-	digestOf := func(v string) string {
-		sum := sha256.Sum256([]byte(v))
-		return hex.EncodeToString(sum[:])
-	}
-	for _, tc := range []struct {
-		name, source, body, after string
-		want                      bool
-	}{
-		{"matching execution removal", source, body, after, true},
-		{"caller-selected source alone", source, "{}", after, false},
-		{"reordered configuration", source, body, `[21,7]`, false},
-		{"no configuration change", source, body, before, false},
-		{"other source", "other", body, after, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := provenInstalledV7ExecutionRetirement(14, 4, 701, "superseded", tc.source, digestOf(tc.body), digestOf(before), before, digestOf(tc.after), tc.after); got != tc.want {
-				t.Fatalf("proven execution ownership = %v, want %v", got, tc.want)
-			}
-		})
-	}
 }

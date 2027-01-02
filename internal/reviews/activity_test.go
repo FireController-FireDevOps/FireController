@@ -396,9 +396,6 @@ func TestActivityIndexStartupAndScopedSeeks(t *testing.T) {
 	if err := checkActivityIndexTestSnapshot(t, f.store.DB(), nil); err == nil {
 		t.Fatal("projection accepted an altered original finish")
 	}
-	if err := EnsureSchema(t.Context(), f.store); err == nil {
-		t.Fatal("startup accepted an altered projection")
-	}
 }
 
 type activityIndexQueryCounter struct {

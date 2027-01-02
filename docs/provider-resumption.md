@@ -22,9 +22,9 @@ Every unpaused project's latest execution configuration receives a new immutable
 
 The command never initializes or migrates a domain. A new reconciliation requires a coordination-active restored instance with the provider hold and current schemas for present work domains. An exact retry of a committed release returns the retained result for that same instance and request; the hold need not still be active. Use held startup only for an already coordination-active copy with a documented, compatible startup migration, then stop it before running this command. Do not start an inactive copy to convert it.
 
-The supported installed base-catalog conversion is the [exact installed user-version-7 to v8 cutover](hosting.md#retained-catalog-cutover-prerequisite), not a way to upgrade an arbitrary older sealed bundle. The [exact Reviews v17 exception](backups.md#storage-schema) covers only inspection and inactive restore. An installed Active Queue projection below version 3 has no current startup migration: use [matching-build offline recovery](backups.md#operator-commands) and qualify the retained-catalog cutover before any activation or held startup.
+No older layout is converted. Startup and activation require the current supported layout; the [exact Reviews v17 exception](backups.md#storage-schema) covers offline inspection and inactive restore only, not startup, activation or provider resumption.
 
-A sealed bundle using an older execution schema, instance health v6, or an unsupported physical definition is refused by the current backup reader. Keep the original unchanged and use the matching-build inspection procedure. If needed and supported by that matching build, restore an inactive private copy and keep it fenced and disconnected. Do not try to convert these archives with provider resumption or change their version stamps.
+Apart from the exact offline exception above, a sealed bundle using an older execution schema, instance health v6, or an unsupported physical definition is refused by the current backup reader. Keep the original unchanged and use the matching-build inspection procedure. If needed and supported by that matching build, restore an inactive private copy and keep it fenced and disconnected. Do not try to convert these archives with provider resumption or change their version stamps.
 
 ## Release record and startup
 

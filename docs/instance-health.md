@@ -52,7 +52,7 @@ Project writers can report a worker fault with `PUT /api/v1/projects/{project_id
 
 The bound health-report client supports current worker IDs. Some retained IDs are not supported by that client and need a separate compatibility decision.
 
-Report identity is separate from its shortened display label and is bound to the exact project, worker, report kind and reference. The Health v7 startup migration retains an earlier report and its replay receipts only when retained evidence proves its owner. An unproved open report is closed and a replay of an unproved receipt returns `health_report_receipt_expired` without submitting the report again. Use an updated CLI for receipt validation after the cutover.
+Report identity is separate from its shortened display label and is bound to the exact project, worker, report kind and reference. Historically, the Health v7 migration retained an earlier report and its replay receipts only when retained evidence proved its owner. It closed unproved open reports and refused replay of unproved receipts without submitting the report again. This intermediate revision no longer runs that migration: startup refuses an installed Health v6 domain instead of backfilling it. Use matching recovery tooling as described in [hosting](hosting.md#databases-from-older-versions).
 
 Use `fc health --help` to see the supported argument syntax. Run these commands from the intended bound profile:
 
