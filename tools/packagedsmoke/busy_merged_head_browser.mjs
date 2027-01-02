@@ -79,6 +79,54 @@ try {
   report.hero_undetermined =
     (await hero.getByText("Queue head not determined").count()) > 0;
 
+  phase = "phone-head-retap";
+  await page.setViewportSize({ width: 390, height: 844 });
+  const phoneTab = page.locator(".phone-tabs").getByRole("link", { name: "Review queue", exact: true });
+  const aligned = () => head.evaluate((node) =>
+    Math.abs(node.getBoundingClientRect().top - parseFloat(getComputedStyle(node).scrollMarginTop))
+  );
+  await phoneTab.click();
+  await expect.poll(aligned).toBeLessThan(1);
+  const anchoredRow = await head.elementHandle();
+  const initialY = await page.evaluate(() => {
+    const start = scrollY;
+    window.queueTapScrolls = [];
+    window.queueTargetRetained = false;
+    addEventListener("scroll", () => {
+      if (scrollY !== start) window.queueTapScrolls.push(scrollY);
+    }, { passive: true });
+    addEventListener("firecontroller:reading-navigation", (event) => {
+      if (event.detail?.anchor?.startsWith("review-pr-")) window.queueTargetRetained = true;
+    });
+    return scrollY;
+  });
+  let releaseRefresh;
+  const refreshGate = new Promise((resolve) => { releaseRefresh = resolve; });
+  const queuePath = new RegExp(`/api/v1/projects/${config.project}/reviews/queue\\?`);
+  let refreshHeld = false;
+  const holdRefresh = async (route) => {
+    refreshHeld = true;
+    await refreshGate;
+    await route.continue();
+  };
+  await page.route(queuePath, holdRefresh);
+  try {
+    await phoneTab.click();
+    await expect.poll(() => refreshHeld).toBe(true);
+    // WebKit can select a different native scroll anchor if a tap unmounts this row.
+    expect(await head.evaluate((node, original) => node === original, anchoredRow)).toBe(true);
+    await expect.poll(() => page.evaluate(() => scrollY)).toBe(initialY);
+    releaseRefresh();
+    await expect.poll(() => page.evaluate(() => window.queueTargetRetained)).toBe(true);
+    await expect.poll(aligned).toBeLessThan(1);
+    expect(await page.evaluate(() => window.queueTapScrolls)).toEqual([]);
+  } finally {
+    releaseRefresh();
+    await page.unrouteAll({ behavior: "wait" });
+    await anchoredRow.dispose();
+  }
+  await page.setViewportSize({ width: 1440, height: 900 });
+
   // How many reads one visit costs, counted rather than timed, so a busy
   // computer cannot fail it. A page that asks for each row separately does.
   phase = "request-count";

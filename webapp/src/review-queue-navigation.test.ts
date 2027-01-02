@@ -86,11 +86,23 @@ describe('review queue jump context', () => {
       detail: { anchor: 'review-pr-2', offset: 752 },
     });
   });
-  it('preserves the existing mobile target and native scroll margin', () => {
+  it('moves the mobile target to its existing scroll margin in one step', () => {
     const f = fixture(false);
     scrollToReviewQueueTarget(f.row);
-    expect(f.scrollIntoView).toHaveBeenCalledTimes(1);
+    expect(f.scrollBy).toHaveBeenCalledExactlyOnceWith({ top: 600, left: 0, behavior: 'instant' });
+    expect(f.scrollIntoView).not.toHaveBeenCalled();
+    expect(f.dispatchEvent.mock.lastCall?.[0]).toMatchObject({
+      detail: { anchor: 'review-pr-2', offset: 80 },
+    });
+  });
+  it('retains the mobile head without scrolling when it is already aligned', () => {
+    const f = fixture(false, true, -100, 68, 80.4);
+    scrollToReviewQueueTarget(f.row);
+    expect(f.scrollIntoView).not.toHaveBeenCalled();
     expect(f.scrollBy).not.toHaveBeenCalled();
+    expect(f.dispatchEvent.mock.lastCall?.[0]).toMatchObject({
+      detail: { anchor: 'review-pr-2', offset: 80 },
+    });
   });
   it('does not jump to a preceding open or closed card', () => {
     const f = fixture(true, false);

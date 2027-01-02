@@ -63,10 +63,20 @@ export function useReviewFragmentNavigation() {
 }
 
 export function scrollToReviewQueueTarget(element: HTMLElement): void {
+  if (!window.matchMedia('(min-width: 651px)').matches) {
+    const margin = parseFloat(getComputedStyle(element).scrollMarginTop) || 0;
+    const offset = margin + scrollPaddingTop();
+    const top = Math.round(element.getBoundingClientRect().top - offset);
+    notifyReadingNavigation();
+    if (top) window.scrollBy({ top, left: 0, behavior: 'instant' });
+    const anchor = element.dataset.readingAnchor;
+    if (anchor) retainReadingTarget(anchor, offset);
+    return;
+  }
   const queue = element.closest('#review-queue');
   const rows = queue ? [...queue.querySelectorAll<HTMLElement>('.review-queue-row')] : [];
   const previous = rows[rows.indexOf(element) - 1];
-  if (!window.matchMedia('(min-width: 651px)').matches || !previous?.classList.contains('review-row-merged')) {
+  if (!previous?.classList.contains('review-row-merged')) {
     scrollToReadingTarget(element);
     const anchor = element.dataset?.readingAnchor;
     if (anchor) {

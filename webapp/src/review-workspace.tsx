@@ -1,3 +1,4 @@
+import { usePhone } from './header-edge';
 import { TryAgain } from './recovery-notice';
 import { finishedAt, recentMergedDisplayOrder, recentMergedDisplayDistances } from './review-merged-order';
 import { validSubmissionEvidence } from './review-progress';
@@ -1381,14 +1382,16 @@ export function ReviewQueueView({ history = false }: { history?: boolean }) {
       ? 'active'
       : 'recent';
   const jumpToHead = !history && hash === reviewQueueHeadHash;
-  // A head jump starts at the current first page, including repeated clicks. A
-  // reload repeats the one its address names, but not a tap on the phone's tab.
+  const phone = usePhone();
+  // Keep the phone's rows mounted across a head jump. Replacing the same
+  // rows while they are visible lets WebKit re-anchor to a different spot.
   return (
     <ReviewQueueWindow
-      key={`${selectedView}:${jumpToHead ? location.key : ''}`}
+      key={`${selectedView}:${jumpToHead && !phone ? location.key : ''}`}
       view={selectedView}
       history={history}
       jumpToHead={jumpToHead}
+      phoneHeadJump={phone && jumpToHead}
       hash={hash}
     />
   );
@@ -1397,11 +1400,13 @@ function ReviewQueueWindow({
   history,
   view,
   jumpToHead,
+  phoneHeadJump,
   hash,
 }: {
   history: boolean;
   view: 'recent' | 'merged' | 'active' | 'finished';
   jumpToHead: boolean;
+  phoneHeadJump: boolean;
   hash: string;
 }) {
   const label = useProjectHeading('reviews');
@@ -1426,11 +1431,24 @@ function ReviewQueueWindow({
     useNavigationType() === 'POP',
     !jumpToHead,
   );
-  const query = usePages(reviewQueuePages(session, key, view, jumpToHead), {
+  const query = usePages(reviewQueuePages(session, key, view, jumpToHead && !phoneHeadJump), {
     depth: Math.max(1, depth),
     setDepth,
     retained: depthSaved && validWindowDepth(depth),
   });
+  const [refreshedEntry, setRefreshedEntry] = useState('');
+  const refetch = query.refetch;
+  useEffect(() => {
+    if (!phoneHeadJump) return;
+    let cancelled = false;
+    // A new tap rereads the queue without replacing the visible rows.
+    void refetch({ cancelRefetch: false }).then(() => {
+      if (!cancelled) setRefreshedEntry(location.key);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [phoneHeadJump, location.key, refetch]);
   const nextReviews = useNextReviews(!history && !visitor && !!query.data?.configured);
   const frame = useReviewQueueFrame(
     JSON.stringify([...key, 'review-queue', view, query.depth]),
@@ -1455,31 +1473,37 @@ function ReviewQueueWindow({
   const sections = page ? groupReviewQueue(storedItems, groups) : [];
   // A cached or retained frame can still name yesterday's head. Explicit
   // head navigation waits for its fresh read and matching displayed frame.
+  const readingForJump = query.isFetching || (phoneHeadJump && refreshedEntry !== location.key);
   const jumpPage =
-    jumpToHead && (query.isFetching || query.error || page?.snapshot_id !== query.data?.snapshot_id) ? undefined : page;
+    jumpToHead && (readingForJump || query.error || page?.snapshot_id !== query.data?.snapshot_id) ? undefined : page;
   const jumpUnavailable =
-    !query.isFetching &&
+    !readingForJump &&
     Boolean(
       query.error || (!nextReviews.isFetching && nextReviews.error && page?.snapshot_id !== query.data?.snapshot_id),
     );
-  useReviewQueueJump(jumpPage, hash, location.key, restoringPosition, !history, jumpUnavailable, canFollow);
+  // Round progress and queue positions can expand the rows above the head.
+  // Wait for them on the phone before measuring the jump's destination.
+  const waitingForLayout = phoneHeadJump && (progress.isFetching || nextReviews.isFetching);
+  useReviewQueueJump(
+    waitingForLayout ? undefined : jumpPage,
+    hash,
+    location.key,
+    restoringPosition,
+    !history,
+    jumpUnavailable,
+    canFollow,
+  );
   // A head jump opens more of the queue until the head is loaded.
-  const seekingHead = useRef(jumpToHead && !history);
-  const followedCursor = useRef('');
-  const headCursor =
-    seekingHead.current && !restoringPosition && jumpPage?.cursor !== followedCursor.current
-      ? reviewQueueHeadCursor(jumpPage)
-      : undefined;
+  const followed = useRef<{ entry: string; cursor: string }>(undefined);
   useEffect(() => {
-    if (!jumpPage || restoringPosition || !canFollow() || jumpPage.cursor === followedCursor.current) return;
-    if (!headCursor) {
-      seekingHead.current = false;
+    if (!jumpToHead || !jumpPage || restoringPosition || !canFollow()) return;
+    const cursor = reviewQueueHeadCursor(jumpPage) ?? '';
+    if (followed.current?.entry === location.key && (!followed.current.cursor || followed.current.cursor === cursor))
       return;
-    }
-    followedCursor.current = headCursor;
-    query.more();
+    followed.current = { entry: location.key, cursor };
+    if (cursor) query.more();
     // query.more is recreated each render; the cursor identifies the step.
-  }, [canFollow, headCursor, jumpPage, restoringPosition]);
+  }, [canFollow, jumpToHead, jumpPage, location.key, restoringPosition]);
   return (
     <section
       id="review-queue"

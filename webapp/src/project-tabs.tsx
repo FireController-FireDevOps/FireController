@@ -1,4 +1,4 @@
-import { watchProjectTabs } from './header-edge';
+import { usePhone, watchProjectTabs } from './header-edge';
 import { useSyncExternalStore, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import { healthVisible, openHealthNotice, useHeaderPopover, useNoticePlacement } from './health-banner';
@@ -45,19 +45,6 @@ function TabIcon({ name }: { name: TabKey | 'more' }) {
       <path d={icons[name]} />
     </svg>
   );
-}
-
-const phoneQuery = '(max-width: 650px)';
-const hasMedia = () => typeof window !== 'undefined' && typeof window.matchMedia === 'function';
-function subscribePhone(change: () => void) {
-  if (!hasMedia()) return () => {};
-  const media = window.matchMedia(phoneQuery);
-  media.addEventListener('change', change);
-  return () => media.removeEventListener('change', change);
-}
-function usePhone(): boolean {
-  const phone = () => hasMedia() && window.matchMedia(phoneQuery).matches;
-  return useSyncExternalStore(subscribePhone, phone, phone);
 }
 
 /** A phone's keyboard covers part of the page without making the page itself shorter. */

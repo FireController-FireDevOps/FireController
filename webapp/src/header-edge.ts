@@ -1,3 +1,18 @@
+import { useSyncExternalStore } from 'react';
+
+const phoneQuery = '(max-width: 650px)';
+const hasMedia = () => typeof window !== 'undefined' && typeof window.matchMedia === 'function';
+function subscribePhone(change: () => void) {
+  if (!hasMedia()) return () => {};
+  const media = window.matchMedia(phoneQuery);
+  media.addEventListener('change', change);
+  return () => media.removeEventListener('change', change);
+}
+export function usePhone(): boolean {
+  const phone = () => hasMedia() && window.matchMedia(phoneQuery).matches;
+  return useSyncExternalStore(subscribePhone, phone, phone);
+}
+
 /**
  * An iPhone lets the page stretch past its top and fills the gap with the
  * document's background, which leaves a pale strip between the header and the
