@@ -19,7 +19,7 @@ import (
 const fetchCandidate = "0123456789abcdef0123456789abcdef01234567"
 const fetchBase = "89abcdef0123456789abcdef0123456789abcdef"
 
-func TestFetchRetriesEmptyCacheWithoutDiscoveringParentRepository(t *testing.T) {
+func TestFetchRefusesUnqualifiedEmptyCacheAndFreshInitDoesNotDiscoverParentRepository(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("controlled Git wrapper requires Unix execution")
 	}
@@ -92,14 +92,36 @@ os.execv(%q,[%q]+a)
 	if err != nil || len(entries) != 0 {
 		t.Fatalf("failed init did not leave the expected empty cache: %v %v", entries, err)
 	}
-	if err := manager.Fetch(context.Background(), 77, "owner/repo", candidate, base, ""); err != nil {
-		t.Fatalf("empty cache retry failed: %v", err)
+	beforeRetry, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if git(dir, "--git-dir="+cache, "rev-parse", "--is-bare-repository") != "true" {
-		t.Fatal("retry did not initialize the exact cache")
+	if known, err := manager.readCacheWriterBaseline(77); err != nil || known {
+		t.Fatalf("failed init established a writer baseline: %v %v", known, err)
+	}
+	if err := manager.Fetch(context.Background(), 77, "owner/repo", candidate, base, ""); !errors.Is(err, errCacheWriterUnproven) {
+		t.Fatalf("unqualified empty cache retry was not refused: %v", err)
+	}
+	afterRetry, err := os.ReadFile(log)
+	if err != nil || string(afterRetry) != string(beforeRetry) {
+		t.Fatalf("unqualified empty cache retry invoked Git: %v", err)
+	}
+	entries, err = os.ReadDir(cache)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("unqualified empty cache changed: %v %v", entries, err)
+	}
+	fresh, _ := manager.CachePath(78)
+	if err := manager.Fetch(context.Background(), 78, "owner/repo", candidate, base, ""); err != nil {
+		t.Fatalf("fresh cache initialization failed: %v", err)
+	}
+	if known, err := manager.readCacheWriterBaseline(78); err != nil || !known {
+		t.Fatalf("fresh init did not establish the baseline: %v %v", known, err)
+	}
+	if git(dir, "--git-dir="+fresh, "rev-parse", "--is-bare-repository") != "true" {
+		t.Fatal("fresh initialization did not initialize the exact cache")
 	}
 	for _, sha := range []string{candidate, base} {
-		if git(dir, "--git-dir="+cache, "rev-parse", "--verify", sha+"^{commit}") != sha {
+		if git(dir, "--git-dir="+fresh, "rev-parse", "--verify", sha+"^{commit}") != sha {
 			t.Fatal("cache lost its pinned source object")
 		}
 	}
@@ -116,7 +138,7 @@ os.execv(%q,[%q]+a)
 		if json.Unmarshal([]byte(line), &args) != nil {
 			t.Fatal("invalid controlled Git log")
 		}
-		if suffixAfter(args, "init") == nil && !containsSequence(args, []string{"--git-dir=" + cache}) {
+		if suffixAfter(args, "init") == nil && !containsSequence(args, []string{"--git-dir=" + fresh}) {
 			t.Fatalf("cache command allowed parent discovery: %q", args)
 		}
 	}
@@ -312,6 +334,34 @@ func TestFetchPublicModeNoTokenAndExistingCacheReuse(t *testing.T) {
 	}
 }
 
+func TestFetchRefusesLegacyCacheWithoutWriterBaseline(t *testing.T) {
+	f := newFetchFixture(t, ":")
+	cache, _ := f.manager.CachePath(43)
+	if err := os.Mkdir(cache, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	state := filepath.Join(cache, "retained-state")
+	if err := os.WriteFile(state, []byte("retain"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if known, err := f.manager.readCacheWriterBaseline(43); err != nil || known {
+		t.Fatalf("legacy cache unexpectedly qualified: %v %v", known, err)
+	}
+	if err := f.fetch(t.Context(), 43, "owner/repo", f.candidate, f.base, ""); !errors.Is(err, errCacheWriterUnproven) {
+		t.Fatalf("legacy cache reuse result: %v", err)
+	}
+	if _, err := os.Stat(f.log); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("legacy cache invoked Git: %v", err)
+	}
+	value, err := os.ReadFile(state)
+	if err != nil || string(value) != "retain" {
+		t.Fatalf("legacy cache state changed: %q %v", value, err)
+	}
+	if hold, err := f.manager.readCacheWriterHold(43); err != nil || hold != nil {
+		t.Fatalf("legacy cache created unexpected writer hold: %v %v", hold, err)
+	}
+}
+
 func TestFetchValidationDoesNotTouchCacheOrRunGit(t *testing.T) {
 	f := newFetchFixture(t, ":")
 	tests := []struct {
@@ -400,7 +450,7 @@ func TestFetchRejectsNonBareAndSymlinkCacheWithoutReplacing(t *testing.T) {
 	if err := os.WriteFile(sentinel, []byte("preserve me"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := manager.Fetch(context.Background(), 43, "owner/repo", fetchCandidate, fetchBase, ""); !errors.Is(err, errMaterialize) {
+	if err := manager.Fetch(context.Background(), 43, "owner/repo", fetchCandidate, fetchBase, ""); !errors.Is(err, errCacheWriterUnproven) {
 		t.Fatalf("non-bare cache result: %v", err)
 	}
 	entries, err := os.ReadDir(cache)
@@ -418,7 +468,7 @@ func TestFetchRejectsNonBareAndSymlinkCacheWithoutReplacing(t *testing.T) {
 		if err := os.Symlink(target, link); err != nil {
 			t.Fatal(err)
 		}
-		if err := f2.fetch(context.Background(), 44, "owner/repo", f2.candidate, f2.base, ""); !errors.Is(err, errConfiguration) {
+		if err := f2.fetch(context.Background(), 44, "owner/repo", f2.candidate, f2.base, ""); !errors.Is(err, errCacheWriterUnproven) {
 			t.Fatalf("symlink cache result: %v", err)
 		}
 		if _, err := os.Stat(f2.log); !errors.Is(err, os.ErrNotExist) {

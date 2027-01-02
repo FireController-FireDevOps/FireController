@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -53,6 +54,41 @@ func TestCacheMaintenanceDueUsesLiteralPackDirectory(t *testing.T) {
 	}
 }
 
+func fixturePackPaths(t *testing.T, cache, suffix string) []string {
+	t.Helper()
+	directory := filepath.Join(cache, "objects", "pack")
+	entries, err := os.ReadDir(directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var paths []string
+	for _, entry := range entries {
+		if strings.HasSuffix(entry.Name(), suffix) {
+			paths = append(paths, filepath.Join(directory, entry.Name()))
+		}
+	}
+	return paths
+}
+
+func TestFixturePackPathsUsesLiteralDirectory(t *testing.T) {
+	cache := filepath.Join(t.TempDir(), "cache[1]")
+	directory := filepath.Join(cache, "objects", "pack")
+	if err := os.MkdirAll(directory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"fixture.pack", "fixture.idx"} {
+		if err := os.WriteFile(filepath.Join(directory, name), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, suffix := range []string{".pack", ".idx"} {
+		paths := fixturePackPaths(t, cache, suffix)
+		if len(paths) != 1 || paths[0] != filepath.Join(directory, "fixture"+suffix) {
+			t.Fatalf("unexpected fixture pack paths: %v", paths)
+		}
+	}
+}
+
 func TestMaintainCachesRepacksOnlyIdleCachesAndKeepsPinnedHistory(t *testing.T) {
 	f := realFetch(t, false, false)
 	path := filepath.Join(f.source, "source.txt")
@@ -69,8 +105,7 @@ func TestMaintainCachesRepacksOnlyIdleCachesAndKeepsPinnedHistory(t *testing.T) 
 		}
 	}
 	packs := func() int {
-		found, _ := filepath.Glob(filepath.Join(f.cache, "objects", "pack", "*.pack"))
-		return len(found)
+		return len(fixturePackPaths(t, f.cache, ".pack"))
 	}
 	if packs() <= cacheMaintenancePacks {
 		t.Fatal("fixture did not accumulate packs", packs())
@@ -123,7 +158,7 @@ func TestMaintainCachesKeepsWhatALiveWorkspaceBorrows(t *testing.T) {
 	// The workspace's own commit has lost its pin, long enough ago to expire.
 	borrowed := addPacks("borrowed")
 	old := time.Now().Add(-72 * time.Hour)
-	packs, _ := filepath.Glob(filepath.Join(f.cache, "objects", "pack", "*"))
+	packs := fixturePackPaths(t, f.cache, "")
 	for _, pack := range packs {
 		if err := os.Chtimes(pack, old, old); err != nil {
 			t.Fatal(err)
@@ -137,7 +172,7 @@ func TestMaintainCachesKeepsWhatALiveWorkspaceBorrows(t *testing.T) {
 	if n, err := f.manager.MaintainCaches(t.Context(), later); err != nil || n != 1 {
 		t.Fatal("a live workspace stopped the repack", n, err)
 	}
-	if packs, _ = filepath.Glob(filepath.Join(f.cache, "objects", "pack", "*.pack")); len(packs) != 1 {
+	if packs = fixturePackPaths(t, f.cache, ".pack"); len(packs) != 1 {
 		t.Fatal("repack left too many packs", len(packs))
 	}
 	git("cat-file", "-e", borrowed+"^{tree}")
