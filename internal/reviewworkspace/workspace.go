@@ -45,12 +45,13 @@ func (e *operationalError) Unwrap() error { return e.cause }
 
 // Manager owns its private workspace layout and a resolved operator Git executable.
 type Manager struct {
-	pruning   atomic.Bool
-	refused   map[string]bool // checkouts to pass over until a sweep finishes; owned by pruning
-	root      string
-	git       string
-	env       []string
-	fetchGate chan struct{}
+	pruning              atomic.Bool
+	refused              map[string]bool // checkouts to pass over until a sweep finishes; owned by pruning
+	root                 string
+	git                  string
+	env                  []string
+	fetchGate            chan struct{}
+	checkoutRootIdentity os.FileInfo
 	// Register foreground interest before waiting for the gate, so another
 	// cache cannot start maintenance while a fetch waits for Git to exit.
 	cacheMu         sync.Mutex
@@ -91,6 +92,10 @@ func New(root, gitExecutable string) (*Manager, error) {
 			return nil, errConfiguration
 		}
 	}
+	checkoutIdentity, err := captureCheckoutRootIdentity(absolute)
+	if err != nil {
+		return nil, errConfiguration
+	}
 	env := []string{}
 	for _, key := range []string{"PATH", "SystemRoot", "TMP", "TEMP", "TMPDIR"} {
 		if value, ok := os.LookupEnv(key); ok {
@@ -99,7 +104,7 @@ func New(root, gitExecutable string) (*Manager, error) {
 	}
 	env = append(env, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull,
 		"GIT_TERMINAL_PROMPT=0", "GIT_PAGER=cat", "GIT_OPTIONAL_LOCKS=0", "LANG=C.UTF-8")
-	return &Manager{root: absolute, git: resolved, env: env, fetchGate: make(chan struct{}, 1)}, nil
+	return &Manager{root: absolute, git: resolved, env: env, fetchGate: make(chan struct{}, 1), checkoutRootIdentity: checkoutIdentity}, nil
 }
 
 // CachePath computes the server-owned cache name without touching the filesystem.
@@ -181,8 +186,13 @@ func (m *Manager) Prepare(ctx context.Context, repositoryID int64, attemptID, ca
 			return Workspace{}, errMaterialize
 		}
 	}
+	root, err := m.openOwnedCheckoutRoot()
+	if err != nil {
+		return Workspace{}, errMaterialize
+	}
+	defer root.Close()
 	directory := filepath.Join(m.root, "workspaces", attemptID)
-	if err := os.Mkdir(directory, 0o700); err != nil {
+	if err := root.Mkdir(attemptID, 0o700); err != nil {
 		if errors.Is(err, os.ErrExist) {
 			return Workspace{}, errConflict
 		}
@@ -190,6 +200,11 @@ func (m *Manager) Prepare(ctx context.Context, repositoryID int64, attemptID, ca
 	}
 	// Maintenance now sees this directory as a borrower before it can prune.
 	release()
+	// Git resolves its working directory by path. Refuse a moved root before
+	// invoking it, and do not admit the result if the path changed meanwhile.
+	if !m.checkoutRootStillCurrent() {
+		return Workspace{}, errMaterialize
+	}
 	if _, err := m.output(ctx, m.root, "clone", "--shared", "--no-checkout", "--template=", "--", cache, directory); err != nil {
 		return Workspace{}, errMaterialize
 	}
@@ -205,10 +220,37 @@ func (m *Manager) Prepare(ctx context.Context, repositoryID int64, attemptID, ca
 		return Workspace{}, errMaterialize
 	}
 	w.PatchSHA256, err = m.patch(ctx, w)
-	if err != nil || m.verify(ctx, w) != nil {
+	if err != nil || m.verify(ctx, w) != nil || !m.checkoutRootStillCurrent() {
 		return Workspace{}, errMaterialize
 	}
 	return w, nil
+}
+
+func (m *Manager) checkoutRootStillCurrent() bool {
+	info, err := captureCheckoutRootIdentity(m.root)
+	return err == nil && m.checkoutRootIdentity != nil && os.SameFile(m.checkoutRootIdentity, info)
+}
+
+func (m *Manager) openOwnedCheckoutRoot() (*os.Root, error) {
+	if m.layout() != nil || m.checkoutRootIdentity == nil {
+		return nil, errConfiguration
+	}
+	root, err := os.OpenRoot(filepath.Join(m.root, "workspaces"))
+	if err != nil {
+		return nil, err
+	}
+	if err := verifyCheckoutRootIdentity(root, m.checkoutRootIdentity); err != nil {
+		return nil, errors.Join(err, root.Close())
+	}
+	return root, nil
+}
+
+func verifyCheckoutRootIdentity(root *os.Root, expected os.FileInfo) error {
+	opened, err := root.Stat(".")
+	if err != nil || expected == nil || !os.SameFile(expected, opened) {
+		return errors.Join(errVerification, err)
+	}
+	return nil
 }
 
 // Verify rejects changed source, comparison, patch, tracked or untracked content.
@@ -508,6 +550,24 @@ func privateDirectory(path string, create bool) error {
 		return errConfiguration
 	}
 	return nil
+}
+
+// Lstat relative to an open manager root admits the checkout child without
+// following a final symlink. On Windows this records a handle-derived file
+// identity now, rather than deferring a pathname lookup to SameFile.
+func captureCheckoutRootIdentity(managerPath string) (os.FileInfo, error) {
+	root, err := os.OpenRoot(managerPath)
+	if err != nil {
+		return nil, err
+	}
+	info, readErr := root.Lstat("workspaces")
+	if err := errors.Join(readErr, root.Close()); err != nil {
+		return nil, err
+	}
+	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0 {
+		return nil, errConfiguration
+	}
+	return info, nil
 }
 
 func validID(value string) bool {
