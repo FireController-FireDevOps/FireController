@@ -110,6 +110,43 @@ func (m *Manager) CachePath(repositoryID int64) (string, error) {
 	return filepath.Join(m.root, "repositories", strconv.FormatInt(repositoryID, 10)+".git"), nil
 }
 
+// reserveBorrowerPublication shares the cache maintenance gate until a borrower
+// directory is visible. It does not interrupt an active maintenance process:
+// waiting foreground work is bounded by its existing caller context.
+func (m *Manager) reserveBorrowerPublication(ctx context.Context) (func(), error) {
+	if m == nil || ctx == nil || m.fetchGate == nil {
+		return nil, errConfiguration
+	}
+	if ctx.Err() != nil {
+		return nil, errMaterialize
+	}
+	m.cacheMu.Lock()
+	m.fetchers++
+	m.cacheMu.Unlock()
+	var once sync.Once
+	finish := func(held bool) {
+		once.Do(func() {
+			if held {
+				<-m.fetchGate
+			}
+			m.cacheMu.Lock()
+			m.fetchers--
+			m.cacheMu.Unlock()
+		})
+	}
+	select {
+	case m.fetchGate <- struct{}{}:
+		if ctx.Err() != nil {
+			finish(true)
+			return nil, errMaterialize
+		}
+		return func() { finish(true) }, nil
+	case <-ctx.Done():
+		finish(false)
+		return nil, errMaterialize
+	}
+}
+
 // Prepare creates one new attempt. Terminal attempts are reclaimed by Prune;
 // an existing path is never reused, overwritten or removed.
 func (m *Manager) Prepare(ctx context.Context, repositoryID int64, attemptID, candidateSHA, baseSHA string) (Workspace, error) {
@@ -128,6 +165,11 @@ func (m *Manager) Prepare(ctx context.Context, repositoryID int64, attemptID, ca
 	if m.layout() != nil || privateDirectory(cache, false) != nil {
 		return Workspace{}, errMaterialize
 	}
+	release, err := m.reserveBorrowerPublication(ctx)
+	if err != nil {
+		return Workspace{}, errMaterialize
+	}
+	defer release()
 	gitDir := "--git-dir=" + cache
 	bare, err := m.output(ctx, cache, gitDir, "rev-parse", "--is-bare-repository")
 	if err != nil || bare != "true" {
@@ -146,6 +188,8 @@ func (m *Manager) Prepare(ctx context.Context, repositoryID int64, attemptID, ca
 		}
 		return Workspace{}, errMaterialize
 	}
+	// Maintenance now sees this directory as a borrower before it can prune.
+	release()
 	if _, err := m.output(ctx, m.root, "clone", "--shared", "--no-checkout", "--template=", "--", cache, directory); err != nil {
 		return Workspace{}, errMaterialize
 	}
