@@ -11,6 +11,7 @@ var hostedComparisonLine = regexp.MustCompile("^Reviewing files that changed fro
 var hostedComparisonTokens = regexp.MustCompile(`<!--|-->|<[^>]*>`)
 var hostedComparisonTag = regexp.MustCompile(`(?i)^</?([a-z][a-z0-9-]*)(?:[ \t/>]|$)`)
 var hostedComparisonDecoration = regexp.MustCompile(`<[^>]+>`)
+var hostedComparisonLead = regexp.MustCompile(`\breviewing files from .+ to\b`)
 
 func hostedComparisonLabel(summary string) string {
 	label := html.UnescapeString(hostedComparisonDecoration.ReplaceAllString(summary, ""))
@@ -42,6 +43,13 @@ func (s *hostedComparisonScanner) inPre() bool {
 	return len(s.frames) > 0 && s.frames[len(s.frames)-1].tag == "pre"
 }
 
+// Recognize comparison-shaped text conservatively; only the exact declaration
+// grammar below can establish a comparison.
+func hostedComparisonClaim(text string) bool {
+	claim := strings.ToLower(strings.Join(strings.Fields(text), " "))
+	return strings.HasPrefix(claim, "reviewing files") || strings.Contains(claim, "reviewing files that changed") || hostedComparisonLead.MatchString(claim)
+}
+
 func (s *hostedComparisonScanner) text(text, line string) bool {
 	if s.comment || s.inPre() {
 		return true
@@ -53,8 +61,7 @@ func (s *hostedComparisonScanner) text(text, line string) bool {
 	if s.visibilityOnly || s.blocked != 0 {
 		return true
 	}
-	claim := strings.ToLower(strings.Join(strings.Fields(text), " "))
-	if !strings.HasPrefix(claim, "reviewing files") && !strings.Contains(claim, "reviewing files that changed") {
+	if !hostedComparisonClaim(text) {
 		return true
 	}
 	declaration := hostedComparisonLine.FindStringSubmatch(line)
