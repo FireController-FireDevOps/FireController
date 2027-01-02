@@ -33,7 +33,7 @@ An actionable job with one or more live blockers shows as blocked. New writes ad
 | `person` | `worker_id`, `text` | A project writer records the named worker's answer in a clear request. A named worker without project write access sends their answer to a project writer. |
 | `text` | `text` | A project writer clears it by ID. |
 
-GitHub waits use the [existing observer](github-observation.md). A blocker can cause observation of an unqueued PR without enrolling it for review. Missing capability, unknown gate authority, stale comparisons and failed checks leave CI waits open.
+GitHub waits use the [existing observer](github-observation.md). A blocker can cause observation of an unqueued PR without enrolling it for review. A new `pr_merged` wait for a PR already observed as merged prompts a fresh metadata check on the next eligible turn. Only a verified merge clears the wait. Account limits and retries still apply. Missing capability, unknown gate authority, stale comparisons and failed checks leave CI waits open.
 
 A clear creates one job revision recording the blocker, reason or source proof, and outcome. Completing job prerequisites records clears in the same transaction. Clearing the last blocker returns the blocked job to active and adds one controller inbox message for its current assignee when the clear omits `status`. An explicit `status: "blocked"` keeps the job blocked even though its last blocker is gone. An unassigned job still becomes active, but no worker receives an unblock message. Individual clears that leave other live waits keep those waits and send no unblock message. Parked and completed work stays stopped.
 
