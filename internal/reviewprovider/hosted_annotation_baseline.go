@@ -118,6 +118,13 @@ func extractHostedFindingsWithBaseline(snapshot, baseline HostedPublicationSnaps
 	// A submitted review is complete only when its roots match the count it
 	// states, if any.
 	positiveSubmitted := fallback.Publication.SubmittedReview != nil && len(fallback.Findings) > 0
+	if fallbackErr == nil && fallback.Complete && fallback.Publication.SubmittedReview != nil {
+		submitted := fallback.Publication.SubmittedReview
+		if !submittedSettlementBaseline(baseline, fallback.Publication, fallback.Publication.Batches,
+			submitted.Acknowledgement, providerActor, submitted.ProviderRunID) {
+			return original, nil
+		}
+	}
 	if fallbackErr == nil && fallback.Complete && (fallback.Publication.StandingZero != nil || fallback.Publication.markedWithoutRoots || summaryOnly || positiveInline || positiveSubmitted) &&
 		!lastOmitted.After(fallback.Publication.FinishedAt) {
 		return fallback, nil

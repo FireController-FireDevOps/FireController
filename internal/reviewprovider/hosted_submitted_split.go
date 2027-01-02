@@ -51,9 +51,9 @@ func splitSubmittedReviews(reviews []HostedReview, head string) ([]HostedReview,
 }
 
 type splitOutsideIdentity struct {
-	raw, path, side  string
-	start, end       int64
-	hasStart, hasEnd bool
+	raw, path, side, severity string
+	start, end                int64
+	hasStart, hasEnd          bool
 }
 
 func splitSubmittedOutside(review HostedReview, selected map[string]bool) (map[string]splitOutsideIdentity, bool) {
@@ -67,7 +67,7 @@ func splitSubmittedOutside(review HostedReview, selected map[string]bool) (map[s
 		if finding.Kind != "outside_diff" || !selected[finding.Path] || !ok {
 			return nil, false
 		}
-		identity := splitOutsideIdentity{raw: raw, path: finding.Path, side: finding.Side}
+		identity := splitOutsideIdentity{raw: raw, path: finding.Path, side: finding.Side, severity: finding.Severity}
 		if finding.StartLine != nil {
 			identity.start, identity.hasStart = *finding.StartLine, true
 		}
