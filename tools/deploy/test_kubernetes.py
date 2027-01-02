@@ -305,6 +305,19 @@ class BackupBudgetArgumentTests(unittest.TestCase):
             deployment.managed_backup_args(current, "--backup-max-bytes", 5)
 
 
+class OptionInventoryTests(unittest.TestCase):
+    def test_option_value_is_not_an_unrecognized_option(self):
+        help_text = "  -data-dir string\n  -backup-interval duration\n"
+        self.assertEqual(deployment.missing_options(
+            ["--data-dir", "--ordinary-folder", "-backup-interval=1h"], help_text), [])
+        self.assertEqual(deployment.missing_options(
+            ["--data-dir", "--ordinary-folder", "--old-option"], help_text), ["old-option"])
+        self.assertEqual(deployment.missing_options(
+            ["--data-dir", "--ordinary-folder"], "  -backup-interval duration\n"), ["data-dir"])
+        with self.assertRaisesRegex(RuntimeError, "argument has no value"):
+            deployment.missing_options(["--data-dir"], help_text)
+
+
 class FixedFlagArgumentTests(unittest.TestCase):
     def test_enable_replaces_existing_spellings_and_disable_removes(self):
         unrelated = ["--data-dir", "/data", "--backup-offsite-health-file", "/operator-health/s3.json"]

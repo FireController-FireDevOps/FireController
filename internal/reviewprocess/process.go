@@ -220,7 +220,8 @@ func (r *Runner) Usage(ctx context.Context, workspace reviewworkspace.Workspace,
 		return Usage{}, processError("usage_unavailable", false)
 	}
 	var check uint64
-	usage, err := r.readUsage(commandCtx, workspace, expectedRepository, expectedOrganization, &check)
+	var capturedAt time.Time
+	usage, err := r.readUsage(commandCtx, workspace, expectedRepository, expectedOrganization, &check, &capturedAt)
 	r.recordRefusal(key, check, usage, err)
 	var failure *Error
 	if errors.As(err, &failure) && failure.FailureStage == FailureStageLookupFailed {
@@ -231,7 +232,7 @@ func (r *Runner) Usage(ctx context.Context, workspace reviewworkspace.Workspace,
 		case <-timer.C:
 			if commandCtx.Err() == nil {
 				if verifyErr := r.manager.Verify(commandCtx, workspace); verifyErr == nil {
-					usage, err = r.readUsage(commandCtx, workspace, expectedRepository, expectedOrganization, &check)
+					usage, err = r.readUsage(commandCtx, workspace, expectedRepository, expectedOrganization, &check, &capturedAt)
 					r.recordRefusal(key, check, usage, err)
 				} else if commandCtx.Err() == nil {
 					return Usage{}, processError("source_changed", false)
@@ -272,7 +273,10 @@ func (r *Runner) Usage(ctx context.Context, workspace reviewworkspace.Workspace,
 	if check < r.refusedAt[key.repositoryCanonical] {
 		return Usage{}, processError("usage_unavailable", false)
 	}
-	r.permits[key] = &usagePermit{workspace: key, check: check, issued: r.now()}
+	if !permitFresh(r.now(), capturedAt) {
+		return Usage{}, processError("usage_unavailable", false)
+	}
+	r.permits[key] = &usagePermit{workspace: key, check: check, issued: capturedAt}
 	return usage, nil
 }
 
@@ -303,9 +307,9 @@ func (r *Runner) dropOlderPermits(key workspaceKey, check uint64) {
 	}
 }
 
-func (r *Runner) readUsage(ctx context.Context, workspace reviewworkspace.Workspace, repository, organization string, check *uint64) (Usage, error) {
+func (r *Runner) readUsage(ctx context.Context, workspace reviewworkspace.Workspace, repository, organization string, check *uint64, capturedAt *time.Time) (Usage, error) {
 	result := r.run(ctx, workspace.Directory, []string{"usage", "--agent"}, maxUsageOutput, maxErrorOutput)
-	*check = result.check
+	*check, *capturedAt = result.check, result.capturedAt
 	if result.err == nil && result.capture.Started && (result.capture.ExitCode == 0 || result.capture.ExitCode == 1) {
 		usage, err := parseUsage(result.capture.Stdout, repository, organization)
 		if errors.Is(err, errUsageLookupFailed) {
@@ -379,9 +383,17 @@ func (r *Runner) ReviewWithStart(ctx context.Context, workspace reviewworkspace.
 	if len(instructions) == 1 && filepath.IsAbs(instructions[0]) && !strings.HasPrefix(filepath.Clean(instructions[0])+string(filepath.Separator), filepath.Clean(workspace.Directory)+string(filepath.Separator)) {
 		args = append(args, "-c", instructions[0])
 	}
-	result := r.runWithPermit(ctx, workspace.Directory, args, maxReviewOutput, maxErrorOutput, permit, onStart)
+	result := r.runWithPermit(ctx, workspace.Directory, args, maxReviewOutput, maxErrorOutput, permit, func(ctx context.Context) error {
+		return r.manager.Verify(ctx, workspace)
+	}, onStart)
 	if errors.Is(result.err, errPermitWithdrawn) {
 		return result.capture, processError("permit_required", false)
+	}
+	if errors.Is(result.err, errLaunchSourceUnverified) {
+		if ctx.Err() != nil {
+			return result.capture, processError("process_failed", false)
+		}
+		return result.capture, processError("source_changed", false)
 	}
 	if err := r.manager.Verify(ctx, workspace); err != nil {
 		if ctx.Err() != nil {
@@ -396,16 +408,33 @@ func (r *Runner) ReviewWithStart(ctx context.Context, workspace reviewworkspace.
 }
 
 type runResult struct {
-	check   uint64
-	capture Capture
-	err     error
+	check      uint64
+	capturedAt time.Time
+	capture    Capture
+	err        error
 }
 
 func (r *Runner) run(ctx context.Context, directory string, args []string, stdoutLimit, stderrLimit int, onStart ...func(time.Time)) runResult {
-	return r.runWithPermit(ctx, directory, args, stdoutLimit, stderrLimit, nil, onStart...)
+	return r.runWithPermit(ctx, directory, args, stdoutLimit, stderrLimit, nil, nil, onStart...)
 }
 
 var errPermitWithdrawn = errors.New("review permit withdrawn")
+var errLaunchSourceUnverified = errors.New("review source unverified before launch")
+
+// Preserve the observation's original collection time through local cleanup.
+func permitFresh(now, issued time.Time) bool {
+	age := now.Sub(issued)
+	return !issued.IsZero() && age >= 0 && age <= permitLifetime
+}
+
+// Verification can withhold a launch, never grant it. The existing serialized
+// permit check still decides whether the verified review can start.
+func verifyBeforeLaunch(ctx context.Context, verify func(context.Context) error, launch func() error) error {
+	if verify == nil || ctx.Err() != nil || verify(ctx) != nil || ctx.Err() != nil {
+		return errLaunchSourceUnverified
+	}
+	return launch()
+}
 
 // Keep an unused permit revocable during HOME and pipe preparation. Only
 // process creation itself must be serialized with a concurrent refusal.
@@ -418,13 +447,13 @@ func (r *Runner) start(command *exec.Cmd, permit *usagePermit) error {
 	}
 	delete(r.permits, key)
 	delete(r.usageGeneration, key)
-	if age := r.now().Sub(permit.issued); age < 0 || age > permitLifetime {
+	if !permitFresh(r.now(), permit.issued) {
 		return errPermitWithdrawn
 	}
 	return command.Start()
 }
 
-func (r *Runner) runWithPermit(ctx context.Context, directory string, args []string, stdoutLimit, stderrLimit int, permit *usagePermit, onStart ...func(time.Time)) runResult {
+func (r *Runner) runWithPermit(ctx context.Context, directory string, args []string, stdoutLimit, stderrLimit int, permit *usagePermit, verify func(context.Context) error, onStart ...func(time.Time)) runResult {
 	commandCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	command := exec.CommandContext(commandCtx, r.executable, args...)
@@ -468,7 +497,7 @@ func (r *Runner) runWithPermit(ctx context.Context, directory string, args []str
 		err = command.Start()
 		r.mu.Unlock()
 	} else {
-		err = r.start(command, permit)
+		err = verifyBeforeLaunch(commandCtx, verify, func() error { return r.start(command, permit) })
 	}
 	if err != nil {
 		return runResult{capture: Capture{Stdout: out.Bytes(), Stderr: stderr.Bytes(), ExitCode: -1}, err: err}
@@ -501,6 +530,7 @@ func (r *Runner) runWithPermit(ctx context.Context, directory string, args []str
 	err = command.Wait()
 	waited = true
 	outputComplete := collectProcessOutput(commandCtx, command.WaitDelay, drained, outRead, errRead)
+	capturedAt := r.now()
 	cleanupErr := cleanup()
 	code := 0
 	if err != nil {
@@ -517,7 +547,7 @@ func (r *Runner) runWithPermit(ctx context.Context, directory string, args []str
 		return runResult{capture: capture, err: errOutputOrProcess}
 	}
 	clean = capture.Exited
-	return runResult{capture: capture, check: check}
+	return runResult{capture: capture, check: check, capturedAt: capturedAt}
 }
 
 // Closing our read handles on timeout or cancellation unblocks the copies;
