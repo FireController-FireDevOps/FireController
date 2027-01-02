@@ -262,8 +262,12 @@ func TestFetchUsesFixedURLPinnedObjectsAndPrivateTokenEnvironment(t *testing.T) 
 		t.Fatal("token environment records not isolated or not aligned with commands")
 	}
 	for i, call := range calls {
-		if suffixAfter(call, "fetch") != nil && records[i] != "1|http.extraHeader|"+wantValue {
-			t.Fatalf("fetch command %d did not receive the expected isolated fixture environment", i)
+		if suffixAfter(call, "fetch") != nil {
+			if records[i] != "1|http.extraHeader|"+wantValue {
+				t.Fatalf("fetch command %d did not receive the expected isolated fixture environment", i)
+			}
+		} else if records[i] != "unset|unset|unset" {
+			t.Fatalf("non-fetch command %d did not receive the expected empty fixture environment", i)
 		}
 	}
 	if _, err := os.Stat(filepath.Join(f.root, "repositories", "41.git", "config")); !errors.Is(err, os.ErrNotExist) {
