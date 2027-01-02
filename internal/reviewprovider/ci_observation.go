@@ -179,7 +179,7 @@ func relevantCIWorkflows(required []RequiredCheck, results CIResultInventory, ac
 	relevant := map[int64]bool{}
 	for _, check := range results.Checks {
 		for _, need := range required {
-			if check.Name == need.Context && (need.AppID == 0 || check.AppID == need.AppID) && suites[check.SuiteID] > 0 {
+			if !check.NameDisplayOnly && check.Name == need.Context && (need.AppID == 0 || check.AppID == need.AppID) && suites[check.SuiteID] > 0 {
 				relevant[suites[check.SuiteID]] = true
 			}
 		}

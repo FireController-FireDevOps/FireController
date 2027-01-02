@@ -28,6 +28,9 @@ type CICheckRun struct {
 	ID, SuiteID, AppID                int64
 	Name, HeadSHA, Status, Conclusion string
 	StartedAt, CompletedAt            time.Time
+	// A bounded display label cannot establish an exact required context.
+	// Keep ordinary and legacy records byte-compatible when not marked.
+	NameDisplayOnly bool `json:",omitempty"`
 }
 
 type CICommitStatus struct {
@@ -461,12 +464,12 @@ func boundedCheckName(name string) string {
 }
 
 func normalizeCICheckWithIssue(raw githubCICheck, head string) (CICheckRun, bool, string) {
-	raw.Name = boundedCheckName(raw.Name)
+	label := boundedCheckName(raw.Name)
 	conclusion, ok := actionsState(raw.Status, raw.Conclusion)
-	if !ok || raw.ID <= 0 || raw.Suite.ID <= 0 || raw.App.ID <= 0 || raw.HeadSHA != head || !validRequiredContext(raw.Name) {
+	if !ok || raw.ID <= 0 || raw.Suite.ID <= 0 || raw.App.ID <= 0 || raw.HeadSHA != head || !validRequiredContext(label) {
 		return CICheckRun{}, false, ""
 	}
-	row := CICheckRun{ID: raw.ID, SuiteID: raw.Suite.ID, AppID: raw.App.ID, Name: raw.Name, HeadSHA: raw.HeadSHA, Status: raw.Status, Conclusion: conclusion}
+	row := CICheckRun{ID: raw.ID, SuiteID: raw.Suite.ID, AppID: raw.App.ID, Name: label, HeadSHA: raw.HeadSHA, Status: raw.Status, Conclusion: conclusion, NameDisplayOnly: label != raw.Name}
 	if raw.StartedAt != nil {
 		row.StartedAt, ok = actionsTime(*raw.StartedAt)
 		if !ok {
