@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -77,10 +78,46 @@ func TestFetchRetriesFreshCacheAfterInitializationStops(t *testing.T) {
 	if known, err := f.manager.readCacheWriterBaseline(78); err != nil || !known {
 		t.Fatalf("fresh retry did not establish a baseline: %v %v", known, err)
 	}
-	if left, err := filepath.Glob(filepath.Join(f.manager.root, ".cache-init-*")); err != nil || len(left) != 0 {
+	if left, err := fixtureCacheInitEntries(f.manager.root); err != nil || len(left) != 0 {
 		t.Fatal("initialization left its staging directory despite confirmed absence", left, err)
 	}
 	if err := f.manager.Fetch(t.Context(), 77, "owner/repo", f.candidate, f.base, ""); err != nil {
 		t.Fatal("separately qualified cache was not usable", err)
+	}
+}
+
+func fixtureCacheInitEntries(root string) ([]string, error) {
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return nil, err
+	}
+	var paths []string
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".cache-init-") {
+			paths = append(paths, filepath.Join(root, entry.Name()))
+		}
+	}
+	return paths, nil
+}
+
+func TestFixtureCacheInitEntriesUsesLiteralDirectory(t *testing.T) {
+	for _, name := range []string{"cache[", "cache[1]"} {
+		t.Run(name, func(t *testing.T) {
+			root := filepath.Join(t.TempDir(), name)
+			if err := os.Mkdir(root, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			staging := filepath.Join(root, ".cache-init-stage")
+			if err := os.Mkdir(staging, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(root, "unrelated"), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			left, err := fixtureCacheInitEntries(root)
+			if err != nil || len(left) != 1 || left[0] != staging {
+				t.Fatalf("unexpected staging entries: %v, %v", left, err)
+			}
+		})
 	}
 }
