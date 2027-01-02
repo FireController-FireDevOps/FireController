@@ -66,7 +66,9 @@ fi
 if [[ ${web_files[0]+present} ]]; then
     if [[ -x webapp/node_modules/.bin/prettier ]]; then
         if ! (cd webapp && node_modules/.bin/prettier --check --log-level warn "${web_files[@]}"); then
-            echo 'prettier: run npm --prefix webapp run format' >&2
+            printf 'prettier: run (cd webapp && node_modules/.bin/prettier --write' >&2
+            printf ' %q' "${web_files[@]}" >&2
+            printf ')\n' >&2
             status=1
         fi
     else
