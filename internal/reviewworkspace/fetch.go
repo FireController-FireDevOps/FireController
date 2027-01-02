@@ -121,7 +121,7 @@ func (m *Manager) Fetch(ctx context.Context, repositoryID int64, canonicalReposi
 		clearStoppedDownloads(cache)
 		remote := "https://github.com/" + canonicalRepository + ".git"
 		fetch := []string{gitDir, "fetch", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", "--", remote, candidateSHA, baseSHA}
-		if _, err = m.fetchOutput(operationCtx, cache, token, fetch...); err != nil {
+		if _, err = m.fetchPacked(operationCtx, cache, token, fetch...); err != nil {
 			// A download built on a missing file fails outright. An intact cache
 			// means the failure was GitHub's or the network's: do not repeat it.
 			if _, damaged := m.fetchOutput(operationCtx, cache, "", gitDir, "rev-list", "--objects", "--missing=error", "--quiet", "--all"); damaged == nil || operationCtx.Err() != nil {
@@ -132,7 +132,7 @@ func (m *Manager) Fetch(ctx context.Context, repositoryID int64, canonicalReposi
 			// Git told GitHub it already has history whose files are damaged or
 			// gone, so they were not sent. Download it all once instead.
 			fetch = slices.Insert(fetch, 2, "--refetch")
-			if _, err = m.fetchOutput(operationCtx, cache, token, fetch...); err != nil || !m.completeFetchObjects(operationCtx, cache, gitDir, candidateSHA, baseSHA) {
+			if _, err = m.fetchPacked(operationCtx, cache, token, fetch...); err != nil || !m.completeFetchObjects(operationCtx, cache, gitDir, candidateSHA, baseSHA) {
 				return errMaterialize
 			}
 		}
@@ -183,6 +183,120 @@ func clearStoppedDownloads(cache string) {
 	for _, entry := range entries {
 		if strings.HasPrefix(entry.Name(), "tmp_") && entry.Type().IsRegular() {
 			_ = os.Remove(filepath.Join(packs, entry.Name()))
+		}
+	}
+}
+
+// fetchPacked tracks only artifacts introduced by this serialized fetch attempt.
+// Only a positive process-absence receipt permits attempt cleanup.
+func (m *Manager) fetchPacked(ctx context.Context, cache, token string, args ...string) (string, error) {
+	before := snapshotPackArtifacts(cache)
+	output, err, receipt := m.fetchOutputWithReceipt(ctx, cache, token, args...)
+	if err != nil {
+		removeNewPackArtifacts(before, receipt, isFetchKeep)
+	}
+	return output, err
+}
+
+type packArtifactSnapshot struct {
+	cache string
+	dir   os.FileInfo
+	files map[string]struct{}
+}
+
+// packDirectory accepts only the existing real pack directory under the
+// server-owned cache. The caller holds the same fetch gate as Git.
+func packDirectory(cache string) (string, os.FileInfo, bool) {
+	if privateDirectory(cache, false) != nil {
+		return "", nil, false
+	}
+	objects := filepath.Join(cache, "objects")
+	packs := filepath.Join(objects, "pack")
+	for _, path := range []string{objects, packs} {
+		info, err := os.Lstat(path)
+		if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			return "", nil, false
+		}
+		if path == packs {
+			return packs, info, true
+		}
+	}
+	return "", nil, false
+}
+
+func snapshotPackArtifacts(cache string) *packArtifactSnapshot {
+	packs, dir, ok := packDirectory(cache)
+	if !ok {
+		return nil
+	}
+	entries, err := os.ReadDir(packs)
+	if err != nil {
+		return nil
+	}
+	files := make(map[string]struct{}, len(entries))
+	for _, entry := range entries {
+		// Preserve every pre-existing name, even if it was not a regular file.
+		files[entry.Name()] = struct{}{}
+	}
+	return &packArtifactSnapshot{cache: cache, dir: dir, files: files}
+}
+
+func isRepackTemporary(name string) bool {
+	return strings.HasPrefix(name, "tmp_pack_")
+}
+
+func isFetchKeep(name string) bool {
+	const prefix, suffix = "pack-", ".keep"
+	return strings.HasPrefix(name, prefix) && strings.HasSuffix(name, suffix) &&
+		validSHA(strings.TrimSuffix(strings.TrimPrefix(name, prefix), suffix))
+}
+
+func newPackArtifactNames(before map[string]struct{}, after []string, receipt fetchProcessReceipt, matches func(string) bool) []string {
+	if !receipt.absent {
+		return nil
+	}
+	var names []string
+	for _, name := range after {
+		if _, existed := before[name]; !existed && matches(name) {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+// Never remove a pre-existing name, pack/index data, links, or a directory
+// that changed during the command. An unknown receipt or failed snapshot
+// leaves everything alone.
+func removeNewPackArtifacts(before *packArtifactSnapshot, receipt fetchProcessReceipt, matches func(string) bool) {
+	if !receipt.absent || before == nil {
+		return
+	}
+	packs, dir, ok := packDirectory(before.cache)
+	if !ok || !os.SameFile(before.dir, dir) {
+		return
+	}
+	entries, err := os.ReadDir(packs)
+	if err != nil {
+		return
+	}
+	regular := make(map[string]os.FileInfo)
+	var after []string
+	for _, entry := range entries {
+		info, err := entry.Info()
+		if err == nil && info.Mode().IsRegular() {
+			regular[entry.Name()] = info
+			after = append(after, entry.Name())
+		}
+	}
+	for _, name := range newPackArtifactNames(before.files, after, receipt, matches) {
+		_, currentDir, ok := packDirectory(before.cache)
+		if !ok || !os.SameFile(before.dir, currentDir) {
+			return
+		}
+		path := filepath.Join(packs, name)
+		info, err := os.Lstat(path)
+		if err == nil && info.Mode().IsRegular() && os.SameFile(regular[name], info) {
+			_ = os.Remove(path)
 		}
 	}
 }
@@ -300,7 +414,20 @@ func (m *Manager) fetchOutput(ctx context.Context, directory, token string, args
 	return m.gitOutput(ctx, directory, token, nil, args...)
 }
 
+func (m *Manager) fetchOutputWithReceipt(ctx context.Context, directory, token string, args ...string) (string, error, fetchProcessReceipt) {
+	var receipt fetchProcessReceipt
+	output, err := m.gitOutputWithReceipt(ctx, directory, token, nil, &receipt, args...)
+	return output, err, receipt
+}
+
 func (m *Manager) gitOutput(ctx context.Context, directory, token string, extraEnv []string, args ...string) (string, error) {
+	return m.gitOutputWithReceipt(ctx, directory, token, extraEnv, nil, args...)
+}
+
+func (m *Manager) gitOutputWithReceipt(ctx context.Context, directory, token string, extraEnv []string, receipt *fetchProcessReceipt, args ...string) (result string, resultErr error) {
+	if receipt != nil {
+		*receipt = fetchProcessReceipt{}
+	}
 	commandCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	// Keep even small downloads packed so pack-count maintenance sees them.
@@ -314,7 +441,9 @@ func (m *Manager) gitOutput(ctx context.Context, directory, token string, extraE
 	}
 	command.WaitDelay = time.Second
 	cleanup := configureFetchProcess(command)
-	defer cleanup()
+	defer func() {
+		finishFetchProcess(cleanup, func() bool { return confirmFetchProcessAbsent(command) }, receipt, resultErr != nil)
+	}()
 	var stdout bytes.Buffer
 	command.Stdout = &boundedWriter{writer: &stdout, remaining: fetchOutputLimit, cancel: cancel}
 	command.Stderr = &boundedWriter{writer: ioDiscard{}, remaining: fetchOutputLimit, cancel: cancel}

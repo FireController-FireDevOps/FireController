@@ -116,7 +116,9 @@ func (m *Manager) maintainCache(ctx context.Context, cache string, now time.Time
 	if borrowed {
 		unreachable = []string{"-a", "-k"}
 	}
-	if _, err := m.output(ctx, cache, append([]string{"--git-dir=" + cache, "-c", "pack.threads=1", "repack", "-d", "-q"}, unreachable...)...); err != nil {
+	before := snapshotPackArtifacts(cache)
+	if _, err, receipt := m.outputWithReceipt(ctx, cache, append([]string{"--git-dir=" + cache, "-c", "pack.threads=1", "repack", "-d", "-q"}, unreachable...)...); err != nil {
+		removeNewPackArtifacts(before, receipt, isRepackTemporary)
 		return false, err
 	}
 	if !borrowed {

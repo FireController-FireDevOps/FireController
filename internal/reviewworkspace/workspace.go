@@ -300,7 +300,39 @@ func (m *Manager) output(ctx context.Context, directory string, args ...string) 
 	return strings.TrimSuffix(output.String(), "\n"), nil
 }
 
+// A zero receipt is intentionally unknown. Only the existing owned process
+// group confirmation can establish absence.
+type fetchProcessReceipt struct {
+	absent bool
+}
+
+func finishFetchProcess(cleanup func(), confirm func() bool, receipt *fetchProcessReceipt, failed bool) {
+	cleanup()
+	if receipt != nil {
+		receipt.absent = false
+		if failed {
+			receipt.absent = confirm()
+		}
+	}
+}
+
+func (m *Manager) outputWithReceipt(ctx context.Context, directory string, args ...string) (string, error, fetchProcessReceipt) {
+	var output bytes.Buffer
+	var receipt fetchProcessReceipt
+	if err := m.runWithReceipt(ctx, directory, &output, 64<<10, &receipt, args...); err != nil {
+		return "", err, receipt
+	}
+	return strings.TrimSuffix(output.String(), "\n"), nil, receipt
+}
+
 func (m *Manager) run(ctx context.Context, directory string, stdout io.Writer, limit int64, args ...string) error {
+	return m.runWithReceipt(ctx, directory, stdout, limit, nil, args...)
+}
+
+func (m *Manager) runWithReceipt(ctx context.Context, directory string, stdout io.Writer, limit int64, receipt *fetchProcessReceipt, args ...string) (result error) {
+	if receipt != nil {
+		*receipt = fetchProcessReceipt{}
+	}
 	commandCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	fixed := []string{"-c", "core.hooksPath=" + os.DevNull, "-c", "core.autocrlf=false", "-c", "core.fsmonitor=false"}
@@ -309,7 +341,9 @@ func (m *Manager) run(ctx context.Context, directory string, stdout io.Writer, l
 	// Local Git commands such as repack also start children (pack-objects).
 	// Finish with the whole group before a caller releases the cache gate.
 	cleanup := configureFetchProcess(command)
-	defer cleanup()
+	defer func() {
+		finishFetchProcess(cleanup, func() bool { return confirmFetchProcessAbsent(command) }, receipt, result != nil)
+	}()
 	command.Stdout = &boundedWriter{writer: stdout, remaining: limit, cancel: cancel}
 	command.Stderr = &boundedWriter{writer: io.Discard, remaining: 64 << 10, cancel: cancel}
 	err := command.Run()
