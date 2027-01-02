@@ -390,3 +390,28 @@ func TestRestackFollowsGitOnBranchNames(t *testing.T) {
 		}
 	}
 }
+
+func TestContainedMarkerWithLongCombinedHistory(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git unavailable")
+	}
+	r := newRestackRepo(t)
+	base := r.commit("base.txt", "base\n")
+	// The body of any one commit is well within the output limit; together
+	// they are larger than the bounded command output buffer.
+	for i := 0; i < 70; i++ {
+		r.git(r.work, "commit", "-q", "--allow-empty", "-m", strings.Repeat("ordinary project note ", 64))
+	}
+	head := r.git(r.work, "rev-parse", "HEAD")
+	m, err := New(filepath.Join(t.TempDir(), "workspaces"), "git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	git := func(token string, args ...string) (string, error) {
+		return m.restackOutput(t.Context(), r.work, token, args...)
+	}
+	req := RestackRequest{Head: head, NewBase: base, ContainedTrailer: "Contains-PR-Head"}
+	if got, err := m.containedMarked(git, req); err != nil || got {
+		t.Fatalf("unmarked history should return false: %v %v", got, err)
+	}
+}
