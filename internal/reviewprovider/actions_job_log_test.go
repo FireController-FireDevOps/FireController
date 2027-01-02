@@ -115,6 +115,26 @@ func mustURL(t *testing.T, raw string) *url.URL {
 	return value
 }
 
+func TestScanJobLogUnrangedPageStopsAtContinuation(t *testing.T) {
+	line := strings.Repeat("x", 127) + "\n"
+	log := strings.Repeat(line, 16<<10)
+	for _, total := range []int64{int64(len(log)), -1} {
+		body := strings.NewReader(log)
+		out, err := scanJobLogPage(t.Context(), body, 0, total, 0, false)
+		if err != nil || out.NextOffset != JobLogPageBytes || out.ResumeOffset != -1 ||
+			!out.pageStopped || out.Truncated || len(out.Page) == 0 {
+			t.Fatalf("page: %+v, %v", out, err)
+		}
+		if consumed := len(log) - body.Len(); consumed > 128<<10 {
+			t.Fatalf("page read %d bytes", consumed)
+		}
+		if total >= 0 && (out.TotalBytesUnknown || out.StorageTotalBytes == nil || *out.StorageTotalBytes != total) ||
+			total < 0 && (!out.TotalBytesUnknown || out.StorageTotalBytes != nil) {
+			t.Fatalf("storage size: %+v", out)
+		}
+	}
+}
+
 func TestScanActionsJobLogUnrangedPagePrefixKeepsExactCoverage(t *testing.T) {
 	const preceding = "earlier line\r\n"
 	const visible = "show this\n"
