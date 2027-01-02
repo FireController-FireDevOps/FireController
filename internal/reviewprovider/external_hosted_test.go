@@ -2,6 +2,7 @@ package reviewprovider
 
 import (
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -411,5 +412,35 @@ func TestStandingArchiveKeepsOriginalRangeWithoutClaimingNativeEvidence(t *testi
 	r := runs[0]
 	if r.ReviewedBaseSHA != strings.Repeat("b", 40) || r.HeadSHA != intent.HeadSHA || r.NativeAttemptID != intent.AttemptID || r.TriggerCommentID != s.IssueComments[0].ID || r.Inventory.Publication.StandingZero != nil || !r.Inventory.Complete {
 		t.Fatal(r)
+	}
+}
+
+func TestExternalStandingArchitectureInventory(t *testing.T) {
+	s, _, _, bot, _ := standingTestFixture(t)
+	s.IssueComments = []IssueComment{s.IssueComments[1]}
+	s.IssueComments[0].Body = readArchitectureFixture(t, "coderabbit-standing-architecture-170.md")
+	runs, err := DiscoverExternalHosted(s, bot)
+	if err != nil || len(runs) != 1 {
+		t.Fatal("discovery failed", err)
+	}
+	inv := runs[0].Inventory
+	if !inv.Complete || len(inv.Findings) != 4 || inv.Publication.StandingZero != nil || runs[0].TriggerCommentID != 0 {
+		t.Fatalf("complete=%t findings=%d", inv.Complete, len(inv.Findings))
+	}
+	for _, item := range inv.Findings {
+		if item.Kind != "architecture" || item.CommentID != 601 || item.ReviewID != 0 || item.SourceKey != "hosted-summary:601:"+item.Fingerprint {
+			t.Fatal("wrong source")
+		}
+	}
+
+	var rows strings.Builder
+	for i := 0; i < 101; i++ {
+		rows.WriteString("- **Minor · reliability · observed:** Item " + strconv.Itoa(i) + "\n")
+	}
+	const header = "**Architecture findings**"
+	s.IssueComments[0].Body = strings.Replace(s.IssueComments[0].Body, header, header+"\n"+rows.String(), 1)
+	runs, err = DiscoverExternalHosted(s, bot)
+	if err != nil || len(runs) != 1 || runs[0].Inventory.Complete || runs[0].Inventory.Reason != "finding_inventory_limit" || len(runs[0].Inventory.Findings) != 100 {
+		t.Fatal("external standing inventory did not enforce the finding limit", err)
 	}
 }

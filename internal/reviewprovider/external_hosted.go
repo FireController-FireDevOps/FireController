@@ -31,7 +31,7 @@ type externalHostedGroup struct {
 	count            int
 	selected         map[string]bool
 	reason           string
-	standing         bool
+	standing         *HostedStandingZero
 	archiveSubmitted bool
 	first            time.Time
 }
@@ -105,7 +105,7 @@ func DiscoverExternalHosted(snapshot HostedPublicationSnapshot, provider Author)
 			if g == nil {
 				return empty, invalidResponse(false, http.StatusOK)
 			}
-			if len(g.run.Inventory.Publication.EligibleReviews) > 0 || g.standing {
+			if len(g.run.Inventory.Publication.EligibleReviews) > 0 || g.standing != nil {
 				g.reason = "conflicting_submitted_review_evidence"
 			}
 			g.run.ProviderRunID, g.count, g.selected = run, count, selected
@@ -134,10 +134,11 @@ func DiscoverExternalHosted(snapshot HostedPublicationSnapshot, provider Author)
 		if g == nil {
 			return empty, invalidResponse(false, http.StatusOK)
 		}
-		if g.standing || len(g.run.Inventory.Publication.EligibleReviews) > 0 {
+		if g.standing != nil || len(g.run.Inventory.Publication.EligibleReviews) > 0 {
 			g.reason = "conflicting_standing_zero_evidence"
 		}
-		g.standing, g.run.ProviderRunID, g.run.ReviewedBaseSHA = true, zero.ProviderRunID, zero.BaseSHA
+		zero.Summary = comment
+		g.standing, g.run.ProviderRunID, g.run.ReviewedBaseSHA = &zero, zero.ProviderRunID, zero.BaseSHA
 		g.first, g.run.FinishedAt = comment.UpdatedAt, comment.UpdatedAt
 	}
 	roots := map[int64][]ReviewComment{}
@@ -164,11 +165,18 @@ func DiscoverExternalHosted(snapshot HostedPublicationSnapshot, provider Author)
 	for _, g := range groups {
 		pub := &g.run.Inventory.Publication
 		pub.FinishedAt = g.run.FinishedAt
-		if g.standing {
+		if g.standing != nil {
 			// A supported mutable source observation is not an attributable native
 			// finished command. No StandingZero/ACK proof or native coverage is forged.
 			pub.Reason = "external_standing_zero_observed"
 			g.run.Inventory.Complete, g.run.Inventory.Reason = g.reason == "", pub.Reason
+			if g.reason == "" {
+				// The diff can be clear while the summary lists PR-level findings.
+				decoder := findingDecoder{inventory: &g.run.Inventory, seen: map[string]bool{}}
+				for _, item := range g.standing.Architecture {
+					decoder.recordArchitecture(item, 0, g.standing.Summary.ID)
+				}
+			}
 		} else {
 			if g.total > 0 {
 				for ordinal := 1; ordinal <= g.total; ordinal++ {
@@ -255,7 +263,7 @@ func DiscoverExternalHosted(snapshot HostedPublicationSnapshot, provider Author)
 			g.run.Inventory.Reason = g.reason
 			g.run.Inventory.Publication.Reason = g.reason
 		}
-		if !g.standing && g.run.Inventory.Complete {
+		if g.standing == nil && g.run.Inventory.Complete {
 			scanner := hostedComparisonScanner{head: g.run.HeadSHA, extractOnly: true}
 			base, valid := scanner.batchBase(g.run.Inventory.Publication.Batches)
 			g.run.ReviewedBaseSHA, g.run.ComparisonInvalid = base, !valid
