@@ -644,11 +644,13 @@ func TestComparisonSelectionLeavesOtherEvidenceAlone(t *testing.T) {
 		{ID: 4, SuiteID: 1001, AppID: 10, Name: "tests"},
 	}
 	raw := CIResultInventory{Checks: checks}
-	if selected := got.comparisonResults(raw); len(selected.Checks) != 4 {
-		t.Fatal("lost an unmatched gate")
+	before := slices.Clone(raw.Checks)
+	if selected := got.comparisonResults(raw); !slices.Equal(selected.Checks, before) || !slices.Equal(raw.Checks, before) {
+		t.Fatal("lost or changed unmatched evidence")
 	}
 	raw.Checks = append(checks, CICheckRun{ID: 5, SuiteID: 1001, AppID: 10, Name: "validate"})
-	if selected := got.comparisonResults(raw); !slices.Equal(selected.Checks, raw.Checks) || raw.Checks[0].ID != 1 {
+	before = slices.Clone(raw.Checks)
+	if selected := got.comparisonResults(raw); !slices.Equal(selected.Checks, before) || !slices.Equal(raw.Checks, before) {
 		t.Fatal("competing evidence was removed or shared read mutated")
 	}
 }

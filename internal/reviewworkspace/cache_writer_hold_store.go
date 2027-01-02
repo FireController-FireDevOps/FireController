@@ -182,6 +182,10 @@ func (m *Manager) settleCacheWriterHold(repositoryID int64, attemptID string, co
 		return err
 	}
 	defer r.root.Close()
+	return r.settle(attemptID, completion)
+}
+
+func (r *cacheWriterHoldRoot) settle(attemptID string, completion cacheWriterCompletion) error {
 	hold, err := r.read()
 	if err != nil {
 		return err
