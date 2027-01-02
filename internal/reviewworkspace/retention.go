@@ -123,6 +123,10 @@ func (m *Manager) pruneSweepWithScan(ctx context.Context, disposable func(contex
 			}
 			allowed, err := disposable(ctx, id)
 			if err != nil {
+				if stop := ctx.Err(); stop != nil && errors.Is(err, stop) {
+					scan.cursor.interruptEligibility()
+					return removed, nil, err
+				}
 				if !scan.advanceRecordError(ctx, err) {
 					return removed, nil, err
 				}
@@ -135,6 +139,9 @@ func (m *Manager) pruneSweepWithScan(ctx context.Context, disposable func(contex
 			}
 			scan.cursor.advanceCompletedNegative(allowed)
 			if err := ctx.Err(); err != nil {
+				if allowed {
+					scan.cursor.interruptEligibility()
+				}
 				return removed, nil, err
 			}
 			if !allowed {
@@ -177,7 +184,7 @@ func (m *Manager) pruneSweepWithScan(ctx context.Context, disposable func(contex
 				}
 				// Retired trees come first in every sweep, so one that cannot
 				// be removed must not keep all the others on the disk.
-				if ctx.Err() != nil || !errors.Is(err, os.ErrPermission) {
+				if ctx.Err() != nil || !localCheckoutRefusal(runtime.GOOS, err) {
 					return removed, nil, err
 				}
 				scan.cursor.advance()
@@ -202,8 +209,7 @@ func (m *Manager) pruneSweepWithScan(ctx context.Context, disposable func(contex
 // unchangedRenameRefusal leaves a known busy checkout in place without treating
 // an ambiguous rename or a storage failure as safe to skip.
 func unchangedRenameRefusal(root *os.Root, source, target string, before os.FileInfo, err error) bool {
-	const windowsSharingViolation = syscall.Errno(32)
-	if !errors.Is(err, os.ErrPermission) && !(runtime.GOOS == "windows" && errors.Is(err, windowsSharingViolation)) {
+	if !localCheckoutRefusal(runtime.GOOS, err) {
 		return false
 	}
 	current, statErr := root.Lstat(source)
@@ -212,6 +218,13 @@ func unchangedRenameRefusal(root *os.Root, source, target string, before os.File
 	}
 	_, statErr = root.Lstat(target)
 	return errors.Is(statErr, os.ErrNotExist)
+}
+
+// localCheckoutRefusal classifies only permission failures and Windows sharing
+// violations. Identity checks and unexpected storage failures remain fatal.
+func localCheckoutRefusal(platform string, err error) bool {
+	const windowsSharingViolation = syscall.Errno(32)
+	return errors.Is(err, os.ErrPermission) || platform == "windows" && errors.Is(err, windowsSharingViolation)
 }
 
 func removeRetiredTree(ctx context.Context, parent *os.Root, path string, retained os.FileInfo) error {
