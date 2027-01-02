@@ -40,14 +40,15 @@ func WithIsolatedHomes(root string) Option {
 				return processError("configuration_invalid", false)
 			}
 		}
-		if err := ensureHomeDirectories(root); err != nil {
+		cleanedRoot := filepath.Clean(root)
+		if err := ensureHomeDirectories(cleanedRoot); err != nil {
 			return processError("configuration_invalid", false)
 		}
-		if err := makeOwnedHomeDirectoryPrivate(root); err != nil {
+		if err := makeOwnedHomeDirectoryPrivate(cleanedRoot); err != nil {
 			return processError("configuration_invalid", false)
 		}
 
-		r.homeRoot = root
+		r.homeRoot = cleanedRoot
 		return nil
 	}
 }

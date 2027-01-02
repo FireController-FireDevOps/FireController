@@ -505,6 +505,23 @@ func TestIsolatedHomeReportsALoginItCannotReadBack(t *testing.T) {
 	}
 }
 
+func TestIsolatedHomesNormalizesOrdinaryRoot(t *testing.T) {
+	requireIsolatedHomeTestPlatform(t)
+	root := filepath.Join(t.TempDir(), "homes")
+	if err := os.Mkdir(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	separator := string(filepath.Separator)
+	configured := root + separator + "." + separator
+	r := &Runner{home: t.TempDir()}
+	if err := WithIsolatedHomes(configured)(r); err != nil {
+		t.Fatal("ordinary isolated root rejected", err)
+	}
+	if r.homeRoot != root {
+		t.Fatalf("home root was not normalized: %q", r.homeRoot)
+	}
+}
+
 func TestIsolatedHomesRefuseAParentStepInTheRoot(t *testing.T) {
 	f := newProcessFixture(t)
 	root := f.dir + "/link/../homes"
