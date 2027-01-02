@@ -34,6 +34,12 @@ func TestHostedAnnotationBaselineCompletion(t *testing.T) {
 	if err != nil || !got.Complete || got.Publication.StandingZero == nil {
 		t.Fatalf("canonical annotation prevented standing zero: complete=%v reason=%s err=%v", got.Complete, got.Reason, err)
 	}
+	// A later push remaps the historical root's commit_id and current line.
+	moved := int64(23)
+	s.ReviewComments[0].HeadSHA, s.ReviewComments[0].Line = strings.Repeat("f", 40), &moved
+	if got, err = ExtractHostedFindingsWithBaseline(s, baseline, intent, poster, bot, earliest); err != nil || !got.Complete {
+		t.Fatalf("remapped commit and line prevented the annotation: %s %v", got.Reason, err)
+	}
 }
 
 func TestHostedAnnotationBaselineRejectsUnprovenChanges(t *testing.T) {

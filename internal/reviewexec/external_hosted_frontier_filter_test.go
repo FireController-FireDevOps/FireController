@@ -28,6 +28,7 @@ func TestExternalHostedFrontierFilterBoundaries(t *testing.T) {
 		findings int
 		wantHeld bool
 		wantRuns int
+		limits   []string
 	}{
 		{name: "unsupported-before", cutoff: true, finished: floor.Add(-time.Nanosecond)},
 		{name: "unsupported-equal", cutoff: true, finished: floor},
@@ -43,13 +44,14 @@ func TestExternalHostedFrontierFilterBoundaries(t *testing.T) {
 		{name: "supported-equal", cutoff: true, finished: floor, complete: true},
 		{name: "supported-after-at-finding-limit", cutoff: true, finished: floor.Add(time.Nanosecond), complete: true, findings: 100, wantRuns: 1},
 		{name: "supported-empty-cutoff", finished: floor, complete: true, wantRuns: 1},
+		{name: "partly-read", finished: floor, complete: true, findings: 1, limits: []string{"Unread. " + reviewprovider.HostedFindingsMissing}, wantHeld: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, _, _ := lifecycleFixture(t)
 			if tc.cutoff {
 				frontierFilterSeed(t, f, "imported-hosted-before-observation", floor)
 			}
-			run := reviewprovider.ExternalHostedRun{SourceID: "publication:11111111-1111-1111-1111-111111111111", HeadSHA: strings.Repeat("a", 40), FinishedAt: tc.finished, Inventory: reviewprovider.HostedFindingInventory{Complete: tc.complete, Findings: make([]reviewprovider.HostedFinding, tc.findings), Publication: reviewprovider.HostedPublication{PublicationID: "11111111-1111-1111-1111-111111111111"}}}
+			run := reviewprovider.ExternalHostedRun{SourceID: "publication:11111111-1111-1111-1111-111111111111", HeadSHA: strings.Repeat("a", 40), FinishedAt: tc.finished, Inventory: reviewprovider.HostedFindingInventory{Complete: tc.complete, Findings: make([]reviewprovider.HostedFinding, tc.findings), CoverageLimits: tc.limits, Publication: reviewprovider.HostedPublication{PublicationID: "11111111-1111-1111-1111-111111111111"}}}
 			err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
 				inputs, held, err := f.e.externalHostedInputs(ctx, tx, lifecycleTarget{project: attemptProject, repository: 801, number: 2}, []reviewprovider.ExternalHostedRun{run}, 100)
 				if err == nil && (held != tc.wantHeld || len(inputs) != tc.wantRuns) {

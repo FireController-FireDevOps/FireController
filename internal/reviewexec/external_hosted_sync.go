@@ -142,7 +142,7 @@ func (e *Engine) externalHostedInputs(ctx context.Context, tx *sql.Tx, target li
 		// Later mutable provider text cannot invalidate exact retained native
 		// ownership. All other incomplete inventories remain unproven, including
 		// sources carrying only a native operation marker.
-		if !run.Inventory.Complete {
+		if !run.Inventory.Complete || run.Inventory.FindingsMissing() {
 			held = true
 			continue
 		}
@@ -363,7 +363,7 @@ func externalCapturedIdentity(captures []externalNativeCapture, run reviewprovid
 		}
 		overlap := false
 		for _, id := range run.ReviewIDs {
-			if slices.Contains(h.ReviewIDs, id) {
+			if ownsHostedReviewID(h, id) {
 				overlap = true
 				break
 			}

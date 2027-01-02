@@ -8,11 +8,11 @@ import (
 )
 
 var hostedComparisonLine = regexp.MustCompile("^Reviewing files that changed from the base of the PR and between ([a-f0-9]{40}|`[a-f0-9]{40}`) and ([a-f0-9]{40}|`[a-f0-9]{40}`)\\.$")
-var hostedContributorDeclaration = regexp.MustCompile(`(?i)\breviewing[ \t]+files[ \t]+that[ \t]+changed[ \t]+from[ \t]+the[ \t]+base[ \t]+of[ \t]+the[ \t]+PR[ \t]+and[ \t]+between\b`)
 var hostedComparisonTokens = regexp.MustCompile(`<!--|-->|<[^>]*>`)
 var hostedComparisonTag = regexp.MustCompile(`(?i)^</?([a-z][a-z0-9-]*)(?:[ \t/>]|$)`)
 var hostedComparisonDecoration = regexp.MustCompile(`<[^>]+>`)
-var hostedComparisonPrefix = regexp.MustCompile(`(?i)\breviewing[ \t]+files[ \t]+(?:that[ \t]+changed[ \t]+)?from\b`)
+var hostedComparisonLead = regexp.MustCompile(`\breviewing files from .+ to\b`)
+var hostedComparisonChanged = regexp.MustCompile(`\breviewing files that changed`)
 
 func hostedComparisonLabel(summary string) string {
 	label := html.UnescapeString(hostedComparisonDecoration.ReplaceAllString(summary, ""))
@@ -31,7 +31,6 @@ type hostedComparisonFrame struct {
 // before matching their details closers would corrupt the surrounding context.
 type hostedComparisonScanner struct {
 	visibilityOnly            bool
-	contributorOnly           bool
 	frames                    []hostedComparisonFrame
 	blocked                   int
 	comment, summary          bool
@@ -45,6 +44,13 @@ func (s *hostedComparisonScanner) inPre() bool {
 	return len(s.frames) > 0 && s.frames[len(s.frames)-1].tag == "pre"
 }
 
+// Recognize comparison-shaped text conservatively; only the exact declaration
+// grammar below can establish a comparison.
+func hostedComparisonClaim(text string) bool {
+	claim := strings.ToLower(strings.Join(strings.Fields(text), " "))
+	return strings.HasPrefix(claim, "reviewing files from") || hostedComparisonChanged.MatchString(claim) || hostedComparisonLead.MatchString(claim)
+}
+
 func (s *hostedComparisonScanner) text(text, line string) bool {
 	if s.comment || s.inPre() {
 		return true
@@ -53,11 +59,10 @@ func (s *hostedComparisonScanner) text(text, line string) bool {
 		s.label.WriteString(text)
 		return true
 	}
-	prefix := hostedComparisonPrefix
-	if s.contributorOnly {
-		prefix = hostedContributorDeclaration
+	if s.visibilityOnly || s.blocked != 0 {
+		return true
 	}
-	if s.visibilityOnly || s.blocked != 0 || !prefix.MatchString(strings.TrimSpace(text)) {
+	if !hostedComparisonClaim(text) {
 		return true
 	}
 	declaration := hostedComparisonLine.FindStringSubmatch(line)
@@ -180,7 +185,7 @@ func (s *hostedComparisonScanner) body(body string) bool {
 			for n < len(trimmed) && trimmed[n] == s.fence {
 				n++
 			}
-			if indent <= 3 && n >= s.fenceLength && strings.TrimSpace(trimmed[n:]) == "" {
+			if indent <= 3 && n >= s.fenceLength && strings.Trim(trimmed[n:], " \t") == "" {
 				s.fence = 0
 			}
 			continue
@@ -194,7 +199,7 @@ func (s *hostedComparisonScanner) body(body string) bool {
 				for n < len(trimmed) && trimmed[n] == trimmed[0] {
 					n++
 				}
-				if n >= 3 {
+				if n >= 3 && fenceInfo(trimmed[0], trimmed[n:]) {
 					s.fence = trimmed[0]
 					s.fenceLength = n
 					continue
@@ -324,17 +329,4 @@ func ResolveHostedComparison(publication HostedPublication, headSHA, parentSHA, 
 		}
 	}
 	return scanner.base, scanner.base != ""
-}
-
-// HostedContributorComparisonCompatible checks optional declarations against an
-// independently proved comparison. A markerless contributor never supplies proof.
-func HostedContributorComparisonCompatible(body, head, base string) bool {
-	if !validBody(body) || !validSHA(head) || !validSHA(base) {
-		return false
-	}
-	if !hostedContributorDeclaration.MatchString(body) {
-		return true
-	}
-	scanner := hostedComparisonScanner{contributorOnly: true, head: head, parent: base, merge: base, base: base}
-	return scanner.body(body)
 }

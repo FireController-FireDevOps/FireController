@@ -204,39 +204,62 @@ func TestHostedComparisonOnlyRecognizedMetadataAncestorsCanProveScope(t *testing
 		}
 	}
 	conflict := hostedScopeDeclaration(merge, head)
+	for _, space := range []string{" ", "  ", "\t"} {
+		if _, ok := ResolveHostedComparison(hostedScopePublication(header+"\n"+strings.Replace(conflict, "Reviewing ", "Reviewing"+space, 1)), head, parent, merge); ok {
+			t.Fatalf("conflicting declaration with %q accepted", space)
+		}
+	}
 	sameLine := "<details><summary>Illustration</summary><blockquote>\n" + conflict + "\n</blockquote></details><details><summary><em>ℹ️ Review info</em></summary><details><summary>📥 Commits</summary>\n" + header + "\n</details></details>"
 	if base, ok := ResolveHostedComparison(hostedScopePublication(sameLine), head, parent, merge); !ok || base != parent {
 		t.Fatal("same-line close/open scope order changed declaration authority")
 	}
 }
 
-func TestHostedContributorComparisonAllowsMarkerlessAndMatching(t *testing.T) {
-	head, base := strings.Repeat("a", 40), strings.Repeat("b", 40)
-	for _, body := range []string{
-		"Ordinary architecture note.",
-		"Explain why reviewing files is necessary.",
-		"Reviewing files that changed from the base of the PR and between " + base + " and " + head + ".",
+// The current <h6> Review info heading is transparent even when the rest of the
+// review is a layout the strict summary decoder cannot read (FireController
+// #135), but a heading nested in another scope still cannot declare the base.
+func TestHostedComparisonHeadingWithUnreadableSummary(t *testing.T) {
+	head, parent, merge := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
+	heading := "<h6>\n<details>\n<summary>ℹ️ Review info</summary>\n<details>\n<summary>📥 Commits</summary>\n" + hostedScopeDeclaration(parent, head) + "\n</details>\n</details>\n</h6>"
+	unreadable := "**⚠️ Outside diff range comments (1)**\n\n> a layout the strict summary decoder rejects\n\n"
+	if base, ok := ResolveHostedComparison(hostedScopePublication(unreadable+heading), head, parent, merge); !ok || base != parent {
+		t.Fatal("heading after an unreadable summary not transparent", base, ok)
+	}
+	nested := "<details>\n<summary>Prompt for AI agents</summary>\n" + heading + "\n</details>"
+	if base, ok := ResolveHostedComparison(hostedScopePublication(unreadable+nested), head, parent, merge); ok || base != "" {
+		t.Fatal("nested heading declared the base")
+	}
+}
+
+func TestHostedComparisonIncidentalProse(t *testing.T) {
+	head, parent, merge := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
+	line := hostedScopeDeclaration(parent, head)
+	for _, prose := range []string{
+		"When reviewing files, preserve the envelope.",
+		"Reviewing files individually preserves the envelope.",
 	} {
-		if !HostedContributorComparisonCompatible(body, head, base) {
-			t.Fatal("compatible contributor could not use independently proved comparison")
+		if _, ok := ResolveHostedComparison(hostedScopePublication(line+"\n"+prose), head, parent, merge); !ok {
+			t.Fatal("ordinary prose rejected")
 		}
 	}
 }
 
-func TestHostedContributorScopeUsesDeclarationLeadIn(t *testing.T) {
-	head, base, other := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
-	if !HostedContributorComparisonCompatible("Consider reviewing files from the generated directory separately.", head, base) {
-		t.Fatal("ordinary prose incorrectly treated as a declaration")
-	}
-	for _, tc := range []struct{ body, head, base string }{
-		{hostedScopeDeclaration(other, head), head, base},
-		{hostedScopeDeclaration(base, other), head, base},
-		{hostedScopeDeclaration(base, head), "invalid", base},
-		{hostedScopeDeclaration(base, head), head, "invalid"},
-		{hostedScopeDeclaration(base, head) + "\n</details>", head, base},
+func TestHostedComparisonClaimRecognizesOrdinaryComparisonProse(t *testing.T) {
+	for _, text := range []string{
+		"Reviewing files that changed from the base of the PR",
+		"Review status: reviewing files from the selected base to the current revision.",
 	} {
-		if HostedContributorComparisonCompatible(tc.body, tc.head, tc.base) {
-			t.Error("accepted inconsistent comparison")
+		if !hostedComparisonClaim(text) {
+			t.Fatalf("comparison-shaped metadata was not recognized: %q", text)
+		}
+	}
+	for _, text := range []string{
+		"When reviewing files, preserve the envelope.",
+		"Reviewing files individually preserves the envelope.",
+		"Previewing files from the selected base to the current revision.",
+	} {
+		if hostedComparisonClaim(text) {
+			t.Fatalf("ordinary prose was mistaken for comparison metadata: %q", text)
 		}
 	}
 }

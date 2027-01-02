@@ -151,7 +151,7 @@ func TestHostedOutsideOnlyOmissionNeverHidesUnknownInventory(t *testing.T) {
 			}
 			after, _ := json.Marshal(f.snapshot)
 			if !reflect.DeepEqual(before, after) {
-				t.Fatal("rejection rewrote raw source")
+				t.Fatal("decoder rewrote raw source")
 			}
 		})
 	}

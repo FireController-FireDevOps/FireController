@@ -321,7 +321,7 @@ func observeHostedAttempt(ctx context.Context, reader HostedRecoveryReader, capt
 		// Optional diagnostics do not stop capture or change scheduling.
 		_ = engine.RecordHostedSubmissionEvidence(ctx, project, attempt.ID, anchor, trigger, retained.Snapshot.ObservedAt)
 	}
-	captured, err := RetainHosted(ctx, captures, engine, attempt, retained)
+	captured, err := retainHostedWithHistory(ctx, captures, engine, attempt, retained, capabilityID)
 	if err != nil || !captured.Complete {
 		result.Reason = captured.Reason
 		// Optional original-head diagnostics cannot settle review work or turn a

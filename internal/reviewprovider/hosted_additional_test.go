@@ -45,6 +45,20 @@ func TestHostedAdditionalMultipleItemsAndGroups(t *testing.T) {
 		}
 	}
 }
+
+func TestHostedAdditionalFileOnlyGroupUsesEachItemsRange(t *testing.T) {
+	item := hfAdditionalItem("24-26", "Preserve this file-scoped observation.")
+	group := minorTestGroup("source/file.go", 1, item)
+	f := hfNew(t, nil, hfAdditionalCategory(1, group))
+	got := hfWant(t, f, true, 1).Findings[0]
+	if got.Path != "source/file.go" || got.StartLine == nil || *got.StartLine != 24 || got.EndLine == nil || *got.EndLine != 26 {
+		t.Fatalf("lost finding location: %+v", got)
+	}
+	f.snapshot.Reviews[0].Body = strings.Replace(f.snapshot.Reviews[0].Body, "file.go: 1", "file.go: 2", 1)
+	if f.extract(t).Complete {
+		t.Fatal("file-only group waived its finding count")
+	}
+}
 func TestHostedAdditionalRejectsMalformedAndUnprovenInventory(t *testing.T) {
 	item := hfAdditionalItem("24-24", "Preserve this boundary.")
 	group := hfAdditionalGroup("source/file.go", "24-24", 1, item)
@@ -67,6 +81,16 @@ func TestHostedAdditionalRejectsMalformedAndUnprovenInventory(t *testing.T) {
 	for name, summary := range cases {
 		t.Run(name, func(t *testing.T) {
 			got := hfNew(t, nil, summary).extract(t)
+			if name == "fake quoted item" {
+				if got.Complete || len(got.Findings) != 0 {
+					t.Fatal("quoted example became a finding or a complete result")
+				}
+				return
+			}
+			if layoutOnly("unknown header", "crossed layout", "range mismatch", "missing title", "unbalanced layout")[name] {
+				requireLayoutTolerated(t, got)
+				return
+			}
 			if got.Complete {
 				t.Fatal("malformed inventory credited", got.Reason)
 			}
@@ -160,6 +184,10 @@ func TestHostedSummaryOnlyOmittedCountKeepsAttributionAndInventoryGuards(t *test
 			f, _ := additionalOnlyFixture(t)
 			change(&f)
 			got := f.extract(t)
+			if layoutOnly("missing category", "malformed layout")[name] {
+				requireLayoutTolerated(t, got)
+				return
+			}
 			if got.Complete || len(got.Findings) != 0 {
 				t.Fatal("unproven omitted-count inventory became complete", got.Reason, got.Findings)
 			}
@@ -176,7 +204,9 @@ func TestHostedSummaryOnlyMixedAdditionalAndOutside(t *testing.T) {
 	}
 }
 
-func TestHostedAdditionalTitleRequiresClosedCodeAndBoldEnvelope(t *testing.T) {
+// A title the strict decoder cannot read no longer drops the item: the
+// fallback keeps it with whatever title it can read.
+func TestHostedAdditionalUnreadableTitleKeepsFinding(t *testing.T) {
 	for name, title := range map[string]string{
 		"pointer outside code":                               "Preserve *Sample literally.",
 		"unclosed pointer code":                              "Preserve `*Sample literally.",
@@ -187,8 +217,9 @@ func TestHostedAdditionalTitleRequiresClosedCodeAndBoldEnvelope(t *testing.T) {
 			f, _ := additionalOnlyFixture(t)
 			f.snapshot.Reviews[0].Body = strings.Replace(f.snapshot.Reviews[0].Body, "Preserve the `*Sample` annotation.", title, 1)
 			got := f.extract(t)
-			if got.Complete || len(got.Findings) != 0 {
-				t.Fatal("malformed title supplied a complete inventory", got.Reason, got.Findings)
+			requireLayoutTolerated(t, got)
+			if len(got.Findings) != 1 {
+				t.Fatal("unreadable title lost the finding", got.Findings)
 			}
 		})
 	}
@@ -201,5 +232,60 @@ func TestHostedOmittedCountMixedInlineAndAdditional(t *testing.T) {
 	got := hfWant(t, f, true, 2)
 	if got.Findings[0].Kind != "inline" || got.Findings[1].Kind != "additional" {
 		t.Fatal("mixed positive inventory lost original categories", got)
+	}
+}
+
+// The fallback reader keeps what an earlier file group still owes, and never
+// calls a review complete after a block that stays open.
+func TestHostedAdditionalFallbackKeepsUnreadGroups(t *testing.T) {
+	item := hfAdditionalItem("24-24", "Keep this.")
+	group := hfAdditionalGroup("source/file.go", "24-24", 1, item)
+	for name, tc := range map[string]struct {
+		summary  string
+		complete bool
+	}{
+		"read in full": {"A new banner.\n\n" + hfAdditionalCategory(1, group), true},
+		"empty group":  {"A new banner.\n\n" + hfAdditionalCategory(1, hfAdditionalGroup("source/missing.go", "1-2", 2), group), false},
+		"open block":   {"A new banner.\n\n" + hfAdditionalCategory(1, group) + "\n\n<pre>\nopen", false},
+	} {
+		if got := hfNew(t, []string{hfInline(1)}, tc.summary).extract(t); got.Complete != tc.complete {
+			t.Errorf("%s: complete=%v %s, %d findings", name, got.Complete, got.Reason, len(got.Findings))
+		}
+	}
+}
+
+func TestFallbackPreservesDetailAndSeverity(t *testing.T) {
+	item := hfAdditionalItem("24-24", "Retain the detail.")
+	for name, summary := range map[string]string{
+		"detail":   hfAdditionalCategory(1, hfAdditionalGroup("source/file.go", "24-24", 1, item)),
+		"severity": hfOutsideCategory(1, hfOutside(2, "engine/queue.go", "12-15", "Retain the severity.")),
+	} {
+		t.Run(name, func(t *testing.T) {
+			extract := func(prefix string) HostedFinding {
+				return hfWant(t, hfNew(t, []string{hfInline(1)}, prefix+summary), true, 2).Findings[1]
+			}
+			a, b := extract(""), extract("A new banner.\n\n")
+			if name == "detail" && (b.Detail != a.Detail || a.Fingerprint != b.Fingerprint) {
+				t.Fatalf("additional item changed from %d to %d bytes", len(a.Detail), len(b.Detail))
+			}
+			if name == "severity" && (a.Severity != "low" || b.Severity != a.Severity) {
+				t.Fatal(a.Severity, b.Severity)
+			}
+		})
+	}
+}
+
+func TestHostedGroupedFallbackKeepsLiteralPathAndDetail(t *testing.T) {
+	for _, path := range []string{"source/a%20b.go", "source/file.go"} {
+		t.Run(path, func(t *testing.T) {
+			item := hfAdditionalItem("24-24", "Retain the detail.")
+			item = strings.Replace(item, "Independent rationale.", "Independent rationale.\n\n### Outside diff\n\nA related detail remains in the same item.", 1)
+			summary := hfAdditionalCategory(1, hfAdditionalGroup(path, "24-24", 1, item))
+			strict := hfWant(t, hfNew(t, []string{hfInline(1)}, summary), true, 2).Findings[1]
+			fallback := hfWant(t, hfNew(t, []string{hfInline(1)}, "A new banner.\n\n"+summary), true, 2).Findings[1]
+			if strict.Path != path || fallback.Path != path || strict.Detail != fallback.Detail || strict.Fingerprint != fallback.Fingerprint {
+				t.Fatalf("grouped location or detail changed: %q %q", strict.Path, fallback.Path)
+			}
+		})
 	}
 }

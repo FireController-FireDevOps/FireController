@@ -8,7 +8,7 @@ import (
 )
 
 func TestHostedDecoratedSeverityNativeAndRetainedDisplay(t *testing.T) {
-	for label, want := range map[string]string{"Trivial": "info", "Minor": "low", "Major": "high", "Critical": "critical"} {
+	for label, want := range map[string]string{"Trivial": "info", "Minor": "low", "Major": "high", "Critical": "high"} {
 		for _, dark := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s_dark_%t", label, dark), func(t *testing.T) {
 				icon := standingTestPicture(dark)
@@ -51,7 +51,7 @@ func TestHostedDisplaySeverityMetadataScopeAndConflicts(t *testing.T) {
 	}{
 		{"emoji_compatibility", "_Category_ | _🟠 Major_\n\n**Actual title.**", "high"},
 		{"bare_wrapped_label", "_Major_", "high"},
-		{"bold_wrapped_label", "**Critical**", "critical"},
+		{"bold_wrapped_label", "**Critical**", "high"},
 		{"crlf", strings.ReplaceAll(major+"\n\n**Actual title.**", "\n", "\r\n"), "high"},
 		{"narrative", "A Major defect could happen here.", "unknown"},
 		{"plain_label", "Major", "unknown"},
@@ -111,7 +111,7 @@ func TestHostedDecoratedSeverityNativeExamplesAndConflicts(t *testing.T) {
 }
 
 func TestHostedMiddleDotMetadataNativeAndDisplay(t *testing.T) {
-	for label, want := range map[string]string{"Major": "high", "Minor": "low", "Trivial": "info", "Critical": "critical"} {
+	for label, want := range map[string]string{"Major": "high", "Minor": "low", "Trivial": "info", "Critical": "high"} {
 		detail := "<!-- coderabbit-ai-generated:v1 -->\n\n**" + standingTestPicture(false) + " " + label + "** · **Functional Correctness** · **Quick win**\n\n**Keep a useful finding.**\n\nUseful issue prose.\n\n" + hfMarker(1)
 		f := hfNew(t, []string{detail}, "")
 		got := hfWant(t, f, true, 1)

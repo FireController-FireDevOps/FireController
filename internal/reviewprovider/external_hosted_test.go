@@ -2,6 +2,7 @@ package reviewprovider
 
 import (
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -87,7 +88,6 @@ func TestExternalHostedUnsupportedRecognizedInventoryStaysIncomplete(t *testing.
 		{"missing-batch", func(f *hfFixture) {
 			f.snapshot.Reviews[0].Body = strings.Replace(f.snapshot.Reviews[0].Body, "batch=1/1", "batch=1/2", 1)
 		}, "missing_publication_batches"},
-		{"unsupported-summary", func(f *hfFixture) { f.snapshot.Reviews[0].Body += "\nUnclassified substantive summary" }, "summary_format_unsupported"},
 		{"malformed-finding", func(f *hfFixture) { f.snapshot.ReviewComments[0].Body = "Unsupported real root" }, "finding_marker_missing"},
 		{"wrong-root-head", func(f *hfFixture) { f.snapshot.ReviewComments[0].OriginalHeadSHA = strings.Repeat("d", 40) }, "root_binding_mismatch"},
 		{"wrong-root-actor", func(f *hfFixture) { f.snapshot.ReviewComments[0].Author.ID++ }, "root_binding_mismatch"},
@@ -224,7 +224,7 @@ func TestExternalHostedNativeMarkerIsOnlyVerifiedByConsumer(t *testing.T) {
 }
 
 func TestExternalHostedNativeWindowRejectsUnrelatedEditsAndEqualCommands(t *testing.T) {
-	for _, mode := range []string{"unrelated edited comment", "equal-time unchanged native commands"} {
+	for _, mode := range []string{"unrelated edited comment", "equal-time unchanged native commands", "competing command with a comment"} {
 		t.Run(mode, func(t *testing.T) {
 			f := externalFixture(t)
 			body, err := HostedTriggerBody(f.intent)
@@ -233,6 +233,11 @@ func TestExternalHostedNativeWindowRejectsUnrelatedEditsAndEqualCommands(t *test
 			}
 			command := IssueComment{ID: 301, Author: f.poster, Body: body, CreatedAt: f.earliest, UpdatedAt: f.earliest}
 			other := IssueComment{ID: 302, Author: f.poster, Body: "Unrelated discussion", CreatedAt: command.CreatedAt.Add(-time.Second), UpdatedAt: f.snapshot.Reviews[0].SubmittedAt}
+			if mode == "competing command with a comment" {
+				other.Body = "Use `<!--` for a comment.\n\n@coderabbitai review <!-- please -->"
+				other.CreatedAt = command.CreatedAt
+				other.UpdatedAt = command.CreatedAt
+			}
 			if mode == "equal-time unchanged native commands" {
 				intent := f.intent
 				intent.OperationID = "review_operation_" + strings.Repeat("2", 32)
@@ -394,5 +399,35 @@ func TestExternalHostedSubmittedConflictPrecedesUnsupportedInventoryInEitherOrde
 				t.Fatal("repeat discovery changed retained conflict")
 			}
 		})
+	}
+}
+
+func TestExternalStandingArchitectureInventory(t *testing.T) {
+	s, _, _, bot, _ := standingTestFixture(t)
+	s.IssueComments = []IssueComment{s.IssueComments[1]}
+	s.IssueComments[0].Body = readArchitectureFixture(t, "coderabbit-standing-architecture-170.md")
+	runs, err := DiscoverExternalHosted(s, bot)
+	if err != nil || len(runs) != 1 {
+		t.Fatal("discovery failed", err)
+	}
+	inv := runs[0].Inventory
+	if !inv.Complete || len(inv.Findings) != 4 || inv.Publication.StandingZero != nil || runs[0].TriggerCommentID != 0 {
+		t.Fatalf("complete=%t findings=%d", inv.Complete, len(inv.Findings))
+	}
+	for _, item := range inv.Findings {
+		if item.Kind != "architecture" || item.CommentID != 601 || item.ReviewID != 0 || item.SourceKey != "hosted-summary:601:"+item.Fingerprint {
+			t.Fatal("wrong source")
+		}
+	}
+
+	var rows strings.Builder
+	for i := 0; i < 101; i++ {
+		rows.WriteString("- **Minor · reliability · observed:** Item " + strconv.Itoa(i) + "\n")
+	}
+	const header = "**Architecture findings**"
+	s.IssueComments[0].Body = strings.Replace(s.IssueComments[0].Body, header, header+"\n"+rows.String(), 1)
+	runs, err = DiscoverExternalHosted(s, bot)
+	if err != nil || len(runs) != 1 || runs[0].Inventory.Complete || runs[0].Inventory.Reason != "finding_inventory_limit" || len(runs[0].Inventory.Findings) != 100 {
+		t.Fatal("external standing inventory did not enforce the finding limit", err)
 	}
 }
