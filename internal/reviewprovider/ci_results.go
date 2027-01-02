@@ -236,6 +236,14 @@ func canQuarantineCheckTime(check CICheckRun, required []RequiredCheck) bool {
 }
 
 func (g *GitHub) ciChecks(ctx context.Context, path, head string, budget *actionsBudget, required []RequiredCheck) ([]CICheckRun, error) {
+	return g.readCheckPages(ctx, path, head, budget, func(row CICheckRun) bool {
+		return canQuarantineCheckTime(row, required)
+	})
+}
+
+// Even a check that cannot supply a result must pass every other field,
+// identity, duplicate and paging check before we have read the list.
+func (g *GitHub) readCheckPages(ctx context.Context, path, head string, budget *actionsBudget, allowReversed func(CICheckRun) bool) ([]CICheckRun, error) {
 	rows := make([]CICheckRun, 0)
 	seen := map[int64]bool{}
 	total := int64(-1)
@@ -263,7 +271,7 @@ func (g *GitHub) ciChecks(ctx context.Context, path, head string, budget *action
 		pageSeen := make(map[int64]bool, len(envelope.Checks))
 		for _, raw := range envelope.Checks {
 			row, ok, issue := normalizeCICheckWithIssue(raw, head)
-			if issue == "check_run_time_order" && canQuarantineCheckTime(row, required) {
+			if issue == "check_run_time_order" && allowReversed(row) {
 				ok, issue = true, ""
 			}
 			// New checks can shift an earlier page's last rows onto this page.

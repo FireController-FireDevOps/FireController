@@ -183,7 +183,11 @@ func (g *GitHub) readSavedReply(ctx context.Context, path string, query url.Valu
 		if query.Get("filter") != "all" {
 			return "", nil
 		}
-		_, err := g.ciChecks(ctx, path, match[6], budget, nil)
+		// GitHub sometimes records a failed job ending before it starts.
+		// Replay can read this failure without granting any CI credit.
+		_, err := g.readCheckPages(ctx, path, match[6], budget, func(row CICheckRun) bool {
+			return row.Status == "completed" && row.Conclusion == "failure"
+		})
 		return "check_runs", err
 	case match[7] == "check-suites":
 		if query.Get("per_page") != "1" {

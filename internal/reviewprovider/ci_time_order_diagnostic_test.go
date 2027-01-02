@@ -99,7 +99,9 @@ func TestScopedHeadCIIsolatesUnrelatedTimeOrderErrors(t *testing.T) {
 		{name: "unrelated failed report", context: "develop-contains-head report", conclusion: "failure"},
 		{name: "unrelated reported success", context: "optional job", conclusion: "success"},
 		{name: "required context", context: "build", conclusion: "success"},
+		{name: "required failure", context: "build", conclusion: "failure"},
 		{name: "stack qualification", context: ScopedStackCIContext, conclusion: "success"},
+		{name: "failed stack qualification", context: ScopedStackCIContext, conclusion: "failure"},
 		{name: "test merge does not fall back", context: "optional job", conclusion: "failure", testMerge: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
