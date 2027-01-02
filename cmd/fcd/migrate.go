@@ -90,13 +90,18 @@ func schemaVersions(ctx context.Context, path string) (string, error) {
 		return "", err
 	}
 	defer db.Close()
-	var user int64
+	var user, schema int64
 	var versions sql.NullString
 	if err = db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&user); err != nil {
 		return "", err
 	}
+	// SQLite also increments schema_version for additive changes that
+	// keep the same user_version and domain metadata.
+	if err = db.QueryRowContext(ctx, `PRAGMA schema_version`).Scan(&schema); err != nil {
+		return "", err
+	}
 	err = db.QueryRowContext(ctx, `SELECT group_concat(key || '=' || value, ',') FROM (SELECT key, value FROM metadata WHERE key LIKE 'schema%' ORDER BY key)`).Scan(&versions)
-	return strconv.FormatInt(user, 10) + ";" + versions.String, err
+	return strconv.FormatInt(user, 10) + ";" + strconv.FormatInt(schema, 10) + ";" + versions.String, err
 }
 
 func daemonBackfills() []core.Backfill {

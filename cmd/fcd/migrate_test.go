@@ -331,3 +331,34 @@ func TestMigrationCommandHelp(t *testing.T) {
 		}
 	}
 }
+
+// The predecessor uses the same user_version and domain versions. Adding
+// the lifecycle table and triggers still takes place in the handover pause.
+func TestMigrateReportsAdditiveWorkerSchema(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "data")
+	migrate := func(want string) {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		if code := run(t.Context(), []string{"migrate", "--data-dir", dir, "--validate-source"}, &stdout, &stderr); code != 0 {
+			t.Fatalf("migrate code %d: %s", code, stderr.String())
+		}
+		var result map[string]string
+		if err := json.Unmarshal(stdout.Bytes(), &result); err != nil || result["schema_changed"] != want {
+			t.Fatalf("expected schema_changed=%s, got %q: %v", want, stdout.String(), err)
+		}
+	}
+	migrate("true")
+	db, err := sql.Open("sqlite", filepath.Join(dir, "firecontroller.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(`DROP TRIGGER worker_lifecycle_job_update;
+		DROP TRIGGER worker_lifecycle_job_delete;
+		DROP TRIGGER worker_lifecycle_wake_claim;
+		DROP TABLE worker_lifecycles`)
+	if closeErr := db.Close(); err != nil || closeErr != nil {
+		t.Fatal(err, closeErr)
+	}
+	migrate("true")
+	migrate("false")
+}
