@@ -472,7 +472,7 @@ class RemoteMCPForwardingTests(unittest.TestCase):
                 if not dry_run and result == 0:
                     lock.return_value.held.assert_called_once_with("deploy.py local postflight " + revision)
                     self.assertEqual(json.loads(receipt.read_text()),
-                                     {"host": "root@fc.example.net", "source": revision})
+                                     {"host": "root@fc.example.net", "source": revision, "plugin_target": None})
                 else:
                     lock.assert_not_called()
                 commands = [call.args[0] for call in wrapper_run.call_args_list]

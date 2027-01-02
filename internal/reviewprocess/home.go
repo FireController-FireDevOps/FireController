@@ -40,16 +40,52 @@ func WithIsolatedHomes(root string) Option {
 				return processError("configuration_invalid", false)
 			}
 		}
-		if err := os.MkdirAll(root, 0o700); err != nil {
+		if err := ensureHomeDirectories(root); err != nil {
 			return processError("configuration_invalid", false)
 		}
-		if err := os.Chmod(root, 0o700); err != nil {
+		if err := makeOwnedHomeDirectoryPrivate(root); err != nil {
 			return processError("configuration_invalid", false)
 		}
 
 		r.homeRoot = root
 		return nil
 	}
+}
+
+// ensureHomeDirectories establishes owner access only on newly created
+// directories. Existing shared-home directories keep their operator modes.
+func ensureHomeDirectories(path string) error {
+	info, err := os.Stat(path)
+	if err == nil {
+		if !info.IsDir() {
+			return os.ErrInvalid
+		}
+		return nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	parent := filepath.Dir(path)
+	if parent == path {
+		return err
+	}
+	if err := ensureHomeDirectories(parent); err != nil {
+		return err
+	}
+	if err := os.Mkdir(path, 0o700); err != nil {
+		if !errors.Is(err, os.ErrExist) {
+			return err
+		}
+		info, err := os.Stat(path)
+		if err != nil {
+			return err
+		}
+		if !info.IsDir() {
+			return os.ErrInvalid
+		}
+		return nil
+	}
+	return makeOwnedHomeDirectoryPrivate(path)
 }
 
 type runHome struct {
@@ -91,6 +127,9 @@ func (r *Runner) prepareHome() ([]string, func(clean, removable bool), error) {
 	}
 	h := runHome{dir: filepath.Join(r.homeRoot, "run-"+hex.EncodeToString(suffix)), shared: r.home, copied: map[string][]byte{}, absent: map[string]bool{}, linked: map[string]bool{}}
 	if err := os.Mkdir(h.dir, 0o700); err != nil {
+		return nil, nil, err
+	}
+	if err := makeOwnedHomeDirectoryPrivate(h.dir); err != nil {
 		return nil, nil, err
 	}
 	cleanup := func() {
@@ -303,7 +342,7 @@ func writeAtomic(path string, data []byte) error {
 }
 
 func writeHomeFile(path string, data []byte, replace bool) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	if err := ensureHomeDirectories(filepath.Dir(path)); err != nil {
 		return err
 	}
 	temp, err := os.CreateTemp(filepath.Dir(path), ".fc-home-*")
@@ -361,6 +400,14 @@ func keepsField(previous, next any) bool {
 	case string:
 		now, ok := next.(string)
 		return was == "" || ok && now != ""
+	case float64:
+		// JSON numbers and booleans may change value, but a missing or
+		// differently typed scalar does not preserve the field.
+		_, ok := next.(float64)
+		return ok
+	case bool:
+		_, ok := next.(bool)
+		return ok
 	case map[string]any:
 		// An absent or replaced object reads as empty, which loses its fields.
 		now, _ := next.(map[string]any)

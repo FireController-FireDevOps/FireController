@@ -126,6 +126,86 @@ func TestSharedLoginLeaseRejectsLinkedLock(t *testing.T) {
 	}
 }
 
+func TestPrivateHomeDirectoryKeepsOwnerAccess(t *testing.T) {
+	dir := t.TempDir()
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	if err := makeOwnedHomeDirectoryPrivate(dir); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(dir); err != nil || info.Mode().Perm() != 0o700 {
+		t.Fatal(info, err)
+	}
+}
+
+func TestHomeDirectoryCreationKeepsExistingMode(t *testing.T) {
+	parent := t.TempDir()
+	existing := filepath.Join(parent, "existing")
+	if err := os.Mkdir(existing, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(existing, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	child := filepath.Join(existing, "new", "leaf")
+	if err := ensureHomeDirectories(child); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		path string
+		mode os.FileMode
+	}{
+		{existing, 0o750},
+		{filepath.Dir(child), 0o700},
+		{child, 0o700},
+	} {
+		if info, err := os.Stat(tc.path); err != nil || info.Mode().Perm() != tc.mode {
+			t.Fatal(tc.path, info, err)
+		}
+	}
+}
+
+func TestPrivateHomeRefusesRegularFileWithoutChangingMode(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "ordinary-file")
+	if err := os.WriteFile(path, []byte("fixture"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := makeOwnedHomeDirectoryPrivate(path); err == nil {
+		t.Fatal("a regular file was accepted as a private home directory")
+	}
+	if after, err := os.Stat(path); err != nil || after.Mode() != before.Mode() {
+		t.Fatal(after, err)
+	}
+}
+
+func TestNewSharedLoginLeaseHasPrivateUsableMode(t *testing.T) {
+	home := t.TempDir()
+	path := filepath.Join(home, sharedLoginLeaseName)
+	release, err := acquireSharedLoginLease(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.Stat(path)
+	release()
+	if err != nil || before.Mode().Perm() != 0o600 {
+		t.Fatal(before, err)
+	}
+	release, err = acquireSharedLoginLease(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	if after, err := os.Stat(path); err != nil || !os.SameFile(before, after) || after.Mode().Perm() != 0o600 {
+		t.Fatal(after, err)
+	}
+}
+
 func TestCompletedRunRemovesReadOnlyHomeDirectories(t *testing.T) {
 	root, shared := t.TempDir(), t.TempDir()
 	r := Runner{homeRoot: root, home: shared}
