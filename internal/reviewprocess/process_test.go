@@ -1216,6 +1216,26 @@ esac`, fixtureShellQuote(usageJSON("owner/repo", "owner", 0, 4, 5, 10)), fixture
 	}
 }
 
+func TestLaunchVerificationRefusalDoesNotStart(t *testing.T) {
+	started := false
+	err := verifyBeforeLaunch(context.Background(), func(context.Context) error {
+		return errors.New("unavailable fixture")
+	}, func() error {
+		started = true
+		return nil
+	})
+	if err != errLaunchSourceUnverified || started {
+		t.Fatal("unverified launch did not remain refused")
+	}
+}
+
+func TestPermitFreshnessDoesNotExtendTheOriginalCollection(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	if permitFresh(now, now.Add(-permitLifetime-time.Nanosecond)) || permitFresh(now, time.Time{}) {
+		t.Fatal("an expired or unknown collection time became fresh")
+	}
+}
+
 func TestReviewPermitStillRevocableAtStart(t *testing.T) {
 	key := workspaceKey{repositoryCanonical: "owner/repo"}
 	now := time.Now()
