@@ -2,15 +2,23 @@ package reviewworkspace_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
 
 func TestPruneRetiresOnlyAuthorizedCheckoutsAndResumesInterruptedDeletion(t *testing.T) {
+	t.Run("ordinary checkout", func(t *testing.T) { testPruneRetiresOnlyAuthorizedCheckouts(t, false) })
+	t.Run("preserves symlink target", func(t *testing.T) { testPruneRetiresOnlyAuthorizedCheckouts(t, true) })
+}
+
+func testPruneRetiresOnlyAuthorizedCheckouts(t *testing.T, withSymlink bool) {
 	f := newFixture(t)
 	id := "review_attempt_" + strings.Repeat("a", 32)
 	protected := "review_attempt_" + strings.Repeat("b", 32)
@@ -21,8 +29,8 @@ func TestPruneRetiresOnlyAuthorizedCheckoutsAndResumesInterruptedDeletion(t *tes
 	}
 	outside := filepath.Join(t.TempDir(), "preserved.txt")
 	write(t, outside, "preserve unrelated file", 0600)
-	if err := os.Symlink(outside, filepath.Join(f.root, "workspaces", id, "nested-link")); err != nil {
-		t.Fatal(err)
+	if withSymlink {
+		requirePruneSymlink(t, outside, filepath.Join(f.root, "workspaces", id, "nested-link"))
 	}
 	unknown := filepath.Join(f.root, "workspaces", "unknown-directory")
 	if err := os.Mkdir(unknown, 0700); err != nil {
@@ -58,15 +66,16 @@ func TestPruneRetiresOnlyAuthorizedCheckoutsAndResumesInterruptedDeletion(t *tes
 }
 
 func TestPruneSkipsTopLevelSymlinksAndIsBounded(t *testing.T) {
+	t.Run("top-level symlink", func(t *testing.T) {
+		f := newFixture(t)
+		external := t.TempDir()
+		id := "review_attempt_" + strings.Repeat("f", 32)
+		requirePruneSymlink(t, external, filepath.Join(f.root, "workspaces", id))
+		if n, err := f.manager.Prune(t.Context(), func(context.Context, string) (bool, error) { t.Fatal("symlink admitted"); return true, nil }); err != nil || n != 0 {
+			t.Fatal(n, err)
+		}
+	})
 	f := newFixture(t)
-	external := t.TempDir()
-	id := "review_attempt_" + strings.Repeat("f", 32)
-	if err := os.Symlink(external, filepath.Join(f.root, "workspaces", id)); err != nil {
-		t.Fatal(err)
-	}
-	if n, err := f.manager.Prune(t.Context(), func(context.Context, string) (bool, error) { t.Fatal("symlink admitted"); return true, nil }); err != nil || n != 0 {
-		t.Fatal(n, err)
-	}
 	for i := 0; i < 18; i++ {
 		if err := os.Mkdir(filepath.Join(f.root, "workspaces", fmt.Sprintf("review_attempt_%032x", i)), 0700); err != nil {
 			t.Fatal(err)
@@ -79,6 +88,18 @@ func TestPruneSkipsTopLevelSymlinksAndIsBounded(t *testing.T) {
 		t.Fatal("next batch failed", n, err)
 	}
 
+}
+
+func requirePruneSymlink(t *testing.T, target, link string) {
+	t.Helper()
+	err := os.Symlink(target, link)
+	// Windows ERROR_PRIVILEGE_NOT_HELD is not always os.ErrPermission.
+	if runtime.GOOS == "windows" && (errors.Is(err, os.ErrPermission) || errors.Is(err, syscall.Errno(1314))) {
+		t.Skip("current Windows process cannot create symbolic links")
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestPruningWorkerIsSingleOwnedAndStopsOnCancellation(t *testing.T) {
@@ -165,6 +186,11 @@ func TestPrunePrioritizesInterruptedTreesOverNewCandidates(t *testing.T) {
 }
 
 func TestPruneDeepRetiredCheckoutKeepsDescriptorsBounded(t *testing.T) {
+	t.Run("ordinary checkout", func(t *testing.T) { testPruneDeepRetiredCheckout(t, false) })
+	t.Run("preserves symlink target", func(t *testing.T) { testPruneDeepRetiredCheckout(t, true) })
+}
+
+func testPruneDeepRetiredCheckout(t *testing.T, withSymlink bool) {
 	f := newFixture(t)
 	id := "review_attempt_" + strings.Repeat("e", 32)
 	retired := filepath.Join(f.root, "workspaces", ".retired-"+id)
@@ -181,8 +207,8 @@ func TestPruneDeepRetiredCheckoutKeepsDescriptorsBounded(t *testing.T) {
 	}
 	preserved := filepath.Join(t.TempDir(), "outside")
 	write(t, preserved, "outside", 0600)
-	if err := os.Symlink(preserved, filepath.Join(deep, "outside-link")); err != nil {
-		t.Fatal(err)
+	if withSymlink {
+		requirePruneSymlink(t, preserved, filepath.Join(deep, "outside-link"))
 	}
 	n, err := f.manager.Prune(t.Context(), func(_ context.Context, got string) (bool, error) { return got == id, nil })
 	if n != 1 || err != nil {
