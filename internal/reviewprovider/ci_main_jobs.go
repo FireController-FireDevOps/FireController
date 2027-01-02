@@ -237,7 +237,7 @@ func projectCIMainJob(run ActionsHeadRun, attempt ActionsAttempt, selector CIMai
 	}
 	var exact ActionsJob
 	for _, job := range attempt.Jobs {
-		if job.Name != selector.Name {
+		if job.NameDisplayOnly || job.Name != selector.Name {
 			continue
 		}
 		if exact.ID != 0 {

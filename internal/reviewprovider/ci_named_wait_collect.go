@@ -95,6 +95,10 @@ func (g *GitHub) namedWaitSnapshot(ctx context.Context, p namedWaitRequest) (CIO
 		if err != nil {
 			return CIObservation{}, err
 		}
+		// Preserve a current comparison hold even when the selected run is unchanged.
+		if inventory.comparisonWorkflowHeld(selected.WorkflowID) {
+			return CIObservation{}, nil
+		}
 		for _, run := range currentLatest.Runs {
 			if run.WorkflowID != selected.WorkflowID {
 				continue
