@@ -66,7 +66,8 @@ func namedWaitNativeFacts(o CIObservation, p namedWaitRequest) (namedWaitNative,
 			break
 		}
 	}
-	if z.run.ID != p.run || z.run.RunAttempt != p.attempt || z.run.Event != "pull_request" || !z.run.attributesNamedPull(p.target) {
+	if z.run.ID != p.run || z.run.RunAttempt != p.attempt || z.run.Event != "pull_request" || !z.run.attributesNamedPull(p.target) ||
+		o.Actions.comparisonWorkflowHeld(z.run.WorkflowID) {
 		return z, false
 	}
 	var owned ActionsAttempt

@@ -328,30 +328,60 @@ func listedArchitectureRows(body string) ([]ArchitectureFinding, bool) {
 	return legacyArchitectureRows(listed)
 }
 
+var inlineArchitectureSectionHeading = regexp.MustCompile(`^#{1,4}(?:[ \t]|$)`)
+
 // withoutInlineArchitectureContext removes each inline item's Architecture
 // context block. sound is false unless every block sits in the Inline Comments
 // section and holds exactly one complete row.
 func withoutInlineArchitectureContext(body string) (string, bool) {
-	inline := strings.Index(body, "#### Inline Comments")
+	if !inlineArchitectureContext.MatchString(body) {
+		return body, true
+	}
+	lines, sound := findingLines(body)
+	if !sound {
+		return "", false
+	}
 	var out strings.Builder
+	cursor, lineIndex := 0, 0
+	inline, seenInline := false, false
 	for {
-		found := inlineArchitectureContext.FindStringIndex(body)
+		found := inlineArchitectureContext.FindStringIndex(body[cursor:])
 		if found == nil {
-			out.WriteString(body)
+			out.WriteString(body[cursor:])
 			return out.String(), true
 		}
-		at := found[0]
+		at := cursor + found[0]
+		contextVisible := false
+		for lineIndex < len(lines) && lines[lineIndex].start <= at {
+			l := lines[lineIndex]
+			visible := !l.hidden && l.quote == 0
+			if visible && inlineArchitectureSectionHeading.MatchString(l.text) {
+				inline = !seenInline && l.text == "#### Inline Comments"
+				seenInline = seenInline || inline
+			}
+			if at < l.end {
+				contextVisible = visible
+			}
+			lineIndex++
+		}
 		end := strings.Index(body[at:], "</details>")
-		if inline < 0 || at < inline || end < 0 || strings.Contains(body[inline+1:max(at, inline+1)], "\n#### ") {
+		if !inline || !contextVisible || end < 0 {
 			return "", false
 		}
-		block := body[at : at+end]
+		blockEnd := at + end
+		block := body[at:blockEnd]
 		if strings.Count(block, architectureRowStart) != 1 || strings.Count(block, architectureRowEnd) != 1 || strings.Contains(block, "<details>") {
 			return "", false
 		}
-		out.WriteString(body[:at])
-		body = body[at+end:]
-		inline = 0
+		for lineIndex < len(lines) && lines[lineIndex].start < blockEnd {
+			l := lines[lineIndex]
+			if !l.hidden && l.quote == 0 && inlineArchitectureSectionHeading.MatchString(l.text) {
+				return "", false
+			}
+			lineIndex++
+		}
+		out.WriteString(body[cursor:at])
+		cursor = blockEnd
 	}
 }
 
@@ -361,10 +391,22 @@ func legacyArchitectureRows(body string) (rows []ArchitectureFinding, ok bool) {
 	declared, inRow, fence := -1, false, ""
 	exampleDepth := 0
 	var row []string
-	for _, raw := range strings.Split(body, "\n") {
-		line := strings.TrimSuffix(raw, "\r")
+	lines, sound := findingLines(body)
+	if !sound {
+		return nil, false
+	}
+	for _, l := range lines {
+		line := strings.TrimSuffix(body[l.start:l.end], "\r")
 		trimmed := strings.TrimSpace(line)
-		// Code inside a row is part of what the finding says.
+		// Parsed examples cannot establish row boundaries. Retain their
+		// original text in an already open finding.
+		if l.code || l.quote != 0 || l.inComment {
+			if inRow {
+				row = append(row, strings.TrimRight(line, " \t"))
+			}
+			continue
+		}
+		// Keep legacy HTML code and blockquote ownership as well.
 		code := fence != ""
 		if !code {
 			code = exampleDepth > 0
@@ -433,7 +475,7 @@ func standingArchitecture(body string) (items []ArchitectureFinding, present, ok
 	start, end := -1, -1
 	lines, sound := findingLines(body)
 	for _, l := range lines {
-		if l.quote != 0 || l.code {
+		if l.quote != 0 || l.code || l.inComment {
 			continue
 		}
 		switch l.text {
@@ -460,8 +502,25 @@ func standingArchitecture(body string) (items []ArchitectureFinding, present, ok
 		return nil, true, false
 	}
 	listed, inList, gap := false, false, false
-	for _, raw := range strings.Split(body[start:end], "\n") {
-		line := strings.TrimSpace(strings.TrimSuffix(raw, "\r"))
+	for _, l := range lines {
+		if l.start <= start || l.start >= end {
+			continue
+		}
+		line := strings.TrimSpace(strings.TrimSuffix(body[l.start:l.end], "\r"))
+		if l.hidden || l.code || l.quote != 0 {
+			// Mixed visible text on a comment line is not an authoritative
+			// row, and a possible unseen finding cannot make a clean list.
+			visible := strings.TrimSpace(l.countText)
+			if !l.code && l.quote == 0 && (architectureStandingItem.MatchString(visible) || severityRow.MatchString(visible)) {
+				return nil, true, false
+			}
+			if inList && len(items) > 0 {
+				items[len(items)-1].Text += "\n" + line
+			} else if architectureStandingItem.MatchString(l.text) || severityRow.MatchString(l.text) {
+				return nil, true, false
+			}
+			continue
+		}
 		switch {
 		case line == "**Architecture findings**":
 			if listed {

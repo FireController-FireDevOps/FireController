@@ -103,12 +103,13 @@ type ActionsHeadRun struct {
 // ActionsHeadInventory is a complete bounded selected-head inventory, not a
 // latest-run, event-applicability, required-check, or passing-CI verdict.
 type ActionsHeadInventory struct {
-	otherBaseSuites map[int64]int64
-	Repository      string
-	HeadSHA         string
-	RepositoryID    int64
-	ObservedAt      time.Time
-	Runs            []ActionsHeadRun
+	otherBaseSuites       map[int64]int64
+	Repository            string
+	HeadSHA               string
+	RepositoryID          int64
+	ObservedAt            time.Time
+	Runs                  []ActionsHeadRun
+	ComparisonUncertainty []comparisonUncertainty `json:",omitempty"`
 }
 
 // ActionsRunsForHead retains all workflows, suites, events and current rerun

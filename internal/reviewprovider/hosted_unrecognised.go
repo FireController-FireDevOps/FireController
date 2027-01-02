@@ -93,8 +93,9 @@ func (d *findingDecoder) batchFindings(publication HostedPublication) int {
 	for _, batch := range publication.Batches {
 		batches[batch.ID] = true
 	}
+	summaryOnly := hostedSummaryOnlyArchitecture(publication)
 	for _, f := range d.inventory.Findings {
-		if batches[f.ReviewID] {
+		if batches[f.ReviewID] && !isSummaryOnlyArchitecture(f, summaryOnly) {
 			held++
 		}
 	}
@@ -290,8 +291,9 @@ func (d *findingDecoder) unreadListed(review HostedReview) []rawFinding {
 	lines, _ := findingLines(review.Body)
 	raws := []rawFinding{}
 	// A body's architecture rows are read all together or not at all.
+	summaryOnly := hostedSummaryOnlyArchitecture(d.inventory.Publication)
 	architectureRead := slices.ContainsFunc(d.inventory.Findings, func(f HostedFinding) bool {
-		return f.ReviewID == review.ID && f.Kind == architectureFindingKind
+		return f.ReviewID == review.ID && f.Kind == architectureFindingKind && !isSummaryOnlyArchitecture(f, summaryOnly)
 	})
 	for i := 1; i < len(lines); i++ {
 		m := hostedListedGroup.FindStringSubmatch(lines[i].text)
@@ -344,10 +346,13 @@ func (d *findingDecoder) holdsText(review int64, item string) bool {
 func rawItems(body string, lines []findingLine, start, end int) []string {
 	items, depth, from := []string{}, 0, -1
 	listed := slices.ContainsFunc(lines[start:end], func(l findingLine) bool {
-		return !l.code && rawListTag.MatchString(findingPreStructuralText(l.text))
+		return !l.code && l.quote == 0 && rawListTag.MatchString(findingPreStructuralText(l.text))
 	})
 	for i := start; i < end; i++ {
 		l := lines[i]
+		if l.quote != 0 {
+			continue // Quoted examples remain detail only, not raw list items.
+		}
 		if !listed {
 			if l.hidden || !strings.HasPrefix(l.text, "<details") {
 				if !l.hidden && !rawClosing.MatchString(l.text) {
@@ -405,15 +410,22 @@ func rawItems(body string, lines []findingLine, start, end int) []string {
 		if depth == 0 && len(tags) == 0 && !l.hidden && !rawClosing.MatchString(l.text) {
 			return nil
 		}
+		closedItem := false
 		for _, tag := range tags {
 			if tag != "</li>" {
 				if depth == 0 {
+					if closedItem {
+						// This line belongs to two items and the whole-line
+						// scanner cannot give either an exact source span.
+						return nil
+					}
 					from = i
 				}
 				depth++
 			} else if depth--; depth == 0 && from >= 0 {
 				items = append(items, rawText(body, lines, from, i))
 				from = -1
+				closedItem = true
 			}
 		}
 	}

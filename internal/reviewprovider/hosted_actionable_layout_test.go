@@ -56,6 +56,30 @@ func TestHostedMarkedActionableGroups(t *testing.T) {
 	}
 }
 
+func TestHostedLocatedItemRetainsExplicitHigherSeverity(t *testing.T) {
+	f := hostedActionableFixture(t)
+	f.snapshot.Reviews[0].Body = strings.Replace(f.snapshot.Reviews[0].Body,
+		"<strong>Poor tradeoff</strong>", "<strong>Critical</strong> · <span>Correctness</span>", 1)
+	got := hfWant(t, f, true, 4)
+	item := got.Findings[2]
+	if item.Severity != "high" || item.SourceKey != fmt.Sprintf("hosted-review:401:outside_diff:%024x", 3) {
+		t.Fatalf("unexpected embedded finding %+v", item)
+	}
+}
+
+func TestHostedActionableItemRetainsIdentityWithNumberedExplanation(t *testing.T) {
+	f := hostedActionableFixture(t)
+	f.snapshot.Reviews[0].Body = strings.Replace(f.snapshot.Reviews[0].Body,
+		"<div>A synthetic explanation with <code>inline code</code>.</div>",
+		"<div>A synthetic explanation with <code>inline code</code>.</div>\n<ol>\n<li>Read the title.</li>\n<li>Read the explanation.</li>\n</ol>", 1)
+	got := hfWant(t, f, true, 4)
+	item := got.Findings[2]
+	if item.SourceKey != fmt.Sprintf("hosted-review:401:outside_diff:%024x", 3) ||
+		!strings.Contains(item.Detail, "Read the explanation.") {
+		t.Fatalf("unexpected embedded finding %+v", item)
+	}
+}
+
 func TestHostedMarkedActionableGroupsRequireCompleteInventory(t *testing.T) {
 	for _, tc := range []struct{ name, before, after string }{
 		{"incorrect group count", "</picture></sub> 2</summary>", "</picture></sub> 1</summary>"},

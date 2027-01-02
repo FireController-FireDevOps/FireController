@@ -64,7 +64,8 @@ func TestHostedUnrecognisedFindingsImportAsRawText(t *testing.T) {
 				}
 			}
 			got, err := ExtractHostedFindingsLenient(c.Snapshot, c.Intent, c.PostingActor, c.ProviderActor, c.EarliestPosting)
-			if err != nil || !got.Complete {
+			wantComplete := name != "more listed than found" || len(got.Findings) > 0
+			if err != nil || got.Complete != wantComplete {
 				t.Fatalf("complete=%v reason=%s/%s err=%v", got.Complete, got.Reason, got.Publication.Reason, err)
 			}
 			titles := []string{}
@@ -422,6 +423,17 @@ func TestRawItemsKeepSiblingTextSeparate(t *testing.T) {
 	want := []string{"<li>First observation</li>", "<li>Second observation</li>"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("siblings not retained separately: %q", got)
+	}
+}
+
+func TestRawItemsRefuseSharedMultilineBoundary(t *testing.T) {
+	body := "<li>First observation\n</li><li>Second observation\n</li>"
+	lines, ok := findingLines(body)
+	if !ok {
+		t.Fatal("fixture was unreadable")
+	}
+	if got := rawItems(body, lines, 0, len(lines)); got != nil {
+		t.Fatalf("inexact sibling boundaries retained: %q", got)
 	}
 }
 

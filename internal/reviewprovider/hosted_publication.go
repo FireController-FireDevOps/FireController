@@ -526,17 +526,15 @@ func resolveHostedPublication(snapshot HostedPublicationSnapshot, intent HostedT
 		count, ok = 0, true
 	}
 	if !ok {
-		count, ok = publicationSplitActionableCount(snapshot, result, batches[1].Body, providerAuthor, intent.HeadSHA)
+		count, ok = publicationSplitActionableCount(snapshot, result, batches[1].Body, providerAuthor, intent.HeadSHA, closing)
 	}
 	if !ok {
 		// Omitted counts require one complete batch. Unknown collections and
 		// fresh orphan roots cannot prove positive or empty inventory.
 		completeInventory := total == 1 && snapshot.ReviewComments != nil
-		inside := func(at time.Time) bool {
-			return !at.Before(trigger.CreatedAt) && (closing.IsZero() || at.Before(closing))
-		}
 		for _, comment := range snapshot.ReviewComments {
-			if comment.InReplyToID == 0 && !reviewIDs[comment.ReviewID] && publicationActor(comment.Author, providerAuthor) && (inside(comment.CreatedAt) || inside(comment.UpdatedAt)) {
+			if comment.InReplyToID == 0 && !reviewIDs[comment.ReviewID] && publicationActor(comment.Author, providerAuthor) &&
+				publicationActivityInWindow(comment.CreatedAt, comment.UpdatedAt, trigger.CreatedAt, closing) {
 				completeInventory = false
 			}
 		}
@@ -646,13 +644,22 @@ var publicationInlineLink = regexp.MustCompile(`^<li><a href="https://app\.coder
 
 var publicationFindingLink = regexp.MustCompile(`href="[^"<>]*#finding-`)
 
+// A root's current version can carry activity independently of its creation.
+// Use the same half-open attribution window for each inventory proof.
+func publicationActivityInWindow(created, updated, opened, closing time.Time) bool {
+	inside := func(at time.Time) bool {
+		return !at.Before(opened) && (closing.IsZero() || at.Before(closing))
+	}
+	return inside(created) || inside(updated)
+}
+
 // publicationSplitActionableCount proves the root count of a publication in
 // CodeRabbit's actionable-findings layout, which has no count heading, also
 // when it is split over several batches. The first batch lists every
 // actionable inline comment of the whole publication; that list must match the
-// roots of all batches exactly, with no provider root on this head outside
-// the batches.
-func publicationSplitActionableCount(snapshot HostedPublicationSnapshot, result HostedPublication, summary string, provider Author, head string) (int, bool) {
+// roots of all batches exactly, with no provider root activity on this head
+// outside the batches within the trigger's attribution window.
+func publicationSplitActionableCount(snapshot HostedPublicationSnapshot, result HostedPublication, summary string, provider Author, head string, closing time.Time) (int, bool) {
 	if snapshot.ReviewComments == nil || len(result.Roots) == 0 {
 		return 0, false
 	}
@@ -711,7 +718,7 @@ func publicationSplitActionableCount(snapshot HostedPublicationSnapshot, result 
 		batchIDs[review.ID] = true
 	}
 	for _, root := range snapshot.ReviewComments {
-		if root.CreatedAt.Before(result.Trigger.CreatedAt) && root.UpdatedAt.Before(result.Trigger.CreatedAt) {
+		if !publicationActivityInWindow(root.CreatedAt, root.UpdatedAt, result.Trigger.CreatedAt, closing) {
 			continue
 		}
 		if root.InReplyToID == 0 && publicationActor(root.Author, provider) && root.OriginalHeadSHA == head && !batchIDs[root.ReviewID] {

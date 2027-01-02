@@ -522,8 +522,10 @@ func TestArchitectureContextOutsideInlineCommentsIsRefused(t *testing.T) {
 	if _, sound := withoutInlineArchitectureContext("#### Inline Comments\n" + block + block); !sound {
 		t.Fatal("context of inline items refused")
 	}
-	if _, sound := withoutInlineArchitectureContext("#### Inline Comments\n" + block + "\n#### Other\n" + block); sound {
-		t.Fatal("a later section's row disappeared")
+	for _, heading := range []string{"# Other", "## Other", "### Other", "#### Other"} {
+		if _, sound := withoutInlineArchitectureContext("#### Inline Comments\n" + block + "\n" + heading + "\n" + block); sound {
+			t.Fatal("a later section's row disappeared", heading)
+		}
 	}
 }
 
@@ -549,7 +551,7 @@ func TestLongTitlesFitTheEvidenceLimit(t *testing.T) {
 
 func TestLegacyArchitectureRowsIgnoreHTMLExamples(t *testing.T) {
 	const row = "### Architecture review (1)\n" + architectureRowStart + "\n<sub><picture>alt=\"Minor\"</picture></sub> Title\n" + architectureRowEnd
-	for _, tag := range []string{"pre", "blockquote", "code"} {
+	for _, tag := range []string{"pre", "blockquote", "code", "textarea"} {
 		example := "<" + tag + ">\n" + row + "\n</" + tag + ">"
 		if rows, ok := legacyArchitectureRows(example); !ok || len(rows) != 0 {
 			t.Errorf("%s counted a sample", tag)
@@ -599,5 +601,20 @@ func TestStandingArchitectureRecognisesOrdinaryListWithNarrative(t *testing.T) {
 	items, present, ok := standingArchitecture(body)
 	if !present || !ok || len(items) != 1 || items[0].Severity != "Minor" {
 		t.Fatal("ordinary architecture list was not retained", present, ok, items)
+	}
+}
+
+func TestStandingArchitectureRetainsExampleTextInActualFinding(t *testing.T) {
+	body := "<!-- architecture_review_start -->\n**Architecture findings**\n" +
+		"- **Minor · design · observed:** Preserve the documented example.\n" +
+		"```markdown\n- **Minor · design · observed:** Example text.\n```\n" +
+		"<!-- illustrative note\n- **Minor · design · observed:** Another example.\n-->\n" +
+		"<!-- architecture_review_end -->"
+	items, present, ok := standingArchitecture(body)
+	if !present || !ok || len(items) != 1 {
+		t.Fatal("ordinary examples split the actual finding", present, ok, items)
+	}
+	if !strings.Contains(items[0].Text, "Example text.") || !strings.Contains(items[0].Text, "Another example.") {
+		t.Fatal("example text lost from the finding", items)
 	}
 }
