@@ -720,6 +720,32 @@ func TestCIResultsShortensALongCheckName(t *testing.T) {
 	}
 }
 
+func TestNormalizeCheckDisplayNameIdentity(t *testing.T) {
+	for _, name := range []string{"build", strings.Repeat("ordinary label ", 30)} {
+		raw := ciCheckFixture(1)
+		raw["name"] = name
+		var check githubCICheck
+		if err := json.Unmarshal(fixtureJSON(t, raw), &check); err != nil {
+			t.Fatal(err)
+		}
+		row, ok := normalizeCICheck(check, ciHead)
+		if !ok || row.Name != boundedCheckName(name) || row.NameDisplayOnly != (len(name) > 255) {
+			t.Fatal("unexpected normalized display label", row, ok)
+		}
+		if row.ID != check.ID || row.SuiteID != check.Suite.ID || row.AppID != check.App.ID {
+			t.Fatal("check identity changed")
+		}
+		encoded := fixtureJSON(t, row)
+		var retained CICheckRun
+		if err := json.Unmarshal(encoded, &retained); err != nil || retained != row {
+			t.Fatal("display identity did not round trip", err)
+		}
+		if strings.Contains(string(encoded), "NameDisplayOnly") != row.NameDisplayOnly {
+			t.Fatal("ordinary record encoding changed")
+		}
+	}
+}
+
 func TestCIResultsInvalidCheckFactsFailWholeInventory(t *testing.T) {
 	cases := map[string]func(map[string]any){
 		"wrong_head":                func(r map[string]any) { r["head_sha"] = strings.Repeat("a", 40) },

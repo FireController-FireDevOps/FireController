@@ -88,12 +88,12 @@ func (in ActionsHeadInventory) comparisonResults(results CIResultInventory) CIRe
 	}
 	kept := map[key]bool{}
 	for _, c := range results.Checks {
-		if w := workflows[c.SuiteID]; w != 0 {
+		if w := workflows[c.SuiteID]; w != 0 && !c.NameDisplayOnly {
 			kept[key{w, c.AppID, c.Name}] = true
 		}
 	}
 	results.Checks = slices.DeleteFunc(slices.Clone(results.Checks), func(c CICheckRun) bool {
-		return kept[key{in.otherBaseSuites[c.SuiteID], c.AppID, c.Name}]
+		return !c.NameDisplayOnly && kept[key{in.otherBaseSuites[c.SuiteID], c.AppID, c.Name}]
 	})
 	return results
 }

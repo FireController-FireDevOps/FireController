@@ -229,7 +229,9 @@ func assessmentFacts(inventory CIResultInventory, actions, latest ActionsHeadInv
 			return bad()
 		}
 		checkIDs[check.ID] = true
-		facts.checks[check.Name] = append(facts.checks[check.Name], check)
+		if !check.NameDisplayOnly {
+			facts.checks[check.Name] = append(facts.checks[check.Name], check)
+		}
 	}
 	for _, status := range inventory.Statuses {
 		if status.ID <= 0 || statusIDs[status.ID] || !validRequiredContext(status.Context) || status.CreatedAt.IsZero() || status.UpdatedAt.IsZero() || status.UpdatedAt.Before(status.CreatedAt) || !validIdentifierText(status.State, 64) {
