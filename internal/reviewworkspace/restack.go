@@ -137,13 +137,9 @@ func (m *Manager) restackFrom(ctx context.Context, token, cache, remote string, 
 	}
 	mergeArgs = append(mergeArgs, "-m", message, r.NewBase)
 	if _, err = git("", mergeArgs...); err != nil {
-		conflicts, _ := git("", "diff", "--name-only", "--diff-filter=U")
+		conflicts, _ := git("", "diff", "--name-only", "--diff-filter=U", "-z")
 		_, _ = git("", "merge", "--abort")
-		for _, f := range strings.Split(conflicts, "\n") {
-			if f = strings.TrimSpace(f); f != "" && len(conflicted) < 20 {
-				conflicted = append(conflicted, f)
-			}
-		}
+		conflicted = restackConflictPaths(conflicts)
 		if len(conflicted) == 0 {
 			return RestackResult{}, errRestack
 		}
@@ -220,6 +216,21 @@ func (m *Manager) containedMarked(git func(string, ...string) (string, error), r
 		}
 	}
 	return false, nil
+}
+
+// restackConflictPaths decodes Git's NUL-delimited names without changing paths.
+// The output ends in NUL, so gitOutput's final-newline trim cannot change it.
+func restackConflictPaths(output string) []string {
+	var paths []string
+	for _, path := range strings.Split(output, "\x00") {
+		if path != "" {
+			paths = append(paths, path)
+			if len(paths) == 20 {
+				break
+			}
+		}
+	}
+	return paths
 }
 
 func (m *Manager) restackOutput(ctx context.Context, directory, token string, args ...string) (string, error) {

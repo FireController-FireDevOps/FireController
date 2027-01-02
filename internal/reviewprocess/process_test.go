@@ -1332,3 +1332,13 @@ esac`, fixtureShellQuote(usageJSON("owner/repo", "owner", 1, 4, 0, 10)), fixture
 		t.Fatal("an earlier permit survived a later retry", err)
 	}
 }
+
+func TestInterruptedCaptureRetainsStartedEvidence(t *testing.T) {
+	for _, started := range []bool{false, true} {
+		c := Capture{Started: started, Exited: true, ExitCode: 1, Stdout: []byte("fixture")}
+		got := c.interrupted()
+		if c.Interrupted || got.Interrupted != started || got.Started != started || !got.Exited || got.ExitCode != 1 || string(got.Stdout) != "fixture" {
+			t.Fatalf("interrupted capture changed evidence: %+v", got)
+		}
+	}
+}

@@ -241,8 +241,14 @@ func TestFetchUsesFixedURLPinnedObjectsAndPrivateTokenEnvironment(t *testing.T) 
 		t.Fatal(err)
 	}
 	wantValue := "Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte("x-access-token:"+token))
-	if !strings.Contains(string(env), "1|http.extraHeader|"+wantValue) || strings.Contains(string(env), "ambient-secret") {
-		t.Fatalf("token environment not isolated: %q", env)
+	records := strings.Split(strings.TrimSuffix(string(env), "\n"), "\n")
+	if len(records) != len(calls) || strings.Contains(string(env), "ambient-secret") {
+		t.Fatal("token environment records not isolated or not aligned with commands")
+	}
+	for i, call := range calls {
+		if suffixAfter(call, "fetch") != nil && records[i] != "1|http.extraHeader|"+wantValue {
+			t.Fatalf("fetch command %d did not receive the expected isolated fixture environment", i)
+		}
 	}
 	if _, err := os.Stat(filepath.Join(f.root, "repositories", "41.git", "config")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("fake test unexpectedly wrote a Git config file: %v", err)
