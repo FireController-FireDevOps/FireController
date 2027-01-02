@@ -27,7 +27,7 @@ func TestRunReportsSuccessfulSpawnBeforeWaiting(t *testing.T) {
 	started := make(chan time.Time, 1)
 	finished := make(chan runResult, 1)
 	go func() {
-		finished <- r.run(ctx, t.TempDir(), []string{"-c", "sleep 30"}, 1024, 1024, func(at time.Time) { started <- at })
+		finished <- r.run(ctx, t.TempDir(), []string{"-c", "exec sleep 30"}, 1024, 1024, func(at time.Time) { started <- at })
 	}()
 	var at time.Time
 	select {
@@ -41,9 +41,8 @@ func TestRunReportsSuccessfulSpawnBeforeWaiting(t *testing.T) {
 	default:
 	}
 	cancel()
-	result := <-finished
-	if at.IsZero() || !result.capture.Started {
-		t.Fatal("spawn timestamp lost", result.capture)
+	if err := checkCanceledSpawn(at, ctx.Err(), finished, time.After(5*time.Second)); err != nil {
+		t.Fatal(err)
 	}
 	r.executable = "/nonexistent/firecontroller-test-executable"
 	called := false
@@ -99,5 +98,50 @@ func TestRunReapsChildBeforePropagatingStartCallbackPanic(t *testing.T) {
 	entries, err := os.ReadDir(homeRoot)
 	if err != nil || len(entries) != 0 {
 		t.Fatalf("panic skipped owned-process reaping/home release: %v (%d homes)", err, len(entries))
+	}
+}
+
+// This test-only assertion keeps the existing observation bounded and requires
+// the cancellation result as well as the original start evidence.
+func checkCanceledSpawn(at time.Time, ctxErr error, finished <-chan runResult, timeout <-chan time.Time) error {
+	select {
+	case result := <-finished:
+		if at.IsZero() || !result.capture.Started || !result.capture.Exited || ctxErr != context.Canceled || result.err == nil || result.capture.ExitCode != -1 {
+			return errors.New("spawn fixture did not retain the canceled execution result")
+		}
+		return nil
+	case <-timeout:
+		return errors.New("spawn fixture did not finish after cancellation")
+	}
+}
+
+func TestCanceledSpawnObservationWithFakeCompletion(t *testing.T) {
+	at := time.Unix(1, 0)
+	expected := runResult{capture: Capture{Started: true, Exited: true, ExitCode: -1}, err: context.Canceled}
+	for _, tc := range []struct {
+		name     string
+		result   runResult
+		terminal bool
+		ctxErr   error
+		wantOK   bool
+	}{
+		{"canceled", expected, true, context.Canceled, true},
+		{"ordinary completion", runResult{capture: Capture{Started: true, Exited: true}}, true, context.Canceled, false},
+		{"cleanup unconfirmed", runResult{capture: Capture{Started: true, ExitCode: -1}, err: context.Canceled}, true, context.Canceled, false},
+		{"context not canceled", expected, true, nil, false},
+		{"no result before bound", runResult{}, false, context.Canceled, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			finished := make(chan runResult, 1)
+			timeout := make(chan time.Time, 1)
+			if tc.terminal {
+				finished <- tc.result
+			} else {
+				timeout <- at.Add(5 * time.Second)
+			}
+			if got := checkCanceledSpawn(at, tc.ctxErr, finished, timeout); (got == nil) != tc.wantOK {
+				t.Fatalf("checkCanceledSpawn() = %v, want success=%v", got, tc.wantOK)
+			}
+		})
 	}
 }
