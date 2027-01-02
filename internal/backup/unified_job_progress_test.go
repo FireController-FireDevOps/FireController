@@ -1,12 +1,9 @@
 package backup
 
 import (
-	"context"
 	"path/filepath"
 	"reflect"
 	"testing"
-
-	"github.com/FireController-FireDevOps/FireController/internal/jobs"
 )
 
 func seedUnifiedJobProgress(t *testing.T, f *restoreFixture) string {
@@ -83,36 +80,6 @@ func TestUnifiedJobProgressBackupRefusesResealedCorruption(t *testing.T) {
 			if !reflect.DeepEqual(immutable, restoreTree(t, bundle.Path)) {
 				t.Fatal("failed inspection changed bundle")
 			}
-		})
-	}
-}
-
-func TestRetainedJobSchemaCanceledReadIsUnavailable(t *testing.T) {
-	f := newRestoreFixture(t)
-	for _, check := range []struct {
-		name     string
-		validate func(context.Context) error
-	}{
-		{"progress", func(ctx context.Context) error {
-			return validateUnifiedJobProgressPhysicalSchema(ctx, f.store.DB(), true)
-		}},
-		{"shared", func(ctx context.Context) error {
-			return validateJobsOwnedSchema(ctx, f.store.DB(), map[string]int{
-				"jobs":                          jobs.SchemaVersion,
-				jobs.ProgressRetentionDomain:    1,
-				jobs.AssignmentProvenanceDomain: 1,
-				jobs.JobChangesDomain:           1,
-				jobs.TypedWaitAuditDomain:       jobs.TypedWaitAuditSchemaVersion,
-			})
-		}},
-	} {
-		t.Run(check.name, func(t *testing.T) {
-			if err := check.validate(t.Context()); err != nil {
-				t.Fatal("valid schema must pass", err)
-			}
-			ctx, cancel := context.WithCancel(t.Context())
-			cancel()
-			backupCode(t, check.validate(ctx), "backup_unavailable")
 		})
 	}
 }

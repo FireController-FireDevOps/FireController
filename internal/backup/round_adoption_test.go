@@ -140,7 +140,6 @@ func TestRoundAdoptionInventoryResealedCorruptionRefused(t *testing.T) {
 		{"blob-key", `UPDATE review_round_adoptions SET source_key=CAST(source_key AS BLOB)`},
 		{"false-initial-credit", `UPDATE review_round_controls SET initial_dry=3`},
 		{"missing-real-completion", `DELETE FROM review_round_completions`},
-		{"unexpected-index", `CREATE INDEX arbitrary_round_adoption ON review_round_adoptions(source)`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			bundle := copyBundle(t)

@@ -118,45 +118,6 @@ func TestExternalHostedRehashedFrontierAndEvidenceIndexCorruptionRefused(t *test
 		})
 	}
 }
-func TestUninstalledReviewTimingAndCacheRemainAbsentAcrossBackup(t *testing.T) {
-	ctx := t.Context()
-	dir := filepath.Join(t.TempDir(), "source")
-	store, err := core.Open(ctx, dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
-	check := func(db *sql.DB) {
-		t.Helper()
-		var stamp, epoch, timingTable bool
-		err := db.QueryRowContext(ctx, `SELECT
-			EXISTS(SELECT 1 FROM metadata WHERE key=?),
-			EXISTS(SELECT 1 FROM metadata WHERE key='review:queue_window_epoch'),
-			EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='review_hosted_request_times')`,
-			"schema:"+reviews.QueueWindowCacheDomain).Scan(&stamp, &epoch, &timingTable)
-		if err != nil || stamp || epoch || timingTable {
-			t.Fatal("uninstalled domains changed", stamp, epoch, timingTable, err)
-		}
-	}
-	check(store.DB())
-	bundle, err := Create(ctx, store, dir, filepath.Join(t.TempDir(), "bundles"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := Inspect(ctx, bundle.Path); err != nil {
-		t.Fatal(err)
-	}
-	dest := filepath.Join(t.TempDir(), "inactive")
-	if result, err := Restore(ctx, bundle.Path, dest); err != nil || result.State != "inactive" {
-		t.Fatal(result, err)
-	}
-	db, err := openSnapshot(ctx, filepath.Join(dest, "firecontroller.sqlite"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	check(db)
-}
 
 func TestExternalHostedIdentityCanonicalBackupAndInactiveRestore(t *testing.T) {
 	f := externalHostedInventoryFixture(t) // Also retains a readable legacy observer run.

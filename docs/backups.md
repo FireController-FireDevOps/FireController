@@ -18,7 +18,7 @@ Retained capture references are checked against the engine's canonical immutable
 
 ## Storage schema
 
-The daemon serves the current SQLite base catalog at user version 8. Backup creation, inspection and inactive restore validate the base version and supported installed domain definitions, references and integrity. Whole-catalog equality is not yet implemented: some additional indexes are retained, and startup filters out unknown tables and domain stamps. A database that starts successfully can still fail backup validation.
+The daemon serves the current SQLite base catalog at user version 8. Backup creation, inspection and inactive restore validate the base version and supported installed domain definitions, references and integrity. Whole-catalog equality is not yet implemented: some additional indexes are retained, and startup filters out unknown tables and domain stamps. A database that starts successfully can still fail backup validation. A missing metadata table makes the backup invalid. Check its presence before reading domain stamps.
 
 The daemon [converts no older installed layout](hosting.md#databases-from-older-versions). Backup inspection and inactive restore are read-only with respect to the source bundle and perform no schema conversion. The exact supported Reviews v17 derived-selection layout remains an offline inspection and inactive-restore exception only; this does not qualify startup or activation.
 

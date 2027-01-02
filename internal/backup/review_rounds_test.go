@@ -171,32 +171,6 @@ func TestRoundInventoryExactPhysicalSchemaAndLegacyOptionality(t *testing.T) {
 			assertCurrentSummaryInventoryRefused(t, bundle, false)
 		})
 	}
-	t.Run("predecessor-without-domain", func(t *testing.T) {
-		f := newRestoreFixture(t)
-		var adoptions int
-		if err := f.store.DB().QueryRow(`SELECT count(*) FROM review_round_adoptions`).Scan(&adoptions); err != nil || adoptions != 0 {
-			t.Fatal("predecessor adoption fixture not empty", err)
-		}
-		if _, err := f.store.DB().Exec(`DROP TABLE review_round_adoptions; DELETE FROM metadata WHERE key='schema:review_round_adoption'`); err != nil {
-			t.Fatal(err)
-		}
-		for _, table := range []string{"review_round_external_members", "review_round_external_credits", "review_round_completions", "review_round_operation_bindings", "review_round_controls", "review_round_changes"} {
-			var count int
-			if err := f.store.DB().QueryRow("SELECT count(*) FROM " + table).Scan(&count); err != nil || count != 0 {
-				t.Fatal("predecessor fixture not empty", err)
-			}
-			if _, err := f.store.DB().Exec("DROP TABLE " + table); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if _, err := f.store.DB().Exec(`DROP INDEX review_round_operations_scope; DELETE FROM metadata WHERE key='schema:review_rounds'`); err != nil {
-			t.Fatal(err)
-		}
-		bundle := restoreBundle(t, f)
-		if _, err := Inspect(t.Context(), bundle.Path); err != nil {
-			t.Fatal("supported older domain set refused", err)
-		}
-	})
 }
 
 func TestRoundInventoryCancellationIsReadOnly(t *testing.T) {

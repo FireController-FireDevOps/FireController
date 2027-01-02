@@ -891,9 +891,6 @@ func readSchemaMode(ctx context.Context, db sqlReader, allowInactive, historical
 	if version != core.BaseSchemaVersion {
 		return nil, invalid()
 	}
-	if err := core.ValidateWorkerSchemaV6(ctx, db); err != nil {
-		return nil, validatedSchemaTransactionError(ctx, db, err)
-	}
 	// Grants and receipts accept SQLite-equivalent identifier casing. The
 	// connector table has its own exact physical check plus trigger checks.
 	tableLimit := len(tables) + 1
@@ -925,6 +922,10 @@ func readSchemaMode(ctx context.Context, db sqlReader, allowInactive, historical
 	}
 	if !actual["metadata"] {
 		return nil, invalid()
+	}
+	// Worker trigger validation reads the presentation stamp from metadata.
+	if err := core.ValidateWorkerSchemaV6(ctx, db); err != nil {
+		return nil, validatedSchemaTransactionError(ctx, db, err)
 	}
 	rows, err = db.QueryContext(ctx, `SELECT CASE WHEN length(CAST(key AS BLOB))<=128 THEN key END,CASE WHEN length(CAST(value AS BLOB))<=4096 THEN value END FROM metadata
 	 WHERE key LIKE 'restore:%' OR (key LIKE 'schema:%' AND (NOT ? OR substr(key,8) IN (SELECT value FROM json_each(?)))) LIMIT 129`,
