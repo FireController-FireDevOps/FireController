@@ -42,6 +42,11 @@ class TrialError(Exception):
     pass
 
 
+def project_segment(project):
+    """Encode an opaque project ID as one URL path segment, not a new identity."""
+    return urllib.parse.quote(project, safe="")
+
+
 def require_sealed_network():
     names = [name for _, name in socket.if_nameindex()]
     if names != ["lo"]:
@@ -73,7 +78,7 @@ class Reader:
         """Keep the session binding and cookie together for this project."""
         session = secrets.token_hex(16)
         body = json.dumps({"session_id": session, "allow_writes": False, "project_switching": False}).encode()
-        request = urllib.request.Request(self.base + "/api/v1/projects/" + project + "/browser-session", data=body, headers={
+        request = urllib.request.Request(self.base + "/api/v1/projects/" + project_segment(project) + "/browser-session", data=body, headers={
             "Authorization": "Bearer " + self.token, "X-FC-Instance": instance, "Content-Type": "application/json"})
         try:
             with self.opener.open(request, timeout=READ_SECONDS) as response:
@@ -146,7 +151,7 @@ def use(reader, instance, binding=None):
     queues = {}
     for project in active_projects(reader):
         for path in PROJECT_READS:
-            body = reader.get("/api/v1/projects/" + project["id"] + path)
+            body = reader.get("/api/v1/projects/" + project_segment(project["id"]) + path)
             if path == "/reviews/queue":
                 queues[project["id"]] = [item["number"] for item in json.loads(body).get("items", [])][:PULL_PAGES]
     return queues
@@ -158,7 +163,7 @@ def pages_to_open(queues, sessions):
     paths = [(project, page) for project in queues for page in PROJECT_PAGES]
     paths += [(project, "/reviews/pulls/%d" % pulls[place]) for place in range(PULL_PAGES)
               for project, pulls in queues.items() if place < len(pulls)]
-    return [{"path": home % project + page, **sessions[project]} for project, page in paths]
+    return [{"path": home % project_segment(project) + page, **sessions[project]} for project, page in paths]
 
 
 def remove_browser():

@@ -275,6 +275,15 @@ class BackupBudgetArgumentTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             deployment.managed_backup_args(["--backup-max-bytes"], "--backup-max-bytes", 5)
 
+    def test_backup_limit_edit_preserves_an_unrelated_option_value(self):
+        # A relative directory name can begin with a dash.
+        current = ["--backup-destination", "--backup-keep", "--backup-keep=3",
+                   "--backup-interval", "10m"]
+        self.assertEqual(
+            deployment.managed_backup_args(current, "--backup-keep", 2),
+            ["--backup-destination", "--backup-keep", "--backup-interval", "10m",
+             "--backup-keep", "2"])
+
     def test_budget_changes_refuse_an_argument_terminator(self):
         current = ["--"]
         self.assertIs(deployment.managed_backup_args(current, "--backup-max-bytes", None), current)
