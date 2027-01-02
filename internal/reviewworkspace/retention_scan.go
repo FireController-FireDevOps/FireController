@@ -15,9 +15,10 @@ const pruneScanPageSize = 64
 // caller owns that stream and must close it when the scan is discarded.
 // Entries are only scan positions, never cached eligibility or custody.
 type pruneScanCursor struct {
-	read     func(int) ([]os.DirEntry, error)
-	pending  []os.DirEntry
-	terminal error
+	read                     func(int) ([]os.DirEntry, error)
+	pending                  []os.DirEntry
+	terminal                 error
+	eligibilityInterruptions int
 }
 
 func (s *pruneScanCursor) peek(ctx context.Context) (os.DirEntry, error) {
@@ -47,9 +48,23 @@ func (s *pruneScanCursor) peek(ctx context.Context) (os.DirEntry, error) {
 // advance records only that the caller finished examining this position.
 // An interrupted caller can leave it pending and recheck eligibility later.
 func (s *pruneScanCursor) advance() {
+	s.eligibilityInterruptions = 0
 	if len(s.pending) != 0 {
 		s.pending[0] = nil
 		s.pending = s.pending[1:]
+	}
+}
+
+// Retry an interrupted eligibility check once before yielding its position
+// to other candidates. A later sweep must consult eligibility from scratch;
+// no result or custody evidence survives this cursor-only decision.
+func (s *pruneScanCursor) interruptEligibility() {
+	if len(s.pending) == 0 {
+		return
+	}
+	s.eligibilityInterruptions++
+	if s.eligibilityInterruptions >= 2 {
+		s.advance()
 	}
 }
 
