@@ -100,7 +100,7 @@ func TestPruningMaintenanceRunsOnlyAfterNonfatalSweep(t *testing.T) {
 			authorized := 0
 			maintenanceCalled := false
 			prior := &checkoutRefusal{cause: os.ErrPermission}
-			err := m.runPrunePass(pass, func(context.Context, string) (bool, error) {
+			err, cacheAllowed := m.runPrunePass(pass, func(context.Context, string) (bool, error) {
 				authorized++
 				if authorized == 2 && tc.name == "marker returned by authorization callback" {
 					return false, prior
@@ -132,10 +132,30 @@ func TestPruningMaintenanceRunsOnlyAfterNonfatalSweep(t *testing.T) {
 			if maintenanceCalled != tc.wantCall || !errors.Is(err, tc.wantErr) {
 				t.Fatalf("maintenance=%t err=%v", maintenanceCalled, err)
 			}
+			if cacheAllowed != (tc.name == "local refusal") {
+				t.Fatalf("independent cache eligibility=%t after %s", cacheAllowed, tc.name)
+			}
 			if tc.wantCall && !errors.Is(err, os.ErrPermission) {
 				t.Fatal("lost original cleanup signal", err)
 			}
 		})
+	}
+}
+
+func TestPruningSuccessfulSweepPermitsCacheMaintenance(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "isolated")
+	for _, dir := range []string{root, filepath.Join(root, "repositories"), filepath.Join(root, "workspaces")} {
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m := &Manager{root: root}
+	err, cacheAllowed := m.runPrunePass(t.Context(), func(context.Context, string) (bool, error) {
+		t.Fatal("empty fixture should not require eligibility")
+		return false, nil
+	}, nil, (*os.Root).Rename)
+	if err != nil || !cacheAllowed {
+		t.Fatalf("empty successful sweep: cache=%t err=%v", cacheAllowed, err)
 	}
 }
 
