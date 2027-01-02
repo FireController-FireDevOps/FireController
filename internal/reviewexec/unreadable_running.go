@@ -571,7 +571,7 @@ func (e *Engine) RecordHolds(ctx context.Context, project string) ([]RecordHold,
 	for _, id := range projects {
 		var holds []RecordHold
 		if err := e.readAdmission(ctx, func(ctx context.Context, tx *sql.Tx) (err error) {
-			holds, err = e.recordHolds(ctx, tx, id, 0)
+			holds, err = e.collectRecordHolds(ctx, tx, id, 0, true)
 			return err
 		}); err != nil {
 			return all, err

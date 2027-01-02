@@ -7,8 +7,8 @@ import (
 	"testing"
 )
 
-// Exercise several kinds of damage in one snapshot. Both readers must
-// present the same choices, in the same order, with the same fix tokens.
+// The full scan, the project list and the background check must present
+// the same choices in the same order, with the same fix tokens.
 func TestRecordHoldsBatchMatchesFullScan(t *testing.T) {
 	f := newFixFixture(t)
 	zero, on := int64(0), true
@@ -19,6 +19,10 @@ func TestRecordHoldsBatchMatchesFullScan(t *testing.T) {
 	f.damage(t, "UPDATE review_pull_scheduling SET paused='lost' WHERE pull_number=4")
 	f.damage(t, "UPDATE review_round_controls SET maximum='lost' WHERE channel='hosted' AND pull_number=2")
 	f.damage(t, "INSERT INTO review_route_policy_invalidations(project_id,target_pull_number,route_id) VALUES(?,4,'route-four')", attemptProject)
+	background, err := f.e.RecordHolds(t.Context(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
 	f.read(t, func(ctx context.Context, tx *sql.Tx) error {
 		want, err := f.e.recordHolds(ctx, tx, attemptProject, 0)
 		if err != nil {
@@ -30,6 +34,9 @@ func TestRecordHoldsBatchMatchesFullScan(t *testing.T) {
 		}
 		if len(want) != 3 || !reflect.DeepEqual(want, got) {
 			t.Fatalf("full scan %+v, batch %+v", want, got)
+		}
+		if !reflect.DeepEqual(want, background) {
+			t.Fatalf("full scan %+v, background %+v", want, background)
 		}
 		return nil
 	})
