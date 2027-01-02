@@ -22,7 +22,7 @@ type ciResultsPairResult struct {
 // the outer collector must still enforce its own publication deadline.
 // The GraphQL combined-body cap can conservatively refuse responses that two
 // separate REST reads would admit; no identical failure-surface claim is made.
-func (g *GitHub) ciResultsPair(ctx context.Context, repository string, heads [2]string) (out [2]ciResultsPairResult) {
+func (g *GitHub) ciResultsPair(ctx context.Context, repository string, heads [2]string, required [2][]RequiredCheck) (out [2]ciResultsPairResult) {
 	fail := func(e error) [2]ciResultsPairResult { return [2]ciResultsPairResult{{Err: e}, {Err: e}} }
 	if ctx == nil || !validRepositorySelector(repository) {
 		return fail(invalidSelector())
@@ -54,7 +54,7 @@ func (g *GitHub) ciResultsPair(ctx context.Context, repository string, heads [2]
 				continue
 			}
 			path := "/repos/" + repository + "/commits/" + heads[i]
-			checks[i], out[i].Err = g.ciChecks(ctx, path+"/check-runs", heads[i], budgets[i])
+			checks[i], out[i].Err = g.ciChecks(ctx, path+"/check-runs", heads[i], budgets[i], required[i])
 			noteCIBatchFailure(ctx, out[i].Err)
 			if out[i].Err != nil {
 				continue
@@ -85,7 +85,7 @@ func (g *GitHub) ciResultsPair(ctx context.Context, repository string, heads [2]
 					case ctx.Err() != nil:
 						out[i].Err = providerError("provider_unavailable", "The provider request was canceled.", 0, 0, false)
 					default:
-						out[i].Inventory = CIResultInventory{Repository: repository, HeadSHA: heads[i], ObservedAt: time.Now().UTC(), Checks: checks[i], Statuses: statuses[i]}
+						out[i].Inventory = CIResultInventory{Repository: repository, HeadSHA: heads[i], ObservedAt: time.Now().UTC(), Checks: discardUnorderedChecks(checks[i]), Statuses: statuses[i]}
 					}
 				}
 			}

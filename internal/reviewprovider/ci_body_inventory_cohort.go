@@ -42,13 +42,18 @@ func (g *GitHub) prepareCIBodyInventories(ctx context.Context, rows []ciObservat
 	collect := func(indexes []int, heads []string) {
 		if len(indexes) == 2 {
 			repository := rows[indexes[0]].Observation.Target.Repository
-			pair := g.ciResultsPair(ctx, repository, [2]string{heads[0], heads[1]})
+			first, second := rows[indexes[0]].Observation, rows[indexes[1]].Observation
+			pair := g.ciResultsPair(ctx, repository, [2]string{heads[0], heads[1]}, [2][]RequiredCheck{
+				ciHeadRequirements(first.Target, first.Authority.Checks, heads[0]),
+				ciHeadRequirements(second.Target, second.Authority.Checks, heads[1]),
+			})
 			for j, i := range indexes {
 				retained[i][heads[j]] = pair[j]
 			}
 		} else if len(indexes) == 1 {
 			i := indexes[0]
-			inventory, err := g.CIResults(ctx, rows[i].Observation.Target.Repository, heads[0])
+			o := rows[i].Observation
+			inventory, err := g.ciObservationResultReader(o.Target, o.Authority.Checks)(ctx, o.Target.Repository, heads[0])
 			noteCIBatchFailure(ctx, err)
 			retained[i][heads[0]] = ciResultsPairResult{Inventory: inventory, Err: err}
 		}
@@ -80,7 +85,7 @@ func (g *GitHub) prepareCIFinalInventories(ctx context.Context, rows []ciObserva
 	readers := make([]ciInventoryReader, len(rows))
 	var indexes []int
 	for i := range rows {
-		readers[i] = g.CIResults
+		readers[i] = g.ciObservationResultReader(rows[i].Observation.Target, rows[i].Observation.Authority.Checks)
 		if active[i] && rows[i].Observation.Results != nil {
 			indexes = append(indexes, i)
 		}
@@ -89,14 +94,17 @@ func (g *GitHub) prepareCIFinalInventories(ctx context.Context, rows []ciObserva
 		return readers
 	}
 	first, second := rows[indexes[0]].Observation, rows[indexes[1]].Observation
-	pair := g.ciResultsPair(ctx, first.Target.Repository, [2]string{first.SelectedCommitSHA, second.SelectedCommitSHA})
+	pair := g.ciResultsPair(ctx, first.Target.Repository, [2]string{first.SelectedCommitSHA, second.SelectedCommitSHA}, [2][]RequiredCheck{
+		ciHeadRequirements(first.Target, first.Authority.Checks, first.SelectedCommitSHA),
+		ciHeadRequirements(second.Target, second.Authority.Checks, second.SelectedCommitSHA),
+	})
 	for j, i := range indexes {
 		o := rows[i].Observation
-		result := pair[j]
+		result, read := pair[j], readers[i]
 		used := false
 		readers[i] = func(ctx context.Context, repository, head string) (CIResultInventory, error) {
 			if used {
-				return g.CIResults(ctx, repository, head)
+				return read(ctx, repository, head)
 			}
 			used = true
 			if repository != o.Target.Repository || head != o.SelectedCommitSHA {

@@ -7,10 +7,26 @@ import (
 	"sync"
 )
 
+// The test-merge inventory stays strict because even an unrelated row can
+// decide whether we use the merge or the head. On the head the requirements
+// are already known and do not depend on the presence of unrelated rows.
+func ciHeadRequirements(target CITarget, required []RequiredCheck, sha string) []RequiredCheck {
+	if target.HeadSHA == sha {
+		return required
+	}
+	return nil
+}
+
+func (g *GitHub) ciObservationResultReader(target CITarget, required []RequiredCheck) ciInventoryReader {
+	return func(ctx context.Context, repository, sha string) (CIResultInventory, error) {
+		return g.ciResults(ctx, repository, sha, ciHeadRequirements(target, required, sha))
+	}
+}
+
 // collectCIBody collects the existing per-target inventories and provisional
 // assessment. It neither finalizes green proof nor changes the read order.
 func (g *GitHub) collectCIBody(ctx context.Context, candidate CICandidate, out *CIObservation, stage *string) error {
-	return g.collectCIBodyWithResults(ctx, candidate, out, stage, g.CIResults)
+	return g.collectCIBodyWithResults(ctx, candidate, out, stage, g.ciObservationResultReader(out.Target, out.Authority.Checks))
 }
 
 func (g *GitHub) collectCIBodyWithResults(ctx context.Context, candidate CICandidate, out *CIObservation, stage *string, read ciInventoryReader) error {
@@ -114,7 +130,7 @@ func (g *GitHub) finishCIProof(ctx context.Context, gateRef string, candidate CI
 
 // finishCIResults runs only after final authority and candidate agreement.
 func (g *GitHub) finishCIResults(ctx context.Context, candidate CICandidate, out *CIObservation, stage *string) error {
-	return g.finishCIResultsWithReader(ctx, candidate, out, stage, g.CIResults)
+	return g.finishCIResultsWithReader(ctx, candidate, out, stage, g.ciObservationResultReader(out.Target, out.Authority.Checks))
 }
 
 func (g *GitHub) finishCIResultsWithReader(ctx context.Context, candidate CICandidate, out *CIObservation, stage *string, read ciInventoryReader) error {

@@ -183,7 +183,7 @@ func (g *GitHub) readSavedReply(ctx context.Context, path string, query url.Valu
 		if query.Get("filter") != "all" {
 			return "", nil
 		}
-		_, err := g.ciChecks(ctx, path, match[6], budget)
+		_, err := g.ciChecks(ctx, path, match[6], budget, nil)
 		return "check_runs", err
 	case match[7] == "check-suites":
 		if query.Get("per_page") != "1" {

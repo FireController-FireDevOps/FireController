@@ -125,6 +125,10 @@ func newCIPairFixture(t *testing.T, mode string) (*GitHub, *ciPairFixture) {
 			if mode == "malformed" && i == 0 {
 				rows[0]["app"] = nil
 			}
+			if mode == "time_order" {
+				rows[0]["name"], rows[0]["conclusion"] = "develop-contains-head report", "failure"
+				rows[0]["completed_at"] = "2026-01-01T00:00:00Z"
+			}
 			json.NewEncoder(w).Encode(ciEnvelope(rows, total))
 		case strings.HasSuffix(r.URL.Path, "/statuses"):
 			f.statuses[i]++
@@ -152,7 +156,7 @@ func TestCIResultsPairEquivalence(t *testing.T) {
 				want[i].Inventory.ObservedAt = time.Time{}
 			}
 			g, f := newCIPairFixture(t, mode)
-			got := g.ciResultsPair(t.Context(), "owner/repo", f.heads)
+			got := g.ciResultsPair(t.Context(), "owner/repo", f.heads, [2][]RequiredCheck{})
 			for i := range got {
 				if got[i].Err == nil && got[i].Inventory.ObservedAt.IsZero() {
 					t.Fatal("missing time")
@@ -191,7 +195,7 @@ func TestCIResultsPairCancellationDiscardsProvisionalInventories(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	f.cancel = cancel
-	got := g.ciResultsPair(ctx, "owner/repo", f.heads)
+	got := g.ciResultsPair(ctx, "owner/repo", f.heads, [2][]RequiredCheck{})
 	for _, o := range got {
 		if o.Err == nil || !reflect.DeepEqual(o.Inventory, CIResultInventory{}) {
 			t.Fatal(o)
@@ -204,7 +208,7 @@ func TestCIResultsPairCancellationDiscardsProvisionalInventories(t *testing.T) {
 
 func TestCIResultsPairRetryKeepsByteBudget(t *testing.T) {
 	g, f := newCIPairFixture(t, "byte_retry")
-	out := g.ciResultsPair(t.Context(), "owner/repo", f.heads)
+	out := g.ciResultsPair(t.Context(), "owner/repo", f.heads, [2][]RequiredCheck{})
 	if out[0].Err == nil || !reflect.DeepEqual(out[0].Inventory, CIResultInventory{}) || out[1].Err != nil {
 		t.Fatal(out)
 	}
@@ -215,7 +219,7 @@ func TestCIResultsPairRetryKeepsByteBudget(t *testing.T) {
 
 func TestCIResultsPairAliasErrorConservativelyRefusesBoth(t *testing.T) {
 	g, f := newCIPairFixture(t, "alias_error")
-	out := g.ciResultsPair(t.Context(), "owner/repo", f.heads)
+	out := g.ciResultsPair(t.Context(), "owner/repo", f.heads, [2][]RequiredCheck{})
 	for _, o := range out {
 		if o.Err == nil || !reflect.DeepEqual(o.Inventory, CIResultInventory{}) {
 			t.Fatal(o)
@@ -249,4 +253,16 @@ func ciPairErrorFacts(t *testing.T, err error) any {
 	// by fixed reset headers, must remain identical, as must all other fields.
 	facts.RetryTiming.ObservedAt = time.Time{}
 	return facts
+}
+
+func TestCIResultsPairIsolatesTimesOnlyForOwnHeadRequirements(t *testing.T) {
+	g, fixture := newCIPairFixture(t, "time_order")
+	required := [2][]RequiredCheck{{{Context: "validate", AppID: 10}}, {{Context: "develop-contains-head report", AppID: 10}}}
+	got := g.ciResultsPair(t.Context(), "owner/repo", fixture.heads, required)
+	if got[0].Err != nil || got[0].Inventory.HeadSHA != fixture.heads[0] || len(got[0].Inventory.Checks) != 0 || len(got[0].Inventory.Statuses) != 2 {
+		t.Fatalf("unrelated job prevented reading the first member's valid statuses: %+v", got[0])
+	}
+	if CIResultIssue(got[1].Err) != "check_run_time_order" || got[1].Inventory.HeadSHA != "" {
+		t.Fatalf("required job times were accepted for the second member: %+v", got[1])
+	}
 }

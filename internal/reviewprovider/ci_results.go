@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -79,6 +80,10 @@ type githubCIStatusBy struct {
 // https://docs.github.com/en/rest/checks/runs#list-check-runs-for-a-git-reference
 // https://docs.github.com/en/rest/commits/statuses#list-commit-statuses-for-a-reference
 func (g *GitHub) CIResults(ctx context.Context, repository, head string) (CIResultInventory, error) {
+	return g.ciResults(ctx, repository, head, nil)
+}
+
+func (g *GitHub) ciResults(ctx context.Context, repository, head string, required []RequiredCheck) (CIResultInventory, error) {
 	if ctx == nil || !validRepositorySelector(repository) || !validSHA(head) || strings.ToLower(head) != head {
 		return CIResultInventory{}, invalidSelector()
 	}
@@ -89,7 +94,7 @@ func (g *GitHub) CIResults(ctx context.Context, repository, head string) (CIResu
 	defer cancel()
 	budget := &actionsBudget{}
 	for attempt := 0; ; attempt++ {
-		out, err := g.ciResultsOnce(ctx, repository, head, budget)
+		out, err := g.ciResultsOnce(ctx, repository, head, budget, required)
 		if !errors.Is(err, errCIInventoryChanged) || attempt == 1 || ctx.Err() != nil {
 			if errors.Is(err, errCIInventoryChanged) {
 				err = providerError("provider_observation_changed", "CI result counts changed during collection.", http.StatusOK, 0, false)
@@ -104,13 +109,13 @@ func (g *GitHub) CIResults(ctx context.Context, repository, head string) (CIResu
 
 var errCIInventoryChanged = errors.New("CI result inventory changed")
 
-func (g *GitHub) ciResultsOnce(ctx context.Context, repository, head string, budget *actionsBudget) (CIResultInventory, error) {
+func (g *GitHub) ciResultsOnce(ctx context.Context, repository, head string, budget *actionsBudget, required []RequiredCheck) (CIResultInventory, error) {
 	path := "/repos/" + repository + "/commits/" + head
 	suites, err := g.ciSuiteCount(ctx, path+"/check-suites", head, budget)
 	if err != nil {
 		return CIResultInventory{}, err
 	}
-	checks, err := g.ciChecks(ctx, path+"/check-runs", head, budget)
+	checks, err := g.ciChecks(ctx, path+"/check-runs", head, budget, required)
 	if err != nil {
 		return CIResultInventory{}, err
 	}
@@ -135,7 +140,7 @@ func (g *GitHub) ciResultsOnce(ctx context.Context, repository, head string, bud
 	if ctx.Err() != nil {
 		return CIResultInventory{}, providerError("provider_unavailable", "The provider request was canceled.", 0, 0, false)
 	}
-	return CIResultInventory{Repository: repository, HeadSHA: head, ObservedAt: time.Now().UTC(), Checks: checks, Statuses: statuses}, nil
+	return CIResultInventory{Repository: repository, HeadSHA: head, ObservedAt: time.Now().UTC(), Checks: discardUnorderedChecks(checks), Statuses: statuses}, nil
 }
 
 func ciInventoryIncomplete() error {
@@ -214,7 +219,23 @@ func (g *GitHub) validCISuiteCountLinks(headers []string, path string, total int
 	return true
 }
 
-func (g *GitHub) ciChecks(ctx context.Context, path, head string, budget *actionsBudget) ([]CICheckRun, error) {
+// Keep quarantined rows through paging and suite-count validation. Only
+// a scoped head read may quarantine an otherwise well-formed check whose
+// context cannot participate in the gate or the stack qualification.
+func discardUnorderedChecks(checks []CICheckRun) []CICheckRun {
+	return slices.DeleteFunc(checks, func(check CICheckRun) bool {
+		return !validCIInterval(check.Status, check.Conclusion, check.StartedAt, check.CompletedAt)
+	})
+}
+
+func canQuarantineCheckTime(check CICheckRun, required []RequiredCheck) bool {
+	return required != nil && !strings.EqualFold(check.Name, ScopedStackCIContext) &&
+		!slices.ContainsFunc(required, func(need RequiredCheck) bool {
+			return strings.EqualFold(check.Name, need.Context)
+		})
+}
+
+func (g *GitHub) ciChecks(ctx context.Context, path, head string, budget *actionsBudget, required []RequiredCheck) ([]CICheckRun, error) {
 	rows := make([]CICheckRun, 0)
 	seen := map[int64]bool{}
 	total := int64(-1)
@@ -242,6 +263,9 @@ func (g *GitHub) ciChecks(ctx context.Context, path, head string, budget *action
 		pageSeen := make(map[int64]bool, len(envelope.Checks))
 		for _, raw := range envelope.Checks {
 			row, ok, issue := normalizeCICheckWithIssue(raw, head)
+			if issue == "check_run_time_order" && canQuarantineCheckTime(row, required) {
+				ok, issue = true, ""
+			}
 			// New checks can shift an earlier page's last rows onto this page.
 			// Only an independently changed count permits discarding that overlap
 			// through the existing bounded recollection. Malformed rows and
@@ -467,12 +491,12 @@ func normalizeCICheckWithIssue(raw githubCICheck, head string) (CICheckRun, bool
 		if !ok {
 			return CICheckRun{}, false, ""
 		}
-		if !validCIInterval(raw.Status, conclusion, row.StartedAt, row.CompletedAt) {
-			return CICheckRun{}, false, "check_run_time_order"
-		}
 	}
 	if (raw.Status == "completed") != (raw.CompletedAt != nil) || raw.Status == "in_progress" && raw.StartedAt == nil {
 		return CICheckRun{}, false, ""
+	}
+	if !validCIInterval(raw.Status, conclusion, row.StartedAt, row.CompletedAt) {
+		return row, false, "check_run_time_order"
 	}
 	return row, true, ""
 }

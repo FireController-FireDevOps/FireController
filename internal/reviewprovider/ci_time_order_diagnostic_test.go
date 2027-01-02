@@ -90,3 +90,69 @@ func TestCIResultIssueRejectsUnrecognizedText(t *testing.T) {
 		}
 	}
 }
+
+func TestScopedHeadCIIsolatesUnrelatedTimeOrderErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name, context, conclusion string
+		testMerge                 bool
+	}{
+		{name: "unrelated failed report", context: "develop-contains-head report", conclusion: "failure"},
+		{name: "unrelated reported success", context: "optional job", conclusion: "success"},
+		{name: "required context", context: "build", conclusion: "success"},
+		{name: "stack qualification", context: ScopedStackCIContext, conclusion: "success"},
+		{name: "test merge does not fall back", context: "optional job", conclusion: "failure", testMerge: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newCIObservationFixture(t, "fallback")
+			sha := candidateHead
+			if tc.testMerge {
+				sha = candidateMerge
+			}
+			underlying := f.g.httpClient.Transport
+			if underlying == nil {
+				underlying = http.DefaultTransport
+			}
+			hits := 0
+			f.g.httpClient.Transport = ciFailureStageTransport(func(r *http.Request) (*http.Response, error) {
+				resp, err := underlying.RoundTrip(r)
+				if err != nil || !strings.HasSuffix(r.URL.Path, "/commits/"+sha+"/check-runs") {
+					return resp, err
+				}
+				hits++
+				var body struct {
+					Checks []map[string]any `json:"check_runs"`
+					Total  int              `json:"total_count"`
+				}
+				if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+					t.Fatal(err)
+				}
+				resp.Body.Close()
+				row := ciCheckFixture(1071)
+				row["name"], row["head_sha"], row["check_suite"] = tc.context, sha, map[string]any{"id": 40}
+				row["conclusion"] = tc.conclusion
+				row["started_at"], row["completed_at"] = "2026-01-01T01:00:01Z", "2026-01-01T01:00:00Z"
+				body.Checks = append(body.Checks, row)
+				body.Total++
+				encoded := ciJSON(body)
+				resp.Body = io.NopCloser(strings.NewReader(encoded))
+				resp.ContentLength = int64(len(encoded))
+				return resp, nil
+			})
+			got, err := f.g.ObserveRequiredCI(t.Context(), ciObservationTarget())
+			shouldIsolate := !tc.testMerge && tc.context != "build" && tc.context != ScopedStackCIContext
+			if shouldIsolate {
+				if err != nil || got.State != "satisfied" || got.Results == nil || len(got.Results.Checks) != 1 || got.Results.Checks[0].ID != 1070 || hits != 2 {
+					t.Fatalf("optional row changed the exact head qualification: state=%s results=%+v checks=%d err=%v", got.State, got.Results, hits, err)
+				}
+				return
+			}
+			stage := "head_results"
+			if tc.testMerge {
+				stage = "merge_results"
+			}
+			if got.State != "unproven" || got.Results != nil || CIResultIssue(err) != "check_run_time_order" || CICollectionStage(err) != stage || hits != 1 {
+				t.Fatalf("strict inventory yielded evidence: state=%s results=%+v checks=%d err=%v", got.State, got.Results, hits, err)
+			}
+		})
+	}
+}

@@ -55,8 +55,9 @@ func (g *GitHub) ObserveMergeGateCI(ctx context.Context, target CITarget, gateRe
 		return out, nil
 	}
 
+	readResults := g.ciObservationResultReader(target, required)
 	read := func(ctx context.Context, repository, sha string) (CIResultInventory, error) {
-		inventory, err := g.CIResults(ctx, repository, sha)
+		inventory, err := readResults(ctx, repository, sha)
 		if err != nil {
 			return CIResultInventory{}, err
 		}
