@@ -49,6 +49,20 @@ func TestCompletedHostedSourceMatchesExactRetainedComment(t *testing.T) {
 	if !completedHostedSourceMatches(link, prior, current) {
 		t.Fatal("exact native command reference was not retained")
 	}
+	t.Run("different prior provider", func(t *testing.T) {
+		different := prior
+		different.ProviderActor.ID++
+		if completedHostedSourceMatches(link, different, current) {
+			t.Fatal("history from a different provider was represented as an exact source match")
+		}
+	})
+	t.Run("finish after retained observation", func(t *testing.T) {
+		late := link
+		late.FinishedAt = prior.Snapshot.ObservedAt.Add(time.Second)
+		if completedHostedSourceMatches(late, prior, current) {
+			t.Fatal("completion beyond the retained observation was represented as an exact source match")
+		}
+	})
 	current.Snapshot.Complete = false
 	if completedHostedSourceMatches(link, prior, current) {
 		t.Fatal("incomplete history was represented as an exact source match")
