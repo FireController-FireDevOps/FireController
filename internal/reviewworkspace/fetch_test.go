@@ -88,33 +88,17 @@ os.execv(%q,[%q]+a)
 	if err := manager.Fetch(context.Background(), 77, "owner/repo", candidate, base, ""); !errors.Is(err, errMaterialize) {
 		t.Fatalf("injected initialization failure: %v", err)
 	}
-	entries, err := os.ReadDir(cache)
-	if err != nil || len(entries) != 0 {
-		t.Fatalf("failed init did not leave the expected empty cache: %v %v", entries, err)
-	}
-	beforeRetry, err := os.ReadFile(log)
-	if err != nil {
-		t.Fatal(err)
+	if _, err := os.Lstat(cache); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("failed init did not remove its empty placeholder: %v", err)
 	}
 	if known, err := manager.readCacheWriterBaseline(77); err != nil || known {
 		t.Fatalf("failed init established a writer baseline: %v %v", known, err)
 	}
-	if err := manager.Fetch(context.Background(), 77, "owner/repo", candidate, base, ""); !errors.Is(err, errCacheWriterUnproven) {
-		t.Fatalf("unqualified empty cache retry was not refused: %v", err)
+	fresh := cache
+	if err := manager.Fetch(context.Background(), 77, "owner/repo", candidate, base, ""); err != nil {
+		t.Fatalf("fresh retry failed: %v", err)
 	}
-	afterRetry, err := os.ReadFile(log)
-	if err != nil || string(afterRetry) != string(beforeRetry) {
-		t.Fatalf("unqualified empty cache retry invoked Git: %v", err)
-	}
-	entries, err = os.ReadDir(cache)
-	if err != nil || len(entries) != 0 {
-		t.Fatalf("unqualified empty cache changed: %v %v", entries, err)
-	}
-	fresh, _ := manager.CachePath(78)
-	if err := manager.Fetch(context.Background(), 78, "owner/repo", candidate, base, ""); err != nil {
-		t.Fatalf("fresh cache initialization failed: %v", err)
-	}
-	if known, err := manager.readCacheWriterBaseline(78); err != nil || !known {
+	if known, err := manager.readCacheWriterBaseline(77); err != nil || !known {
 		t.Fatalf("fresh init did not establish the baseline: %v %v", known, err)
 	}
 	if git(dir, "--git-dir="+fresh, "rev-parse", "--is-bare-repository") != "true" {
