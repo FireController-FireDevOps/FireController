@@ -43,8 +43,10 @@ func TestBackupRefusesAnyChangedSchema(t *testing.T) {
 	}
 }
 
-// Removing or changing any one object or version stamp refuses the database, so
-// nothing in any package's tables, indexes, triggers or views can differ unnoticed.
+// Exercise representative changes to inventoried objects and version stamps.
+// This sweep is not an exhaustive check of every individual inline constraint,
+// column definition or foreign-key action; the ordinary layout comparison below
+// checks those distinctions independently.
 func TestBackupRefusesEveryMissingOrChangedObject(t *testing.T) {
 	f := newRestoreFixture(t)
 	changes := map[string]string{}
@@ -171,6 +173,64 @@ func TestBackupRefusesEveryMissingOrChangedObject(t *testing.T) {
 	for name, change := range changes {
 		t.Run(name, func(t *testing.T) {
 			backupCode(t, check(t, change), "backup_invalid")
+		})
+	}
+}
+
+// These are independently created, ordinary empty schemas. No backup, restore
+// or installed database is involved in comparing their declared layouts.
+func TestDomainPhysicalSchemaDistinguishesOrdinaryTableLayouts(t *testing.T) {
+	const category = `CREATE TABLE category (id INTEGER PRIMARY KEY);`
+	const owned = `CREATE TABLE owned (id INTEGER PRIMARY KEY, label TEXT NOT NULL UNIQUE,
+		quantity INTEGER DEFAULT 0, category_id INTEGER REFERENCES category(id) ON DELETE RESTRICT);`
+	canonical := []string{category, owned}
+	for _, tc := range []struct {
+		name, definition string
+		matches          bool
+	}{
+		{"canonical", owned, true},
+		{"different inline uniqueness", strings.Replace(owned, "label TEXT NOT NULL UNIQUE", "label TEXT NOT NULL", 1), false},
+		{"different primary-key layout", strings.Replace(owned, "id INTEGER PRIMARY KEY", "id INTEGER NOT NULL UNIQUE", 1), false},
+		{"different column type", strings.Replace(owned, "quantity INTEGER", "quantity REAL", 1), false},
+		{"different column default", strings.Replace(owned, "DEFAULT 0", "DEFAULT 1", 1), false},
+		{"different foreign-key action", strings.Replace(owned, "ON DELETE RESTRICT", "ON DELETE CASCADE", 1), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, err := sql.Open("sqlite", ":memory:")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			db.SetMaxOpenConns(1)
+			for _, statement := range []string{category, tc.definition} {
+				if _, err := db.ExecContext(t.Context(), statement); err != nil {
+					t.Fatal(err)
+				}
+			}
+			err = validateDomainPhysicalSchema(t.Context(), db, canonical, "category", "owned")
+			if (err == nil) != tc.matches {
+				t.Fatalf("matches=%v, error=%v", tc.matches, err)
+			}
+		})
+	}
+}
+
+func TestJobProgressColumnLayoutDistinguishesOrdinaryDefinitions(t *testing.T) {
+	for _, tc := range []struct {
+		name, kind   string
+		key          int
+		defaultValue any
+		matches      bool
+	}{
+		{"declared revision", "INTEGER", 3, nil, true},
+		{"different revision type", "TEXT", 3, nil, false},
+		{"different revision key position", "INTEGER", 2, nil, false},
+		{"defaulted revision", "INTEGER", 3, "1", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := jobProgressColumn("job_checklist_history", "revision", tc.kind, 1, tc.key, tc.defaultValue); got != tc.matches {
+				t.Fatalf("matches=%v, got=%v", tc.matches, got)
+			}
 		})
 	}
 }
