@@ -145,7 +145,7 @@ func publicationChatLimitedWithHistory(snapshot HostedPublicationSnapshot, resul
 		}
 	}
 	for _, comment := range snapshot.ReviewComments {
-		if publicationActor(comment.Author, provider) && before(comment.CreatedAt) {
+		if publicationActor(comment.Author, provider) && (before(comment.CreatedAt) || before(comment.UpdatedAt)) {
 			return false
 		}
 	}

@@ -148,14 +148,12 @@ func TestHostedOutsideOnlyOmissionNeverHidesUnknownInventory(t *testing.T) {
 			got := f.extract(t)
 			if layoutOnly("mismatched summary tag", "unknown summary tag", "unsupported category")[name] {
 				requireLayoutTolerated(t, got)
-				return
-			}
-			if got.Complete || got.Publication.State == "attributed" {
+			} else if got.Complete || got.Publication.State == "attributed" {
 				t.Fatalf("unknown inventory credited: %s/%s", got.Publication.State, got.Reason)
 			}
 			after, _ := json.Marshal(f.snapshot)
 			if !reflect.DeepEqual(before, after) {
-				t.Fatal("rejection rewrote raw source")
+				t.Fatal("decoder rewrote raw source")
 			}
 		})
 	}

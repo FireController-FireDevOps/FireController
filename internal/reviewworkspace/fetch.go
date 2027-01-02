@@ -216,15 +216,15 @@ func (m *Manager) initializeCache(ctx context.Context, repositoryID int64, cache
 		return errCacheWriterUnproven
 	}
 	if privateDirectory(staged, false) != nil {
-		return errConfiguration
+		return errors.Join(errCacheWriterUnproven, errConfiguration)
 	}
 	// Remove refuses anything but the empty placeholder.
 	if os.Remove(cache) != nil || os.Rename(staged, cache) != nil {
-		return errMaterialize
+		return errors.Join(errCacheWriterUnproven, errMaterialize)
 	}
 	bare, err := m.fetchOutput(ctx, cache, "", "--git-dir="+cache, "rev-parse", "--is-bare-repository")
 	if err != nil || bare != "true" {
-		return errMaterialize
+		return errors.Join(errCacheWriterUnproven, errMaterialize)
 	}
 	if m.establishCacheWriterBaseline(repositoryID, attemptID, receipt.writerCompletion, candidate) != nil ||
 		m.settleCacheWriterHold(repositoryID, attemptID, receipt.writerCompletion) != nil {
