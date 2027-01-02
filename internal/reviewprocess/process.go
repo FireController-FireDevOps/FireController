@@ -227,7 +227,7 @@ func (r *Runner) Usage(ctx context.Context, workspace reviewworkspace.Workspace,
 	}
 	var check uint64
 	var capturedAt time.Time
-	usage, err := r.readUsage(commandCtx, workspace, expectedRepository, expectedOrganization, &check, &capturedAt)
+	usage, err := r.readUsage(commandCtx, workspace, key, expectedRepository, expectedOrganization, &check, &capturedAt)
 	r.recordRefusal(key, check, usage, err)
 	var failure *Error
 	if errors.As(err, &failure) && failure.FailureStage == FailureStageLookupFailed {
@@ -238,7 +238,7 @@ func (r *Runner) Usage(ctx context.Context, workspace reviewworkspace.Workspace,
 		case <-timer.C:
 			if commandCtx.Err() == nil {
 				if verifyErr := r.manager.Verify(commandCtx, workspace); verifyErr == nil {
-					usage, err = r.readUsage(commandCtx, workspace, expectedRepository, expectedOrganization, &check, &capturedAt)
+					usage, err = r.readUsage(commandCtx, workspace, key, expectedRepository, expectedOrganization, &check, &capturedAt)
 					r.recordRefusal(key, check, usage, err)
 				} else if commandCtx.Err() == nil {
 					return Usage{}, processError("source_changed", false)
@@ -313,8 +313,27 @@ func (r *Runner) dropOlderPermits(key workspaceKey, check uint64) {
 	}
 }
 
-func (r *Runner) readUsage(ctx context.Context, workspace reviewworkspace.Workspace, repository, organization string, check *uint64, capturedAt *time.Time) (Usage, error) {
-	result := r.run(ctx, workspace.Directory, []string{"usage", "--agent"}, maxUsageOutput, maxErrorOutput)
+// A completed usage observation can withdraw an earlier permit, never issue one.
+type usageRefusalObservation struct {
+	key                      workspaceKey
+	repository, organization string
+}
+
+func (r *Runner) observeCompletedRefusal(observation *usageRefusalObservation, check uint64, code int, stdout []byte) {
+	if observation == nil || check == 0 || code != 0 && code != 1 {
+		return
+	}
+	usage, err := parseUsage(stdout, observation.repository, observation.organization)
+	var refusal *Error
+	if (code == 0 && err == nil && usage.Remaining == 0) ||
+		(errors.As(err, &refusal) && refusal.billingActive) {
+		r.recordRefusal(observation.key, check, usage, err)
+	}
+}
+
+func (r *Runner) readUsage(ctx context.Context, workspace reviewworkspace.Workspace, key workspaceKey, repository, organization string, check *uint64, capturedAt *time.Time) (Usage, error) {
+	result := r.runWithPermitObservation(ctx, workspace.Directory, []string{"usage", "--agent"}, maxUsageOutput, maxErrorOutput, nil, nil,
+		&usageRefusalObservation{key: key, repository: repository, organization: organization})
 	*check, *capturedAt = result.check, result.capturedAt
 	if result.err == nil && result.capture.Started && (result.capture.ExitCode == 0 || result.capture.ExitCode == 1) {
 		usage, err := parseUsage(result.capture.Stdout, repository, organization)
@@ -462,6 +481,10 @@ func (r *Runner) start(command *exec.Cmd, permit *usagePermit) error {
 }
 
 func (r *Runner) runWithPermit(ctx context.Context, directory string, args []string, stdoutLimit, stderrLimit int, permit *usagePermit, verify func(context.Context) error, onStart ...func(time.Time)) runResult {
+	return r.runWithPermitObservation(ctx, directory, args, stdoutLimit, stderrLimit, permit, verify, nil, onStart...)
+}
+
+func (r *Runner) runWithPermitObservation(ctx context.Context, directory string, args []string, stdoutLimit, stderrLimit int, permit *usagePermit, verify func(context.Context) error, observation *usageRefusalObservation, onStart ...func(time.Time)) runResult {
 	commandCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	command := exec.CommandContext(commandCtx, r.executable, args...)
@@ -539,7 +562,6 @@ func (r *Runner) runWithPermit(ctx context.Context, directory string, args []str
 	waited = true
 	outputComplete := collectProcessOutput(commandCtx, command.WaitDelay, drained, outRead, errRead)
 	capturedAt := r.now()
-	cleanupErr := cleanup()
 	code := 0
 	if err != nil {
 		var exit *exec.ExitError
@@ -549,6 +571,14 @@ func (r *Runner) runWithPermit(ctx context.Context, directory string, args []str
 			code = -1
 		}
 	}
+	// Only a fully collected, normally reaped usage response can supply an early
+	// refusal. Cleanup still controls whether any positive result is available.
+	// A later cleanup failure cannot restore a withdrawn permit.
+	if observation != nil && command.ProcessState != nil && outputComplete && !out.overflow && !stderr.overflow &&
+		commandCtx.Err() == nil && !errors.Is(err, exec.ErrWaitDelay) && (err == nil || code >= 0) {
+		r.observeCompletedRefusal(observation, check, code, out.Bytes())
+	}
+	cleanupErr := cleanup()
 	capture := Capture{Stdout: out.Bytes(), Stderr: stderr.Bytes(), ExitCode: code, Started: started, Exited: ownedExitConfirmed(command.ProcessState != nil, cleanupErr)}
 	removable = capture.Exited
 	if !capture.Exited || !outputComplete || out.overflow || stderr.overflow || commandCtx.Err() != nil || errors.Is(err, exec.ErrWaitDelay) || err != nil && code < 0 {
