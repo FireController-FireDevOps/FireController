@@ -318,6 +318,34 @@ func TestFetchPublicModeNoTokenAndExistingCacheReuse(t *testing.T) {
 	}
 }
 
+func TestFetchReportsRetainedInitializationHold(t *testing.T) {
+	f := newFetchFixture(t, ":")
+	script, err := os.ReadFile(f.manager.git)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const success = "printf 'true\\n' ;;"
+	const failure = "printf 'false\\n' ;;"
+	if strings.Count(string(script), success) != 1 {
+		t.Fatal("expected one fake bare-repository verification")
+	}
+	if err := os.WriteFile(f.manager.git, []byte(strings.Replace(string(script), success, failure, 1)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	const repositoryID = 43
+	err = f.fetch(context.Background(), repositoryID, "owner/repo", f.candidate, f.base, "")
+	if !IsCacheWriterUnproven(err) || !errors.Is(err, errMaterialize) {
+		t.Fatalf("initialization verification must report retained custody and the underlying error: %v", err)
+	}
+	if hold, err := f.manager.readCacheWriterHold(repositoryID); err != nil || hold == nil {
+		t.Fatalf("expected retained initialization hold: %v %v", hold, err)
+	}
+	if known, err := f.manager.readCacheWriterBaseline(repositoryID); err != nil || known {
+		t.Fatalf("failed initialization established a writer baseline: %v %v", known, err)
+	}
+}
+
 func TestFetchRefusesLegacyCacheWithoutWriterBaseline(t *testing.T) {
 	f := newFetchFixture(t, ":")
 	cache, _ := f.manager.CachePath(43)
