@@ -3,9 +3,12 @@ package reviewprovider
 import (
 	"context"
 	"net/http"
-	"net/url"
 	"strings"
+	"time"
 )
+
+// These two reads serve the branch health monitor only. They go when the
+// monitor moves to the run-attempt reader.
 
 // BranchRepository resolves the live repository selected by the same name
 // used for a watched branch's reads, independently of Actions run metadata.
@@ -16,49 +19,39 @@ func (g *GitHub) BranchRepository(ctx context.Context, repository string) (Repos
 	if g == nil || g.httpClient == nil || !validBaseURL(g.baseURL) {
 		return Repository{}, providerError("provider_unavailable", "The provider adapter is unavailable.", 0, 0, false)
 	}
-	data, headers, status, err := g.requestBytesWithConditional(ctx, http.MethodGet, "/repos/"+repository, nil, nil, false)
-	if err != nil {
-		return Repository{}, err
-	}
-	if status != http.StatusOK {
-		return Repository{}, statusError(&http.Response{StatusCode: status, Header: headers}, false)
-	}
 	var raw githubRepository
-	if decodeProviderJSON(data, &raw) != nil {
-		return Repository{}, invalidResponse(false, status)
+	if err := g.getJSON(ctx, "/repos/"+repository, nil, &raw); err != nil {
+		return Repository{}, err
 	}
 	resolved, err := normalizeRepository(raw, 0)
 	if err != nil || !strings.EqualFold(resolved.FullName, repository) {
 		return Repository{}, invalidResponse(false, http.StatusOK)
 	}
-	if err := ctx.Err(); err != nil {
-		return Repository{}, providerTransportError(ctx, err, false)
+	if ctx.Err() != nil {
+		return Repository{}, providerTransportError(ctx, ctx.Err(), false)
 	}
 	return resolved, nil
 }
 
-// BranchHead reads one exact branch's current commit without mutation.
-func (g *GitHub) BranchHead(ctx context.Context, repository, branch string) (string, error) {
-	if ctx == nil || !validRepositorySelector(repository) || !validRequiredBranch(branch) {
-		return "", invalidSelector()
+// CIStatuses reads the bounded exact-head status inventory without supplying
+// any check-run or workflow evidence.
+func (g *GitHub) CIStatuses(ctx context.Context, repository, head string) (CIResultInventory, error) {
+	if ctx == nil || !validRepositorySelector(repository) || !validSHA(head) || strings.ToLower(head) != head {
+		return CIResultInventory{}, invalidSelector()
 	}
 	if g == nil || g.httpClient == nil || !validBaseURL(g.baseURL) {
-		return "", providerError("provider_unavailable", "The provider adapter is unavailable.", 0, 0, false)
+		return CIResultInventory{}, providerError("provider_unavailable", "The provider adapter is unavailable.", 0, 0, false)
 	}
-	var raw struct {
-		Name   string `json:"name"`
-		Commit struct {
-			SHA string `json:"sha"`
-		} `json:"commit"`
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	// Branch-health callers need only status facts, not required-check
+	// App attribution. Preserve the existing endpoint and permission scope.
+	statuses, err := g.collectCIStatuses(ctx, "/repos/"+repository+"/commits/"+head+"/statuses", &actionsBudget{})
+	if err != nil {
+		return CIResultInventory{}, err
 	}
-	if err := g.getJSON(ctx, "/repos/"+repository+"/branches/"+url.PathEscape(branch), nil, &raw); err != nil {
-		return "", err
+	if ctx.Err() != nil {
+		return CIResultInventory{}, providerError("provider_unavailable", "The provider request was canceled.", 0, 0, false)
 	}
-	if raw.Name != branch || !validSHA(raw.Commit.SHA) || strings.ToLower(raw.Commit.SHA) != raw.Commit.SHA {
-		return "", invalidResponse(false, http.StatusOK)
-	}
-	if err := ctx.Err(); err != nil {
-		return "", providerTransportError(ctx, err, false)
-	}
-	return raw.Commit.SHA, nil
+	return CIResultInventory{Repository: repository, HeadSHA: head, ObservedAt: time.Now().UTC(), Statuses: statuses}, nil
 }

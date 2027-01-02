@@ -31,7 +31,7 @@ func qualificationMetadataREST(n int64) map[string]any {
 }
 
 func TestMetadataQualificationCompleteNormalizedComparison(t *testing.T) {
-	for _, mode := range []string{"matched", "auto_merge", "viewer", "title", "head", "head_ref", "base", "base_ref", "files", "additions", "deletions", "draft", "mergeability", "merge_state", "default_branch", "head_repository", "missing_optional", "after_movement"} {
+	for _, mode := range []string{"matched", "auto_merge", "graphql_only", "different_method", "different_actor", "viewer", "title", "head", "head_ref", "base", "base_ref", "files", "additions", "deletions", "draft", "mergeability", "merge_state", "default_branch", "head_repository", "missing_optional", "after_movement"} {
 		t.Run(mode, func(t *testing.T) {
 			var calls atomic.Int64
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -43,7 +43,7 @@ func TestMetadataQualificationCompleteNormalizedComparison(t *testing.T) {
 					f := metadataPairFixture()
 					p := f["data"].(map[string]any)["repository"].(map[string]any)["p0"].(map[string]any)
 					switch mode {
-					case "auto_merge":
+					case "auto_merge", "graphql_only", "different_method", "different_actor":
 						p["autoMergeRequest"] = map[string]any{"enabledAt": "2026-12-11T08:00:00Z", "mergeMethod": "SQUASH", "enabledBy": map[string]any{"login": "octo-cat"}}
 					case "viewer":
 						f["data"].(map[string]any)["repository"].(map[string]any)["viewerPermission"] = "READ"
@@ -82,6 +82,17 @@ func TestMetadataQualificationCompleteNormalizedComparison(t *testing.T) {
 					t.Error("unexpected REST endpoint")
 				}
 				p := qualificationMetadataREST(n)
+				if n == 7 && (mode == "auto_merge" || mode == "different_method" || mode == "different_actor") {
+					method := "squash"
+					if mode == "different_method" {
+						method = "merge"
+					}
+					login := "octo-cat"
+					if mode == "different_actor" {
+						login = "another-user"
+					}
+					p["auto_merge"] = map[string]any{"merge_method": method, "enabled_by": map[string]any{"login": login}}
+				}
 				if mode == "missing_optional" {
 					delete(p, "additions")
 					delete(p, "deletions")

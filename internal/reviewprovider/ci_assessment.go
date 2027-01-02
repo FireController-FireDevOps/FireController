@@ -43,13 +43,22 @@ type ciAssessmentFacts struct {
 // Status ordering is retained provider order, never reconstructed from clocks or
 // IDs. Actions job identity comes only from an exact current numbered attempt.
 func AssessRequiredCI(authority RequiredCheckAuthority, inventory CIResultInventory, actions ActionsHeadInventory, attempts []ActionsAttempt) (RequiredCIAssessment, error) {
+	// A retained status AppID has no historical actor provenance in the typed
+	// inventory. Treat it as unproven for fresh assessment, without altering
+	// either the caller's evidence or verified native check-run identities.
+	if len(inventory.Statuses) > 0 {
+		inventory.Statuses = append([]CICommitStatus(nil), inventory.Statuses...)
+		for i := range inventory.Statuses {
+			inventory.Statuses[i].AppID = 0
+		}
+	}
 	return assessRequiredCI(authority, inventory, actions, attempts, false, false)
 }
 
 // ValidRetainedRequiredCIAssessment accepts exact current facts or an exact
-// older conservative hold of the same typed inventory. A legacy positive that
-// current assessment cannot prove remains refused while consumers present
-// retained assessments without re-projecting them through current authority.
+// legacy reduction of the same typed inventory. A success saved under an
+// earlier rule stays readable as what was observed then. Reads never re-derive
+// it: the next refresh replaces it, and the merge gate always reads afresh.
 func ValidRetainedRequiredCIAssessment(authority RequiredCheckAuthority, inventory CIResultInventory, actions ActionsHeadInventory, attempts []ActionsAttempt, retained RequiredCIAssessment) bool {
 	current, err := AssessRequiredCI(authority, inventory, actions, attempts)
 	if err != nil {
@@ -58,20 +67,23 @@ func ValidRetainedRequiredCIAssessment(authority RequiredCheckAuthority, invento
 	if reflect.DeepEqual(current, retained) {
 		return true
 	}
+	// Retained displays keep their exact historical reduction readable. This
+	// compatibility path is not used by fresh assessment or the merge gate.
+	historical, err := assessRequiredCI(authority, inventory, actions, attempts, false, false)
+	if err == nil && reflect.DeepEqual(historical, retained) {
+		return true
+	}
+	if hasCIRerunAmbiguity(current) {
+		legacy, err := assessRequiredCIWithPolicy(authority, inventory, actions, attempts, false, false, true)
+		if err == nil && reflect.DeepEqual(legacy, retained) {
+			return true
+		}
+	}
 	if retained.State != "unproven" || retained.Reason != "ci_required_checks_unproven" {
 		return false
 	}
-	if len(retained.Checks) != len(current.Checks) {
-		return false
-	}
 	conservativeHold := false
-	for i, check := range retained.Checks {
-		// An older aggregate hold does not make a positive member safe. Both
-		// legacy reductions can omit current cross-run ambiguity, so every
-		// satisfied entry must still match the exact current positive witness.
-		if check.State == "satisfied" && check != current.Checks[i] {
-			return false
-		}
+	for _, check := range retained.Checks {
 		conservativeHold = conservativeHold || check.State == "unproven" && (check.Reason == "ci_check_ambiguous" || check.AppID > 0 && check.StatusID > 0 && check.Reason == "ci_status_origin_unproven")
 	}
 	if !conservativeHold {
@@ -85,6 +97,18 @@ func ValidRetainedRequiredCIAssessment(authority RequiredCheckAuthority, invento
 	}
 	parent, err := assessRequiredCIWithPolicy(authority, inventory, actions, attempts, true, true, true)
 	return err == nil && reflect.DeepEqual(parent, retained)
+}
+
+func hasCIRerunAmbiguity(result RequiredCIAssessment) bool {
+	if result.State != "unproven" || result.Reason != "ci_required_checks_unproven" {
+		return false
+	}
+	for _, check := range result.Checks {
+		if check.State == "unproven" && check.Reason == "ci_later_rerun_unproven" {
+			return true
+		}
+	}
+	return false
 }
 
 func assessRequiredCI(authority RequiredCheckAuthority, inventory CIResultInventory, actions ActionsHeadInventory, attempts []ActionsAttempt, retainedStatusOrigin, retainedSameSuite bool) (RequiredCIAssessment, error) {
@@ -140,26 +164,25 @@ func assessRequiredCIWithPolicy(authority RequiredCheckAuthority, inventory CIRe
 		result.Reason = "ci_inventory_unproven"
 		return result, nil
 	}
-	if !strings.EqualFold(actions.Repository, inventory.Repository) || actions.HeadSHA != inventory.HeadSHA {
+	if !strings.EqualFold(actions.Repository, inventory.Repository) || actions.HeadSHA != inventory.HeadSHA ||
+		!actions.validComparisonUncertainty() {
 		return bad()
 	}
 	latest, err := LatestActionsRuns(actions)
 	if err != nil {
 		return result, err
 	}
-	// The parent reducer admitted only ordered intervals, including skipped
-	// jobs. The immediate predecessor also admitted reversed skipped intervals,
-	// but not reversed cancellations. Do not use a legacy reduction to accept
-	// facts that predecessor could not have stored.
-	if retainedSameSuite || retainedCrossRun {
+	// The earlier reducer admitted only ordered intervals, including skipped
+	// jobs. Do not use its reduction to accept facts it could not have stored.
+	if retainedSameSuite {
 		for _, check := range inventory.Checks {
-			if !check.StartedAt.IsZero() && !check.CompletedAt.IsZero() && check.CompletedAt.Before(check.StartedAt) && (retainedSameSuite || check.Conclusion == "cancelled") {
+			if !check.StartedAt.IsZero() && !check.CompletedAt.IsZero() && check.CompletedAt.Before(check.StartedAt) {
 				return bad()
 			}
 		}
 		for _, attempt := range attempts {
 			for _, job := range attempt.Jobs {
-				if !job.StartedAt.IsZero() && !job.CompletedAt.IsZero() && job.CompletedAt.Before(job.StartedAt) && (retainedSameSuite || job.Conclusion == "cancelled") {
+				if !job.StartedAt.IsZero() && !job.CompletedAt.IsZero() && job.CompletedAt.Before(job.StartedAt) {
 					return bad()
 				}
 			}
@@ -177,10 +200,40 @@ func assessRequiredCIWithPolicy(authority RequiredCheckAuthority, inventory CIRe
 			result.State, result.Reason = entry.State, "ci_required_checks_"+entry.State
 		}
 	}
-	if !retainedCrossRun {
-		// Preserve definite failures or pending checks individually. A separate
-		// pending or failed requirement must not leave another check's
-		// overlapping rerun evidence classified as satisfied.
+	// An affected comparison cannot supply a positive required entry.
+	// Bind the hold to native workflow evidence for this exact context/App;
+	// unrelated checks and definite non-passing outcomes remain unchanged.
+	for i := range result.Checks {
+		entry := &result.Checks[i]
+		if entry.State != "satisfied" {
+			continue
+		}
+		for _, check := range facts.checks[entry.Context] {
+			if entry.AppID != 0 && check.AppID != entry.AppID {
+				continue
+			}
+			run, known := facts.suites[check.SuiteID]
+			if !known {
+				continue
+			}
+			for _, hold := range actions.ComparisonUncertainty {
+				if hold.affectsWorkflow(actions.RepositoryID, actions.Repository, actions.HeadSHA, run.WorkflowID) {
+					entry.State, entry.Reason = "unproven", "ci_comparison_origin_unproven"
+					if ciAssessmentRank(entry.State) > ciAssessmentRank(result.State) {
+						result.State, result.Reason = "unproven", "ci_required_checks_unproven"
+					}
+					break
+				}
+			}
+			if entry.State != "satisfied" {
+				break
+			}
+		}
+	}
+	if !retainedCrossRun && (result.State == "satisfied" || result.State == "unproven") {
+		// Preserve definite failures or pending checks. An assessment already
+		// unproven for another check still hands out its positive checks: the
+		// scoped stack verdict reads them one by one.
 		for i := range result.Checks {
 			entry := &result.Checks[i]
 			if entry.State != "satisfied" || entry.CheckRunID == 0 {
@@ -191,9 +244,7 @@ func assessRequiredCIWithPolicy(authority RequiredCheckAuthority, inventory CIRe
 			for _, check := range facts.checks[entry.Context] {
 				if check.ID == entry.CheckRunID && facts.lateRerunWorkflows[facts.suites[check.SuiteID].WorkflowID] {
 					entry.State, entry.Reason = "unproven", "ci_later_rerun_unproven"
-					if ciAssessmentRank(entry.State) > ciAssessmentRank(result.State) {
-						result.State, result.Reason = entry.State, "ci_required_checks_"+entry.State
-					}
+					result.State, result.Reason = "unproven", "ci_required_checks_unproven"
 					break
 				}
 			}
@@ -224,7 +275,9 @@ func assessmentFacts(inventory CIResultInventory, actions, latest ActionsHeadInv
 			return bad()
 		}
 		checkIDs[check.ID] = true
-		facts.checks[check.Name] = append(facts.checks[check.Name], check)
+		if !check.NameDisplayOnly {
+			facts.checks[check.Name] = append(facts.checks[check.Name], check)
+		}
 	}
 	for _, status := range inventory.Statuses {
 		if status.ID <= 0 || statusIDs[status.ID] || !validRequiredContext(status.Context) || status.CreatedAt.IsZero() || status.UpdatedAt.IsZero() || status.UpdatedAt.Before(status.CreatedAt) || !validIdentifierText(status.State, 64) {
@@ -277,12 +330,11 @@ func assessmentFacts(inventory CIResultInventory, actions, latest ActionsHeadInv
 	return facts, nil
 }
 
-// GitHub can report a synthetic start after completion for skipped checks
-// and jobs. Preserve that established exception; ordinary CI proof rejects
-// reversed cancelled intervals. The diagnostic-only Actions reader separately
-// preserves raw cancelled timestamps without granting CI decision evidence.
+// GitHub can report a start after completion for skipped or cancelled checks
+// and jobs. Preserve those provider timestamps without treating them as duration
+// or current-attempt evidence. Other conclusion intervals remain ordered.
 func validCIInterval(status, conclusion string, start, end time.Time) bool {
-	return start.IsZero() || end.IsZero() || !end.Before(start) || status == "completed" && conclusion == "skipped"
+	return start.IsZero() || end.IsZero() || !end.Before(start) || status == "completed" && (conclusion == "skipped" || conclusion == "cancelled")
 }
 
 // Unknown provider lifecycle tokens remain unproven, but malformed temporal or
@@ -298,6 +350,35 @@ func validCIStateFacts(status, conclusion string, start, end time.Time) bool {
 		return false
 	}
 	return true
+}
+
+// HasOverlappingRerun reports whether an apparently passing check other
+// than except still has a competing rerun. Failed and pending assessments
+// retain individual successes, so a display that singles out one blocker
+// must check the evidence behind the other checks separately.
+func (o CIObservation) HasOverlappingRerun(except string) bool {
+	if (o.Assessment.State != "failed" && o.Assessment.State != "pending") || o.Actions == nil || len(o.Actions.Runs) < 2 {
+		return false
+	}
+	selected := make(map[int64]bool)
+	for _, check := range o.Assessment.Checks {
+		if check.Context != except && check.State == "satisfied" && check.RunID != 0 {
+			selected[check.RunID] = true
+		}
+	}
+	// Each selected check already identifies its workflow's latest run.
+	latest := make(map[int64]ActionsHeadRun)
+	for _, run := range o.Actions.Runs {
+		if selected[run.ID] {
+			latest[run.WorkflowID] = run
+		}
+	}
+	for _, run := range o.Actions.Runs {
+		if overlappingNonPassingPRRerun(run, latest[run.WorkflowID]) {
+			return true
+		}
+	}
+	return false
 }
 
 // An Actions PR run records the broad pull_request event, not its action. A
@@ -319,6 +400,26 @@ func overlappingNonPassingPRRerun(older, latest ActionsHeadRun) bool {
 	return state == "pending" || state == "failed" && !older.UpdatedAt.Before(latest.CreatedAt)
 }
 
+// currentJobHold explains why a check cannot speak for its workflow's
+// current attempt. Only an exact match can supersede earlier checks or
+// supply the required result.
+func (facts *ciAssessmentFacts) currentJobHold(run ActionsHeadRun, check CICheckRun) string {
+	if run.Event == "workflow_dispatch" || run.Event == "workflow_run" {
+		return "ci_event_unsupported"
+	}
+	if facts.attempts[check.SuiteID].State != "complete" {
+		return "ci_attempt_unproven"
+	}
+	job, exists := facts.jobs[check.SuiteID][check.ID]
+	if !exists {
+		return "ci_current_job_missing"
+	}
+	if job.Status != check.Status || job.Conclusion != check.Conclusion {
+		return "ci_observation_changed"
+	}
+	return ""
+}
+
 func assessRequiredEntry(required RequiredCheck, facts ciAssessmentFacts, retainedStatusOrigin, retainedSameSuite bool) RequiredCIAssessmentCheck {
 	out := RequiredCIAssessmentCheck{Context: required.Context, AppID: required.AppID, State: "satisfied"}
 	count := 0
@@ -333,9 +434,7 @@ func assessRequiredEntry(required RequiredCheck, facts ciAssessmentFacts, retain
 			continue
 		}
 		run, known := facts.suites[check.SuiteID]
-		attempt, observed := facts.attempts[check.SuiteID]
-		job, exists := facts.jobs[check.SuiteID][check.ID]
-		if known && run.ID == facts.latest[run.WorkflowID].ID && run.RunAttempt > 1 && run.Event != "workflow_dispatch" && run.Event != "workflow_run" && observed && attempt.State == "complete" && exists && job.Status == check.Status && job.Conclusion == check.Conclusion {
+		if known && run.ID == facts.latest[run.WorkflowID].ID && run.RunAttempt > 1 && facts.currentJobHold(run, check) == "" {
 			currentAttemptScopes[[2]int64{check.SuiteID, check.AppID}] = true
 		}
 	}
@@ -358,10 +457,10 @@ func assessRequiredEntry(required RequiredCheck, facts ciAssessmentFacts, retain
 		// belong to a workflow whose latest run has not supplied its own check.
 		// Track every current positive job match even when duplicate contexts
 		// separately make the aggregate ambiguous.
-		if known && run.Event != "workflow_dispatch" && run.Event != "workflow_run" {
-			attempt, observed := facts.attempts[check.SuiteID]
-			job, exists := facts.jobs[check.SuiteID][check.ID]
-			if observed && attempt.State == "complete" && exists && job.Status == check.Status && job.Conclusion == check.Conclusion {
+		hold := "ci_check_origin_unproven"
+		if known {
+			hold = facts.currentJobHold(run, check)
+			if hold == "" {
 				currentChecks[run.WorkflowID] = true
 			}
 		}
@@ -372,30 +471,12 @@ func assessRequiredEntry(required RequiredCheck, facts ciAssessmentFacts, retain
 			continue
 		}
 		out.CheckRunID = check.ID
-		if !known {
-			out.State, out.Reason = "unproven", "ci_check_origin_unproven"
-			continue
-		}
 		out.RunID, out.RunAttempt = run.ID, run.RunAttempt
-		if run.Event == "workflow_dispatch" || run.Event == "workflow_run" {
-			out.State, out.Reason = "unproven", "ci_event_unsupported"
+		if hold != "" {
+			out.State, out.Reason = "unproven", hold
 			continue
 		}
-		attempt, exists := facts.attempts[check.SuiteID]
-		if !exists || attempt.State != "complete" {
-			out.State, out.Reason = "unproven", "ci_attempt_unproven"
-			continue
-		}
-		job, exists := facts.jobs[check.SuiteID][check.ID]
-		if !exists {
-			out.State, out.Reason = "unproven", "ci_current_job_missing"
-			continue
-		}
-		if job.Status != check.Status || job.Conclusion != check.Conclusion {
-			out.State, out.Reason = "unproven", "ci_observation_changed"
-			continue
-		}
-		out.State, out.Reason = ciCheckOutcome(job.Status, job.Conclusion)
+		out.State, out.Reason = ciCheckOutcome(check.Status, check.Conclusion)
 	}
 	for workflow := range supersededWorkflows {
 		if !currentChecks[workflow] {
@@ -404,12 +485,12 @@ func assessRequiredEntry(required RequiredCheck, facts ciAssessmentFacts, retain
 			break
 		}
 	}
-	// Retained status App IDs can come from historical creator-login/slug
-	// inference. Neither those IDs nor fresh REST statuses identify the App
-	// that posted this status. Require current App-bound check/workflow proof.
-	// Keep the retained status as an independent success/failure barrier.
+	// A commit status identifies its App only through its creator, the App's
+	// bot account. Otherwise even a successful status needs its own current
+	// App-bound check/workflow proof first.
 	status, hasStatus := facts.statuses[required.Context]
-	if !retainedStatusOrigin && required.AppID > 0 && count == 0 && out.State == "satisfied" {
+	appStatus := hasStatus && required.AppID > 0 && status.AppID == required.AppID
+	if !retainedStatusOrigin && required.AppID > 0 && count == 0 && out.State == "satisfied" && !appStatus {
 		out.State, out.Reason = "unproven", "ci_required_check_missing"
 	}
 	if hasStatus {

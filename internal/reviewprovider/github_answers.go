@@ -41,21 +41,30 @@ func recordGitHubAnswer(now time.Time, path string, response *http.Response, gat
 	githubAnswers.mu.Unlock()
 }
 
-// githubAnswerNamesPull matches the repository PR/issue resource itself, not
-// lookalike components of unrelated paths such as workflow file names.
-func githubAnswerNamesPull(path, want string) bool {
-	parts := strings.SplitN(path, "/", 7)
-	return len(parts) >= 6 && parts[0] == "" && parts[1] == "repos" &&
-		validRepositorySelector(parts[2]+"/"+parts[3]) && (parts[4] == "pulls" || parts[4] == "issues") && parts[5] == want
+// GitHub accepts both named and numeric repository paths. Only match
+// pulls and issues directly under that repository, never nested lookalikes.
+func githubAnswerNamesPull(path, namePrefix, idPrefix, want string) bool {
+	rest, ok := strings.CutPrefix(path, idPrefix)
+	if !ok {
+		if len(path) < len(namePrefix) || !strings.EqualFold(path[:len(namePrefix)], namePrefix) {
+			return false
+		}
+		rest = path[len(namePrefix):]
+	}
+	resource, tail, _ := strings.Cut(rest, "/")
+	number, _, _ := strings.Cut(tail, "/")
+	return (resource == "pulls" || resource == "issues") && number == want
 }
 
-// RecentGitHubAnswers returns, newest first, at most limit answers since the
-// given time whose path names PR pull (any repository), or every answer when
-// pull is zero. It is a process-local memory: a restart empties it.
-func RecentGitHubAnswers(pull int64, since time.Time, limit int) []GitHubAnswer {
-	if pull < 0 || limit <= 0 {
+// RecentGitHubAnswers returns the newest answers for one PR in the
+// inclusive time window. A restart clears this process-local memory.
+func RecentGitHubAnswers(repo Repository, pull int64, since, through time.Time, limit int) []GitHubAnswer {
+	if pull < 1 || repo.ID < 1 || !validRepositorySelector(repo.FullName) || limit <= 0 {
 		return nil
 	}
+	namePrefix := "/repos/" + repo.FullName + "/"
+	idPrefix := "/repositories/" + strconv.FormatInt(repo.ID, 10) + "/"
+	want := strconv.FormatInt(pull, 10)
 	githubAnswers.mu.Lock()
 	defer githubAnswers.mu.Unlock()
 	count := githubAnswers.next
@@ -63,13 +72,9 @@ func RecentGitHubAnswers(pull int64, since time.Time, limit int) []GitHubAnswer 
 		count = githubAnswerCapacity
 	}
 	var out []GitHubAnswer
-	want := strconv.FormatInt(pull, 10)
 	for i := 0; i < count && len(out) < limit; i++ {
 		a := githubAnswers.ring[(githubAnswers.next-1-i+githubAnswerCapacity)%githubAnswerCapacity]
-		if a.At.Before(since) {
-			continue
-		}
-		if pull != 0 && !githubAnswerNamesPull(a.Path, want) {
+		if a.At.Before(since) || a.At.After(through) || !githubAnswerNamesPull(a.Path, namePrefix, idPrefix, want) {
 			continue
 		}
 		out = append(out, a)

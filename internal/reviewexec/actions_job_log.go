@@ -49,11 +49,13 @@ func projectActionsJobLog(request *actionsDiagnosticRequest, facts reviewprovide
 		return ActionsJobLog{}, actionsDiagnosticUnavailable()
 	}
 	out := ActionsJobLog{ProjectID: b.project, Repository: b.repository, RepositoryID: b.repositoryID, ObservedAt: time.Now().UTC().Format(time.RFC3339Nano), JobID: facts.JobID, ScannedLines: facts.TotalLines, Truncated: facts.Truncated, MoreFailures: facts.MoreMarks, ScannedBytes: facts.ScannedBytes}
-	if facts.TotalBytes >= 0 {
+	if facts.StorageTotalBytes != nil {
+		out.TotalBytes = facts.StorageTotalBytes
+	} else if facts.TotalBytes >= 0 && !facts.TotalBytesUnknown {
 		out.TotalBytes = &facts.TotalBytes
-		if !facts.Truncated && facts.ResumeOffset < 0 && facts.NextOffset < 0 && facts.ScannedBytes == facts.TotalBytes {
-			out.TotalLines = &facts.TotalLines
-		}
+	}
+	if out.TotalBytes != nil && !facts.Truncated && facts.ResumeOffset < 0 && facts.NextOffset < 0 && facts.ScannedBytes == *out.TotalBytes {
+		out.TotalLines = &facts.TotalLines
 	}
 	if facts.ResumeOffset >= 0 && request.offset < 0 {
 		resume := facts.ResumeOffset
@@ -67,13 +69,16 @@ func projectActionsJobLog(request *actionsDiagnosticRequest, facts reviewprovide
 				return ActionsJobLog{}, actionsDiagnosticUnavailable()
 			}
 			out.ScannedBytes = facts.ScannedBytes - facts.PageSkippedBytes
+			if facts.NextOffset >= 0 {
+				out.ScannedBytes = facts.NextOffset - facts.Page[0].Offset
+				if out.ScannedBytes <= 0 {
+					return ActionsJobLog{}, actionsDiagnosticUnavailable()
+				}
+			}
 		}
 		return fitActionsJobLogPage(out, facts.Page, request.offset, facts.NextOffset)
 	}
 	out.FailureLines = &facts.Failures
-	if len(facts.Excerpts) != len(facts.ExcerptFailureOffsets) {
-		return ActionsJobLog{}, actionsDiagnosticUnavailable()
-	}
 	for _, window := range facts.Excerpts {
 		text := joinJobLog(window)
 		if text == nil {
@@ -96,7 +101,7 @@ func projectActionsJobLog(request *actionsDiagnosticRequest, facts reviewprovide
 		if len(out.Excerpts) == 0 {
 			return ActionsJobLog{}, actionsDiagnosticUnavailable()
 		}
-		out.MoreFailures = append(slices.Clone(out.MoreFailures), facts.ExcerptFailureOffsets[out.OmittedText])
+		out.MoreFailures = append(slices.Clone(out.MoreFailures), reviewprovider.FirstJobLogFailure(facts.Excerpts[out.OmittedText]))
 		slices.Sort(out.MoreFailures)
 		out.Excerpts, out.OmittedText = out.Excerpts[1:], out.OmittedText+1
 	}

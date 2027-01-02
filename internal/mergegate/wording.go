@@ -62,7 +62,7 @@ func ciFailedText(proof reviewprovider.CIObservation) string {
 	case !onlyMachines:
 		return names + " failed"
 	case slices.ContainsFunc(failed, func(name string) bool { return !slices.Contains(noMachine, name) }):
-		return "GitHub had no machine for " + quoted(noMachine) + ", so " + names + " failed; rerun CI"
+		return names + " failed; GitHub had no machine for " + quoted(noMachine)
 	}
 	return "GitHub had no machine for " + names + ", so it never ran; rerun CI"
 }

@@ -126,14 +126,12 @@ func TestGitHubBodyReadLoopbackFailuresRemainTransportFailures(t *testing.T) {
 				}
 				if mode == "client-timeout" {
 					var failure *Error
-					if ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) || IsGitHubRequestDeadline(err) != (method == http.MethodGet) ||
+					if ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) || !IsGitHubRequestDeadline(err) ||
 						!errors.As(err, &failure) || failure.RetryableSourceRead() != (method == http.MethodGet) {
 						t.Fatal("individual deadline lost its local identity or existing preparation retry policy", err)
 					}
 				}
-				// The read dispatcher distinguishes its own timer. A publication
-				// keeps main's ordinary client timer and its transport error class.
-				if GitHubBackoffEligible(err) != (mode == "truncated-body" || method == http.MethodPost && mode == "client-timeout") {
+				if GitHubBackoffEligible(err) != (mode == "truncated-body") {
 					t.Fatal("local interruption and transport failure used the wrong backoff policy", mode, err)
 				}
 			})
@@ -229,7 +227,7 @@ func TestGitHubBodyReadTransportFailuresBeforeHeadersAndUnsentCancellation(t *te
 }
 
 func TestGitHubBodyReadCompleteMalformedAndOversizedResponsesStayInvalid(t *testing.T) {
-	for _, method := range []string{http.MethodGet, http.MethodPost} {
+	for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodPatch} {
 		for _, tc := range []struct{ name, body string }{
 			{"malformed-json", `{"value":`},
 			{"duplicate-json", `{"value":"PRIVATE_FIRST","value":"PRIVATE_SECOND"}`},
@@ -254,7 +252,7 @@ func TestGitHubBodyReadCompleteMalformedAndOversizedResponsesStayInvalid(t *test
 					Value string `json:"value"`
 				}{Value: "unchanged"}
 				err := g.requestJSON(t.Context(), method, "/PRIVATE_PATH", nil, nil, status, &dst)
-				assertGitHubBodyReadDiagnostic(t, err, "provider_invalid_response", status, method == http.MethodPost, server.URL)
+				assertGitHubBodyReadDiagnostic(t, err, "provider_invalid_response", status, method != http.MethodGet, server.URL)
 				if calls.Load() != 1 || len(g.cache) != 0 || dst.Value != "unchanged" {
 					t.Fatal("invalid completed response was retried, cached or partially decoded")
 				}
@@ -357,32 +355,30 @@ func TestAutomaticGitHubReadPreservesCancellation(t *testing.T) {
 	}
 }
 
-// Automatic read budgets must not extend a publication beyond its initiating
-// caller or turn a potentially delivered mutation into a read retry.
-func TestGitHubPublicationKeepsCallerDeadlineWithReadDispatchBudget(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		t.Error("unexpected live transport")
-	}))
+func TestGitHubWriteRetainsCallerDeadlineWithReadBudget(t *testing.T) {
+	lifetime, stop := context.WithCancel(t.Context())
+	defer stop()
+	collection, cancel := context.WithTimeout(lifetime, 5*time.Second)
+	defer cancel()
+	collection = WithGitHubDispatchBudget(collection, lifetime)
+	want, _ := collection.Deadline()
+	server := httptest.NewServer(http.NotFoundHandler())
 	defer server.Close()
-	g := testGitHub(server, "fixture")
+	g := testGitHub(server, "")
 	var calls atomic.Int64
 	g.httpClient.Transport = ciRoundTripper(func(r *http.Request) (*http.Response, error) {
 		calls.Add(1)
-		select {
-		case <-r.Context().Done():
-			return nil, r.Context().Err()
-		case <-time.After(time.Second):
-			return nil, errors.New("publication detached from caller")
+		got, ok := r.Context().Deadline()
+		if !ok || !got.Equal(want) {
+			t.Errorf("write deadline = %v, want caller deadline %v", got, want)
 		}
+		return &http.Response{StatusCode: http.StatusNoContent, Header: http.Header{}, Body: http.NoBody, Request: r}, nil
 	})
-	caller, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
-	defer cancel()
-	ctx := WithGitHubDispatchBudget(caller, t.Context())
-	var dst any
-	err := g.requestJSON(ctx, http.MethodPost, "/mutation", nil, []byte(`{"body":"fixture"}`), http.StatusCreated, &dst)
-	var failure *Error
-	if calls.Load() != 1 || !errors.Is(err, context.DeadlineExceeded) || IsGitHubRequestDeadline(err) ||
-		!errors.As(err, &failure) || !failure.OutcomeUnknown || failure.RetryableSourceRead() || GitHubBackoffEligible(err) {
-		t.Fatalf("publication did not retain its one uncertain caller-bound attempt: calls=%d error=%v", calls.Load(), err)
+	// A write may use its normal longer request limit, never a collector lifetime.
+	if err := g.requestJSON(collection, http.MethodPost, "/fixture", nil, nil, http.StatusNoContent, nil); err != nil {
+		t.Fatal(err)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("expected one request, got %d", calls.Load())
 	}
 }

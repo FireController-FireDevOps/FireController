@@ -9,6 +9,9 @@ import (
 	"time"
 )
 
+const historyReviewRow = `{"id":11,"body":"source\n<script>data</script>","state":"COMMENTED","commit_id":"cccccccccccccccccccccccccccccccccccccccc","user":{"id":7,"login":"reviewer","type":"Bot"},"submitted_at":"2026-10-01T01:02:03.123456789+13:00"}`
+const historyCommentRow = `{"id":12,"pull_request_review_id":11,"in_reply_to_id":10,"body":"reply\nsource","user":{"id":7,"login":"reviewer","type":"Bot"},"path":"internal/a.go","line":5,"start_line":4,"original_line":7,"original_start_line":6,"side":"RIGHT","start_side":"RIGHT","commit_id":"cccccccccccccccccccccccccccccccccccccccc","original_commit_id":"dddddddddddddddddddddddddddddddddddddddd","created_at":"2026-10-01T01:02:03.123456789+13:00","updated_at":"2026-10-02T01:02:03+13:00"}`
+
 type historyFactsCase struct {
 	resource string
 	facts    []byte
@@ -336,5 +339,26 @@ func TestValidateHistoryFactsPullMergeDisplayEnums(t *testing.T) {
 	before := string(pull.facts)
 	if ids, err := ValidateHistoryFacts("pull", pull.facts); err != nil || !reflect.DeepEqual(ids, pull.ids) || string(pull.facts) != before {
 		t.Fatal("omitted legacy display facts were refused or changed", err)
+	}
+}
+
+func TestValidateHistoryFactsAcceptsRESTAutoMerge(t *testing.T) {
+	pull := historyFactsCases(t)[0]
+	for _, tc := range []struct {
+		merge any
+		ok    bool
+	}{
+		{AutoMerge{Method: "squash", EnabledBy: "octo-cat"}, true},
+		{AutoMerge{Method: "merge", EnabledAt: "2026-12-11T08:00:00Z"}, true},
+		{AutoMerge{Method: "rebase", EnabledBy: "controller[bot]"}, true},
+		{AutoMerge{Method: "unknown", EnabledBy: "octo-cat"}, false},
+		{AutoMerge{Method: "squash", EnabledBy: "Display Name"}, false},
+		{AutoMerge{Method: "merge", EnabledBy: "octo-cat", EnabledAt: "unknown"}, false},
+		{map[string]any{"Method": "squash"}, false},
+	} {
+		facts := historyFactsMutate(t, pull, func(o map[string]any) { o["AutoMerge"] = tc.merge })
+		if _, err := ValidateHistoryFacts("pull", facts); (err == nil) != tc.ok {
+			t.Errorf("%s: %v", facts, err)
+		}
 	}
 }

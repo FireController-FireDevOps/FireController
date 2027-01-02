@@ -69,7 +69,8 @@ func (g *GitHub) ObserveScopedStackCI(ctx context.Context, original CIObservatio
 			break
 		}
 	}
-	if run.Event != "pull_request" || !scopedStackTerminal(run.Status, run.Conclusion) {
+	if run.Event != "pull_request" || !scopedStackTerminal(run.Status, run.Conclusion) ||
+		actions.comparisonWorkflowHeld(run.WorkflowID) {
 		return nil, nil
 	}
 	if !slices.ContainsFunc(results.Checks, func(check CICheckRun) bool {
@@ -103,10 +104,10 @@ func (g *GitHub) ObserveScopedStackCI(ctx context.Context, original CIObservatio
 		return nil, err
 	}
 	currentResults, err := g.CIResults(ctx, target.Repository, target.HeadSHA)
-	if err != nil || !sameCIResults(*results, currentResults) {
+	if err != nil || !sameCIResults(*results, actions.comparisonResults(currentResults)) {
 		return nil, err
 	}
-	currentActions, err := g.ActionsRunsForHead(ctx, target.Repository, target.RepositoryID, target.HeadSHA)
+	currentActions, err := g.ActionsRunsForComparison(ctx, target, target.HeadSHA)
 	if err != nil || !sameCIActions(*actions, currentActions) {
 		return nil, err
 	}
@@ -180,7 +181,7 @@ func scopedStackCIJobCheck(results CIResultInventory, attempt ActionsAttempt, ma
 }
 
 func scopedStackCICheckMatches(check CICheckRun, suiteID int64, head string) bool {
-	return check.Name == ScopedStackCIContext && check.AppID == scopedStackCIAppID && check.SuiteID == suiteID && check.HeadSHA == head &&
+	return !check.NameDisplayOnly && check.Name == ScopedStackCIContext && check.AppID == scopedStackCIAppID && check.SuiteID == suiteID && check.HeadSHA == head &&
 		scopedStackTerminal(check.Status, check.Conclusion)
 }
 

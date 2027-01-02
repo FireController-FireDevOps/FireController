@@ -35,7 +35,7 @@ func TestCIResultsTimeOrderIssuePreservesValidationAndErrorCode(t *testing.T) {
 			}
 			g, calls := ciFixtureServer(t, ciJSON(ciEnvelope([]map[string]any{row}, 1)), `[]`)
 			got, err := g.CIResults(t.Context(), "owner/repo", ciHead)
-			if mode == "skipped" {
+			if mode == "skipped" || mode == "cancelled" {
 				if err != nil || len(got.Checks) != 1 || got.Checks[0].Conclusion != mode || !got.Checks[0].CompletedAt.Before(got.Checks[0].StartedAt) || calls.Load() != 4 {
 					t.Fatal("supported terminal interval changed", got, err, calls.Load())
 				}

@@ -87,13 +87,17 @@ func (g *GitHub) namedWaitSnapshot(ctx context.Context, p namedWaitRequest) (CIO
 		// The attempt read fences only its selected suite. Re-read the
 		// bounded head inventory to detect a newer eligible suite without
 		// treating the separate reads as one atomic provider snapshot.
-		inventory, err := g.ActionsRunsForHead(ctx, p.target.Repository, p.target.RepositoryID, p.target.HeadSHA)
+		inventory, err := g.ActionsRunsForComparison(ctx, p.target, p.target.HeadSHA)
 		if err != nil {
 			return CIObservation{}, err
 		}
 		currentLatest, err := latestNamedWaitRuns(inventory, p.target)
 		if err != nil {
 			return CIObservation{}, err
+		}
+		// Preserve a current comparison hold even when the selected run is unchanged.
+		if inventory.comparisonWorkflowHeld(selected.WorkflowID) {
+			return CIObservation{}, nil
 		}
 		for _, run := range currentLatest.Runs {
 			if run.WorkflowID != selected.WorkflowID {
@@ -185,10 +189,11 @@ func (g *GitHub) headKeyedNamedWaitEvidence(ctx context.Context, o CIObservation
 	if err != nil {
 		return CIObservation{}, err
 	}
-	actions, err := g.ActionsRunsForHead(ctx, o.Target.Repository, o.Target.RepositoryID, o.Target.HeadSHA)
+	actions, err := g.ActionsRunsForComparison(ctx, o.Target, o.Target.HeadSHA)
 	if err != nil {
 		return CIObservation{}, err
 	}
+	results = actions.comparisonResults(results)
 	o.Results, o.Actions, o.Attempts = &results, &actions, nil
 	return o, nil
 }

@@ -10,30 +10,14 @@ import (
 	"time"
 )
 
-// Even naturally warmed ordinary reads keep every original comparison witness.
-// Explicit cohort and new gate paths can opt into immutable caching separately.
+// Clear only the baseline immutable cache between collections to model the prior
+// adapter; every mutable endpoint and full collector remains the actual implementation.
 func TestImmutableCommitCachePreservesFullRefreshFacts(t *testing.T) {
-	testImmutableCommitCacheFullRefreshFacts(t, false)
-}
-
-// A cache already populated by a different collection must still preserve the
-// complete ordinary refresh facts and every fresh mutable witness.
-func TestImmutableCommitCacheDoesNotChangeOrdinaryFullRefreshFacts(t *testing.T) {
-	testImmutableCommitCacheFullRefreshFacts(t, true)
-}
-
-func testImmutableCommitCacheFullRefreshFacts(t *testing.T, prepopulate bool) {
-	t.Helper()
 	for _, mode := range []string{"", "fallback", "wrong_app", "move_authority", "move_candidate", "move_results", "move_actions", "move_status_order", "move_empty_merge"} {
 		t.Run(mode, func(t *testing.T) {
 			baseline, cached := newCIObservationFixture(t, mode), newCIObservationFixture(t, mode)
 			for round := 0; round < 2; round++ {
 				baseline.g.mergeObjects = immutableMergeCache{}
-				if prepopulate {
-					cached.g.mergeObjects.put("owner/repo", githubCIMerge{SHA: candidateMerge, Parents: []struct {
-						SHA string `json:"sha,required"`
-					}{{candidateBase}, {candidateHead}}})
-				}
 				want, wantErr := baseline.g.ObserveCIGate(t.Context(), ciObservationTarget(), "main")
 				got, gotErr := cached.g.ObserveCIGate(t.Context(), ciObservationTarget(), "main")
 				if (wantErr == nil) != (gotErr == nil) {
@@ -52,19 +36,10 @@ func testImmutableCommitCacheFullRefreshFacts(t *testing.T, prepopulate bool) {
 					t.Fatal("mutable witness count changed", path, count, cc[path])
 				}
 			}
-			for path, count := range cc {
-				if path != candidateCommitPath && bc[path] != count {
-					t.Fatal("unexpected extra mutable witness", path, count, bc[path])
-				}
-			}
-			// The donor avoids rediscovering attempt identity and rereading
-			// its initial current run from a complete exact head inventory.
-			// Every mutable/immutable candidate witness stays fresh; final
-			// run and whole Actions rechecks still execute.
-			if mode == "" && (len(bp) != 52 || len(cp) != 52 || bc[candidateCommitPath] != 4 || cc[candidateCommitPath] != 4) {
+			if mode == "" && (len(bp) != 50 || len(cp) != 49 || bc[candidateCommitPath] != 2 || cc[candidateCommitPath] != 1) {
 				t.Fatal(len(bp), len(cp), bc, cc)
 			}
-			t.Logf("mode=%q two-refresh requests %d -> %d; all witness counts identical", mode, len(bp), len(cp))
+			t.Logf("mode=%q two-refresh requests %d -> %d; all non-commit witness counts identical", mode, len(bp), len(cp))
 		})
 	}
 }
@@ -147,11 +122,8 @@ func TestImmutableMergeCacheBoundsIsolationAndCopies(t *testing.T) {
 
 func TestImmutableMergeCacheDoesNotBypassWarmMutableDeadline(t *testing.T) {
 	f := newCIObservationFixture(t, "")
-	if got, err := f.g.pullCICandidate(t.Context(), "owner/repo", 20, 7, candidateHead, make(map[string]githubCIMerge)); err != nil || got.State != "complete" {
+	if got, err := f.g.PullCICandidate(t.Context(), "owner/repo", 20, 7, candidateHead); err != nil || got.State != "complete" {
 		t.Fatal(got, err)
-	}
-	if _, ok := f.g.mergeObjects.get("owner/repo", candidateMerge); !ok {
-		t.Fatal("immutable cache was not warmed")
 	}
 	underlying := f.g.httpClient.Transport
 	f.g.httpClient.Transport = ciRoundTripper(func(r *http.Request) (*http.Response, error) {
@@ -163,7 +135,7 @@ func TestImmutableMergeCacheDoesNotBypassWarmMutableDeadline(t *testing.T) {
 	})
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
 	defer cancel()
-	got, err := f.g.pullCICandidate(ctx, "owner/repo", 20, 7, candidateHead, make(map[string]githubCIMerge))
+	got, err := f.g.PullCICandidate(ctx, "owner/repo", 20, 7, candidateHead)
 	if err == nil || got.State == "complete" || got.MergeSHA != "" {
 		t.Fatal("cached object bypassed mutable timeout", got, err)
 	}

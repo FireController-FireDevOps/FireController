@@ -72,6 +72,29 @@ func (g *GitHub) RetargetPull(ctx context.Context, repository string, number int
 	return pull, nil
 }
 
+// BranchHead reads one branch's current commit.
+func (g *GitHub) BranchHead(ctx context.Context, repository, branch string) (string, error) {
+	if !validRepositorySelector(repository) || !validRequiredBranch(branch) {
+		return "", invalidSelector()
+	}
+	var raw struct {
+		Name   string `json:"name"`
+		Commit struct {
+			SHA string `json:"sha"`
+		} `json:"commit"`
+	}
+	if err := g.getJSON(ctx, "/repos/"+repository+"/branches/"+url.PathEscape(branch), nil, &raw); err != nil {
+		return "", err
+	}
+	if raw.Name != branch || !validSHA(raw.Commit.SHA) {
+		return "", invalidResponse(false, http.StatusOK)
+	}
+	if err := ctx.Err(); err != nil {
+		return "", providerTransportError(ctx, err, false)
+	}
+	return raw.Commit.SHA, nil
+}
+
 // RepositoryPushAllowed reports whether this credential may push to the
 // repository, from GitHub's permissions on the repository read.
 func (g *GitHub) RepositoryPushAllowed(ctx context.Context, id int64) (string, bool, error) {

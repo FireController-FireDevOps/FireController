@@ -94,8 +94,8 @@ func validHistoryPull(p Pull) bool {
 }
 
 // Unlike provider wire decoding, retained facts have an exact, fully emitted
-// field set except explicitly optional Pull display facts added after legacy
-// captures. Missing facts stay unknown; aliases and unknown fields are refused.
+// field set except explicitly optional Pull display facts: those added after
+// legacy captures, and the auto-merge time that REST reads lack. Missing facts stay unknown; aliases and unknown fields are refused.
 func historyFactShape(data []byte, t reflect.Type) bool {
 	if t.Kind() == reflect.Pointer {
 		if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
@@ -124,7 +124,7 @@ func historyFactShape(data []byte, t reflect.Type) bool {
 	for i := 0; i < t.NumField(); i++ {
 		field := t.Field(i)
 		raw, ok := fields[field.Name]
-		if !ok && t == reflect.TypeOf(Pull{}) && strings.Contains(field.Tag.Get("json"), "omitempty") {
+		if !ok && (t == reflect.TypeOf(Pull{}) || t == reflect.TypeOf(AutoMerge{})) && strings.Contains(field.Tag.Get("json"), "omitempty") {
 			continue
 		}
 		if !ok || !historyFactShape(raw, field.Type) {
@@ -140,6 +140,28 @@ func historyFactShape(data []byte, t reflect.Type) bool {
 }
 
 func validPullDisplayMetadata(p Pull) bool {
+	// Retained auto-merge metadata is display-only. Apply the same
+	// accepted values as provider normalization, including a missing actor
+	// in the paired read and a missing timestamp in REST.
+	if a := p.AutoMerge; a != nil {
+		switch a.Method {
+		case "merge", "squash", "rebase":
+		default:
+			return false
+		}
+		if a.EnabledBy != "" && !validLogin(a.EnabledBy) {
+			return false
+		}
+		if a.EnabledAt != "" {
+			if len(a.EnabledAt) > 64 {
+				return false
+			}
+			if _, err := time.Parse(time.RFC3339Nano, a.EnabledAt); err != nil {
+				return false
+			}
+		}
+	}
+
 	switch p.Mergeability {
 	case "", "unknown", "mergeable", "conflicting":
 	default:
@@ -163,6 +185,14 @@ func validPullDisplayMetadata(p Pull) bool {
 			return false
 		}
 		if _, err := time.Parse(time.RFC3339Nano, p.MergedAt); err != nil {
+			return false
+		}
+	}
+	if p.ClosedAt != "" {
+		if p.Merged || p.State != "closed" || len(p.ClosedAt) > 64 {
+			return false
+		}
+		if _, err := time.Parse(time.RFC3339Nano, p.ClosedAt); err != nil {
 			return false
 		}
 	}

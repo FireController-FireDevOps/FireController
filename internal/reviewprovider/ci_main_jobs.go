@@ -95,7 +95,7 @@ func (g *GitHub) ObserveCIGateWithMainJobs(ctx context.Context, target CITarget,
 	}
 	bound := make(map[[3]int64]bool)
 	for i, inventory := range inventories {
-		current, readErr := g.ActionsRunsForHead(ctx, inventory.Repository, inventory.RepositoryID, inventory.HeadSHA)
+		current, readErr := g.ActionsRunsForComparison(ctx, target, inventory.HeadSHA)
 		if readErr != nil {
 			return o, failures, &CIWorkflowAttentionError{Cause: readErr}
 		}
@@ -176,7 +176,7 @@ func (g *GitHub) collectCurrentCIMainJobs(ctx context.Context, o CIObservation, 
 	headWorkflows := map[int64]bool{}
 	inventories := []ActionsHeadInventory{*o.Actions}
 	if o.Actions.HeadSHA != target.HeadSHA {
-		head, readErr := g.ActionsRunsForHead(ctx, target.Repository, target.RepositoryID, target.HeadSHA)
+		head, readErr := g.ActionsRunsForComparison(ctx, target, target.HeadSHA)
 		if readErr != nil {
 			return rows, inventories, attempts, &CIWorkflowAttentionError{Cause: readErr}
 		}
@@ -237,7 +237,7 @@ func projectCIMainJob(run ActionsHeadRun, attempt ActionsAttempt, selector CIMai
 	}
 	var exact ActionsJob
 	for _, job := range attempt.Jobs {
-		if job.Name != selector.Name {
+		if job.NameDisplayOnly || job.Name != selector.Name {
 			continue
 		}
 		if exact.ID != 0 {

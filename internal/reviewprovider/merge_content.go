@@ -9,9 +9,8 @@ import (
 )
 
 type githubCompareBases struct {
-	Status     string `json:"status,required"`
-	AheadBy    int64  `json:"ahead_by,required"`
-	BehindBy   int64  `json:"behind_by,required"`
+	AheadBy    int64 `json:"ahead_by,required"`
+	BehindBy   int64 `json:"behind_by,required"`
 	BaseCommit struct {
 		SHA    string `json:"sha,required"`
 		Commit struct {
@@ -34,15 +33,14 @@ var sameMergeContents = struct {
 // provably the comparison a fresh test merge on the live base would be. GitHub
 // can keep the older merge after a base moves without changing its content,
 // for example when a stacked PR is retargeted onto main just as its parent's
-// merge commit lands there. The earlier and live base trees must match, and
-// both comparisons must have identical three-way merge inputs. Endpoint
-// comparisons in the same ancestor direction suffice. Otherwise both must
-// report the same merge base M, with a count proof that M is unique: for each
-// base B beyond M, compare M...B and require its positive ahead count to
-// equal the behind count of B...head. M is an ancestor of B and head, so
-// equality shows every ancestor of B outside M is absent from head. No other
-// best common ancestor can remain, even in a criss-cross history.
-// Anything less answers false. Exact commit facts are remembered.
+// merge commit lands there. The proof: the earlier and the live base commits
+// have the same tree, and the head has the same single merge base with each, so
+// a three-way merge has identical inputs. GitHub's compare names one merge base
+// even when crossed merges leave several, so a base that has commits the head
+// lacks must have exactly as many that the merge base lacks: then everything it
+// shares with the head is in that merge base's history. When the head already
+// contains both bases, both merges are the head itself. Anything else answers
+// false. The answer for exact commits never changes, so it is remembered.
 func (g *GitHub) SameMergeContent(ctx context.Context, c CICandidate) (bool, error) {
 	if ctx == nil {
 		return false, invalidSelector()
@@ -61,73 +59,42 @@ func (g *GitHub) SameMergeContent(ctx context.Context, c CICandidate) (bool, err
 	known, ok := sameMergeContents.known[key]
 	sameMergeContents.Unlock()
 	if ok {
-		if ctx.Err() != nil {
-			return false, providerTransportError(ctx, nil, false)
-		}
 		return known, nil
 	}
-	read := func(base, head string) (githubCompareBases, error) {
-		var raw githubCompareBases
-		// One commit per page keeps the body small; the base commit, merge
-		// base and total ahead/behind counts do not depend on the page.
+	compare := func(base, head string) (raw githubCompareBases, err error) {
+		// One commit per page keeps the body small; the base commit and the
+		// merge base do not depend on the page.
 		if err := g.getJSON(ctx, "/repos/"+c.Repository+"/compare/"+base+"..."+head, url.Values{"per_page": {"1"}}, &raw); err != nil {
 			return raw, err
 		}
-		if raw.BaseCommit.SHA != base || !lowerCISHA(raw.BaseCommit.Commit.Tree.SHA) || !lowerCISHA(raw.MergeBaseCommit.SHA) ||
-			raw.AheadBy < 0 || raw.BehindBy < 0 {
+		if raw.BaseCommit.SHA != base || !lowerCISHA(raw.BaseCommit.Commit.Tree.SHA) || !lowerCISHA(raw.MergeBaseCommit.SHA) || raw.AheadBy < 0 || raw.BehindBy < 0 {
 			return raw, invalidResponse(false, http.StatusOK)
 		}
 		return raw, nil
 	}
-	direction := func(raw githubCompareBases, base, head string) int {
-		switch {
-		case raw.MergeBaseCommit.SHA == base && raw.Status == "ahead" && raw.AheadBy > 0 && raw.BehindBy == 0:
-			return 1 // base is an ancestor of head
-		case raw.MergeBaseCommit.SHA == head && raw.Status == "behind" && raw.AheadBy == 0 && raw.BehindBy > 0:
-			return -1 // head is an ancestor of base
-		}
-		return 0
-	}
-	old, err := read(m.MergeBaseParentSHA, c.HeadSHA)
+	old, err := compare(m.MergeBaseParentSHA, c.HeadSHA)
 	if err != nil {
 		return false, err
 	}
-	live, err := read(m.LiveBaseSHA, c.HeadSHA)
+	live, err := compare(m.LiveBaseSHA, c.HeadSHA)
 	if err != nil {
 		return false, err
 	}
-	same := false
-	if old.BaseCommit.Commit.Tree.SHA == live.BaseCommit.Commit.Tree.SHA {
-		oldDirection := direction(old, m.MergeBaseParentSHA, c.HeadSHA)
-		liveDirection := direction(live, m.LiveBaseSHA, c.HeadSHA)
-		if oldDirection != 0 && oldDirection == liveDirection {
-			same = true
-		} else if common := old.MergeBaseCommit.SHA; common == live.MergeBaseCommit.SHA && common != c.HeadSHA &&
-			old.AheadBy > 0 && old.AheadBy == live.AheadBy {
-			uniqueBase := func(raw githubCompareBases, base string) (bool, error) {
-				if base == common {
-					return direction(raw, base, c.HeadSHA) == 1, nil
-				}
-				if raw.Status != "diverged" || raw.AheadBy <= 0 || raw.BehindBy <= 0 {
-					return false, nil
-				}
-				proof, err := read(common, base)
-				return err == nil && direction(proof, common, base) == 1 && proof.AheadBy == raw.BehindBy, err
-			}
-			oldUnique, err := uniqueBase(old, m.MergeBaseParentSHA)
-			if err != nil {
-				return false, err
-			}
-			if oldUnique {
-				same, err = uniqueBase(live, m.LiveBaseSHA)
-				if err != nil {
-					return false, err
-				}
-			}
-		}
+	mergeBase := old.MergeBaseCommit.SHA
+	same := old.BaseCommit.Commit.Tree.SHA == live.BaseCommit.Commit.Tree.SHA && mergeBase == live.MergeBaseCommit.SHA
+	if old.BaseCommit.Commit.Tree.SHA == live.BaseCommit.Commit.Tree.SHA && mergeBase == m.MergeBaseParentSHA && live.MergeBaseCommit.SHA == m.LiveBaseSHA {
+		same = true
+		mergeBase = c.HeadSHA
 	}
-	if ctx.Err() != nil {
-		return false, providerTransportError(ctx, nil, false)
+	for base, toHead := range map[string]githubCompareBases{m.MergeBaseParentSHA: old, m.LiveBaseSHA: live} {
+		if !same || base == mergeBase || mergeBase == c.HeadSHA {
+			continue // an end of the comparison is its only merge base
+		}
+		fromMergeBase, err := compare(mergeBase, base)
+		if err != nil {
+			return false, err
+		}
+		same = fromMergeBase.MergeBaseCommit.SHA == mergeBase && fromMergeBase.BehindBy == 0 && fromMergeBase.AheadBy == toHead.BehindBy
 	}
 	sameMergeContents.Lock()
 	if len(sameMergeContents.known) >= 1024 {

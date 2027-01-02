@@ -66,7 +66,8 @@ func namedWaitNativeFacts(o CIObservation, p namedWaitRequest) (namedWaitNative,
 			break
 		}
 	}
-	if z.run.ID != p.run || z.run.RunAttempt != p.attempt || z.run.Event != "pull_request" || !z.run.attributesNamedPull(p.target) {
+	if z.run.ID != p.run || z.run.RunAttempt != p.attempt || z.run.Event != "pull_request" || !z.run.attributesNamedPull(p.target) ||
+		o.Actions.comparisonWorkflowHeld(z.run.WorkflowID) {
 		return z, false
 	}
 	var owned ActionsAttempt
@@ -83,6 +84,11 @@ func namedWaitNativeFacts(o CIObservation, p namedWaitRequest) (namedWaitNative,
 	jobs := 0
 	for _, j := range owned.Jobs {
 		if j.Name == p.selector.Name {
+			// A matching display label is not exact job-name evidence.
+			// Refuse it rather than discarding an ambiguous match.
+			if j.NameDisplayOnly {
+				return z, false
+			}
 			z.job = j
 			jobs++
 		}
@@ -98,7 +104,7 @@ func namedWaitNativeFacts(o CIObservation, p namedWaitRequest) (namedWaitNative,
 		}
 	}
 	if checks != 1 || z.check.SuiteID != z.run.CheckSuiteID || z.check.AppID != p.checkApp ||
-		z.check.Name != p.checkName || z.check.HeadSHA != p.target.HeadSHA || z.check.Status != z.job.Status ||
+		z.check.NameDisplayOnly || z.check.Name != p.checkName || z.check.HeadSHA != p.target.HeadSHA || z.check.Status != z.job.Status ||
 		z.check.Conclusion != z.job.Conclusion || !validCIStateFacts(z.check.Status, z.check.Conclusion, z.check.StartedAt, z.check.CompletedAt) {
 		return z, false
 	}

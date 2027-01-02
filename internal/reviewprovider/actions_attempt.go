@@ -14,18 +14,17 @@ import (
 )
 
 type ActionsJob struct {
-	ID           int64     `json:"id"`
-	CheckRunID   int64     `json:"check_run_id"`
-	Name         string    `json:"name"`
-	IdentityName string    `json:"-"`
-	HeadSHA      string    `json:"head_sha"`
-	Status       string    `json:"status"`
-	Conclusion   string    `json:"conclusion"`
-	StartedAt    time.Time `json:"started_at"`
-	CompletedAt  time.Time `json:"completed_at"`
-	// StackComparison is transient evidence for a direct stack-watch read.
-	// Retained ordinary proofs do not yet include this later watch contract.
-	StackComparison string `json:"-"`
+	ID         int64  `json:"id"`
+	CheckRunID int64  `json:"check_run_id"`
+	Name       string `json:"name"`
+	// NameDisplayOnly marks a bounded or normalized label, not an exact provider name.
+	NameDisplayOnly bool      `json:"name_display_only,omitempty"`
+	HeadSHA         string    `json:"head_sha"`
+	Status          string    `json:"status"`
+	Conclusion      string    `json:"conclusion"`
+	StartedAt       time.Time `json:"started_at"`
+	CompletedAt     time.Time `json:"completed_at"`
+	StackComparison string    `json:"stack_comparison,omitempty"`
 	// NoRunner: GitHub canceled the job before any machine took it.
 	NoRunner bool `json:"-"`
 }
@@ -50,18 +49,18 @@ type ActionsAttempt struct {
 	Jobs         []ActionsJob `json:"jobs"`
 }
 
-// JobsWithoutMachine names jobs GitHub never gave a machine when those are
-// the only observed reason the attempt did not pass. A failed job is not
-// evidence of runner admission failure, even if its name or timing resembles
-// an aggregate gate: this inventory cannot identify the actual workflow logic.
+// JobsWithoutMachine names the jobs GitHub never gave a machine when they are
+// the only reason the attempt did not pass. A job's timing does not prove it
+// merely summarized other jobs; any failed job leaves the cause unqualified.
 func (a ActionsAttempt) JobsWithoutMachine() []string {
 	var names []string
 	for _, job := range a.Jobs {
 		switch {
 		case job.NoRunner:
 			names = append(names, job.Name)
-		case job.Conclusion == "skipped", job.Conclusion == "success", job.Conclusion == "neutral":
+		case job.Conclusion == "skipped":
 			continue
+		case job.Conclusion == "success" || job.Conclusion == "neutral":
 		default:
 			return nil
 		}
@@ -71,6 +70,7 @@ func (a ActionsAttempt) JobsWithoutMachine() []string {
 
 type githubActionsRun struct {
 	pullRequests json.RawMessage
+	DisplayTitle string  `json:"display_title"`
 	ID           int64   `json:"id,required"`
 	HeadSHA      string  `json:"head_sha,required"`
 	HeadBranch   *string `json:"head_branch"`
@@ -197,6 +197,7 @@ func actionsState(status string, conclusion *string) (string, bool) {
 func actionsTime(value string) (time.Time, bool) {
 	instant, err := time.Parse(time.RFC3339Nano, value)
 	instant = instant.UTC()
+	// An offset can carry a valid year out of the range that can be stored.
 	return instant, err == nil && !instant.IsZero() && instant.Year() >= 0 && instant.Year() <= 9999
 }
 
@@ -442,24 +443,27 @@ func (g *GitHub) actionsJobPages(ctx context.Context, path, repository string, r
 	return nil, invalidResponse(false, http.StatusOK)
 }
 
+// emptySteps reports a steps array that is present and empty.
+func emptySteps(data json.RawMessage) bool {
+	var steps []json.RawMessage
+	return json.Unmarshal(data, &steps) == nil && steps != nil && len(steps) == 0
+}
+
 func normalizeActionsJob(raw githubActionsJob, repository string, run githubActionsRun, diagnostic bool) (ActionsJob, bool) {
-	// The ordinary inventory retains exact job identity, not a bounded display
-	// label that could alias a different provider name. Until the display and
-	// persisted proof contracts move together, overlong raw names fail closed.
-	job := ActionsJob{ID: raw.ID, Name: raw.Name, HeadSHA: raw.HeadSHA, Status: raw.Status}
+	label := boundedCheckName(raw.Name)
+	job := ActionsJob{ID: raw.ID, Name: label, NameDisplayOnly: label != raw.Name, HeadSHA: raw.HeadSHA, Status: raw.Status}
+	raw.Name = label
 	conclusion, valid := actionsState(raw.Status, raw.Conclusion)
 	if !valid || raw.ID <= 0 || raw.RunID != run.ID || raw.RunAttempt != nil && *raw.RunAttempt != run.RunAttempt || raw.HeadSHA != run.HeadSHA || !validPlainText(raw.Name, 255) || strings.TrimSpace(raw.Name) == "" {
 		return ActionsJob{}, false
 	}
 	job.Conclusion = conclusion
-	var steps []json.RawMessage
-	job.NoRunner = conclusion == "cancelled" && (raw.RunnerID == nil || *raw.RunnerID == 0) &&
-		json.Unmarshal(raw.Steps, &steps) == nil && steps != nil && len(steps) == 0
+	job.NoRunner = conclusion == "cancelled" && (raw.RunnerID == nil || *raw.RunnerID == 0) && emptySteps(raw.Steps)
 	if diagnostic {
-		job.IdentityName = raw.Name
 		if job.Name, valid = NormalizeActionsDiagnosticJobLabel(job.Name); !valid {
 			return ActionsJob{}, false
 		}
+		job.NameDisplayOnly = job.NameDisplayOnly || job.Name != raw.Name
 	}
 	prefix := githubAPIURL + "/repos/" + repository + "/check-runs/"
 	if !strings.HasPrefix(raw.CheckRunURL, prefix) {
@@ -481,11 +485,7 @@ func normalizeActionsJob(raw githubActionsJob, repository string, run githubActi
 	if raw.CompletedAt != nil {
 		var ok bool
 		job.CompletedAt, ok = actionsTime(*raw.CompletedAt)
-		// The exact diagnostic reports provider timestamps as observations,
-		// not elapsed duration or a CI decision. Preserve the cancelled
-		// synthetic start accepted by that diagnostic's public client only.
-		diagnosticCancellation := diagnostic && raw.Status == "completed" && conclusion == "cancelled"
-		if !ok || !diagnosticCancellation && !validCIInterval(raw.Status, conclusion, job.StartedAt, job.CompletedAt) {
+		if !ok || !validCIInterval(raw.Status, conclusion, job.StartedAt, job.CompletedAt) {
 			return ActionsJob{}, false
 		}
 	}
