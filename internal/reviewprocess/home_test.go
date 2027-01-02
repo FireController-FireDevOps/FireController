@@ -371,6 +371,27 @@ func TestIsolatedHomeTreatsObservedSharedLoginLinksAsReadOnly(t *testing.T) {
 // A rate-limited run can rotate its login before exiting non-zero: that new
 // login must still reach the shared home. A run that leaves a logged-out or
 // emptied login must not replace the good one, whatever its exit code.
+func TestLoginStillHeldPreservesNumericAndBooleanFields(t *testing.T) {
+	for _, tc := range []struct {
+		name, before, after string
+		want                bool
+	}{
+		{"changed values", `{"count":1,"enabled":true}`, `{"count":2,"enabled":false}`, true},
+		{"missing number", `{"count":1,"enabled":true}`, `{"enabled":true}`, false},
+		{"missing boolean", `{"count":1,"enabled":false}`, `{"count":1}`, false},
+		{"number changed type", `{"count":1}`, `{"count":"1"}`, false},
+		{"boolean changed type", `{"enabled":true}`, `{"enabled":1}`, false},
+		{"nested scalar changed", `{"items":[{"count":1,"enabled":false}]}`, `{"items":[{"count":0,"enabled":true}]}`, true},
+		{"nested scalar missing", `{"items":[{"count":1,"enabled":false}]}`, `{"items":[{"count":1}]}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := loginStillHeld([]byte(tc.before), []byte(tc.after)); got != tc.want {
+				t.Fatalf("scalar field preservation = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestLoginStillHeldPreservesArrayFields(t *testing.T) {
 	for _, tc := range []struct {
 		name, before, after string

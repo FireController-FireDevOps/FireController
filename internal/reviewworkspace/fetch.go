@@ -113,7 +113,7 @@ func (m *Manager) Fetch(ctx context.Context, repositoryID int64, canonicalReposi
 		}
 	}
 	gitDir := "--git-dir=" + cache
-	bare, verifyErr := m.fetchOutput(operationCtx, cache, token, gitDir, "rev-parse", "--is-bare-repository")
+	bare, verifyErr := m.fetchOutput(operationCtx, cache, "", gitDir, "rev-parse", "--is-bare-repository")
 	if verifyErr != nil || bare != "true" {
 		return errMaterialize
 	}
