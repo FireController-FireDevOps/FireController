@@ -57,25 +57,10 @@ jobs:
             echo "PR #$PULL conflicts with its new base \`$BASE_REF\` and no CI ran on it. Resolve the conflict and push the head to start fresh CI." >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
-          # A reopen or ready event can already have qualified the new base.
-          base_sha="$(jq -r '.base.sha // empty' <<<"$pr")"
-          if [[ "$base_sha" =~ ^[a-f0-9]{40}$ && "$head" =~ ^[a-f0-9]{40}$ ]]; then
-            # Use the public run list without granting this notice more token permissions.
-            for page in {1..10}; do
-              if ! runs="$(curl -fsS --max-time 15 "https://api.github.com/repos/$GH_REPO/actions/workflows/ci.yml/runs?event=pull_request&head_sha=$head&status=success&per_page=100&page=$page")"; then
-                echo "::error::PR #$PULL could not check CI qualification. Retry this notice when GitHub is available."
-                echo "PR #$PULL could not check CI qualification. Retry this notice when GitHub is available or push the head to run fresh CI." >> "$GITHUB_STEP_SUMMARY"
-                exit 1
-              fi
-              if jq -e --argjson n "$PULL" --arg ref "$base_ref" --arg base "$base_sha" --arg head "$head" '
-                any(.workflow_runs[] | select(.conclusion == "success" and .head_sha == $head) | .pull_requests[]?;
-                  .number == $n and .head.sha == $head and .base.ref == $ref and .base.sha == $base)' <<<"$runs" >/dev/null; then
-                echo "CI passed on this exact comparison." >> "$GITHUB_STEP_SUMMARY"
-                exit 0
-              fi
-              if jq -e '.workflow_runs | length < 100' <<<"$runs" >/dev/null; then break; fi
-            done
-          fi
-          echo "::error::No CI ran for PR #$PULL on its new base $BASE_REF. Push the head (for example merge $BASE_REF into it) to start fresh CI."
-          echo "No CI ran for PR #$PULL on its new base \`$BASE_REF\`. Rerunning a workflow keeps its original comparison. Push the head (for example merge \`$BASE_REF\` into it) to start fresh CI." >> "$GITHUB_STEP_SUMMARY"
+          # The run list's PR associations may reflect current PR metadata rather
+          # than the comparison an earlier workflow actually tested. This notice
+          # has no exact run-owned comparison proof, so keep the alert instead
+          # of treating those associations as a successful verification.
+          echo "::error::Fresh CI qualification has not been established for PR #$PULL on its new base $BASE_REF. Push the head (for example merge $BASE_REF into it) to start fresh CI."
+          echo "Fresh CI qualification has not been established for PR #$PULL on its new base \`$BASE_REF\`. Rerunning a workflow keeps its original comparison. Push the head (for example merge \`$BASE_REF\` into it) to start fresh CI." >> "$GITHUB_STEP_SUMMARY"
           exit 1
