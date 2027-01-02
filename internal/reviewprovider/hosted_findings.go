@@ -477,7 +477,7 @@ func (d *findingDecoder) inline(root ReviewComment) {
 		// Inline identity comes from GitHub's structured comment fields and the
 		// provider fingerprints before the footer. Later provider edits are retained
 		// raw but never supply findings; a visible marker there stays unsupported.
-		if after && !pending && l.footer {
+		if after && !pending && blockquotes == 0 && l.footer {
 			// Only this accepted boundary puts any open block in later edits.
 			sound = true
 			for _, rest := range lines[i+1:] {
