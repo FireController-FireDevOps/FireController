@@ -913,7 +913,7 @@ func TestRecoveryKeepsAnInterruptedCaptureIncomplete(t *testing.T) {
 	if n := cliCount(t, f.store, `SELECT count(*) FROM review_execution_evidence WHERE attempt_id=?`, attempt.ID); n != 1 {
 		t.Fatalf("recovery recorded %d evidence rows, want 1", n)
 	}
-	if n := cliCount(t, f.store, `SELECT count(*) FROM review_execution_evidence WHERE attempt_id=? AND json_extract(body_json,'$.capture.complete')=1`, attempt.ID); n != 0 {
-		t.Fatal("recovery credited an interrupted run")
+	if n := cliCount(t, f.store, `SELECT count(*) FROM review_execution_evidence WHERE attempt_id=? AND json_type(body_json,'$.capture.review.Complete')='false'`, attempt.ID); n != 1 {
+		t.Fatal("recovery did not retain exactly one incomplete interrupted capture")
 	}
 }

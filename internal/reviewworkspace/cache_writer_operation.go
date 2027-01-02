@@ -9,6 +9,11 @@ import (
 // because the command was a best-effort pin update.
 var errCacheWriterUnproven = errors.New("review cache writer custody is unproven")
 
+// IsCacheWriterUnproven classifies the existing hold for operator diagnostics only.
+func IsCacheWriterUnproven(err error) bool {
+	return errors.Is(err, errCacheWriterUnproven)
+}
+
 func (m *Manager) requireCacheWriterAvailable(repositoryID int64) error {
 	hold, err := m.readCacheWriterHold(repositoryID)
 	if err != nil || !cacheWriterMayReuse(hold) {

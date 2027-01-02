@@ -6,6 +6,24 @@ import (
 	"testing"
 )
 
+func TestIsCacheWriterUnprovenDiagnostic(t *testing.T) {
+	ordinary := errors.New("ordinary command result")
+	for _, tc := range []struct {
+		err  error
+		want bool
+	}{
+		{nil, false},
+		{ordinary, false},
+		{errCacheWriterUnproven, true},
+		{errors.Join(errCacheWriterUnproven, ordinary), true},
+		{errors.New(errCacheWriterUnproven.Error()), false},
+	} {
+		if got := IsCacheWriterUnproven(tc.err); got != tc.want {
+			t.Fatalf("cache diagnostic = %v, want %v", got, tc.want)
+		}
+	}
+}
+
 func TestRetainedCacheWriterRequiresDurableBeginAndPositiveSettlement(t *testing.T) {
 	ordinary := errors.New("ordinary command result")
 	metadata := errors.New("metadata unavailable")
