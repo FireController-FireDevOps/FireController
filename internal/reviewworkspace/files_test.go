@@ -436,11 +436,15 @@ func TestQualifyChangedFileCoverageIgnoresUnclaimedBinaryPaths(t *testing.T) {
 	f := newFixture(t)
 	git(t, f.git, f.source, "switch", "candidate")
 	write(t, filepath.Join(f.source, "image.png"), "\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00binary", 0o600)
+	if err := os.Mkdir(filepath.Join(f.source, "assets"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(f.source, "assets", "image.png"), "\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00nested", 0o600)
 	write(t, filepath.Join(f.source, "notes.md"), "text change\n", 0o600)
 	commitChangedFiles(t, &f)
 	w := prepare(t, f, "binary_coverage")
 	raw, err := f.manager.ChangedFiles(t.Context(), w)
-	if err != nil || !slices.Equal(raw, []string{"base-only.txt", "image.png", "notes.md", "source.txt"}) {
+	if err != nil || !slices.Equal(raw, []string{"assets/image.png", "base-only.txt", "image.png", "notes.md", "source.txt"}) {
 		t.Fatal(raw, err)
 	}
 	for _, tc := range []struct {
