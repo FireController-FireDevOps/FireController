@@ -1116,6 +1116,27 @@ printf '%%s' %s`, fixtureShellQuote(started), fixtureShellQuote(release), fixtur
 	}
 }
 
+func TestCompletedUsageObservationOnlyRecordsRefusal(t *testing.T) {
+	key := workspaceKey{repositoryCanonical: "owner/repo"}
+	observation := &usageRefusalObservation{key: key, repository: "owner/repo", organization: "owner"}
+	for _, tc := range []struct {
+		name      string
+		remaining int64
+		refused   uint64
+	}{
+		{"ordinary allowance", 1, 0},
+		{"ordinary exhausted allowance", 0, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := Runner{permits: map[workspaceKey]*usagePermit{}, usageGeneration: map[workspaceKey]uint64{}, refusedAt: map[string]uint64{}}
+			r.observeCompletedRefusal(observation, 1, 0, []byte(usageJSON("owner/repo", "owner", tc.remaining, 4, 0, 10)))
+			if len(r.permits) != 0 || r.refusedAt[key.repositoryCanonical] != tc.refused {
+				t.Fatal("completed output changed more than refusal bookkeeping")
+			}
+		})
+	}
+}
+
 func TestExplicitRefusalBookkeepingNeverGrantsPermit(t *testing.T) {
 	key := workspaceKey{repositoryCanonical: "owner/repo"}
 	r := Runner{permits: map[workspaceKey]*usagePermit{}, usageGeneration: map[workspaceKey]uint64{}, refusedAt: map[string]uint64{}}
