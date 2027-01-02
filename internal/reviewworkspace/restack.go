@@ -131,7 +131,12 @@ func (m *Manager) restackFrom(ctx context.Context, token, cache, remote string, 
 	}
 	contained := false
 	var conflicted []string
-	if _, err = git("", "merge", "--quiet", "--no-edit", "-m", message, r.NewBase); err != nil {
+	mergeArgs := []string{"merge", "--quiet", "--no-edit"}
+	if r.Message != "" {
+		mergeArgs = append(mergeArgs, "--no-ff")
+	}
+	mergeArgs = append(mergeArgs, "-m", message, r.NewBase)
+	if _, err = git("", mergeArgs...); err != nil {
 		conflicts, _ := git("", "diff", "--name-only", "--diff-filter=U")
 		_, _ = git("", "merge", "--abort")
 		for _, f := range strings.Split(conflicts, "\n") {
