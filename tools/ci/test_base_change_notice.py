@@ -13,7 +13,7 @@ WORKFLOWS = Path(__file__).resolve().parents[2] / ".github/workflows"
 @unittest.skipUnless(shutil.which("jq"), "jq is required to run the GitHub Actions notice step")
 class TestBaseChangeNotice(unittest.TestCase):
     def run_notice(self, *, action="edited", base_changed="true", pr_head="a" * 40,
-                   pr_base="new-base", mergeable=True, pull="7", base_from="old-base", qualified_base=None):
+                   pr_base="new-base", mergeable=True, pull="7", base_from="old-base", qualified_base=None, run_list_failure=False):
         source = (WORKFLOWS / "rerun-ci-on-base-change.yml").read_text()
         body = source.split("        run: |\n", 1)[1]
         script = "\n".join(line[10:] for line in body.splitlines())
@@ -34,7 +34,7 @@ class TestBaseChangeNotice(unittest.TestCase):
                 '#!/bin/sh\n'
                 'printf "%s\\n" "$*" >> calls\n'
                 '[ "$4" = "https://api.github.com/repos/o/r/actions/workflows/ci.yml/runs?event=pull_request&head_sha=$HEAD_SHA&status=success&per_page=100&page=1" ] || exit 97\n'
-                'cat runs.json\n'
+                + ('exit 22\n' if run_list_failure else 'cat runs.json\n')
             )
             public.chmod(0o755)
             (root / "pr.json").write_text(json.dumps({
@@ -61,6 +61,17 @@ class TestBaseChangeNotice(unittest.TestCase):
             self.assertEqual(result.returncode, status, result.stderr)
             self.assertIn("ci.yml/runs?", calls)
             self.assertEqual("CI passed" in summary, status == 0)
+
+    def test_unavailable_run_list_fails_with_recovery_notice(self):
+        result, summary, calls = self.run_notice(
+            qualified_base="c" * 40, run_list_failure=True
+        )
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("::error::", result.stdout)
+        self.assertIn("could not check CI qualification", summary)
+        self.assertIn("Retry this notice", summary)
+        self.assertIn("ci.yml/runs?", calls)
+        self.assertNotIn("CI passed", summary)
 
     def test_non_base_edits_do_not_contact_github(self):
         # A same-branch re-set only refreshes GitHub's base commit.
