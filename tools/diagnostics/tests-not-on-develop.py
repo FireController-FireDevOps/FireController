@@ -58,7 +58,7 @@ def inventory(commit):
             # Listers print import noise; only the file they write is evidence.
             subprocess.run([*command, output], cwd=root, stdout=subprocess.DEVNULL)
             if output.exists():
-                found.update(json.loads(output.read_text()))
+                found.update({path: names for path, names in json.loads(output.read_text()).items() if path in expected})
 
         for folder in sorted({os.path.dirname(path) or "." for path in expected if path.endswith(".py")}):
             collect(sys.executable, "-c", PYTHON_INVENTORY, folder)

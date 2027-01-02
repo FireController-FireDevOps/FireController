@@ -7,6 +7,8 @@ import test from 'node:test';
 import { observeFailures } from './capture.mjs';
 import { prune } from './retention.mjs';
 import { signIn } from './pageshot.mjs';
+import { streamMeter, transferredBody, replayClockTick } from './traffic.mjs';
+import { slowPhone } from './first-visit.mjs';
 import { openStream } from './traffic-events.mjs';
 
 test('the stream sampler uses the project and session issued at sign-in', async (t) => {
@@ -50,6 +52,61 @@ test('the sampler refuses mismatched sign-in details before making a read', asyn
     await assert.rejects(openStream(profile), /unexpected sign-in session/);
   override = { allow_writes: true };
   await assert.rejects(openStream(profile), /key can make changes/);
+});
+
+test('the stream sampler cancels rejected response bodies', async (t) => {
+  for (const phase of ['snapshot', 'stream']) {
+    await t.test(phase, async (sub) => {
+      let seen = 0, cancelled = 0;
+      sub.mock.method(globalThis, 'fetch', async (_url, options) => {
+        seen++;
+        if (seen === 1) {
+          const session = JSON.parse(options.body).session_id;
+          return Response.json({ project_id: 'project_1', instance_id: 'test', session_id: session,
+            allow_writes: false, can_edit_presentation: false }, {
+            headers: { 'Set-Cookie': '__Host-fc-browser-' + session + '=sample; Path=/; Secure' },
+          });
+        }
+        if (seen === 2 && phase === 'stream') return Response.json({ event_cursor: 'start' });
+        const body = new ReadableStream({ cancel() { cancelled++; } });
+        return new Response(body, { status: phase === 'snapshot' ? 503 : 200, headers: { 'Content-Type': 'text/plain' } });
+      });
+      await assert.rejects(openStream({ origin: 'https://controller.example', project: 'handle', token: 'test', instance: 'test' }));
+      assert.equal(cancelled, 1);
+      assert.equal(seen, phase === 'snapshot' ? 2 : 3);
+    });
+  }
+});
+
+test('first visits wait for the personal inbox, Delivery and Project content', async () => {
+  for (const [route, expected] of [
+    ['inbox', '.user-inbox .empty'],
+    ['start', '[data-reading-region="delivery"][data-reading-ready="true"]'],
+    ['project', '.project-now li a'],
+  ]) {
+    let selector;
+    await slowPhone({ addInitScript: async (_fn, value) => { selector = value; } }, { send: async () => {} }, route);
+    assert.equal(selector, expected);
+  }
+});
+
+test('a replay tick drains pending finite reads before the next clock jump', async () => {
+  const pending = new Set(), advances = [];
+  let waits = 0;
+  const page = {
+    clock: { async fastForward(ms) {
+      assert.equal(pending.size, 0, 'clock jumped while a finite read was still pending');
+      advances.push(ms);
+      pending.add('finite');
+      waits = 0;
+    }},
+    async waitForTimeout() {
+      if (++waits >= 3) pending.clear();
+    },
+  };
+  await replayClockTick(page, pending);
+  assert.deepEqual(advances, [500, 29500]);
+  assert.equal(pending.size, 0);
 });
 
 const old = new Date(Date.now() - 3600e3);
@@ -176,4 +233,34 @@ test('failure diagnostics are same-origin bounded labels, without raw browser de
   response('https://controller.example/api/v1/browser-session/adopt?token=PRIVATE_TOKEN', 401);
   assert.equal(failures.refused(), true, 'sign-in denial is retained even after the diagnostic limit');
   assert.equal(failures.requests().length, 10);
+});
+
+test('slow aborted API reads stay visible without counting short cancellations or streams', () => {
+  const page = new EventEmitter();
+  const failures = observeFailures(page, 'https://controller.example');
+  for (const [path, duration] of [['jobs', 5000], ['workers', 250], ['events/stream', 9000]])
+    page.emit('requestfailed', {
+      url: () => 'https://controller.example/api/' + path + '?private',
+      method: () => 'GET',
+      failure: () => ({errorText: 'net::ERR_ABORTED'}),
+      timing: () => ({responseEnd: duration}),
+    });
+  assert.deepEqual(failures.requests(), ['long_abort /api/jobs']);
+});
+
+test('the stream keeps encoded and decoded bytes distinct across visits', () => {
+  const cdp = new EventEmitter();
+  const take = streamMeter(cdp);
+  cdp.emit('Network.responseReceived', {requestId: 7, response: {mimeType: 'text/event-stream'}});
+  cdp.emit('Network.dataReceived', {requestId: 7, dataLength: 150, encodedDataLength: 42});
+  cdp.emit('Network.dataReceived', {requestId: 9, dataLength: 60, encodedDataLength: 25});
+  assert.deepEqual(take(), [1, 42, 150]);
+  cdp.emit('Network.dataReceived', {requestId: 7, dataLength: 80, encodedDataLength: 0});
+  assert.deepEqual(take(), [0, 0, 80]);
+});
+
+test('a revalidation transfers no cached body', () => {
+  assert.deepEqual(transferredBody(304, 320, 1000, 2400), [0, 0]);
+  assert.deepEqual(transferredBody(200, 300, 1000, 2400), [0, 0]);
+  assert.deepEqual(transferredBody(200, 1300, 1000, 2400), [1000, 2400]);
 });

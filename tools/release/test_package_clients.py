@@ -477,7 +477,7 @@ class ServerBundleTests(unittest.TestCase):
             manager.write_text('#!/bin/sh\ncase "$*" in *status*) exit 3;; esac\nexit 0\n')
             manager.chmod(0o755)
             binary = root / "test helper"
-            binary.write_text("#!/bin/sh\nexit 0\n")
+            binary.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$HOME/verified"\n')
             result = subprocess.run(["sh", str(installer), "./test helper"], cwd=root, capture_output=True,
                                     env={"PATH": str(root) + os.pathsep + os.defpath, "HOME": str(home)})
             self.assertEqual(result.returncode, 3, result.stderr)
@@ -487,6 +487,19 @@ class ServerBundleTests(unittest.TestCase):
             self.assertIn('Environment="PATH=', unit)
             self.assertIn(f'{quoted}/.local/bin:', unit)
             self.assertIn(f'ExecStart=:"{quoted}/.local/lib/firecontroller/wake/fc-wake" -config "{quoted}/', unit)
+            self.assertEqual((home / "verified").read_text().splitlines(), [
+                "-config", str(home / ".config/firecontroller/wake/config.json"), "-check"])
+            self.assertIn(f'-config "{quoted}/.config/firecontroller/wake/config.json"', unit)
+
+            manager.write_text("#!/bin/sh\nexit 1\n")
+            prior = home / ".config/systemd/user/fc-wake.service"
+            prior.write_text("prior unit")
+            result = subprocess.run(["sh", str(installer), "./test helper"], cwd=root, capture_output=True,
+                                    env={"PATH": str(root) + os.pathsep + os.defpath, "HOME": str(home)})
+            self.assertEqual(result.returncode, 1)
+            self.assertIn(b"changed unit not applied", result.stderr)
+            self.assertEqual(prior.read_text(), "prior unit")
+            self.assertFalse(prior.with_suffix(".service.new").exists())
 
     def test_manifest_describes_every_archive_and_leaves_nothing_else(self):
         revision = "a" * 40

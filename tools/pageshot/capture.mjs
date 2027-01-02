@@ -162,9 +162,18 @@ export function observeFailures(page, origin) {
     if (response.status() !== 404 || !path.startsWith('/api/v1/public/project-locations/')) record(response.status(), path);
   });
   page.on('requestfailed', (request) => {
-    if (request.failure()?.errorText === 'net::ERR_ABORTED') return;
     const path = pathname(request.url());
-    if (path !== null) record('transport_failure', path);
+    if (path === null) return;
+    if (request.failure()?.errorText === 'net::ERR_ABORTED') {
+      // Chromium uses the same error for cancellation and the API's five-second
+      // read deadline. Report long aborts without guessing the abort reason.
+      if (!path.startsWith('/api/') || path.endsWith('/stream') || request.method() !== 'GET') return;
+      const { startTime, responseEnd } = request.timing();
+      const elapsed = responseEnd >= 0 ? responseEnd : Date.now() - startTime;
+      if (elapsed >= 5000) record('long_abort', path);
+      return;
+    }
+    record('transport_failure', path);
   });
   return {
     refused: () => signInRefused,

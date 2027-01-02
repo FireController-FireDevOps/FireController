@@ -13,6 +13,8 @@ node tools/pageshot/pageshot.mjs delivery --project other-project
 
 It prints one line of JSON: the picture, a text file with the page's visible words, whether the page finished loading (`state`), whether more page continues below the picture (`cut_off`) and any requests the page made that failed. Open the picture to check the layout; read the text file to check wording. The picture and text are separate, bounded browser observations of the same settled main-frame route. Matching text and layout before and after the picture detects ordinary changes, not every transient update; this is not an atomic renderer or application snapshot. `--help` lists the options.
 
+An aborted API read lasting at least five seconds is reported as `long_abort`. Chromium cannot distinguish a deadline from a late cancellation. Short cancellations and stream shutdowns stay out of the failure list.
+
 Agents connected to a controller that has page pictures turned on can instead call the [`page_picture` tool](../../docs/page-pictures.md). `capture.mjs` takes the picture for both; `service.mjs` is the browser service behind the tool.
 
 ## Local copies
@@ -54,6 +56,8 @@ Then write `~/.config/firecontroller/page-shot/profiles.json`, also owner-only:
 `TestPackagedPageShot` in `tools/packagedsmoke` runs the command against a built server, as part of `make browser-smoke`. `TestPackagedPagePictures` and `TestPagePictureServiceIsolation` do the same for the browser service.
 
 ## Measuring website traffic
+
+The meter counts revalidations as network requests with no transferred body. Stream measurements track encoded bytes received and decoded bytes separately.
 
 Run one browser at a time through the shared queue. Start with a built daemon
 containing the web app. On Linux, from the checkout root, these commands run

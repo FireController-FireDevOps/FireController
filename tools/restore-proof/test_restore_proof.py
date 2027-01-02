@@ -1,4 +1,4 @@
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import ExitStack, redirect_stderr, redirect_stdout
 import datetime
 import fcntl
 import http.server
@@ -43,6 +43,14 @@ def proof_instant(value):
         raise ValueError(value)
     fmt = "%Y-%m-%dT%H:%M:%S.%fZ" if "." in value else "%Y-%m-%dT%H:%M:%SZ"
     return datetime.datetime.strptime(value, fmt).replace(tzinfo=datetime.timezone.utc)
+
+
+class ProofDeadlineBudget(unittest.TestCase):
+    def test_startup_delay_consumes_the_actual_remaining_budget(self):
+        now = datetime.datetime(2027, 1, 1, 12, 3, tzinfo=datetime.timezone.utc)
+        deadline = now.replace(hour=14, minute=0)
+        self.assertEqual(restore_proof.proof_stop_at(deadline, now, 100), 100 + 117 * 60 - 120)
+        self.assertEqual(restore_proof.proof_stop_at(now, now, 100), 100 - 120)
 
 
 class UTCArgumentCompatibility(unittest.TestCase):
@@ -548,6 +556,16 @@ class RestoreProofManagedScratchGuard(unittest.TestCase):
 
 class RestoreProofScratchCleanup(unittest.TestCase):
     def setUp(self):
+        # These fixtures use a fixed custody/deadline pair. Keep the wall
+        # clock at custody acquisition while tests exercise monotonic time.
+        class FixtureDateTime(datetime.datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return cls(2026, 12, 7, tzinfo=datetime.timezone.utc).astimezone(tz)
+
+        wall_clock = patch.object(restore_proof.datetime, "datetime", FixtureDateTime)
+        wall_clock.start()
+        self.addCleanup(wall_clock.stop)
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
@@ -761,16 +779,19 @@ class RestoreProofScratchCleanup(unittest.TestCase):
 
         cases = (("end_children", still_running), ("end_children", still_running_with_a_stop_waiting),
                  ("end_children", PermissionError("synthetic")), ("pthread_sigmask", stop_before_the_processes_are_ended))
-        for name, effect in cases:
-            with self.subTest(effect=effect), open("/bin/true", "rb") as helper, open(self.config, "rb") as lease:
+        for index, (name, effect) in enumerate(cases):
+            with (self.subTest(effect=effect), open("/bin/true", "rb") as helper, open(self.config, "rb") as lease,
+                  patch.object(self, "work", self.root / f"work-{index}"),
+                  patch.object(restore_proof, "helpers_ended", True), ExitStack() as cleanup):
+                self.mirror.write_text(json.dumps(self.previous))
                 for stop in restore_proof.STOP_SIGNALS:
-                    self.addCleanup(signal.signal, stop, signal.getsignal(stop))
-                self.addCleanup(setattr, restore_proof, "helpers_ended", True)
+                    cleanup.callback(signal.signal, stop, signal.getsignal(stop))
                 target = restore_proof if name == "end_children" else restore_proof.signal
                 output = io.StringIO()
                 with (patch.dict(os.environ, {"INVOCATION_ID": INVOCATION_ID}), redirect_stdout(output),
-                      patch.object(target, name, side_effect=effect), patch.object(restore_proof, "clear_scratch") as clear):
+                      patch.object(target, name, side_effect=effect) as injected, patch.object(restore_proof, "clear_scratch") as clear):
                     status = restore_proof.main(self.arguments(helper.fileno(), lease.fileno()))
+                injected.assert_called()
                 report = json.loads(output.getvalue())
                 self.assertEqual((status, report["state"], report["reason"]), (1, "failed", "helper_still_running"))
                 self.assertEqual(json.loads(self.mirror.read_text())["reason"], "helper_still_running")

@@ -56,7 +56,7 @@ journalctl --user -u fc-wake -f                           # watch wakes
 ~/.local/lib/firecontroller/wake/fc-wake -test-wake NAME  # wake the worker's chat now
 ```
 
-When `systemctl --user` cannot reach the user service manager (on WSL its control socket `$XDG_RUNTIME_DIR/systemd/private` can be replaced by a dead socket file, and Ubuntu has no user D-Bus unless `dbus-user-session` is installed), `install.sh` stops the running helper instead and lets `Restart=always` start the new binary, then confirms the new process. A changed unit file then waits for the next `daemon-reload` or WSL restart.
+When `systemctl --user` cannot reach the user service manager (on WSL its control socket `$XDG_RUNTIME_DIR/systemd/private` can be replaced by a dead socket file, and Ubuntu has no user D-Bus unless `dbus-user-session` is installed), `install.sh` can restart the helper only if its unit file is unchanged. It stops the running helper, lets `Restart=always` start the new binary and confirms the new process. If the unit file needs to change, the installer leaves it in place and reports failure. Restore access to the user service manager and rerun the installer.
 
 The manager profile and project checkout settings also enable [Codex archive and unarchive on worker retirement and restoration](../../docs/worker-retirement.md#host-chat-archive).
 

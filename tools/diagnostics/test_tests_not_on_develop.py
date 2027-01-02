@@ -75,6 +75,15 @@ class TestsNotOnDevelopTest(unittest.TestCase):
                 self.assertIn("INCOMPLETE", result.stderr)
                 self.assertIn(f"origin/develop: {broken}", result.stderr)
 
+    def test_overlapping_python_discovery_does_not_count_failed_import_placeholder(self):
+        root = "import unittest\nclass A(unittest.TestCase):\n    def test_root(self): pass\n"
+        extra = "import unittest\nfrom . import helper\nclass B(unittest.TestCase):\n    def test_extra(self): pass\n"
+        self.commit({"test_root.py": root}, develop=True)
+        self.commit({"pkg/__init__.py": "", "pkg/helper.py": "", "pkg/test_extra.py": extra})
+        result = self.run_script("HEAD")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "HEAD: 2 tests, 1 not on develop\n  test_extra  [pkg/test_extra.py]\n")
+
     def test_unknown_ref_fails(self):
         self.commit({"a_test.go": "package a\n"}, develop=True)
         result = self.run_script("no-such-ref")
