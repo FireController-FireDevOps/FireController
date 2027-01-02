@@ -1,6 +1,6 @@
 # Permission reference
 
-Generated from [the permission table](https://github.com/FireController-FireDevOps/FireController/blob/7b77b4eddd6d239ae2fc184ee060f9561edaae1e/internal/permissions/table.go). Regenerate with `go generate ./internal/permissions`.
+Generated from [the permission table](https://github.com/FireController-FireDevOps/FireController/blob/f7b1c72244575f10cb239f372e77652a9c6fa04e/internal/permissions/table.go). Regenerate with `go generate ./internal/permissions`.
 
 The base level is the admission requirement. Any additional rule in the last column also applies in the circumstances it describes. An authenticated request may still require a bound worker, a valid resource selector or a supported transport. The [local API](local-api.md) and [remote MCP](remote-mcp.md) describe those contracts.
 
@@ -150,6 +150,7 @@ These rows cover classified Client, Private and Public registrations, including 
 | `GET /api/v1/projects/{project_id}/wake/commands` | client | manager | Native bearer only. |
 | `GET /api/v1/projects/{project_id}/wake/launches/next` | private | manager | Native bearer only. |
 | `GET /api/v1/projects/{project_id}/wake/report` | client | read | |
+| `GET /api/v1/projects/{project_id}/wake/temporary-workers` | private | manager | Native bearer only. |
 | `GET /api/v1/projects/{project_id}/watched-branches` | client | read | |
 | `GET /api/v1/projects/{project_id}/work-style` | client | read | |
 | `GET /api/v1/projects/{project_id}/worker-inboxes` | client | read | |
@@ -280,12 +281,14 @@ These rows cover classified Client, Private and Public registrations, including 
 | `POST /api/v1/projects/{project_id}/wake/launches/{launch_id}/claim-verified` | private | manager | Native bearer only. |
 | `POST /api/v1/projects/{project_id}/wake/launches/{launch_id}/finish` | private | manager | Native bearer only. |
 | `POST /api/v1/projects/{project_id}/wake/launches/{launch_id}/register-wake` | private | manager | Native bearer only; exact fresh launch claim. |
+| `POST /api/v1/projects/{project_id}/wake/temporary-workers/{worker_id}/retire` | private | manager | Native bearer only. |
 | `POST /api/v1/projects/{project_id}/workers` | client | write | |
 | `POST /api/v1/projects/{project_id}/workers/launches/{launch_id}/startup-receipt` | client | write | |
 | `POST /api/v1/projects/{project_id}/workers/spawn` | client | write | |
 | `POST /api/v1/projects/{project_id}/workers/{worker_id}/rename` | client | write | |
 | `POST /api/v1/projects/{project_id}/workers/{worker_id}/restore` | client | write | |
 | `POST /api/v1/projects/{project_id}/workers/{worker_id}/retire` | client | write | |
+| `POST /api/v1/projects/{project_id}/workers/{worker_id}/type` | client | write | |
 | `POST /api/v1/projects/{project_id}/workers/{worker_id}/wake-location/missing` | client | write | |
 | `PUT /api/v1/oauth/apps/{grant_id}/projects/{project_id}/workers` | private | read | Requires a current browser sign-in and management of the selected project. |
 | `PUT /api/v1/projects/{project_id}/credentials/{credential_id}` | private | manager | |
@@ -520,6 +523,7 @@ Tools that call the service inherit native authorization. The MCP read-only anno
 | `worker_role_replace` | write | |
 | `worker_spawn` | write | |
 | `worker_startup_receipt` | write | |
+| `worker_type_set` | write | |
 | `worker_wake_location_claim` | write | |
 | `worker_wake_location_clear` | write | |
 | `worker_wake_location_read` | read | |

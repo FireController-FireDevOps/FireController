@@ -79,6 +79,7 @@ Don't build or suggest these again unless the user raises them or important new 
 - [B48 Typed job waits and missing work](behaviour-jobs.md#b48-typed-job-waits-and-missing-work)
 - [B49 Chat lifecycle notices go to the project coordinator](behaviour-jobs.md#b49-chat-lifecycle-notices-go-to-the-project-coordinator)
 - [B50 Retiring a worker archives its local Codex chat](behaviour-jobs.md#b50-retiring-a-worker-archives-its-local-codex-chat)
+- [B121 Temporary workers retire when idle](behaviour-jobs.md#b121-temporary-workers-retire-when-idle)
 - [B65 Spawning a worker always names its model and effort](behaviour-jobs.md#b65-spawning-a-worker-always-names-its-model-and-effort)
 - [B66 A wrong wake address doesn't cut a worker off](behaviour-jobs.md#b66-a-wrong-wake-address-doesnt-cut-a-worker-off)
 - [B71 Every person and every agent has their own inbox](behaviour-jobs.md#b71-every-person-and-every-agent-has-their-own-inbox)

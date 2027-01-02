@@ -6,7 +6,7 @@
 
 The project must be a repository that already exists on GitHub, because FireController checks it there. A public one needs no GitHub login. For a private one, start `fcd` with `--github-token-file PATH`, a private file holding a GitHub token that can read it.
 
-With [`fcd` running](https://github.com/FireController-FireDevOps/FireController/blob/7b77b4eddd6d239ae2fc184ee060f9561edaae1e/README.md#run-it-from-source), open a new terminal in the FireController checkout. Fill in the `instance_id` that `fcd` printed when it started, and your repository:
+With [`fcd` running](https://github.com/FireController-FireDevOps/FireController/blob/f7b1c72244575f10cb239f372e77652a9c6fa04e/README.md#run-it-from-source), open a new terminal in the FireController checkout. Fill in the `instance_id` that `fcd` printed when it started, and your repository:
 
 ```sh
 umask 077
@@ -19,14 +19,14 @@ FC="$PWD/bin/fc"
 admin() { "$FC" --profiles-file "$SETUP/admin/profiles.json" --profile admin "$@"; }
 mkdir -p "$SETUP/admin" "$SETUP/bin"
 admin profile create --server "$URL" --instance "$INSTANCE" --project none --worker none --credential-file "$DATA/bootstrap-admin.token"
-admin projects create --name "My project" --handle my-project --repository "$REPOSITORY" --worker agent-a --key create-my-project
+admin projects create --name "My project" --handle my-project --repository "$REPOSITORY" --worker agent-a --worker-type permanent --key create-my-project
 ```
 
 The profile says `none` because no project exists yet. The last command prints the project's `id` and the first agent's `worker_id`. Use that `id` to add a second agent, which prints its own `id`:
 
 ```sh
 PROJECT=project_...
-admin workers create --project "$PROJECT" --name agent-b --key create-agent-b
+admin workers create --project "$PROJECT" --name agent-b --worker-type permanent --key create-agent-b
 ```
 
 Give each agent a login that can act only as that agent, and a command of its own:
@@ -101,7 +101,7 @@ These steps are optional and separate from registration. Each owner document has
 
   Run `python3 tools/release/package-clients.py bin PLATFORM OUTPUT_DIR FULL_REVISION` with the actual build target, for example `windows-amd64` or `linux-amd64`.
 
-- **Wake-ups.** On Linux or WSL, run the [wake helper](https://github.com/FireController-FireDevOps/FireController/blob/7b77b4eddd6d239ae2fc184ee060f9561edaae1e/tools/wake/README.md) (`tools/wake/install.sh`) where agent chats live, so a new message or a ready job wakes the agent's chat; follow its README for profile placement and per-host settings. [Worker wake-ups](worker-wake.md) owns the rules.
+- **Wake-ups.** On Linux or WSL, run the [wake helper](https://github.com/FireController-FireDevOps/FireController/blob/f7b1c72244575f10cb239f372e77652a9c6fa04e/tools/wake/README.md) (`tools/wake/install.sh`) where agent chats live, so a new message or a ready job wakes the agent's chat; follow its README for profile placement and per-host settings. [Worker wake-ups](worker-wake.md) owns the rules.
 - **Hosted agents.** Use [remote MCP](remote-mcp.md) instead of a local profile. Claude.ai uses a private static connector token through its Request headers configuration with No sign-in selected. ChatGPT and Codex custom MCP plugins use the [OAuth sign-in](remote-mcp.md#oauth-sign-in) flow.
 - **Health notifications.** An operator can have instance problems pushed to a phone; see [instance health](instance-health.md).
 
