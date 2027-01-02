@@ -72,10 +72,10 @@ it('keeps every other page from writing its own clock times', () => {
           .match(writes)
           ?.map(() => name) ?? [],
     );
-  // This intermediate slice has not moved the clock-formatting source modules yet.
-  // Pin the exact #269 parent inventory: no additional raw clock writers are allowed.
-  // The full canonical six-entry inventory remains in #45 and applies when its
-  // source modules compose. Later slices owning those conversions update this list.
+  // This intermediate slice retains the #269 clock writers and adds the intended
+  // calendar headings. Pin this exact inventory until
+  // the remaining clock-formatting source modules compose. The full canonical
+  // six-entry inventory remains in #45.
   expect(found.sort()).toEqual([
     'App.tsx', // two inherited clock writers
     'App.tsx',
@@ -84,6 +84,8 @@ it('keeps every other page from writing its own clock times', () => {
     'coordination.tsx',
     'hosted-attempt-diagnostic.tsx',
     'oauth.tsx', // hover text only, checked below
+    'project-landing.tsx', // the day a week on the chart starts, no clock time
+    'project-landing.tsx', // the month of the first merge
     'project-map.tsx',
     'project-roles.tsx',
     'public-site.tsx',

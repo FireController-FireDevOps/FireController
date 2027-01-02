@@ -1,16 +1,16 @@
-import { queryOptions, useQuery } from '@tanstack/react-query';
-import { Link } from 'react-router';
+import { queryOptions, useQuery, type QueryClient } from '@tanstack/react-query';
 import { ApiError } from './api';
 import { terminalBrowserSession } from './browser-session';
 import { DetailJoin } from './detail-separator';
+import { JobLink } from './record-names';
 import { RelativeTime, useMinuteRefresh } from './relative-time';
 import { retainedTimestampMillis } from './retained-timestamp';
-import type { JobChange } from './types';
-import { ReadState, signalFor, useWorkspace, type Session } from './workspace';
+import type { JobChange, JobChanges } from './types';
+import { ReadState, signalFor, useVisitor, useWorkspace, type Session } from './workspace';
 import './changes-page.css';
 
-const possibleStartDate = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
 const dayName = new Intl.DateTimeFormat('en-GB', { weekday: 'long', day: 'numeric', month: 'long' });
+const possibleStartDate = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
 
 /** Splits newest-first changes into the reader's own calendar days. */
 export function changeDays(items: JobChange[], now = new Date()): { label: string; items: JobChange[] }[] {
@@ -36,48 +36,76 @@ export function ChangeAge({ item }: { item: JobChange }) {
 }
 
 function ChangeRow({ item }: { item: JobChange }) {
-  const { home } = useWorkspace();
+  const visitor = useVisitor();
   return (
     <li>
       <div>
         <h4>{item.title}</h4>
         <p className="change-body">{item.body}</p>
         <p className="change-detail">
-          <DetailJoin
-            parts={[<ChangeAge item={item} />, <Link to={`${home}/jobs/${encodeURIComponent(item.job_id)}`}>Job</Link>]}
-          />
+          <DetailJoin parts={[<ChangeAge item={item} />, !visitor && <JobLink id={item.job_id}>Job</JobLink>]} />
         </p>
       </div>
     </li>
   );
 }
 
-export function changesQueryOptions(session: Session, key: readonly string[]) {
+/** One-liners, folded so the day shows what people would notice first. */
+function SmallerChanges({ items }: { items: JobChange[] }) {
+  if (!items.length) return null;
+  return (
+    <details className="smaller-changes">
+      <summary>Smaller changes ({items.length})</summary>
+      <ul>
+        {items.map((item) => (
+          <li key={`${item.job_id}:${item.title}`}>
+            <DetailJoin
+              parts={[
+                <JobLink id={item.job_id}>{item.title}</JobLink>,
+                item.at_is_latest_possible_start && <ChangeAge item={item} />,
+              ]}
+            />
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+}
+
+/** The live feed brings new changes. The slow repeat only drops ones that leave the service's window of days. */
+export function changesQueryOptions(session: Session, key: readonly string[], headlines = false) {
   return queryOptions({
-    queryKey: [...key, 'changes'],
+    queryKey: [...key, 'changes', ...(headlines ? ['headlines'] : [])],
     queryFn: ({ signal }) =>
-      session.api.changes(AbortSignal.any([signalFor(session, signal), session.projectController.signal])),
+      session.api.changes(AbortSignal.any([signalFor(session, signal), session.projectController.signal]), headlines),
     staleTime: 60_000,
-    // The service owns the calendar-day cutoff, including its timezone.
-    // Refresh its projection instead of deriving an approximate local cutoff.
     refetchInterval: ({ state: { error } }) =>
-      error instanceof ApiError && terminalBrowserSession(error) ? false : 60_000,
-    refetchIntervalInBackground: false,
-    refetchOnWindowFocus: true,
+      error instanceof ApiError && terminalBrowserSession(error) ? false : 300_000,
   });
 }
 
-export function ChangesPage() {
+/** A full digest can supply headlines immediately. The reverse would show an incomplete digest. */
+export function useChanges(headlinesFor?: QueryClient) {
   const { session, key } = useWorkspace();
+  const headlines = !!headlinesFor && !session.visitor;
+  const read = useQuery({
+    ...changesQueryOptions(session, key, headlines),
+    placeholderData: headlines
+      ? () => headlinesFor.getQueryData<JobChanges>(changesQueryOptions(session, key).queryKey)
+      : undefined,
+  });
+  return { read, changes: read.data?.project_id === session.project.id ? read.data : undefined };
+}
+
+export function ChangesPage() {
   useMinuteRefresh(true);
-  const read = useQuery(changesQueryOptions(session, key));
-  const changes = read.data?.project_id === session.project.id ? read.data : undefined;
+  const { read, changes } = useChanges();
   return (
     <>
       <div className="page-heading tab-heading">
         <h2>What changed</h2>
       </div>
-      <ReadState error={read.error} loading={read.isPending} empty={false}>
+      <ReadState read={read} error={read.error} loading={read.isPending} empty={false}>
         {changes && !changes.items.length && (
           <section className="panel">
             <p className="empty">Nothing in the last {changes.days} days.</p>
@@ -89,11 +117,16 @@ export function ChangesPage() {
               <div className="section-heading">
                 <h3>{day.label}</h3>
               </div>
-              <ul className="job-list">
-                {day.items.map((item) => (
-                  <ChangeRow key={`${item.job_id}:${item.title}`} item={item} />
-                ))}
-              </ul>
+              {day.items.some((item) => item.size !== 'small') && (
+                <ul className="job-list">
+                  {day.items
+                    .filter((item) => item.size !== 'small')
+                    .map((item) => (
+                      <ChangeRow key={`${item.job_id}:${item.title}`} item={item} />
+                    ))}
+                </ul>
+              )}
+              <SmallerChanges items={day.items.filter((item) => item.size === 'small')} />
             </section>
           ))}
         {changes?.truncated && <p className="notice">Older changes are left out.</p>}

@@ -1578,7 +1578,7 @@ export async function readJobPanel<T>(
   }
 }
 
-function JobDetail() {
+export function JobDetail() {
   const { jobId = '' } = useParams();
   const [search] = useSearchParams();
   const returnSearch = jobFilterSearch(readJobFilters(search));
