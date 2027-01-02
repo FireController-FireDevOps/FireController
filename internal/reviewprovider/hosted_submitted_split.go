@@ -50,17 +50,33 @@ func splitSubmittedReviews(reviews []HostedReview, head string) ([]HostedReview,
 	return []HostedReview{first, latest}, run, count, selected, repeated, true
 }
 
-func splitSubmittedOutside(review HostedReview, selected map[string]bool) (map[string]string, bool) {
+type splitOutsideIdentity struct {
+	raw, path, side  string
+	start, end       int64
+	hasStart, hasEnd bool
+}
+
+func splitSubmittedOutside(review HostedReview, selected map[string]bool) (map[string]splitOutsideIdentity, bool) {
 	inventory := HostedFindingInventory{Complete: true}
 	outside := map[string]string{}
 	decoder := findingDecoder{inventory: &inventory, seen: map[string]bool{}, outsideSource: outside}
 	decoder.summary(review, true)
+	identities := make(map[string]splitOutsideIdentity, len(outside))
 	for _, finding := range inventory.Findings {
-		if finding.Kind != "outside_diff" || !selected[finding.Path] {
+		raw, ok := outside[finding.Fingerprint]
+		if finding.Kind != "outside_diff" || !selected[finding.Path] || !ok {
 			return nil, false
 		}
+		identity := splitOutsideIdentity{raw: raw, path: finding.Path, side: finding.Side}
+		if finding.StartLine != nil {
+			identity.start, identity.hasStart = *finding.StartLine, true
+		}
+		if finding.EndLine != nil {
+			identity.end, identity.hasEnd = *finding.EndLine, true
+		}
+		identities[finding.Fingerprint] = identity
 	}
-	return outside, inventory.Complete && len(outside) == len(inventory.Findings)
+	return identities, inventory.Complete && len(outside) == len(inventory.Findings) && len(identities) == len(inventory.Findings)
 }
 
 func splitSubmittedInlineCount(roots []ReviewComment, count int) bool {

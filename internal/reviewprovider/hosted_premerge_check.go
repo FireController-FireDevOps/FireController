@@ -143,7 +143,7 @@ func (d *findingDecoder) preMergeChecks(review HostedReview) {
 	}
 	inList, found, declared := false, 0, 0
 	for _, line := range lines {
-		if line.hidden || line.code {
+		if line.hidden || line.code || line.quote != 0 {
 			continue
 		}
 		text := strings.TrimSpace(line.text)
