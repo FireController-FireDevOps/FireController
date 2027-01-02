@@ -2344,6 +2344,26 @@ class Postflight(unittest.TestCase):
             with patch.object(deploy, "out", return_value=source):
                 self.assertFalse(deploy.postflight_complete(SimpleNamespace(**{**vars(a), "host": "other"}), source))
 
+    def test_plugin_receipt_names_the_configured_publication_target(self):
+        source = "b" * 40
+        a = self.options()
+        step = deploy.PLUGIN_STEP
+        a.settings_values.pop("plugin", None)
+        disabled = deploy.machine_step(a, source, step)
+        a.settings_values["plugin"] = {"branch": "plugin"}
+        enabled = deploy.machine_step(a, source, step)
+        self.assertNotEqual(disabled, enabled)
+        self.assertNotEqual({"host": a.host, "source": source}, enabled)
+        self.assertEqual(enabled, deploy.machine_step(a, source, step))
+        a.settings_values["plugin"] = {"branch": "plugin", "remote": "origin"}
+        self.assertEqual(enabled, deploy.machine_step(a, source, step))
+        for plugin in ({"branch": "another"},
+                       {"branch": "plugin", "remote": "another"},
+                       {"branch": "plugin", "codex_account_plugin": "example-plugin"}):
+            with self.subTest(plugin=plugin):
+                a.settings_values["plugin"] = plugin
+                self.assertNotEqual(enabled, deploy.machine_step(a, source, step))
+
     def test_a_receipt_stops_counting_when_another_host_moved_the_shared_clients(self):
         with tempfile.TemporaryDirectory() as state, patch.object(deploy, "local_machine_lock"), \
                 patch.object(deploy.Path, "home", return_value=Path(state)), \
