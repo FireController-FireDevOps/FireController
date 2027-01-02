@@ -21,13 +21,13 @@ const nodeTest = {
     test: {
       // A cached module would skip the rewrite below.
       fsModuleCache: false,
-      include: [...(test?.include ? [] : ['**/*.test.{ts,tsx}']), 'scripts/**/*.test.mjs', '../tools/**/*.test.mjs'],
+      include: [...(test?.include ? [] : ['**/*.test.{ts,tsx}']), 'scripts/**/*.test.mjs', 'src/**/*.browser.mjs', '../tools/**/*.test.mjs'],
     },
   }),
   resolveId: (id) => (id === 'virtual:node-test' ? path.join(webapp, 'node-test-shim.js') : null),
   load: (id) => (id === path.join(webapp, 'node-test-shim.js') ? shim : null),
   transform: (code, id) =>
-    id.endsWith('.test.mjs') ? code.replace(/(from\s+)(['"])node:test\2/g, '$1$2virtual:node-test$2') : null,
+    /(?:\.test|\.browser)\.mjs$/.test(id) ? code.replace(/(from\s+)(['"])node:test\2/g, '$1$2virtual:node-test$2') : null,
 };
 const vitest = await createVitest('test', { root: webapp, watch: false, reporters: [{}] }, { logLevel: 'error', plugins: [nodeTest] });
 const { testModules, unhandledErrors } = await vitest.collect([], { staticParse: false });

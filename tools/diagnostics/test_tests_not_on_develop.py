@@ -1,3 +1,4 @@
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -5,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 SCRIPT = HERE / "tests-not-on-develop.py"
@@ -84,6 +86,30 @@ class TestsNotOnDevelopTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, "HEAD: 2 tests, 1 not on develop\n  test_extra  [pkg/test_extra.py]\n")
 
+    def test_failed_lister_keeps_names_but_marks_inventory_incomplete(self):
+        self.commit({"test_a.py": "import unittest\nclass T(unittest.TestCase):\n    def test_one(self): pass\n"}, develop=True)
+        spec = importlib.util.spec_from_file_location("inventory_fixture", SCRIPT)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        self.assertIsNotNone(module.TEST_FILE.search("editorial-markdown.browser.mjs"))
+        real_run = subprocess.run
+
+        def fake_lister(args, *extra, **kwargs):
+            if isinstance(args, list) and args[:2] == [sys.executable, "-c"]:
+                Path(args[-1]).write_text(json.dumps({"test_a.py": ["test_one"]}))
+                return subprocess.CompletedProcess(args, 1)
+            return real_run(args, *extra, **kwargs)
+
+        cwd = Path.cwd()
+        try:
+            os.chdir(self.root)
+            with patch.object(module.subprocess, "run", side_effect=fake_lister):
+                found, missing = module.inventory("HEAD")
+        finally:
+            os.chdir(cwd)
+        self.assertEqual(found, {"test_a.py": ["test_one"]})
+        self.assertEqual(missing, [f"{Path(sys.executable).name} test lister exited 1"])
+
     def test_unknown_ref_fails(self):
         self.commit({"a_test.go": "package a\n"}, develop=True)
         result = self.run_script("no-such-ref")
@@ -116,6 +142,8 @@ it('half \uD83D', f);
             "import { it } from 'vitest';\nimport './missing';\nit('hidden', () => {});\n")
         (self.root / "tools/node.test.mjs").write_text(
             "import test from 'node:test';\ntest('node case', () => { throw new Error('a test ran'); });\n")
+        (self.root / "webapp/src/sample.browser.mjs").write_text(
+            "import { test } from 'node:test';\ntest('browser case', () => { throw new Error('a test ran'); });\n")
         output = self.root / "names.json"
         result = subprocess.run(["node", HERE / "list-js-tests.mjs", self.root, output], capture_output=True, text=True)
         self.assertTrue(output.exists(), result.stderr)
@@ -128,6 +156,7 @@ it('half \uD83D', f);
                 "in skipped suite", "after template", "after regex", "computed a", "computed b", "half \ud83d"],
             "webapp/src/only.test.ts": ["only", "beside only"],
             "tools/node.test.mjs": ["node case"],
+            "webapp/src/sample.browser.mjs": ["browser case"],
         })
 
 
