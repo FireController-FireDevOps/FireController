@@ -286,6 +286,38 @@ func TestRestackMergesAPullHeadIntoTheIntegrationBranch(t *testing.T) {
 	}
 }
 
+func TestRestackPreservesExplicitMessageForFastForwardableHead(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git unavailable")
+	}
+	r := newRestackRepo(t)
+	base := r.commit("base.txt", "base\n")
+	r.git(r.work, "checkout", "-q", "-b", "child")
+	tip := r.commit("next.txt", "next\n")
+	r.git(r.work, "push", "-q", r.origin, "main", "child")
+	m, err := New(filepath.Join(t.TempDir(), "workspaces"), "git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := RestackRequest{Repository: "owner/repo", Branch: "main", Head: base,
+		NewBase: tip, Message: "Retain the requested message"}
+	got, err := m.restackFrom(t.Context(), "token", r.origin, r.origin, request)
+	if err != nil || got.Outcome != "pushed" {
+		t.Fatalf("restack: %+v %v", got, err)
+	}
+	if subject := r.git(r.origin, "log", "-1", "--format=%s", got.NewHead); subject != request.Message {
+		t.Fatalf("merge message %q", subject)
+	}
+	if parents := r.git(r.origin, "log", "-1", "--format=%P", got.NewHead); parents != base+" "+tip {
+		t.Fatalf("parents %s", parents)
+	}
+	request.Head = got.NewHead
+	again, err := m.restackFrom(t.Context(), "token", r.origin, r.origin, request)
+	if err != nil || again.NewHead != got.NewHead {
+		t.Fatalf("already aligned restack: %+v %v", again, err)
+	}
+}
+
 // A PR head whose content was landed by hand on the integration branch
 // conflicts when merged. A commit naming that exact head under the
 // contained trailer lets integration record it with a merge that keeps the
