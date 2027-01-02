@@ -53,6 +53,7 @@ func TestRunReportsSuccessfulSpawnBeforeWaiting(t *testing.T) {
 }
 
 func TestRunReapsChildBeforePropagatingStartCallbackPanic(t *testing.T) {
+	requireIsolatedHomeTestPlatform(t)
 	if !processGroupsSupported {
 		t.Skip("owned process groups are unavailable on this platform")
 	}

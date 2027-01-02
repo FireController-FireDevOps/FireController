@@ -585,10 +585,10 @@ func TestObserveRequiredCICompetingBases(t *testing.T) {
 		name, pass, queued, state string
 		id                        int64
 	}{
-		{"current queued", candidateMerge, candidateBase, "pending", 51},
-		{"current passed", candidateBase, candidateMerge, "satisfied", 50},
+		{"current queued", candidateMerge, candidateBase, "unproven", 50},
+		{"current passed", candidateBase, candidateMerge, "unproven", 50},
 		{"old only", candidateMerge, "", "satisfied", 50},
-		{"same base", candidateBase, candidateBase, "satisfied", 50},
+		{"same base", candidateBase, candidateBase, "unproven", 50},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newCIObservationFixture(t, "fallback")
@@ -634,7 +634,7 @@ func TestComparisonSelectionLeavesOtherEvidenceAlone(t *testing.T) {
 	for _, r := range got.Runs {
 		ids = append(ids, r.ID)
 	}
-	if !slices.Equal(ids, []int64{1, 3, 4, 5, 6, 7, 8}) {
+	if !slices.Equal(ids, []int64{1, 2, 3, 4, 5, 6, 7, 8}) {
 		t.Fatalf("kept runs %v", ids)
 	}
 	checks := []CICheckRun{
@@ -648,7 +648,7 @@ func TestComparisonSelectionLeavesOtherEvidenceAlone(t *testing.T) {
 		t.Fatal("lost an unmatched gate")
 	}
 	raw.Checks = append(checks, CICheckRun{ID: 5, SuiteID: 1001, AppID: 10, Name: "validate"})
-	if selected := got.comparisonResults(raw); !slices.Equal(selected.Checks, raw.Checks[1:]) || raw.Checks[0].ID != 1 {
-		t.Fatal("wrong gate replacement or shared read mutated")
+	if selected := got.comparisonResults(raw); !slices.Equal(selected.Checks, raw.Checks) || raw.Checks[0].ID != 1 {
+		t.Fatal("competing evidence was removed or shared read mutated")
 	}
 }
