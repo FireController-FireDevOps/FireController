@@ -60,8 +60,9 @@ func TestUnrangedJobLogResumeAtAbsoluteCapHasNoResume(t *testing.T) {
 }
 
 func TestJobLogExcerptIgnoredHeadRangeCannotContinuePastCap(t *testing.T) {
-	const body = "ok\nabc\n012345678901234567890123456789\n"
+	const prefix = "ok\nabc\n01234567890123456"
 	const tail = "\n##[error] failed\n"
+	const body = prefix + tail
 	const limit int64 = int64(len(tail))
 	var calls int
 	read := func(_ context.Context, _ *url.URL, _ string) (*http.Response, int64, int64, error) {
