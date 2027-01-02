@@ -430,12 +430,33 @@ func legacyArchitectureRows(body string) (rows []ArchitectureFinding, ok bool) {
 // standing summary's architecture section. present reports whether the
 // section exists; ok is false when it exists but cannot be read.
 func standingArchitecture(body string) (items []ArchitectureFinding, present, ok bool) {
-	start := strings.Index(body, "<!-- architecture_review_start -->")
-	end := strings.Index(body, "<!-- architecture_review_end -->")
+	start, end := -1, -1
+	lines, sound := findingLines(body)
+	for _, l := range lines {
+		if l.quote != 0 || l.code {
+			continue
+		}
+		switch l.text {
+		case "<!-- architecture_review_start -->":
+			if start >= 0 {
+				return nil, true, false
+			}
+			start = l.start
+		case "<!-- architecture_review_end -->":
+			if end >= 0 {
+				return nil, true, false
+			}
+			end = l.start
+		}
+	}
 	if start < 0 && end < 0 {
+		// An unread marker is not a proven absent architecture section.
+		if strings.Contains(body, "<!-- architecture_review_start -->") || strings.Contains(body, "<!-- architecture_review_end -->") {
+			return nil, true, false
+		}
 		return nil, false, true
 	}
-	if start < 0 || end < start || strings.Count(body, "<!-- architecture_review_start -->") != 1 {
+	if !sound || start < 0 || end < start {
 		return nil, true, false
 	}
 	listed, inList, gap := false, false, false
@@ -448,8 +469,8 @@ func standingArchitecture(body string) (items []ArchitectureFinding, present, ok
 			}
 			listed, inList = true, true
 		case !inList:
-			if listed && (architectureStandingItem.MatchString(line) || severityRow.MatchString(line)) {
-				return nil, true, false // a finding after the list ended
+			if architectureStandingItem.MatchString(line) || severityRow.MatchString(line) {
+				return nil, true, false // an unread finding outside the recognised list
 			}
 		case line == "":
 			// A Markdown list can have blank lines between bullets.
@@ -461,6 +482,10 @@ func standingArchitecture(body string) (items []ArchitectureFinding, present, ok
 				return nil, true, false
 			}
 			items = append(items, ArchitectureFinding{Severity: m[1], Text: m[2] + " · " + m[3] + ": " + strings.TrimSpace(m[4])})
+		case severityRow.MatchString(line):
+			// A visible severity row must be read as a finding, never as
+			// continuation text or the line that terminates the list.
+			return nil, true, false
 		case gap:
 			inList = false
 		case len(items) > 0:

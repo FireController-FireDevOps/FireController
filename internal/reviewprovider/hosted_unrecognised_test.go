@@ -411,3 +411,28 @@ func BenchmarkHostedRawTitle(b *testing.B) {
 		}
 	}
 }
+
+func TestRawItemsKeepSiblingTextSeparate(t *testing.T) {
+	body := "<li>First observation</li><li>Second observation</li>"
+	lines, ok := findingLines(body)
+	if !ok {
+		t.Fatal("fixture was unreadable")
+	}
+	got := rawItems(body, lines, 0, len(lines))
+	want := []string{"<li>First observation</li>", "<li>Second observation</li>"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("siblings not retained separately: %q", got)
+	}
+}
+
+func TestRawFindingIdentityUsesRetainedDetail(t *testing.T) {
+	d := findingDecoder{inventory: &HostedFindingInventory{Findings: []HostedFinding{
+		{ReviewID: 1, Title: "Observation", Detail: "<li>Observation: first paragraph.</li>"},
+	}}}
+	if !d.holdsText(1, "<li>Observation: first paragraph.</li>") {
+		t.Fatal("identical source was not recognized")
+	}
+	if d.holdsText(1, "<li>Observation: second paragraph.</li>") {
+		t.Fatal("different source was treated as identical")
+	}
+}
