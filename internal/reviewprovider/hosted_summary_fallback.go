@@ -167,6 +167,11 @@ func (f *summaryFallback) heading(i int) {
 	case strings.Contains(label, "additional comments") || strings.Contains(text, `alt="Additional comments"`):
 		kind = "additional"
 	}
+	if kind != "" && !summary && strings.HasPrefix(text, "#") && f.pending >= 0 && f.group != "" && !f.closed(f.groupLine, i) {
+		// A subheading in a still-open grouped item is detail, not a
+		// new group. Count declarations above retain their own checks.
+		return
+	}
 	if kind != "" {
 		f.flush(i - 1)
 		f.kind, f.severity, f.path, f.group = kind, "", "", ""
@@ -195,19 +200,29 @@ func (f *summaryFallback) heading(i int) {
 		}
 	}
 	path, count := "", ""
-	if m := findingAdditionalGroup.FindStringSubmatch(text); m != nil {
+	if m := findingGroupHeader.FindStringSubmatch(text); m != nil && f.kind == "duplicate" {
+		path, count = m[1], m[2]
+		if !validRepoPath(path) {
+			f.d.fail("finding_location_invalid")
+			return
+		}
+	} else if m := findingAdditionalGroup.FindStringSubmatch(text); m != nil {
 		path, count = m[1], m[4]
 	} else if m := findingMinorGroup.FindStringSubmatch(text); m != nil {
 		path, count = m[1], m[2]
 	}
 	if path != "" && validRepoPath(path) {
 		f.flush(i - 1)
-		if f.group != "" && f.decoded[f.group] == 0 && !f.closed(f.groupLine, i) {
+		if f.kind != "duplicate" && f.group != "" && f.decoded[f.group] == 0 && !f.closed(f.groupLine, i) {
 			// A group whose first content is another group was a wrapper
 			// heading, not a file.
 			delete(f.declared, f.group)
 		}
-		n, _ := strconv.Atoi(count)
+		n, ok := findingCount(count)
+		if !ok {
+			f.d.fail("finding_count_mismatch")
+			return
+		}
 		f.path, f.group, f.groupLine = path, fmt.Sprintf("file %d", i), i
 		f.declared[f.group] += n
 	}
@@ -372,7 +387,13 @@ func (f *summaryFallback) emit(first, last, rangeLine int, fingerprint string) {
 		}
 	}
 	if loc != nil {
-		if path, err := url.PathUnescape(loc[1]); err == nil && validRepoPath(path) {
+		path := loc[1]
+		var err error
+		// Group headings are repository filenames, not URL components.
+		if f.path == "" || rangeLine < 0 {
+			path, err = url.PathUnescape(path)
+		}
+		if err == nil && validRepoPath(path) {
 			if a, b, ok := findingLocation(loc[2], loc[3]); ok {
 				finding.Path, finding.StartLine, finding.EndLine = path, a, b
 			}

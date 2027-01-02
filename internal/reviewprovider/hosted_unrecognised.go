@@ -211,7 +211,7 @@ func (d *findingDecoder) unreadMarkers(body string, sections bool) []rawFinding 
 			// Only what stands before the item's own text is skipped, so a
 			// list or heading inside a finding never cuts off its beginning.
 			switch {
-			case hostedAnyListedCount(l) > 0:
+			case depth == 0 && hostedAnyListedCount(l) > 0:
 				first, severity, depth, list = i+1, rawHighestSeverity(l.text), 0, level
 				marks, own = nil, ""
 			case depth == 0 && (strings.HasPrefix(l.text, "#") || strings.Contains(l.text, "<summary>") && rawHighestSeverity(l.text) != "" && (severity == "" || level <= list)):
@@ -329,11 +329,12 @@ func (d *findingDecoder) holdsMarker(fingerprint string) bool {
 	return slices.ContainsFunc(d.inventory.Findings, func(f HostedFinding) bool { return strings.Contains(f.Detail, ":"+fingerprint+" -->") })
 }
 
-// holdsText reports a finding of this review whose title the item contains.
+// holdsText reports an item whose retained source detail is already present.
+// A similar title is not evidence that two items have the same identity.
 func (d *findingDecoder) holdsText(review int64, item string) bool {
-	plain := rawPlain(item)
-	return slices.ContainsFunc(d.inventory.Findings, func(f HostedFinding) bool {
-		return f.ReviewID == review && f.Title != f.SourceKey && strings.Contains(plain, rawPlain(f.Title))
+	text := strings.TrimSpace(item)
+	return text != "" && slices.ContainsFunc(d.inventory.Findings, func(f HostedFinding) bool {
+		return f.ReviewID == review && strings.TrimSpace(f.Detail) == text
 	})
 }
 
@@ -365,7 +366,42 @@ func rawItems(body string, lines []findingLine, start, end int) []string {
 		if l.code {
 			continue
 		}
-		tags := rawListTag.FindAllString(findingPreStructuralText(l.text), -1)
+		structural := findingPreStructuralText(l.text)
+		tags := rawListTag.FindAllString(structural, -1)
+		// Multiple complete siblings on one source line need individual
+		// byte spans, not the same whole-line text for each finding.
+		if depth == 0 && len(tags) > 2 {
+			positions := rawListTag.FindAllStringIndex(structural, -1)
+			var spans [][2]int
+			level, first := 0, -1
+			for _, pos := range positions {
+				if structural[pos[0]:pos[1]] != "</li>" {
+					if level == 0 {
+						first = pos[0]
+					}
+					level++
+				} else {
+					level--
+					if level == 0 && first >= 0 {
+						spans = append(spans, [2]int{first, pos[1]})
+					}
+				}
+			}
+			if len(spans) > 1 {
+				if level != 0 || structural != l.text {
+					return nil // No exact mapping; retain the existing unread hold.
+				}
+				raw := body[l.start:l.end]
+				offset := strings.Index(raw, l.text)
+				if offset < 0 {
+					return nil
+				}
+				for _, span := range spans {
+					items = append(items, raw[offset+span[0]:offset+span[1]])
+				}
+				continue
+			}
+		}
 		if depth == 0 && len(tags) == 0 && !l.hidden && !rawClosing.MatchString(l.text) {
 			return nil
 		}

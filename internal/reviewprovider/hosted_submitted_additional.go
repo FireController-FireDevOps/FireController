@@ -8,6 +8,10 @@ import (
 	"unicode"
 )
 
+// An ordered Markdown list starting at one may interrupt a paragraph even
+// without a blank separator. Keep count checks within their owning block.
+var submittedOrderedListStart = regexp.MustCompile(`^1[.)][ \t]+`)
+
 // The observed markerless additional-only submission has one counted category,
 // followed immediately by the existing h6-wrapped Review info. This recognizes
 // its envelope only; it never supplies an inferred actionable count or inventory.
@@ -60,6 +64,12 @@ func submittedAdditionalInventory(review HostedReview, selected map[string]bool)
 		if line.countText == "" {
 			continue
 		}
+		if !line.hidden && submittedOrderedListStart.MatchString(line.text) {
+			if hasSubmittedActionableClaim(paragraph.String()) {
+				return false
+			}
+			paragraph.Reset()
+		}
 		if hasSubmittedActionableClaim(line.countText) || hasBareSubmittedActionableLabel(line.countText) {
 			return false
 		}
@@ -86,7 +96,7 @@ func submittedAdditionalInventory(review HostedReview, selected map[string]bool)
 // A count declaration has a label separator (including malformed values) or a
 // numeric value without its separator. Mentioning the phrase in ordinary
 // finding prose is not a declaration.
-var submittedActionableClaim = regexp.MustCompile(`(?i)\bactionable[ \t]+comments[ \t]+posted(?:[ \t]*:|[ \t]+[0-9]+\b)`)
+var submittedActionableClaim = regexp.MustCompile(`(?i)\bactionable[ \t]+comments[ \t]+posted(?:[ \t]*:|[ \t]+[0-9]+\b|[ \t]*\([ \t]*[0-9]+[ \t]*\))`)
 
 // Attribute quotes can contain > without closing the tag. This is only a
 // conservative count-refusal projection, not a general HTML inventory parser.
