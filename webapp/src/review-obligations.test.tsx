@@ -399,12 +399,14 @@ describe('private carried review work', () => {
       const pending = loading.render();
       expect(pending).toContain('Loading carried review work');
       expect(pending).not.toContain('No open carried');
+      expect(pending).not.toContain('data-fc-read-error');
       failed.client
         .getQueryCache()
         .find({ queryKey: listKey })!
         .setState({ status: 'error', error: new ApiError('connection_failed', 'PRIVATE_REMOTE_FAILURE', 0) });
       const error = failed.render();
       expect(error).toContain('role="alert"');
+      expect(error).toContain('data-fc-read-error="true"');
       expect(error).toContain('Carried review work could not be checked.');
       expect(error).toContain('Retry carried work');
       expect(error).not.toMatch(/No open carried|0 open|finding-1|PRIVATE_REMOTE_FAILURE/);

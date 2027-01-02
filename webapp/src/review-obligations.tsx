@@ -202,7 +202,7 @@ export function CarriedObligationDetail({ item, receiver, onRetireFocus }: {
   }, [query.error, fail]);
   if (query.error)
     return (
-      <div role="alert" className="notice">
+      <div role="alert" className="notice" data-fc-read-error="true">
         <p>Carried review work could not be loaded. {errorText(query.error)}</p>
         <button
           type="button"
@@ -286,7 +286,7 @@ function ReviewObligationList({ number, excludeRoutes }: { number: number; exclu
       <h3 ref={heading} tabIndex={-1}>Carried review work</h3>
       {query.error ? (
         <>
-          <div role="alert" className="notice">
+          <div role="alert" className="notice" data-fc-read-error="true">
             <p>Carried review work could not be checked. {errorText(query.error)}</p>
             {!terminal && (
               <button

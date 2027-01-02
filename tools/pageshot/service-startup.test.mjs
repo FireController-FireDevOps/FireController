@@ -131,12 +131,21 @@ test('malformed scalar capture inputs refuse before launching a browser', async 
 });
 
 test('optional scroll target stays inside the bound page', async t => {
-  const f = await fixture(t, false, true);
-  const response = await f.request({ scroll_to: 'section' });
-  assert.equal(response.status, 200);
-  const body = await response.json();
-  assert.equal(body.scrolled_to, 120);
-  assert.equal(body.section_found, true);
+  for (const scroll_to of ['section', '  section  ', '   ']) {
+    await t.test(JSON.stringify(scroll_to), async sub => {
+      const f = await fixture(sub, false, true);
+      const response = await f.request({ scroll_to });
+      assert.equal(response.status, 200);
+      const body = await response.json();
+      if (scroll_to.trim()) {
+        assert.equal(body.scrolled_to, 120);
+        assert.equal(body.section_found, true);
+      } else {
+        assert.equal(Object.hasOwn(body, 'scrolled_to'), false);
+        assert.equal(Object.hasOwn(body, 'section_found'), false);
+      }
+    });
+  }
 });
 
 test('retained project identity binds the exact escaped path without broadening item paths', async t => {

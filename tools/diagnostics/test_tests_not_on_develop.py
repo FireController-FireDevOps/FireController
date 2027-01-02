@@ -86,6 +86,29 @@ class TestsNotOnDevelopTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, "HEAD: 2 tests, 1 not on develop\n  test_extra  [pkg/test_extra.py]\n")
 
+    def test_load_tests_errors_leave_discovery_incomplete(self):
+        base = (
+            "import unittest\n"
+            "class T(unittest.TestCase):\n"
+            "    def test_one(self): pass\n"
+        )
+        self.commit({"test_a.py": base}, develop=True)
+        for keep_failed_case in (True, False):
+            with self.subTest(keep_failed_case=keep_failed_case):
+                hook = (
+                    "\ndef load_tests(loader, tests, pattern):\n"
+                    "    missing = loader.loadTestsFromName('inventory_missing_example')\n"
+                )
+                if keep_failed_case:
+                    hook += "    tests.addTests(missing)\n"
+                hook += "    return tests\n"
+                self.commit({"test_a.py": base + hook})
+                result = self.run_script("HEAD")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("HEAD: 1 tests, 0 not on develop", result.stdout)
+                self.assertIn("INCOMPLETE", result.stderr)
+                self.assertIn("Python discovery error", result.stderr)
+
     def test_failed_lister_keeps_names_but_marks_inventory_incomplete(self):
         self.commit({"test_a.py": "import unittest\nclass T(unittest.TestCase):\n    def test_one(self): pass\n"}, develop=True)
         spec = importlib.util.spec_from_file_location("inventory_fixture", SCRIPT)
@@ -96,7 +119,7 @@ class TestsNotOnDevelopTest(unittest.TestCase):
 
         def fake_lister(args, *extra, **kwargs):
             if isinstance(args, list) and args[:2] == [sys.executable, "-c"]:
-                Path(args[-1]).write_text(json.dumps({"test_a.py": ["test_one"]}))
+                Path(args[-1]).write_text(json.dumps({"files": {"test_a.py": ["test_one"]}, "failed": [], "unmatched": 0}))
                 return subprocess.CompletedProcess(args, 1)
             return real_run(args, *extra, **kwargs)
 

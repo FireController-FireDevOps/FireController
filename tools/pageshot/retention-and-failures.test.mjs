@@ -6,7 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { observeFailures } from './capture.mjs';
 import { prune } from './retention.mjs';
-import { streamMeter, transferredBody, replayClockTick } from './traffic.mjs';
+import { streamMeter, transferredBody, replayClockTick, trafficTransportFailures } from './traffic.mjs';
 import { slowPhone } from './first-visit.mjs';
 import { openStream } from './traffic-events.mjs';
 
@@ -223,6 +223,28 @@ test('retention grace includes both ten-minute boundaries but not larger clock c
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
+});
+
+test('traffic transport diagnostics report only per-row counts of failed API reads', () => {
+  const page = new EventEmitter();
+  const origin = 'https://controller.example';
+  const take = trafficTransportFailures(page, origin);
+  const fail = (url, method = 'GET', errorText = 'net::ERR_FAILED') => page.emit('requestfailed', {
+    url: () => url,
+    method: () => method,
+    failure: () => ({ errorText }),
+  });
+  fail(origin + '/api/v1/reviews/queue?view=count');
+  fail(origin + '/api/v1/projects');
+  fail(origin + '/api/v1/jobs', 'GET', 'net::ERR_ABORTED');
+  fail(origin + '/api/v1/events/stream');
+  fail(origin + '/api/v1/jobs', 'POST');
+  fail(origin + '/logo.png');
+  fail('https://another.example/api/jobs');
+  assert.equal(take(), 2);
+  assert.equal(take(), 0);
+  fail(origin + '/api/v1/health');
+  assert.equal(take(), 1);
 });
 
 test('failure diagnostics are same-origin bounded labels, without raw browser details', () => {
