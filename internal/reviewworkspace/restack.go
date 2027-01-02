@@ -192,14 +192,31 @@ func (m *Manager) containedMarked(git func(string, ...string) (string, error), r
 	if r.ContainedTrailer == "" {
 		return false, nil
 	}
-	bodies, err := git("", "log", "--first-parent", "-n", "200", "--format=%B", r.Head)
+	// Keep the same bounded first-parent history, but do not let the
+	// aggregate length of its messages exhaust a single command's output.
+	commits, err := git("", "log", "--first-parent", "-n", "200", "--format=%H", r.Head)
 	if err != nil {
 		return false, err
 	}
+	ids := strings.Split(commits, "\n")
+	if len(ids) > 200 {
+		return false, errRestack
+	}
+	for _, id := range ids {
+		if !restackSHA.MatchString(id) {
+			return false, errRestack
+		}
+	}
 	want := r.ContainedTrailer + ": " + r.NewBase
-	for _, line := range strings.Split(bodies, "\n") {
-		if strings.TrimSpace(line) == want {
-			return true, nil
+	for _, id := range ids {
+		body, err := git("", "show", "--no-patch", "--format=%B", id)
+		if err != nil {
+			return false, err
+		}
+		for _, line := range strings.Split(body, "\n") {
+			if strings.TrimSpace(line) == want {
+				return true, nil
+			}
 		}
 	}
 	return false, nil
