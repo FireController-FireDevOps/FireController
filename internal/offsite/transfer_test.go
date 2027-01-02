@@ -621,6 +621,7 @@ func TestOffsiteRealRcloneExactReceiptDownload(t *testing.T) {
 	if err != nil || h != receipt.ArchiveSHA256 || n != receipt.ArchiveBytes {
 		t.Fatal("exact-receipt download changed size/hash", err, n)
 	}
+	t.Run("duplicate receipts", func(t *testing.T) { testDuplicateReceipts(t, f.c.RcloneBinary) })
 	limited := filepath.Join(work, "over-budget-download.tar.gz")
 	wantCode(t, tr.get(t.Context(), "fixture:"+filepath.ToSlash(source), limited, receipt.ArchiveBytes-1), "offsite_size_limit")
 	if info, err := os.Stat(limited); err == nil && info.Size() >= receipt.ArchiveBytes {

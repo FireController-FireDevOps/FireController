@@ -25,6 +25,9 @@ type transport interface {
 	put(context.Context, string, string) error
 	get(context.Context, string, string, ...int64) error
 	remove(context.Context, string) error
+	// Only expired copies may have multiple matching receipts.
+	matchReceipts(context.Context, Receipt) (int, error)
+	removeReceipts(context.Context, Receipt, int) error
 	// size reads the object's size; check compares it with a local file through
 	// the provider's own checksum. Neither downloads the object.
 	size(context.Context, string) (int64, error)
@@ -116,11 +119,13 @@ func (r *rclone) command(ctx context.Context, mode rcloneTransferMode, args ...s
 	return cmd
 }
 
+const maxCommandOutput = 32 << 10
+
 func (r *rclone) runCommand(ctx context.Context, mode rcloneTransferMode, args ...string) ([]byte, error) {
 	child, cancel := context.WithCancel(ctx)
 	defer cancel()
 	cmd := r.command(child, mode, args...)
-	out := &boundedOutput{limit: 32 << 10, stop: cancel}
+	out := &boundedOutput{limit: maxCommandOutput, stop: cancel}
 	cmd.Stdout = out
 	err := runOffsiteChild(ctx, cmd)
 	if out.exceeded {
@@ -143,34 +148,107 @@ func (r *rclone) runCommand(ctx context.Context, mode rcloneTransferMode, args .
 	}
 	return out.buffer.Bytes(), nil
 }
-func (r *rclone) exactFileSize(ctx context.Context, name string) (int64, error) {
+
+type listedFile struct {
+	Name  string
+	Size  int64
+	IsDir bool
+}
+
+func (r *rclone) listFile(ctx context.Context, name string) ([]listedFile, error) {
 	// S3 can report an absent key as a virtual directory to --stat, and cat
 	// can succeed with no files. A filtered parent listing distinguishes that
 	// absence from a corrupt zero-byte receipt without listing archive bodies.
 	i := strings.LastIndexByte(name, '/')
 	if i < 0 {
-		return 0, failure("offsite_configuration_invalid")
+		return nil, failure("offsite_configuration_invalid")
 	}
 	b, err := r.run(ctx, "lsjson", name[:i], "--files-only", "--max-depth", "1", "--include", name[i+1:])
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	var matches []struct {
-		Name  string
-		Size  int64
-		IsDir bool
-	}
+	var matches []listedFile
 	if json.Unmarshal(b, &matches) != nil || matches == nil {
-		return 0, failure("offsite_remote_conflict")
+		return nil, failure("offsite_remote_conflict")
 	}
 	if len(matches) == 0 {
-		return 0, notFound
+		return nil, notFound
 	}
-	if len(matches) != 1 || matches[0].Name != name[i+1:] || matches[0].IsDir || matches[0].Size < 0 {
+	for _, m := range matches {
+		if m.Name != name[i+1:] || m.IsDir || m.Size < 0 {
+			return nil, failure("offsite_remote_conflict")
+		}
+	}
+	return matches, nil
+}
+
+func (r *rclone) exactFileSize(ctx context.Context, name string) (int64, error) {
+	matches, err := r.listFile(ctx, name)
+	if err != nil {
+		return 0, err
+	}
+	if len(matches) != 1 {
 		return 0, failure("offsite_remote_conflict")
 	}
 	return matches[0].Size, nil
 }
+
+// Listing the directory makes rclone open each object, even when several
+// share one name. A file-path read can keep returning just one of them.
+func (r *rclone) matchReceipts(ctx context.Context, want Receipt) (int, error) {
+	dir := r.c.backupDir(want)
+	matches, err := r.listFile(ctx, dir+"/receipt.json")
+	if err != nil {
+		return 0, err
+	}
+	body, err := encodedJSON(want)
+	if err != nil {
+		return 0, err
+	}
+	if len(matches) < 2 || len(matches) > maxCommandOutput/(len(body)+1) {
+		return 0, failure("offsite_remote_conflict")
+	}
+	for _, m := range matches {
+		if m.Size != int64(len(body)) {
+			return 0, failure("offsite_remote_conflict")
+		}
+	}
+	// rclone appends the separator after each object. A raw record
+	// separator cannot occur in JSON, so a short read cannot borrow bytes
+	// from the next receipt.
+	const separator = "\x1e"
+	got, err := r.run(ctx, "cat", dir, "--max-depth", "1", "--include", "/receipt.json", "--separator", separator)
+	if err != nil {
+		return 0, err
+	}
+	if !bytes.Equal(got, bytes.Repeat(append(body, separator...), len(matches))) {
+		return 0, failure("offsite_remote_conflict")
+	}
+	return len(matches), nil
+}
+
+func (r *rclone) removeReceipts(ctx context.Context, want Receipt, count int) error {
+	body, err := encodedJSON(want)
+	if err != nil {
+		return err
+	}
+	dir := r.c.backupDir(want)
+	size := strconv.Itoa(len(body)) + "B"
+	_, err = r.run(ctx, "delete", dir, "--max-depth", "1", "--include", "/receipt.json",
+		"--min-size", size, "--max-size", size, "--max-delete", strconv.Itoa(count))
+	if err != nil {
+		return err
+	}
+	_, err = r.listFile(ctx, dir+"/receipt.json")
+	if errors.Is(err, notFound) {
+		return nil
+	}
+	if err == nil {
+		return failure("offsite_remote_conflict")
+	}
+	return err
+}
+
 func (r *rclone) read(ctx context.Context, name string) ([]byte, error) {
 	size, err := r.exactFileSize(ctx, name)
 	if err != nil {

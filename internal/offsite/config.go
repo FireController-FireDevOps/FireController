@@ -162,10 +162,18 @@ func binding(c Config) string {
 	return hex.EncodeToString(h[:])
 }
 
-func writeJSON(path string, value any) error {
+func encodedJSON(value any) ([]byte, error) {
 	b, err := json.Marshal(value)
 	if err != nil || len(b) > maxStateBytes {
-		return failure("offsite_state_invalid")
+		return nil, failure("offsite_state_invalid")
+	}
+	return append(b, '\n'), nil
+}
+
+func writeJSON(path string, value any) error {
+	b, err := encodedJSON(value)
+	if err != nil {
+		return err
 	}
 	f, err := os.CreateTemp(filepath.Dir(path), ".state-*")
 	if err != nil {
@@ -173,7 +181,7 @@ func writeJSON(path string, value any) error {
 	}
 	defer os.Remove(f.Name())
 	defer f.Close()
-	if _, err = f.Write(append(b, '\n')); err != nil {
+	if _, err = f.Write(b); err != nil {
 		f.Close()
 		return failure("offsite_storage_unavailable")
 	}

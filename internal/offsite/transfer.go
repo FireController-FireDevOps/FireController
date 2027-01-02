@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -32,6 +33,9 @@ type session struct {
 	lockFile  *os.File
 	work      string
 	batch     *batchPreparation
+	// A push can prune both before and after upload. Leave ambiguous
+	// copies alone until the next push, even if a second read would work.
+	skippedExpired map[string]bool
 }
 
 func openSession(c Config, t transport) (*session, error) {
@@ -343,8 +347,12 @@ func (s *session) close() {
 func (s *session) save() error {
 	return writeJSON(filepath.Join(s.c.StateDir, "offsite.json"), s.state)
 }
+func (c Config) backupDir(r Receipt) string {
+	return c.Remote + "/" + c.InstanceID + "/" + r.ID
+}
+
 func (s *session) object(r Receipt, file string) string {
-	return s.c.Remote + "/" + s.c.InstanceID + "/" + r.ID + "/" + file
+	return s.c.backupDir(r) + "/" + file
 }
 
 func (s *session) remoteReceipt(ctx context.Context, r Receipt) (Receipt, error) {
@@ -900,9 +908,12 @@ func (s *session) prune(ctx context.Context, newestVerified bool) (err error) {
 		if deployInterrupted(ctx, err) {
 			return
 		}
-		if err != nil {
+		switch {
+		case err != nil:
 			s.state.RetentionReason = "offsite_retention_failed"
-		} else {
+		case len(s.skippedExpired) != 0:
+			s.state.RetentionReason = "offsite_expired_copy_unreadable"
+		default:
 			s.state.RetentionReason = ""
 		}
 	}()
@@ -943,31 +954,24 @@ func (s *session) prune(ctx context.Context, newestVerified bool) (err error) {
 		if ctx.Err() != nil {
 			return stoppedTransfer(ctx)
 		}
-		actual, e := s.remoteReceipt(ctx, r)
-		if e != nil && !errors.Is(e, notFound) {
-			return e
+		if s.skippedExpired[r.ID] {
+			continue
 		}
-		if e == nil && actual != r {
-			return failure("offsite_remote_conflict")
+		err = s.removeExpired(ctx, r)
+		if err == errExpiredUnreadable {
+			if s.skippedExpired == nil {
+				s.skippedExpired = make(map[string]bool)
+			}
+			s.skippedExpired[r.ID] = true
+			logger := slog.Default()
+			if s.batch != nil {
+				logger = logger.With("destination", s.batch.destination)
+			}
+			logger.WarnContext(ctx, "Kept an expired offsite backup because its receipt or archive could not be verified")
+			continue
 		}
-		// Matching ownership alone is insufficient if an archive was replaced.
-		if err := receiptTransferSize(ctx, r, s.c); err != nil {
+		if err != nil {
 			return err
-		}
-		if err := s.matchesExpired(ctx, r); err != nil {
-			return err
-		}
-		if ctx.Err() != nil {
-			return stoppedTransfer(ctx)
-		}
-		if err = s.transport.remove(ctx, s.object(r, "archive.tar.gz")); err != nil {
-			return retentionDeleteFailure(ctx, err)
-		}
-		if ctx.Err() != nil {
-			return stoppedTransfer(ctx)
-		}
-		if err = s.transport.remove(ctx, s.object(r, "receipt.json")); err != nil {
-			return retentionDeleteFailure(ctx, err)
 		}
 		s.state.Owned = slices.DeleteFunc(s.state.Owned, func(owned Receipt) bool { return owned == r })
 		if err = s.save(); err != nil {
@@ -977,27 +981,129 @@ func (s *session) prune(ctx context.Context, newestVerified bool) (err error) {
 	return nil
 }
 
-// matchesExpired refuses to delete an archive that is no longer the one this
-// destination recorded. An archive already gone needs no check. Where downloads
-// cost money only its size is compared, beside its exact receipt.
-func (s *session) matchesExpired(ctx context.Context, r Receipt) error {
-	if s.c.Verify == verifyChecksum {
-		n, err := s.transport.size(ctx, s.object(r, "archive.tar.gz"))
-		if errors.Is(err, notFound) {
-			return nil
-		}
-		if err == nil && n != r.ArchiveBytes {
-			return failure("offsite_remote_conflict")
-		}
-		return err
-	}
-	archive := filepath.Join(s.work, "prune.tar.gz")
-	err := s.downloadArchive(ctx, r, archive)
+var errExpiredUnreadable = errors.New("unreadable expired offsite copy")
+
+// Only provider reads of expired objects can skip a copy. A stopped
+// transfer or a failure of local storage or integrity checks stays fatal.
+func expiredReadError(ctx context.Context, err error) error {
 	if errors.Is(err, notFound) {
-		return nil
+		if ctx.Err() != nil {
+			return stoppedTransfer(ctx)
+		}
+		return errExpiredUnreadable
+	}
+	if cause, ok := err.(*core.Error); ok && ctx.Err() == nil {
+		switch cause.Code {
+		case "offsite_remote_conflict", "offsite_output_limit", "offsite_transport_failed":
+			return errExpiredUnreadable
+		}
+	}
+	return err
+}
+
+func (s *session) expiredReceiptCount(ctx context.Context, r Receipt) (int, error) {
+	actual, err := s.remoteReceipt(ctx, r)
+	if errors.Is(err, notFound) {
+		return 0, nil
 	}
 	if err != nil {
+		// Only an expired copy can use the duplicate check. The keeper,
+		// publication and restore paths still require a single receipt.
+		if cause, ok := err.(*core.Error); ok && cause.Code == "offsite_remote_conflict" && ctx.Err() == nil {
+			return s.transport.matchReceipts(ctx, r)
+		}
+		return 0, err
+	}
+	if actual != r {
+		return 0, failure("offsite_remote_conflict")
+	}
+	return 1, nil
+}
+
+func (s *session) recheckReceipts(ctx context.Context, r Receipt, count int) error {
+	n, err := s.transport.matchReceipts(ctx, r)
+	if err != nil {
+		return expiredReadError(ctx, err)
+	}
+	if ctx.Err() != nil {
+		return stoppedTransfer(ctx)
+	}
+	if n != count {
+		return errExpiredUnreadable
+	}
+	return nil
+}
+
+func (s *session) removeExpired(ctx context.Context, r Receipt) error {
+	copies, err := s.expiredReceiptCount(ctx, r)
+	if err != nil {
+		return expiredReadError(ctx, err)
+	}
+	if err := receiptTransferSize(ctx, r, s.c); err != nil {
 		return err
+	}
+
+	// A download by name can choose one of several same-name objects.
+	// Require a unique listing before trusting either size or contents.
+	archive := s.object(r, "archive.tar.gz")
+	n, err := s.transport.size(ctx, archive)
+	missingArchive := errors.Is(err, notFound)
+	if err != nil && !missingArchive {
+		return expiredReadError(ctx, err)
+	}
+	if ctx.Err() != nil {
+		return stoppedTransfer(ctx)
+	}
+	if copies == 0 {
+		if missingArchive {
+			return nil // Interrupted after both deletes, before the ledger save.
+		}
+		return errExpiredUnreadable
+	}
+	if !missingArchive {
+		if n != r.ArchiveBytes {
+			return failure("offsite_remote_conflict")
+		}
+		if s.c.Verify != verifyChecksum {
+			if err := s.checkExpiredArchive(ctx, r); err != nil {
+				return err
+			}
+		}
+		if ctx.Err() != nil {
+			return stoppedTransfer(ctx)
+		}
+		// A large download can take minutes. Refuse a group that changed
+		// while checking the archive, before touching either object.
+		if copies > 1 {
+			if err := s.recheckReceipts(ctx, r, copies); err != nil {
+				return err
+			}
+		}
+		if err := s.transport.remove(ctx, archive); err != nil {
+			return retentionDeleteFailure(ctx, err)
+		}
+	}
+	if ctx.Err() != nil {
+		return stoppedTransfer(ctx)
+	}
+	if copies > 1 {
+		if err := s.recheckReceipts(ctx, r, copies); err != nil {
+			return err
+		}
+		err = s.transport.removeReceipts(ctx, r, copies)
+	} else {
+		err = s.transport.remove(ctx, s.object(r, "receipt.json"))
+	}
+	if err != nil {
+		return retentionDeleteFailure(ctx, err)
+	}
+	return nil
+}
+
+func (s *session) checkExpiredArchive(ctx context.Context, r Receipt) error {
+	archive := filepath.Join(s.work, "prune.tar.gz")
+	if err := s.downloadArchive(ctx, r, archive); err != nil {
+		return expiredReadError(ctx, err)
 	}
 	h, n, err := fileHash(ctx, archive, s.c.MaxBundleBytes)
 	os.Remove(archive)
@@ -1007,8 +1113,8 @@ func (s *session) matchesExpired(ctx context.Context, r Receipt) error {
 	return nil
 }
 
-// Only delete-origin failures may defer retention; verification and local
-// persistence failures never acquire this marker or broaden destination trust.
+// Only delete failures use this marker. A skipped copy never grants delete
+// authority or relaxes keeper verification on the next push.
 type retentionDeleteError struct{ cause error }
 
 func (e *retentionDeleteError) Error() string { return e.cause.Error() }

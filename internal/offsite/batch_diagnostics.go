@@ -74,3 +74,15 @@ func (t *batchTimedTransport) report(ctx context.Context, destination int) {
 		slog.InfoContext(context.WithoutCancel(ctx), "Offsite batch transport totals", "destination", destination, "operation", op, "calls", m.calls, "failures", m.failures, "duration_ms", m.elapsed.Milliseconds())
 	}
 }
+
+func (t *batchTimedTransport) matchReceipts(ctx context.Context, want Receipt) (count int, err error) {
+	started := time.Now()
+	defer func() { t.record(0, started, err) }()
+	return t.transport.matchReceipts(ctx, want)
+}
+
+func (t *batchTimedTransport) removeReceipts(ctx context.Context, want Receipt, count int) (err error) {
+	started := time.Now()
+	defer func() { t.record(3, started, err) }()
+	return t.transport.removeReceipts(ctx, want, count)
+}
