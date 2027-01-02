@@ -294,6 +294,22 @@ func TestHostedActivityPaginationAndPartialFailuresNeverIdle(t *testing.T) {
 	}
 }
 
+// GitHub records an instantly ended check (a skipped CodeRabbit run on
+// FireMUD #3578) as completed one second before it started. That check must
+// not make the whole inventory invalid; it counts as finished at its start.
+func TestHostedActivityCheckOneSecondReversedFinish(t *testing.T) {
+	skipped := activityCheck(1, "completed")
+	skipped["started_at"], skipped["completed_at"], skipped["conclusion"] = "2026-01-01T00:00:01Z", "2026-01-01T00:00:00Z", "skipped"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(activityPayload("check_run", []map[string]any{skipped}, 1))
+	}))
+	defer server.Close()
+	got, err := testGitHub(server, "").ObserveHostedActivity(t.Context(), "owner/repo", activityHead, activitySelector("check_run"))
+	if err != nil || got.State != "idle" || got.SourceID != 1 || !got.CompletedAt.Equal(got.StartedAt) {
+		t.Fatal(got, err)
+	}
+}
+
 func TestHostedActivityCheckDuplicatesAndTimeValidation(t *testing.T) {
 	for _, bad := range []string{"exact duplicate", "partial duplicate", "conflicting duplicate", "missing finish", "reversed time", "offset time", "future time"} {
 		t.Run(bad, func(t *testing.T) {
@@ -573,6 +589,12 @@ func TestHostedActivitySeparatesSameHeadReviewChecks(t *testing.T) {
 	if got := read(selector); got.SourceID != 150968086711 || got.CheckStatus != "completed" || got.Conclusion != "success" {
 		t.Fatal("newer check not bound", got)
 	}
+	selector.CheckID = 150968086711
+	old["started_at"] = "not a date"
+	if got := read(selector); got.SourceID != selector.CheckID || got.State != "idle" {
+		t.Fatal("another run's timestamp hid the selected run", got)
+	}
+	old["started_at"] = "2026-12-13T05:20:00Z"
 	selector = activitySelector("check_run")
 	selector.EndedCheckIDs = []int64{150944546255}
 	if got := read(selector); got.State != "active" || got.SourceID != 150999706536 {

@@ -65,6 +65,9 @@ type githubActivityCheck struct {
 	Conclusion  *string `json:"conclusion"`
 }
 
+// checkClockSkew is the most a check's completed_at may precede its started_at.
+const checkClockSkew = time.Second
+
 func activityTime(value string, observed time.Time) (time.Time, bool) {
 	t, err := time.Parse(time.RFC3339Nano, value)
 	return t, err == nil && !t.IsZero() && value == t.UTC().Format(time.RFC3339Nano) && !t.After(observed)
@@ -145,7 +148,7 @@ func (g *GitHub) ObserveHostedActivity(ctx context.Context, repository, head str
 	seen := make(map[int64]githubActivityCheck, len(rows))
 	matched, active, unknown := false, false, false
 	for _, r := range rows {
-		if r.ID <= 0 || r.App.ID <= 0 || !validPlainText(r.Name, 255) || strings.TrimSpace(r.Name) == "" || !validIdentifierText(r.Status, 64) || !validSHA(r.HeadSHA) || strings.ToLower(r.HeadSHA) != r.HeadSHA {
+		if r.ID <= 0 || r.App.ID <= 0 || !validPlainText(boundedCheckName(r.Name), 255) || strings.TrimSpace(r.Name) == "" || !validIdentifierText(r.Status, 64) || !validSHA(r.HeadSHA) || strings.ToLower(r.HeadSHA) != r.HeadSHA {
 			return HostedActivity{State: "unproven", Reason: "activity_not_proven"}, invalidResponse(false, http.StatusOK)
 		}
 		if prior, exists := seen[r.ID]; exists {
@@ -158,10 +161,10 @@ func (g *GitHub) ObserveHostedActivity(ctx context.Context, repository, head str
 		if r.App.ID != selector.AppID || r.HeadSHA != head || !strings.EqualFold(r.Name, "CodeRabbit") {
 			continue
 		}
-		if r.Status == "in_progress" && slices.Contains(selector.EndedCheckIDs, r.ID) {
+		if selector.CheckID != 0 && r.ID != selector.CheckID {
 			continue
 		}
-		if selector.CheckID != 0 && r.ID != selector.CheckID {
+		if r.Status == "in_progress" && slices.Contains(selector.EndedCheckIDs, r.ID) {
 			continue
 		}
 		// A complete inventory still validates identities and contradictions
@@ -174,12 +177,18 @@ func (g *GitHub) ObserveHostedActivity(ctx context.Context, repository, head str
 			}
 		}
 		if r.CompletedAt != nil {
-			if finish, ok = activityTime(*r.CompletedAt, observed); !ok || !start.IsZero() && finish.Before(start) {
+			if finish, ok = activityTime(*r.CompletedAt, observed); !ok || !start.IsZero() && finish.Add(checkClockSkew).Before(start) {
 				return HostedActivity{State: "unproven", Reason: "activity_not_proven"}, invalidResponse(false, http.StatusOK)
 			}
+			// GitHub stores whole seconds and records a check that ends at once
+			// (a skipped CodeRabbit run, FireMUD #3578) one second before its
+			// start. Such a check finished when it started.
+			if finish.Before(start) {
+				finish = start
+			}
 		}
-		if !selector.TriggerAt.IsZero() {
-			if selector.CheckID == 0 && (start.IsZero() || start.Before(selector.TriggerAt) || !selector.StartedBefore.IsZero() && !start.Before(selector.StartedBefore)) {
+		if !selector.TriggerAt.IsZero() && selector.CheckID == 0 {
+			if start.IsZero() || start.Before(selector.TriggerAt) || !selector.StartedBefore.IsZero() && !start.Before(selector.StartedBefore) {
 				continue
 			}
 			if matched {
