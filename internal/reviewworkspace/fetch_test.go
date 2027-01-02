@@ -487,7 +487,7 @@ func TestFetchVerifiesExactFetchedCommitsWithoutFallback(t *testing.T) {
 	// candidate verification. Fetch must fail instead of looking up mutable refs.
 	badScript := fmt.Sprintf(`printf 'CALL' >> %s
 for arg do printf '|%%s' "$arg" >> %s; done; printf '\n' >> %s
-case "$*" in *"rev-parse --is-bare-repository"*) echo true;; *"rev-parse --is-shallow-repository"*) echo false;; *"rev-parse --verify %s^{commit}"*) echo %s;; *"rev-parse --verify %s^{commit}"*) echo %s;; esac`, fixtureShellQuote(f.log), fixtureShellQuote(f.log), fixtureShellQuote(f.log), f.candidate, f.base, f.base, f.base)
+case "$*" in *"init --bare"*) for cache do :; done; mkdir -p "$cache/objects";; *"rev-parse --is-bare-repository"*) echo true;; *"rev-parse --is-shallow-repository"*) echo false;; *"rev-parse --verify %s^{commit}"*) echo %s;; *"rev-parse --verify %s^{commit}"*) echo %s;; esac`, fixtureShellQuote(f.log), fixtureShellQuote(f.log), fixtureShellQuote(f.log), f.candidate, f.base, f.base, f.base)
 	path := filepath.Join(f.root, "fake-replacement")
 	if err := os.WriteFile(path, []byte("#!/bin/sh\nset -eu\n"+badScript+"\n"), 0o700); err != nil {
 		t.Fatal(err)
