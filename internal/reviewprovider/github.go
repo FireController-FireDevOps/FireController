@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"reflect"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -1216,7 +1217,7 @@ func normalizePull(raw githubPull, expectedNumber int64) (Pull, error) {
 	closedAt := ""
 	if raw.ClosedAt != nil && raw.State == "closed" && !raw.Merged {
 		// Optional display and notice evidence: an unusable time is dropped.
-		if at, err := time.Parse(time.RFC3339Nano, *raw.ClosedAt); err == nil && !at.IsZero() && len(*raw.ClosedAt) <= 64 && validProviderClosureOffset(*raw.ClosedAt) {
+		if at, err := time.Parse(time.RFC3339Nano, *raw.ClosedAt); err == nil && !at.IsZero() && len(*raw.ClosedAt) <= 64 && providerClosureSyntax.MatchString(*raw.ClosedAt) && validProviderClosureOffset(*raw.ClosedAt) {
 			closedAt = *raw.ClosedAt
 		}
 	}
@@ -1401,6 +1402,10 @@ func validRepoPath(value string) bool {
 	}
 	return validPlainText(value, 1024)
 }
+
+// Match the strict RFC3339 syntax also used for activity request bounds.
+// Go time.Parse alone permits alternate hour and fractional spellings.
+var providerClosureSyntax = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$`)
 
 // validProviderClosureOffset applies the RFC3339 numeric offset bounds to
 // fresh optional closure times after time.Parse has validated their syntax.

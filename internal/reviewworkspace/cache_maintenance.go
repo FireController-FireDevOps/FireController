@@ -24,6 +24,11 @@ const (
 
 var errCachesBusy = errors.New("review caches are in use")
 
+// Only failures confined to one cache may leave other caches eligible.
+type cacheLocalMaintenanceError struct{ error }
+
+func (e *cacheLocalMaintenanceError) Unwrap() error { return e.error }
+
 // MaintainCaches repacks each idle bare cache with more than
 // cacheMaintenancePacks packs. A cache is idle when its pins have not moved for
 // cacheIdle. Workspaces borrow cache objects through --shared, so while any
@@ -31,7 +36,9 @@ var errCachesBusy = errors.New("review caches are in use")
 // would otherwise stop every repack. The fetch gate is held for one cache at a
 // time: no fetch or new pin can interleave with its repack, and a waiting fetch
 // gets its turn before the next one. It returns the caches repacked, and
-// errCachesBusy when a fetch is running or a due cache is not yet idle.
+// errCachesBusy when a fetch is running or a due cache is not yet idle and
+// there is no other failure. Independent cache-local failures are collected;
+// cancellation and failures shared across caches stop the pass.
 func (m *Manager) MaintainCaches(ctx context.Context, now time.Time) (int, error) {
 	if m == nil || ctx == nil || m.layout() != nil {
 		return 0, errConfiguration
@@ -40,41 +47,60 @@ func (m *Manager) MaintainCaches(ctx context.Context, now time.Time) (int, error
 	if err != nil {
 		return 0, err
 	}
-	repacked, waiting, held := 0, false, false
-	for _, entry := range entries {
-		if ctx.Err() != nil {
-			return repacked, ctx.Err()
-		}
+	return maintainCachesInOrder(ctx, len(entries), func(index int) (bool, error) {
+		entry := entries[index]
 		name := entry.Name()
 		if !entry.IsDir() || entry.Type()&os.ModeSymlink != 0 || !strings.HasSuffix(name, ".git") {
-			continue
+			return false, nil
 		}
 		cache := filepath.Join(m.root, "repositories", name)
 		if privateDirectory(cache, false) != nil {
-			continue
+			return false, nil
 		}
 		repositoryID, parseErr := strconv.ParseInt(strings.TrimSuffix(name, ".git"), 10, 64)
 		if parseErr != nil || repositoryID <= 0 || name != strconv.FormatInt(repositoryID, 10)+".git" {
-			continue
+			return false, nil
 		}
-		done, err := m.maintainCache(ctx, repositoryID, cache, now)
-		if errors.Is(err, errCacheWriterUnproven) {
+		return m.maintainCache(ctx, repositoryID, cache, now)
+	})
+}
+
+// The visit validates and handles only its own cache. A shared failure or
+// cancellation remains terminal; a retained hold never becomes a success.
+func maintainCachesInOrder(ctx context.Context, count int, visit func(int) (bool, error)) (int, error) {
+	repacked, waiting, held := 0, false, false
+	var localErr error
+	failures := func() error {
+		if held {
+			return errors.Join(localErr, errCacheWriterUnproven)
+		}
+		return localErr
+	}
+	for index := 0; index < count; index++ {
+		if err := ctx.Err(); err != nil {
+			return repacked, errors.Join(failures(), err)
+		}
+		done, err := visit(index)
+		switch {
+		case errors.Is(err, errCacheWriterUnproven):
 			held = true
-			continue
-		}
-		if errors.Is(err, errCachesBusy) {
+		case errors.Is(err, errCachesBusy):
 			waiting = true
-			continue
-		}
-		if err != nil {
-			return repacked, err
-		}
-		if done {
+		case err != nil:
+			var local *cacheLocalMaintenanceError
+			if !errors.As(err, &local) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				return repacked, errors.Join(failures(), err)
+			}
+			localErr = errors.Join(localErr, err)
+		case done:
 			repacked++
 		}
 	}
-	if held {
-		return repacked, errCacheWriterUnproven
+	if err := ctx.Err(); err != nil {
+		return repacked, errors.Join(failures(), err)
+	}
+	if err := failures(); err != nil {
+		return repacked, err
 	}
 	if waiting {
 		return repacked, errCachesBusy
@@ -117,8 +143,11 @@ func (m *Manager) maintainCache(ctx context.Context, repositoryID int64, cache s
 		return false, errCacheWriterUnproven
 	}
 	due, err := cacheMaintenanceDue(cache, now)
-	if err != nil || !due {
-		return false, err
+	if err != nil {
+		return false, &cacheLocalMaintenanceError{err}
+	}
+	if !due {
+		return false, nil
 	}
 	borrowed, err := m.workspacesPresent()
 	if err != nil {
@@ -140,13 +169,13 @@ func (m *Manager) maintainCache(ctx context.Context, repositoryID int64, cache s
 		return m.outputWithReceipt(ctx, cache, append([]string{"--git-dir=" + cache, "-c", "pack.threads=1", "repack", "-d", "-q"}, unreachable...)...)
 	}); err != nil {
 		removeNewPackArtifacts(before, receipt, isRepackTemporary)
-		return false, err
+		return false, &cacheLocalMaintenanceError{err}
 	}
 	if !borrowed {
 		if _, err, _ := m.withCacheWriterHold(repositoryID, func() (string, error, fetchProcessReceipt) {
 			return m.outputWithReceipt(ctx, cache, "--git-dir="+cache, "prune", "--expire="+cacheUnreachableExpiry)
 		}); err != nil {
-			return false, err
+			return false, &cacheLocalMaintenanceError{err}
 		}
 	}
 	return true, nil

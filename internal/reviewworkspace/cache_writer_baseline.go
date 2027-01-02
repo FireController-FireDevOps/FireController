@@ -201,3 +201,43 @@ func (m *Manager) establishCacheWriterBaseline(repositoryID int64, attemptID str
 	// A crash between copies leaves an unqualified baseline and the hold.
 	return r.writeMetadata(r.baselineName(), encoded)
 }
+
+// rollbackCacheWriterInitialization restores an absent, unqualified cache
+// only for the same initialization witness after its writer is known stopped.
+// The caller retains the shared cache gate throughout; no existing cache
+// generation or retained artifact is eligible for this rollback.
+func (m *Manager) rollbackCacheWriterInitialization(repositoryID int64, attemptID string, completion cacheWriterCompletion, candidate *cacheWriterBaselineCandidate) error {
+	if candidate == nil || candidate.repositoryID != repositoryID || candidate.attemptID != attemptID ||
+		candidate.parent == nil || candidate.emptyCache == nil ||
+		(completion != cacheWriterConfirmedAbsent && completion != cacheWriterConfirmedNotStarted) {
+		return errCacheWriterHeld
+	}
+	r, err := m.openCacheWriterHoldRoot(repositoryID)
+	if err != nil {
+		return err
+	}
+	defer r.root.Close()
+	if r.path != candidate.parentPath || !os.SameFile(r.identity, candidate.parent) ||
+		!r.matchesInitialization(attemptID) {
+		return errCacheWriterHeld
+	}
+	known, err := r.readBaseline()
+	if err != nil || known {
+		return errCacheWriterHeld
+	}
+	info, empty, err := r.inspectCacheDirectory()
+	if err != nil || !empty || !os.SameFile(info, candidate.emptyCache) || !r.current() {
+		return errCacheWriterHeld
+	}
+	// This is the exact empty directory witnessed before initialization,
+	// not the staged Git directory or an unqualified pre-existing cache.
+	// Remove only this directory under the verified parent; never recurse.
+	if err := r.root.Remove(r.key); err != nil {
+		return errCacheWriterHeld
+	}
+	if _, err := r.root.Lstat(r.key); !errors.Is(err, os.ErrNotExist) || !r.current() || r.syncDirectory() != nil {
+		return errCacheWriterHeld
+	}
+	// Keep the original hold until the placeholder removal is durable.
+	return r.settle(attemptID, completion)
+}
