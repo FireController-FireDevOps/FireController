@@ -71,7 +71,7 @@ After diagnosing a timeout, confirming rollback and checking storage/resources, 
 
 ### Databases from older versions
 
-The main-branch database slices temporarily retain base schema version 8 while removing the converter. Main is not deployed; the deployed develop application remains at base version 7. The third database slice restores base version 7. Treat these intermediate slices as review steps, not standalone releases. The final replacement follows the existing retained-copy qualification procedure.
+The main-branch database slices temporarily retain base schema version 8 while removing the converter. Main is not deployed; the deployed develop application remains at base version 7. The third database slice restores base version 7. Treat these intermediate slices as review steps, not standalone releases. The final replacement follows the existing [retained-copy rehearsal and its qualification limits](backups.md#storage-schema). Exact whole-catalog comparison is a separate owner qualification and is not established by startup, backup inspection or rehearsal.
 
 This release requires the current base version and supported installed domain versions and validates their known definitions. It converts no older layout, including installed user-version-7 databases. Invalid known schema can refuse startup with `schema_invalid`; unsupported version stamps refuse with `schema_unsupported`. Startup still tolerates some additional objects, so successful startup does not establish exact whole-catalog equality or backup compatibility. The daemon does not listen after a refusal.
 
