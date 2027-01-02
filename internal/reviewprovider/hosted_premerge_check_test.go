@@ -120,11 +120,37 @@ func TestPreMergeReviewedFilesNeedsACompleteList(t *testing.T) {
 	}
 }
 
+// This reader must not supply partial selected-file lists when it cannot
+// interpret a visible entry. Test the local list reader, not a review gate.
+func TestLooseSelectedFilesRefusesUnrecognizedListEntries(t *testing.T) {
+	for _, marker := range []string{"-", "+", "1.", "2)"} {
+		t.Run(marker, func(t *testing.T) {
+			body := "<details>\n<summary>Files selected for processing</summary>\n\n* `example.go`\n" + marker + " `other.go`\n\n</details>"
+			lines, sound := findingLines(body)
+			if !sound {
+				t.Fatal("invalid synthetic list")
+			}
+			if got := looseSelectedFiles(lines, 1); got != nil {
+				t.Fatalf("partial list was retained: %v", got)
+			}
+		})
+	}
+}
+
 func TestPreMergeWarningsContinueAfterABlankLine(t *testing.T) {
 	result := HostedFindingInventory{Complete: true}
 	d := findingDecoder{inventory: &result}
 	d.preMergeChecks(HostedReview{Body: "**Failed pre-merge checks (2)**\n\n- `Description check`\n\n- `Title check`\n\nMore.\n"})
 	if !result.Complete || len(result.CoverageLimits) != 2 {
 		t.Fatalf("%+v", result)
+	}
+}
+
+func TestPreMergeWarningCountRequiresCompleteList(t *testing.T) {
+	result := HostedFindingInventory{Complete: true}
+	d := findingDecoder{inventory: &result}
+	d.preMergeChecks(HostedReview{Body: "**Failed pre-merge checks (2)**\n\n- Description check\n"})
+	if result.Complete || result.Reason != "finding_format_unsupported" {
+		t.Fatalf("incomplete list was not held: %+v", result)
 	}
 }

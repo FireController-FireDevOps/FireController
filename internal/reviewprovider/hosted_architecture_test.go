@@ -165,6 +165,27 @@ func TestUnreadSeverityRowsHoldTheMerge(t *testing.T) {
 	}
 }
 
+func TestUnreadSeverityRowsConservativelyCountsRepeatedText(t *testing.T) {
+	const row = "- **Minor** — Example note."
+	finding := HostedFinding{ReviewID: 1, Title: "Example note.", Detail: "Example note.\n\n" + row}
+	for _, tc := range []struct {
+		name string
+		body string
+		want int
+	}{
+		{"one occurrence", row, 0},
+		{"repeat ambiguous", row + "\n\n" + row, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := findingDecoder{inventory: &HostedFindingInventory{Findings: []HostedFinding{finding}}}
+			publication := HostedPublication{Batches: []HostedReview{{ID: 1, Body: tc.body}}}
+			if got := d.unreadSeverityRows(publication); got != tc.want {
+				t.Fatalf("unread rows = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
 // FireController #166 (12 Dec 2026): a review with three architecture rows
 // and no inline findings has no inline count line; its inline count is zero.
 func TestArchitectureOnlyReviewCountsNoInlineFindings(t *testing.T) {

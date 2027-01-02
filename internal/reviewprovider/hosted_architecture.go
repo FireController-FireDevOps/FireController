@@ -148,11 +148,19 @@ func (d *findingDecoder) unreadSeverityRows(publication HostedPublication) int {
 	unread := 0
 	for _, batch := range publication.Batches {
 		lines, _ := findingLines(batch.Body)
+		// Text matching is not an occurrence-level provenance proof. Repeated
+		// visible rows must remain held until their ownership can be proven.
+		seenRows := map[string]bool{}
 		for _, l := range lines {
 			text := strings.TrimSpace(l.countText)
 			if l.code || !severityRow.MatchString(text) {
 				continue
 			}
+			if seenRows[text] {
+				unread++
+				continue
+			}
+			seenRows[text] = true
 			if m := bulletedArchitectureRow.FindStringSubmatch(text); m != nil && d.seen[architectureFingerprint(ArchitectureFinding{Severity: m[1], Text: strings.TrimSpace(m[2])})] {
 				continue
 			}

@@ -153,7 +153,6 @@ os.execv(%q,sys.argv)
 		}
 	}
 	err := f.manager.Fetch(WithFetchBudget(ctx, 3*time.Second), 77, "owner/repo", f.candidate, f.base, "")
-	cancel()
 	if result := <-done; err != nil || !errors.Is(result, errCachesBusy) {
 		t.Fatal("fetch did not take precedence", err, result)
 	}

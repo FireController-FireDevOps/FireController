@@ -18,6 +18,7 @@ import (
 var looseSelectedHeader = regexp.MustCompile(`Files selected for processing: (0|[1-9][0-9]{0,4})$`)
 var looseActionable = regexp.MustCompile(`^Actionable comments\b.*[0-9]`)
 var looseTag = regexp.MustCompile(`<[^<>]*>`)
+var looseFileListEntry = regexp.MustCompile(`^(?:(?:[-*+]|[0-9]+[.)])\s+|<li(?:\s|>))`)
 
 // parseSubmittedReviewLoose returns count -1 when the review states no
 // actionable count; the attached inline roots are then the inventory.
@@ -181,6 +182,9 @@ func looseSelectedFiles(lines []findingLine, i int) map[string]bool {
 				return nil
 			}
 			selected[path[1]] = true
+		} else if looseFileListEntry.MatchString(strings.TrimSpace(lines[j].text)) {
+			// An unrecognized list row cannot establish complete file coverage.
+			return nil
 		}
 	}
 	return selected

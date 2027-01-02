@@ -288,3 +288,23 @@ func TestPruneReachesCheckoutsBehindASweepOfRefusals(t *testing.T) {
 		t.Fatalf("released checkouts: removed=%d err=%v", n, err)
 	}
 }
+
+func TestLocalCheckoutRefusalDistinguishesSharingViolations(t *testing.T) {
+	sharing := &os.PathError{Op: "remove", Path: "fixture", Err: syscall.Errno(32)}
+	for _, tc := range []struct {
+		platform string
+		err      error
+		want     bool
+	}{
+		{"windows", sharing, true},
+		{"linux", sharing, false},
+		{"windows", os.ErrPermission, true},
+		{"linux", os.ErrPermission, true},
+		{"windows", errVerification, false},
+		{"windows", errors.New("synthetic storage failure"), false},
+	} {
+		if got := localCheckoutRefusal(tc.platform, tc.err); got != tc.want {
+			t.Fatalf("platform %s, error %v: local=%t want %t", tc.platform, tc.err, got, tc.want)
+		}
+	}
+}

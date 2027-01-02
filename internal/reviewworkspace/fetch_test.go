@@ -435,7 +435,7 @@ case "$*" in *"rev-parse --is-bare-repository"*) echo true;; *"rev-parse --is-sh
 			t.Fatalf("wrong candidate reached base verification, traversal or pinning: %q", call)
 		case strings.Contains(joined, "rev-parse --verify "+f.candidate+"^{commit}"):
 			trace = append(trace, "candidate")
-		case strings.Contains(joined, "fetch --no-tags"):
+		case suffixAfter(call, "fetch") != nil:
 			if !strings.HasSuffix(joined, " "+f.candidate+" "+f.base) {
 				t.Fatalf("fetch did not use the exact pinned pair: %q", call)
 			}
@@ -460,7 +460,7 @@ case "$*" in
   *"rev-parse --is-shallow-repository"*) printf 'false\n' ;;
   *"rev-parse --verify %s^{commit}"*) printf '%%s\n' %q ;;
   *"rev-parse --verify %s^{commit}"*) exit 1 ;;
-  *"fetch --no-tags"*) exit 0 ;;
+  *"fetch --no-tags"*|*"fetch --refetch --no-tags"*) exit 0 ;;
   *) exit 97 ;;
 esac
 `, f.log, f.log, f.log, f.candidate, f.candidate, f.base)
@@ -481,7 +481,10 @@ esac
 			attempted = append(attempted, "candidate")
 		case strings.Contains(joined, "rev-parse --verify "+f.base+"^{commit}"):
 			attempted = append(attempted, "base")
-		case strings.Contains(joined, "fetch --no-tags"):
+		case suffixAfter(call, "fetch") != nil:
+			if !strings.HasSuffix(joined, " "+f.candidate+" "+f.base) {
+				t.Fatalf("fetch did not use the exact pinned pair: %q", call)
+			}
 			attempted = append(attempted, "fetch")
 		}
 	}

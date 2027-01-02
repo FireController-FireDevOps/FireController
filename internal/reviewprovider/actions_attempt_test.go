@@ -753,6 +753,37 @@ func TestActionsJobsReadGitHubReplyShapes(t *testing.T) {
 	}
 }
 
+func TestActionsJobLongNameRemainsDisplayOnly(t *testing.T) {
+	data, err := os.ReadFile("testdata/github-actions-jobs.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var envelope struct {
+		Jobs []githubActionsJob `json:"jobs"`
+	}
+	if err := json.Unmarshal(data, &envelope); err != nil || len(envelope.Jobs) == 0 {
+		t.Fatalf("job fixture unavailable: %v", err)
+	}
+	raw := envelope.Jobs[0]
+	var run githubActionsRun
+	run.ID, run.HeadSHA = raw.RunID, raw.HeadSHA
+	if raw.RunAttempt != nil {
+		run.RunAttempt = *raw.RunAttempt
+	}
+	for _, name := range []string{"Build documentation", strings.Repeat("Documentation build report ", 14)} {
+		raw.Name = name
+		job, ok := normalizeActionsJob(raw, "owner/repo", run, false)
+		if !ok || job.Name != boundedCheckName(name) || job.NameDisplayOnly != (job.Name != name) {
+			t.Fatalf("job label not preserved with its origin: %+v", job)
+		}
+		encoded, err := json.Marshal(job)
+		var decoded ActionsJob
+		if err != nil || json.Unmarshal(encoded, &decoded) != nil || decoded.Name != job.Name || decoded.NameDisplayOnly != job.NameDisplayOnly {
+			t.Fatalf("retained job label lost its origin: %v", err)
+		}
+	}
+}
+
 func TestActionsTimeRefusesYearsThatCannotBeStored(t *testing.T) {
 	for value, want := range map[string]bool{
 		"2026-12-26T08:00:00+13:00": true,

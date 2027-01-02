@@ -247,6 +247,13 @@ func (d *findingDecoder) unreadMarkers(body string, sections bool) []rawFinding 
 		if fingerprint != "" && (d.seen[fingerprint] || d.holdsMarker(fingerprint)) {
 			continue
 		}
+		// A skipped heading can leave an empty or reversed source span. Do
+		// not invent an ownership boundary for the unread fingerprint.
+		if from > i {
+			d.fail("finding_format_unsupported")
+			d.addCoverageLimit("FireController could not determine the source range of an unread finding. " + HostedFindingsMissing)
+			continue
+		}
 		raws = append(raws, rawFinding{text: rawText(body, lines, from, i), fingerprint: fingerprint, severity: stated})
 	}
 	return raws
@@ -394,6 +401,18 @@ func rawItems(body string, lines []findingLine, start, end int) []string {
 				raw := body[l.start:l.end]
 				offset := strings.Index(raw, l.text)
 				if offset < 0 {
+					return nil
+				}
+				// Every byte outside these exact item spans must be an
+				// already-supported structural separator or wrapper.
+				unconsumedFrom := 0
+				for _, span := range spans {
+					if !rawClosing.MatchString(structural[unconsumedFrom:span[0]]) {
+						return nil
+					}
+					unconsumedFrom = span[1]
+				}
+				if !rawClosing.MatchString(structural[unconsumedFrom:]) {
 					return nil
 				}
 				for _, span := range spans {
