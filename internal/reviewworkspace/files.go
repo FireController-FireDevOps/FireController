@@ -118,7 +118,8 @@ func (m *Manager) QualifyChangedFileCoverage(ctx context.Context, w Workspace, c
 		}
 		return ChangedFileCoverageComplete, nil
 	}
-	logical, err := m.reviewPaths(ctx, w, raw)
+	renames := make(map[string]string)
+	logical, err := m.reviewPathsWithRenames(ctx, w, raw, renames)
 	if err != nil {
 		return ChangedFileCoverageUnavailable, err
 	}
@@ -134,7 +135,7 @@ func (m *Manager) QualifyChangedFileCoverage(ctx context.Context, w Workspace, c
 	// Review providers skip binary content such as images, so an unclaimed
 	// binary path does not make coverage partial only when pinned object
 	// content also proves it. Every uncertain or text path must be claimed.
-	binary, err := m.binaryPaths(ctx, w, raw, missing)
+	binary, err := m.binaryPaths(ctx, w, raw, missing, renames)
 	if err != nil {
 		return ChangedFileCoverageUnavailable, err
 	}
@@ -149,7 +150,7 @@ func (m *Manager) QualifyChangedFileCoverage(ctx context.Context, w Workspace, c
 // binaryPaths uses Git's binary report as a necessary filter, not proof:
 // the comparison's attributes may influence numstat. Require independent
 // content evidence from every present side of an ordinary regular file.
-func (m *Manager) binaryPaths(ctx context.Context, w Workspace, raw, missing []string) (map[string]bool, error) {
+func (m *Manager) binaryPaths(ctx context.Context, w Workspace, raw, missing []string, renames map[string]string) (map[string]bool, error) {
 	var output bytes.Buffer
 	if err := m.run(ctx, w.Directory, &output, changedFilesOutputLimit, "diff", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none", "--no-renames", "--numstat", "-z", w.MergeBaseSHA, w.CandidateSHA, "--"); err != nil {
 		return nil, err
@@ -199,6 +200,13 @@ func (m *Manager) binaryPaths(ctx context.Context, w Workspace, raw, missing []s
 		oldPresent, oldBinary := m.binaryBlobSide(ctx, w.Directory, w.MergeBaseSHA, path, &remaining)
 		newPresent, newBinary := m.binaryBlobSide(ctx, w.Directory, w.CandidateSHA, path, &remaining)
 		if (oldPresent || newPresent) && (!oldPresent || oldBinary) && (!newPresent || newBinary) {
+			// A rename additionally requires proof of its original pinned path.
+			if source, renamed := renames[path]; renamed {
+				present, binary := m.binaryBlobSide(ctx, w.Directory, w.MergeBaseSHA, source, &remaining)
+				if !present || !binary {
+					continue
+				}
+			}
 			proved[path] = true
 		}
 	}
@@ -251,6 +259,10 @@ func binaryContentEvidence(data []byte) bool {
 
 // The caller first validates every raw path under this same total deadline.
 func (m *Manager) reviewPaths(ctx context.Context, w Workspace, raw []string) ([]string, error) {
+	return m.reviewPathsWithRenames(ctx, w, raw, nil)
+}
+
+func (m *Manager) reviewPathsWithRenames(ctx context.Context, w Workspace, raw []string, renames map[string]string) ([]string, error) {
 	var output bytes.Buffer
 	// Raw bytes already include every path and its NUL. Name-status adds
 	// two bytes for a one-path status or five bytes for each two-path rename.
@@ -259,7 +271,7 @@ func (m *Manager) reviewPaths(ctx context.Context, w Workspace, raw []string) ([
 	if err := m.run(ctx, w.Directory, &output, changedFilesOutputLimit+statusAllowance, "diff", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none", "--find-renames=50%", "-l1000", "--name-status", "-z", w.MergeBaseSHA, w.CandidateSHA, "--"); err != nil {
 		return nil, err
 	}
-	logical, err := reconcileRenamePaths(output.Bytes(), raw)
+	logical, err := reconcileRenamePathsWithSources(output.Bytes(), raw, renames)
 	if err != nil {
 		return nil, err
 	}
@@ -272,6 +284,10 @@ func (m *Manager) reviewPaths(ctx context.Context, w Workspace, raw []string) ([
 // A logical record must account for every independently collected raw path.
 // Only the old side of an explicit rename may be absent from the result.
 func reconcileRenamePaths(data []byte, raw []string) ([]string, error) {
+	return reconcileRenamePathsWithSources(data, raw, nil)
+}
+
+func reconcileRenamePathsWithSources(data []byte, raw []string, renames map[string]string) ([]string, error) {
 	logical := make([]string, 0, len(raw))
 	if len(data) == 0 {
 		if len(raw) != 0 {
@@ -319,6 +335,9 @@ func reconcileRenamePaths(data []byte, raw []string) ([]string, error) {
 			score, err := strconv.Atoi(status[1:])
 			if err != nil || score < 50 || score > 100 || !consume(first) || !consume(records[0]) {
 				return nil, errVerification
+			}
+			if renames != nil {
+				renames[string(records[0])] = string(first)
 			}
 			logical, records = append(logical, string(records[0])), records[1:]
 		}
