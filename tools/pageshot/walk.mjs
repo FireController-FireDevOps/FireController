@@ -26,12 +26,12 @@ for (const { path, cookie, binding } of pages) {
         faults.add(`crashed: ${event.error()?.message ?? "unknown"}`),
       );
       context.on("console", (message) => {
-        // The site logs this line itself (webapp/src/api.ts).
+        // Retain the legacy diagnostic for older browser builds.
         if (
           message.type() === "error" &&
           message.text().startsWith("Unreadable answer:")
         )
-          faults.add(message.text());
+          faults.add("The page reported a read error.");
       });
       return context;
     },
@@ -45,6 +45,7 @@ for (const { path, cookie, binding } of pages) {
       cookie,
       binding,
       settleBudget: 20000,
+      rejectReadErrors: true,
     });
     if (state !== "ready") slow.push(path);
   } catch (error) {

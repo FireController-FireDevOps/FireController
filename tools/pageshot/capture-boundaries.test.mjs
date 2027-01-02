@@ -44,12 +44,13 @@ test('loading check intersects the actual captured width and height', () => {
     Object.defineProperty(globalThis, key, { value, configurable: true, writable: true });
   };
   let top = 1000, left = 10;
+  let readError = false;
   const node = { getBoundingClientRect: () => ({ width: 10, height: 20, top, bottom: top + 20, left, right: left + 10 }) };
   save('document', {
     documentElement: { scrollHeight: 20000 },
     body: { innerText: 'text' },
     querySelectorAll: () => [node],
-    querySelector: () => null,
+    querySelector: (selector) => selector === '[data-fc-read-error="true"]' && readError ? node : null,
   });
   save('innerHeight', 900);
   save('innerWidth', 500);
@@ -96,6 +97,9 @@ test('loading check intersects the actual captured width and height', () => {
     globalThis.scrollY = 899.6;
     const frame = captureLoadingState({full:false,maxFullHeight:MAX_FULL_HEIGHT,maxFullWidth:390,frame:true});
     assert.equal(frame.scrolled, 899.6);
+    assert.equal(frame.readError, false);
+    readError = true;
+    assert.equal(captureLoadingState({full:false,maxFullHeight:MAX_FULL_HEIGHT,maxFullWidth:390,frame:true}).readError, true);
     for (const hidden of ['hidden', 'collapse']) {
       visibility = hidden;
       assert.equal(waiting(true), false);
@@ -377,7 +381,7 @@ test('slow navigation and a continually loading page preserve the final capture 
   assert.equal(closed, true);
 });
 
-function changingFrame({ loseSection = false, persistent = false, loseAuth = false, scrollDrift = false, loading = '', navigate = '', scrollOffset, horizontalDrift = false, heightOverride, textChange = '' } = {}) {
+function changingFrame({ loseSection = false, persistent = false, loseAuth = false, scrollDrift = false, loading = '', navigate = '', scrollOffset, horizontalDrift = false, heightOverride, textChange = '', readError = false } = {}) {
   const page = fakePage();
   let visibleText = 'Queued';
   const calls = { screenshots: [], closed: false, scrolls: [] };
@@ -391,7 +395,7 @@ function changingFrame({ loseSection = false, persistent = false, loseAuth = fal
     if (source.includes('scrollHeight')) {
       const height = heightOverride ?? (scrollOffset !== undefined || horizontalDrift || scrollDrift ? 1800 : loading || navigate ? 7900 : 7900 + 200 * (persistent ? calls.screenshots.length : Math.min(1,calls.screenshots.length)));
       const waiting = loading === 'before' ? calls.screenshots.length === 0 : loading === 'after' && calls.screenshots.length > 0;
-      const frame = { height, waiting, scrolled: scrollDrift ? 800 + 100*Math.min(1,calls.screenshots.length) : scrollOffset ?? 0, scrolledX: horizontalDrift ? Math.min(1,calls.screenshots.length)*10 : 0, signedIn: !loseAuth || calls.screenshots.length === 0, signInForm: loseAuth && calls.screenshots.length > 0 };
+      const frame = { height, waiting, readError: readError === 'after' ? calls.screenshots.length > 0 : readError, scrolled: scrollDrift ? 800 + 100*Math.min(1,calls.screenshots.length) : scrollOffset ?? 0, scrolledX: horizontalDrift ? Math.min(1,calls.screenshots.length)*10 : 0, signedIn: !loseAuth || calls.screenshots.length === 0, signInForm: loseAuth && calls.screenshots.length > 0 };
       if (source.includes('querySelector')) return frame;
       return frame;
     }
@@ -412,6 +416,20 @@ function changingFrame({ loseSection = false, persistent = false, loseAuth = fal
     addCookies: async () => {}, newPage: async () => page, close: async () => { calls.closed = true; } };
   return { browser: {newContext: async () => context}, calls };
 }
+
+test('trial capture refuses a rendered read error but ordinary pictures still show it', async () => {
+  const failed = changingFrame({ heightOverride: 1800, readError: true });
+  await assert.rejects(capture(failed.browser, { origin, target: '/projects/p', size: 'desktop', rejectReadErrors: true }), /page reported a read error/);
+  assert.equal(failed.calls.screenshots.length, 0);
+  assert.equal(failed.calls.closed, true);
+  const late = changingFrame({ heightOverride: 1800, readError: 'after' });
+  await assert.rejects(capture(late.browser, { origin, target: '/projects/p', size: 'desktop', rejectReadErrors: true }), /page reported a read error/);
+  assert.equal(late.calls.screenshots.length, 1);
+  assert.equal(late.calls.closed, true);
+  const ordinary = changingFrame({ heightOverride: 1800, readError: true });
+  await capture(ordinary.browser, { origin, target: '/projects/p', size: 'desktop' });
+  assert.equal(ordinary.calls.screenshots.length, 1);
+});
 
 test('unchanged capture text accepts the first picture', async () => {
   const f = changingFrame({ heightOverride: 1800, textChange: 'unchanged' });
