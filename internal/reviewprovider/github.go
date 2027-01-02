@@ -380,7 +380,7 @@ func (g *GitHub) requestJSON(ctx context.Context, method, path string, query url
 		limit = max(limit, githubWriteLimit)
 	}
 	started := time.Now()
-	requestCtx, finish, err := beginGitHubRead(ctx, path, started, limit)
+	requestCtx, finish, err := beginGitHubRequest(ctx, path, started, limit, method == http.MethodGet)
 	if err != nil {
 		return err
 	}
