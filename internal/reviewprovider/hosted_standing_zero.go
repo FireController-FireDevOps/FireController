@@ -544,6 +544,7 @@ type standingRecentParser struct {
 	lines         []string
 	at            int
 	bareSummaries bool
+	compact       bool
 }
 
 func (p *standingRecentParser) take(want ...string) bool {
@@ -579,6 +580,10 @@ func (p *standingRecentParser) summary(at int) string {
 }
 
 func (p *standingRecentParser) block(label string) bool {
+	return p.blockHeader(label) && p.openBody()
+}
+
+func (p *standingRecentParser) blockHeader(label string) bool {
 	if !p.take("<details>") || p.at >= len(p.lines) {
 		return false
 	}
@@ -588,10 +593,13 @@ func (p *standingRecentParser) block(label string) bool {
 		return false
 	}
 	p.at++
-	return p.openBody()
+	return true
 }
 
 func (p *standingRecentParser) openBody() bool {
+	if p.compact {
+		return true
+	}
 	if !p.take("<dl>", "<dd>") {
 		return false
 	}
@@ -600,7 +608,12 @@ func (p *standingRecentParser) openBody() bool {
 	return true
 }
 
-func (p *standingRecentParser) close() bool { return p.take("</dd>", "</dl>", "</details>") }
+func (p *standingRecentParser) close() bool {
+	if p.compact {
+		return p.take("</details>")
+	}
+	return p.take("</dd>", "</dl>", "</details>")
+}
 
 func (p *standingRecentParser) files(pattern *regexp.Regexp, ignored bool, seen map[string]bool) (int64, bool) {
 	if !p.take("<details>") || p.at >= len(p.lines) {
@@ -615,21 +628,22 @@ func (p *standingRecentParser) files(pattern *regexp.Regexp, ignored bool, seen 
 	if err != nil || count > 10000 || !ignored && count == 0 || !p.openBody() {
 		return 0, false
 	}
-	var found int64
-	for p.at < len(p.lines) && p.lines[p.at] != "</dd>" {
+	for range count {
+		if p.at >= len(p.lines) {
+			return 0, false
+		}
 		line := p.lines[p.at]
 		p.at++
 		file := standingFile.FindStringSubmatch(line)
 		if ignored {
 			file = standingIgnoredFile.FindStringSubmatch(line)
 		}
-		if file == nil || !validRepoPath(file[1]) || seen[file[1]] || found >= count {
+		if file == nil || !validRepoPath(file[1]) || seen[file[1]] {
 			return 0, false
 		}
 		seen[file[1]] = true
-		found++
 	}
-	return count, found == count && p.close()
+	return count, p.close()
 }
 
 // This optional provider metadata is a counted subset of selected paths. It
@@ -756,14 +770,19 @@ func parseStandingMetadata(body string, requireZero bool) (zero HostedStandingZe
 	if heading {
 		p.at++
 	}
-	if !p.block("ℹ️ Recent review info") {
+	if !p.blockHeader("ℹ️ Recent review info") || p.at >= len(p.lines) {
+		return zero, false
+	}
+	// In a compact standing summary the four details bodies all omit dl/dd.
+	// Choose once at the outer block so mixed wrappers cannot supply proof.
+	const marker = "<!-- review_info_content -->"
+	p.compact = requireZero && claimed && coverage != "" && (p.lines[p.at] == marker || p.lines[p.at] == "<details>")
+	if !p.openBody() {
 		return zero, false
 	}
 	// Optional provider presentation marker, accepted once at its observed
 	// position only. It supplies no identity, scope or completion evidence.
-	if p.at < len(p.lines) && p.lines[p.at] == "<!-- review_info_content -->" {
-		p.at++
-	}
+	p.take(marker)
 	if !p.block("⚙️ Run configuration") {
 		return zero, false
 	}
@@ -825,7 +844,7 @@ func parseStandingMetadata(body string, requireZero bool) (zero HostedStandingZe
 	// CodeRabbit omits the ignored-files block when there are no excluded
 	// paths. Only the exact next selected header permits that omission; any
 	// present or malformed ignored block still goes through strict validation.
-	if p.at+1 >= len(p.lines) || p.lines[p.at] != "<details>" || !standingSelected.MatchString(p.summary(p.at+1)) {
+	if !p.compact && (p.at+1 >= len(p.lines) || p.lines[p.at] != "<details>" || !standingSelected.MatchString(p.summary(p.at+1))) {
 		if zero.IgnoredFiles, valid = p.files(standingIgnored, true, ignored); !valid {
 			return zero, false
 		}
@@ -840,7 +859,7 @@ func parseStandingMetadata(body string, requireZero bool) (zero HostedStandingZe
 			return zero, false
 		}
 	}
-	if p.at+1 < len(p.lines) && p.lines[p.at] == "<details>" && standingNoReviewable.MatchString(p.summary(p.at+1)) {
+	if !p.compact && p.at+1 < len(p.lines) && p.lines[p.at] == "<details>" && standingNoReviewable.MatchString(p.summary(p.at+1)) {
 		if !p.noReviewableFiles(selected) {
 			return zero, false
 		}
