@@ -349,6 +349,11 @@ func TestValidateHistoryFactsAcceptsRESTAutoMerge(t *testing.T) {
 		ok    bool
 	}{
 		{AutoMerge{Method: "squash", EnabledBy: "octo-cat"}, true},
+		{AutoMerge{Method: "merge", EnabledAt: "2026-12-11T08:00:00Z"}, true},
+		{AutoMerge{Method: "rebase", EnabledBy: "controller[bot]"}, true},
+		{AutoMerge{Method: "unknown", EnabledBy: "octo-cat"}, false},
+		{AutoMerge{Method: "squash", EnabledBy: "Display Name"}, false},
+		{AutoMerge{Method: "merge", EnabledBy: "octo-cat", EnabledAt: "unknown"}, false},
 		{map[string]any{"Method": "squash"}, false},
 	} {
 		facts := historyFactsMutate(t, pull, func(o map[string]any) { o["AutoMerge"] = tc.merge })
