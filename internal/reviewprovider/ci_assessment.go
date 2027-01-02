@@ -43,6 +43,15 @@ type ciAssessmentFacts struct {
 // Status ordering is retained provider order, never reconstructed from clocks or
 // IDs. Actions job identity comes only from an exact current numbered attempt.
 func AssessRequiredCI(authority RequiredCheckAuthority, inventory CIResultInventory, actions ActionsHeadInventory, attempts []ActionsAttempt) (RequiredCIAssessment, error) {
+	// A retained status AppID has no historical actor provenance in the typed
+	// inventory. Treat it as unproven for fresh assessment, without altering
+	// either the caller's evidence or verified native check-run identities.
+	if len(inventory.Statuses) > 0 {
+		inventory.Statuses = append([]CICommitStatus(nil), inventory.Statuses...)
+		for i := range inventory.Statuses {
+			inventory.Statuses[i].AppID = 0
+		}
+	}
 	return assessRequiredCI(authority, inventory, actions, attempts, false, false)
 }
 
@@ -56,6 +65,12 @@ func ValidRetainedRequiredCIAssessment(authority RequiredCheckAuthority, invento
 		return false
 	}
 	if reflect.DeepEqual(current, retained) {
+		return true
+	}
+	// Retained displays keep their exact historical reduction readable. This
+	// compatibility path is not used by fresh assessment or the merge gate.
+	historical, err := assessRequiredCI(authority, inventory, actions, attempts, false, false)
+	if err == nil && reflect.DeepEqual(historical, retained) {
 		return true
 	}
 	if hasCIRerunAmbiguity(current) {

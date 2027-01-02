@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -35,8 +34,8 @@ type CICheckRun struct {
 
 type CICommitStatus struct {
 	ID int64
-	// AppID is the GitHub App whose bot posted the status, proven from the
-	// creator login and the App's public slug; 0 when unproven. Zero is left
+	// AppID is a separately established App identity; 0 when unproven.
+	// A current creator login or mutable App slug cannot establish it. Zero is left
 	// out of stored records: those saved before this field existed must still
 	// encode to the exact bytes their readers check.
 	AppID                int64 `json:",omitempty"`
@@ -276,14 +275,14 @@ func (g *GitHub) ciChecks(ctx context.Context, path, head string, budget *action
 }
 
 func (g *GitHub) ciStatuses(ctx context.Context, path string, budget *actionsBudget) ([]CICommitStatus, error) {
-	return g.collectCIStatuses(ctx, path, budget, true)
+	return g.collectCIStatuses(ctx, path, budget, false)
 }
 
-// collectCIStatuses can omit optional App lookups for the separate watched-
-// branch monitor. Full CI inventory callers continue to use ciStatuses.
-func (g *GitHub) collectCIStatuses(ctx context.Context, path string, budget *actionsBudget, includeAppAttribution bool) ([]CICommitStatus, error) {
+// Status history provides context and state, but a mutable creator login and
+// current App slug cannot establish the historical App identity. The optional
+// attribution flag is retained for callers until a trusted binding is available.
+func (g *GitHub) collectCIStatuses(ctx context.Context, path string, budget *actionsBudget, _ bool) ([]CICommitStatus, error) {
 	rows := make([]CICommitStatus, 0)
-	slugs := make([]string, 0)
 	seen := map[int64]bool{}
 	for page := int64(1); ; page++ {
 		budget.pages++
@@ -307,50 +306,12 @@ func (g *GitHub) collectCIStatuses(ctx context.Context, path string, budget *act
 			}
 			seen[row.ID] = true
 			rows = append(rows, row)
-			if includeAppAttribution {
-				slugs = append(slugs, statusAppSlug(value.Creator))
-			}
 		}
 		next, more, err := nextPageWithQuery(headers.Values("Link"), g.baseURL, path, page, nil)
 		if err != nil || more && (next != page+1 || len(raw) == 0) {
 			return nil, invalidResponse(false, http.StatusOK)
 		}
 		if !more {
-			if !includeAppAttribution {
-				return rows, nil
-			}
-			// Lookups have their own budget and are tried once per App: they are
-			// optional, and the reads that follow are not.
-			// Share one short deadline across all Apps, reserving time for
-			// required reads. A collector's longer dispatch lifetime applies
-			// only to required reads, never to optional attribution.
-			window := 2 * time.Second
-			if end, ok := ctx.Deadline(); ok {
-				window = min(window, time.Until(end)/3)
-			}
-			optional, cancel := context.WithTimeout(context.WithValue(ctx, githubDispatchKey{}, (*githubDispatchBudget)(nil)), window)
-			defer cancel()
-			lookups, failed := &actionsBudget{}, map[string]bool{}
-			for i, slug := range slugs {
-				if slug == "" || failed[slug] {
-					continue
-				}
-				if optional.Err() != nil {
-					break
-				}
-				id, err := g.statusAppID(optional, slug, lookups)
-				if ctx.Err() != nil {
-					return nil, providerTransportError(ctx, nil, false)
-				}
-				if err != nil {
-					// An unproven App only withholds credit from this status. It
-					// must not hide the other results.
-					slog.WarnContext(ctx, "GitHub status App not identified", "slug", slug, "error", err)
-					failed[slug] = true
-					continue
-				}
-				rows[i].AppID = id
-			}
 			return rows, nil
 		}
 	}
@@ -381,8 +342,8 @@ func validAppSlug(slug string) bool {
 	return true
 }
 
-// Positive App identities are stable. A 404 may mean temporarily missing
-// access, so a negative result is reusable only for this bounded interval.
+// Current App lookup metadata is not historical status attribution. A 404 may
+// mean temporarily missing access; negative lookup data has a bounded lifetime.
 const statusAppNegativeTTL = time.Minute
 
 type statusAppEntry struct {
@@ -390,9 +351,8 @@ type statusAppEntry struct {
 	retryAfter time.Time
 }
 
-// statusAppID resolves an App slug to its ID. Never reuse expired negative
-// attribution as proof, and do not spend another provider read while it is
-// still within the negative cache interval.
+// statusAppID resolves current App lookup metadata only, never historical
+// status identity. Do not spend another lookup during the negative interval.
 func (g *GitHub) statusAppID(ctx context.Context, slug string, budget *actionsBudget) (int64, error) {
 	g.cacheMu.Lock()
 	entry, known := g.statusApps[slug]
@@ -424,8 +384,8 @@ func (g *GitHub) statusAppID(ctx context.Context, slug string, budget *actionsBu
 		g.statusApps = map[string]statusAppEntry{}
 	}
 	// A delayed 404 must never overwrite a positive identity already
-	// established by another reader. Conflicting positive identities fail
-	// closed rather than silently changing the proof.
+	// established by another reader. Conflicting positive metadata fail
+	// closed rather than silently changing the cached lookup.
 	if prior := g.statusApps[slug]; prior.id > 0 {
 		if app.ID > 0 && prior.id != app.ID {
 			return 0, invalidResponse(false, http.StatusOK)
