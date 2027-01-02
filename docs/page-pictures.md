@@ -4,7 +4,7 @@
 
 An agent calls the `page_picture` tool with a kind of page, an ID when the page shows one item, and `desktop` or `phone`. It gets the picture, the page's visible words, whether the page finished loading and any requests the page made that failed. The failed-request list is limited to ten distinct entries and is not exhaustive; returned page text is capped at 64 KiB (UTF-8 bytes), so later words may be omitted. Neither limit has a separate truncation indicator.
 
-To take a picture from a computer instead, with its own view-only key, use the [picture command](../tools/pageshot/README.md).
+To take a picture from a computer instead, with its own view-only key, use the [picture command](../tools/pageshot/README.md). Its `--scroll-to` option takes a pixel offset or words from a section. The connected agent tool still selects a whole page by kind and ID on this branch.
 
 ## What an agent can see
 

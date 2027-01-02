@@ -26,6 +26,8 @@ go build -o /tmp/fc-wake ./tools/wake
 /tmp/fc-wake --profile-file /path/to/profiles.json --profile project-manager
 ```
 
+For the systemd user service, set `FC_WAKE_PROFILE_FILE` to the profiles file and `FC_WAKE_PROFILE` to the selected manager profile, then run `sh tools/wake/install.sh`. It verifies both arguments with the new helper before installing it. The unit retains the file path and profile name.
+
 Run one helper per selected project and host. The helper subscribes to a
 project-manager host feed; ordinary worker/project event subscriptions are
 unchanged. The feed transmits only eligible wake coordinates, not message or

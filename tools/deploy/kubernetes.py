@@ -5,7 +5,7 @@ from contextlib import suppress
 import uuid
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import shlex
 import stat
@@ -24,9 +24,25 @@ HANDOVER_STRATEGY = {"type": "RollingUpdate", "rollingUpdate": {"maxSurge": 1, "
 # The fcd argument (and its answer) that marks an image taking the lock.
 DAEMON_LOCK_CAPABILITY = "daemon-lock-v1"
 LOCK_MARK = "fc-daemon-lock="
+CATALOG_MARK = "fc-review-catalog="
 # Keep serving while the endpoint removal reaches the ingress (measured well
 # under 250 ms on 19 Dec 2026), then stop and release the lock.
 PRE_STOP_SECONDS = 1
+
+
+def missing_options(arguments, help_text):
+    """Name the options that fcd's own help does not list; it exits on those."""
+    known = set(re.findall(r"^  -([a-z][a-z0-9-]*)", help_text, re.M))
+    names = set()
+    tokens = iter(arguments)
+    for token in tokens:
+        flag, equals, _ = token.partition("=")
+        if re.match(r"--?[a-z]", flag):
+            names.add(flag.lstrip("-"))
+        if flag in CONTROLLER_VALUE_NAMES and not equals:
+            if next(tokens, None) is None:
+                raise RuntimeError("an existing controller argument has no value; live admission is unchanged")
+    return sorted(names - known)
 
 
 class OperatorUnavailable(RuntimeError):
@@ -203,34 +219,58 @@ def remote_mcp_args(current, mode, origin):
 HEALTH_FLAGS = {"--health-push-url-file": "/operator/health-push.url",
                 "--restore-proof-health-file": "/operator-health/restore-proof.json"}
 
+MERGE_GATE_FLAGS = {"--merge-gate-config": "/operator/merge-gate.json"}
+MANAGED_BACKUP_LIMITS = {"--backup-max-bytes": 1 << 40, "--backup-keep": 1000}
 
-MERGE_GATE_FLAG, MERGE_GATE_PATH = "--merge-gate-config", "/operator/merge-gate.json"
+
+CONTROLLER_VALUE_OPTIONS = {
+    "--data-dir", "--listen", "--proxy-listen", "--page-picture-service",
+    "--page-picture-origin", "--remote-mcp-origin", "--remote-mcp-allowed-origin",
+    "--github-token-file", "--github-webhook-secret-file", "--merge-gate-config",
+    "--review-cli-parallel", "--review-catalog", "--backup-destination",
+    "--backup-interval", "--backup-phase-lease", "--backup-max-bytes", "--backup-keep",
+    "--backup-offsite-health-file", "--restore-proof-health-file", "--health-push-url-file",
+    "--client-bundles", "--retention-interval", "--retention-review-history",
+    "--retention-job-history", "--retention-receipts", "--retention-diagnostics",
+    "--retention-review-internals", "--backup-timeout", "--schema-migration-timeout",
+}
+CONTROLLER_VALUE_NAMES = CONTROLLER_VALUE_OPTIONS | {flag[1:] for flag in CONTROLLER_VALUE_OPTIONS}
 
 
-def merge_gate_args(current, mode):
-    """Set or remove only the GitHub merge gate config flag at its fixed pod path."""
-    if mode is None:
+def require_existing_backup_schedule(current):
+    """A retention edit must not create a new or incomplete backup schedule."""
+    required = {"--backup-destination", "--backup-interval", "--backup-keep"}
+    values = {}
+    tokens = iter(current)
+    for token in tokens:
+        flag, equals, value = token.partition("=")
+        if flag not in CONTROLLER_VALUE_NAMES:
+            continue
+        if not equals:
+            value = next(tokens, None)
+            if value is None:
+                raise ValueError("missing value of an existing Controller option")
+        canonical = "--" + flag.lstrip("-")
+        if canonical in required:
+            values[canonical] = value
+    if not all(values.get(flag) for flag in required):
+        raise ValueError("cannot change backup retention without an existing complete backup schedule")
+
+
+def managed_backup_args(current, option, value):
+    """Set only one managed local backup limit, preserving all other arguments."""
+    if value is None:
         return current
-    if not isinstance(current, list) or not all(isinstance(value, str) for value in current):
+    if not isinstance(current, list) or not all(isinstance(item, str) for item in current):
         raise ValueError("invalid existing controller arguments")
-    if mode not in ("enable", "disable"):
-        raise ValueError("invalid merge gate mode")
-    names = {MERGE_GATE_FLAG, MERGE_GATE_FLAG[1:]}
-    result, index = [], 0
-    while index < len(current):
-        flag, equals, _ = current[index].partition("=")
-        index += 1
-        if flag not in names:
-            result.append(current[index - 1])
-        elif not equals:
-            if index == len(current):
-                raise ValueError("missing existing merge gate value")
-            index += 1
-    if mode == "enable":
-        if "--" in result:
-            raise ValueError("cannot enable the merge gate after an argument terminator")
-        result.extend([MERGE_GATE_FLAG, MERGE_GATE_PATH])
-    return result
+    if not isinstance(value, int) or isinstance(value, bool) or not 0 < value <= MANAGED_BACKUP_LIMITS[option]:
+        raise ValueError("invalid managed backup limit")
+    if "--" in current:
+        raise ValueError("cannot set a backup limit after an argument terminator")
+    if option == "--backup-keep":
+        require_existing_backup_schedule(current)
+    # Use the same option/value handling as other fixed argument edits.
+    return fixed_flag_args(current, "enable", {option: str(value)})
 
 
 def page_picture_args(current, mode):
@@ -280,49 +320,29 @@ def page_picture_args(current, mode):
     return result
 
 
-MAX_BACKUP_BUDGET = 1 << 40
-
-
-def backup_max_bytes_args(current, value):
-    """Set only the managed local backup byte budget, preserving all other arguments."""
-    if value is None:
-        return current
-    if not isinstance(current, list) or not all(isinstance(item, str) for item in current):
-        raise ValueError("invalid existing controller arguments")
-    if not isinstance(value, int) or isinstance(value, bool) or not 0 < value <= MAX_BACKUP_BUDGET:
-        raise ValueError("invalid managed backup byte budget")
-    if "--" in current:
-        raise ValueError("cannot set a backup byte budget after an argument terminator")
-    args, skip = [], False
-    for item in current:
-        if skip:
-            skip = False
-            continue
-        name = item.split("=", 1)[0]
-        if name in ("--backup-max-bytes", "-backup-max-bytes"):
-            skip = "=" not in item
-            continue
-        args.append(item)
-    if skip:
-        raise ValueError("invalid existing controller arguments")
-    return args + ["--backup-max-bytes", str(value)]
-
-
-def instance_health_args(current, mode):
-    """Set or remove only the instance health file flags at their fixed pod paths."""
+def fixed_flag_args(current, mode, flags):
+    """Set or remove only the given daemon flags at their fixed values."""
     if mode is None:
         return current
     if not isinstance(current, list) or not all(isinstance(value, str) for value in current):
         raise ValueError("invalid existing controller arguments")
     if mode not in ("enable", "disable"):
-        raise ValueError("invalid instance health mode")
-    names = set(HEALTH_FLAGS) | {flag[1:] for flag in HEALTH_FLAGS}
+        raise ValueError("invalid Controller option mode")
+    names = set(flags) | {flag[1:] for flag in flags}
+    # Keep the daemon's non-boolean options in sync with cmd/fcd/main.go:
+    # Go's flag parser consumes their next token even if it looks like a flag.
+    value_names = CONTROLLER_VALUE_NAMES
     result, index = [], 0
     while index < len(current):
         flag, equals, _ = current[index].partition("=")
         index += 1
         if flag not in names:
             result.append(current[index - 1])
+            if flag in value_names and not equals:
+                if index == len(current):
+                    raise ValueError("missing value of an existing Controller option")
+                result.append(current[index])
+                index += 1
         elif not equals:
             if index == len(current):
                 raise ValueError("missing value of an existing Controller option")
@@ -330,42 +350,15 @@ def instance_health_args(current, mode):
     if mode == "enable":
         if "--" in result:
             raise ValueError("cannot enable a Controller option after an argument terminator")
-        for flag, value in HEALTH_FLAGS.items():
+        for flag, value in flags.items():
             result.extend([flag, value])
     return result
-
-
-def managed_option_preflight(desired_args):
-    """Parse requested managed options on the target without passing real configuration."""
-    probes = {
-        "--backup-max-bytes": "1",
-        "--page-picture-service":"http://127.0.0.1:8090",
-        "--page-picture-origin":"http://127.0.0.1",
-        "--page-pictures-enabled":"true",
-        "--health-push-url-file": "/preflight",
-        "--restore-proof-health-file": "/preflight",
-        "--merge-gate-config": "/preflight",
-    }
-    requested = set()
-    # Conservatively scan every token. Without the target image's full flag
-    # grammar, even "--" could be a value consumed by a preceding string flag.
-    # A flag-shaped value or a real terminator may therefore cause safe refusal.
-    for arg in desired_args:
-        name = arg.split("=", 1)[0]
-        if name.startswith("-") and not name.startswith("--"):
-            name = "-" + name
-        if name in probes:
-            requested.add(name)
-    # Go flag.Parse handles --help before opening files or starting the daemon,
-    # but returns a parse error for an unknown option preceding --help.
-    options = [flag + "=" + value for flag, value in probes.items() if flag in requested]
-    return shlex.join(["/fcd", *options, "--help"]) + " >/dev/null 2>&1"
 
 
 # Project names can occupy 1200 JSON bytes after Go's HTML escaping. Seven
 # complete project rows plus a 4096-byte cursor fit the 16 KiB operator cap.
 IDLE_PROJECT_PAGE_SIZE = 7
-IDLE_PROJECT_LIMIT = 32 * 128  # Keep the prior total project budget.
+IDLE_PROJECT_LIMIT = 32  # Keep the prior canonical single-page project budget.
 
 
 def require_no_pending_reviews(api):
@@ -401,6 +394,8 @@ def require_no_pending_reviews(api):
         path = base + "&" + urllib.parse.urlencode({"cursor": cursor})
     else:
         raise RuntimeError("could not verify the complete project set within the page limit before replacement")
+    if not project_ids:
+        raise RuntimeError("could not verify the complete project set before replacement")
     for project_id in project_ids:
         operations = api("GET", f"/api/v1/projects/{project_id}/reviews/operations?status=pending&limit=1")
         if (not isinstance(operations, dict) or operations.get("project_id") != project_id
@@ -477,6 +472,62 @@ def running_image_digests(pods, container):
     return digests
 
 
+def catalog_probe(pod, controller, check_pod, catalog, staged):
+    """Project the effective identity and visible catalog mount into the probe.
+
+    This checks the catalog in its selected mount, not separately mounted
+    credential paths. A successful probe is not proof of those other mounts.
+    """
+    check = check_pod["containers"][0]
+    pod_identity = pod.get("securityContext") or {}
+    identity = {**pod_identity, **(controller.get("securityContext") or {})}
+    for key in ("runAsUser", "runAsGroup"):
+        if key in identity:
+            check["securityContext"][key] = identity[key]
+    groups = list(pod_identity.get("supplementalGroups") or [])
+    if pod_identity.get("fsGroup") is not None:
+        groups.append(pod_identity["fsGroup"])
+    if groups:
+        # Grant the same group membership without changing volume ownership.
+        check_pod["securityContext"] = {"supplementalGroups": sorted(set(groups))}
+    mounts = [m for m in controller.get("volumeMounts", []) if catalog.is_relative_to(m["mountPath"])]
+    if not mounts:
+        raise RuntimeError("the review catalog is not on a controller mount; live admission is unchanged")
+    mount = dict(max(mounts, key=lambda m: len(PurePosixPath(m["mountPath"]).parts)), readOnly=True)
+    volume, = (dict(v) for v in pod["volumes"] if v["name"] == mount["name"])
+    if staged:
+        if catalog != PurePosixPath(mount["mountPath"]):
+            catalog = catalog.with_name(catalog.name + ".next")
+        elif mount.get("subPath"):
+            mount["subPath"] += ".next"
+        else:
+            volume["hostPath"] = dict(volume["hostPath"], path=volume["hostPath"]["path"] + ".next")
+    check["volumeMounts"] = [mount]
+    check_pod["volumes"] = [volume]
+    return catalog
+
+
+def catalog_probe_failure(catalog, controller, check):
+    """Describe the isolated probe's coverage without inspecting credential references."""
+    message = "the new image cannot load " + str(catalog) + " as the controller's user"
+    probe_paths = {mount.get("mountPath") for mount in check.get("volumeMounts", [])}
+    if any(mount.get("mountPath") not in probe_paths for mount in controller.get("volumeMounts", [])):
+        message += ("; the isolated catalog probe only receives its catalog mount, so credential references "
+                    "on separate controller mounts are outside this preflight's coverage")
+    return message + "; live admission is unchanged"
+
+
+def switch_staged_catalog(catalog):
+    """Rename the prepared `<catalog>.next` over the live review catalog. The
+    old daemon keeps the catalog it loaded at startup."""
+    os.replace(catalog.with_name(catalog.name + ".next"), catalog)
+    fd = os.open(catalog.parent, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def require_compatible_prestop(containers):
     expected = {"sleep": {"seconds": PRE_STOP_SECONDS}}
     for container in containers:
@@ -486,8 +537,8 @@ def require_compatible_prestop(containers):
 
 
 def main():
-    artifact_lease_options()  # Refuse invalid enrollment before any rollout action.
     custody_fds = rollout_custody_fds()
+    artifact_lease_options()
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--image", required=True, help="Registry image with immutable sha256 digest")
     p.add_argument("--source-revision", required=True, help="Full source commit recorded by the publication run")
@@ -507,13 +558,16 @@ def main():
     p.add_argument("--tmp-size-limit", help="size of the existing disk-backed Controller /tmp emptyDir; omit to preserve")
     p.add_argument("--require-idle", action="store_true", help="avoid backup cancellation and refuse forced replacement")
     p.add_argument("--backup-max-bytes", type=int, help="managed local backup byte budget; omit to preserve current args")
-    p.add_argument("--page-picture-mode", choices=["enable", "disable"], help="enable or disable page pictures at startup; provision the private service first")
+    p.add_argument("--backup-keep", type=int, help="number of managed local backups to keep; omit to preserve current args")
     p.add_argument("--remote-mcp-mode", choices=["enable", "disable"], help="explicit MCP opt-in; enable only after staging the exact proxy location; omit to preserve current args")
     p.add_argument("--instance-health-mode", choices=["enable", "disable"], help="set the health push URL and restore-proof file flags; stage both host files first; omit to preserve current args")
     p.add_argument("--merge-gate-mode", choices=["enable", "disable"], help="set or remove the GitHub merge gate config flag; stage the host files first; omit to preserve current args")
+    p.add_argument("--page-picture-mode", choices=["enable", "disable"], help="connect or disconnect the page picture service; apply its manifest first; omit to preserve current args")
+    p.add_argument("--review-catalog", type=PurePosixPath, help="path of the review catalog inside the controller; image preflight loads it as the controller's user using the selected catalog mount only; separate credential mounts are not qualified by this probe")
+    p.add_argument("--switch-review-catalog", type=Path, help="host path of the review catalog: check its staged .next instead and rename that into place just before the replacement")
     args = p.parse_args()
-    if args.backup_max_bytes is not None and not 0 < args.backup_max_bytes <= MAX_BACKUP_BUDGET:
-        p.error("managed backup byte budget must be from 1 through 1099511627776")
+    if args.switch_review_catalog is not None and (args.review_catalog is None or not custody_fds):
+        p.error("switching the review catalog requires its path and the guarded host deployment path")
     if args.recover_crashloop and not custody_fds:
         p.error("crash recovery requires the guarded host deployment path")
     if args.detach_coderabbit_mount and (not args.require_idle or not custody_fds or not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", args.detach_coderabbit_mount)):
@@ -531,6 +585,8 @@ def main():
         p.error("url must be an HTTPS origin or loopback HTTP origin")
     if args.remote_mcp_mode == "enable":
         remote_mcp_args([], "enable", args.url)  # Refuse HTTP before credentials or external actions.
+    if args.backup_max_bytes is not None and not 0 < args.backup_max_bytes <= MANAGED_BACKUP_LIMITS["--backup-max-bytes"]:
+        p.error("managed backup byte budget must be from 1 through 1099511627776")
     # Credentials are neither command arguments nor printed diagnostic material.
     credential = args.credential_file.read_text().strip()
     if not credential or len(credential) > 256 or any(c.isspace() for c in credential):
@@ -576,19 +632,23 @@ def main():
     replacements = (detached_coderabbit_bindings(deployment["spec"]["template"]["spec"], args.container, args.detach_coderabbit_mount)
                     if args.detach_coderabbit_mount is not None else None)
     desired_args = remote_mcp_args(selected.get("args", []), args.remote_mcp_mode, args.url)
-    desired_args = page_picture_args(desired_args,args.page_picture_mode)
     desired_args = retention_args(desired_args, args.retention_mode)
-    desired_args = instance_health_args(desired_args, args.instance_health_mode)
-    desired_args = backup_max_bytes_args(desired_args, args.backup_max_bytes)
-    desired_args = merge_gate_args(desired_args, args.merge_gate_mode)
-    change_args = (args.backup_max_bytes is not None or args.retention_mode is not None or args.remote_mcp_mode is not None
-                   or args.instance_health_mode is not None or args.merge_gate_mode is not None or args.page_picture_mode is not None)
+    desired_args = fixed_flag_args(desired_args, args.instance_health_mode, HEALTH_FLAGS)
+    desired_args = managed_backup_args(desired_args, "--backup-max-bytes", args.backup_max_bytes)
+    desired_args = managed_backup_args(desired_args, "--backup-keep", args.backup_keep)
+    desired_args = fixed_flag_args(desired_args, args.merge_gate_mode, MERGE_GATE_FLAGS)
+    picture_mode = args.page_picture_mode
+    desired_args = page_picture_args(desired_args, picture_mode)
+    change_args = (args.backup_max_bytes is not None or args.backup_keep is not None or args.retention_mode is not None or args.remote_mcp_mode is not None
+                   or args.instance_health_mode is not None or args.merge_gate_mode is not None
+                   or picture_mode is not None)
     if not args.recover_crashloop:
         if api("GET", "/api/v1/instance").get("instance_id") != args.instance_id:
             p.error("unexpected service instance")
         api("GET", "/api/v1/operator/deployment-drain")  # Refuse unsupported old servers before changing anything.
     # Pull and start the image on the serving node before touching admission.
-    # This pod has no live data, credentials, provider mounts or service token.
+    # This pod has no live data, credentials, provider mounts or service token;
+    # the target image also gets the mount that holds its review catalog, read-only.
     labels = deployment["spec"]["selector"]["matchLabels"]
     selector = ",".join(key + "=" + value for key, value in labels.items())
     def selected_pods():
@@ -603,8 +663,9 @@ def main():
     node = next(iter(nodes))
     lock_probe = "if /fcd " + DAEMON_LOCK_CAPABILITY + " >/dev/null 2>&1; then echo " + LOCK_MARK + "1; else echo " + LOCK_MARK + "0; fi"
 
-    def check_image(image, preflight):
-        """Run a disposable pod of image; report whether its fcd takes the daemon lock."""
+    def check_image(image, preflight, catalog=None, options=()):
+        """Run a disposable pod of image; report whether its fcd takes the daemon lock.
+        Options are the arguments that its fcd must know from the help that preflight prints."""
         name = "fc-image-check-" + uuid.uuid4().hex[:12]
         spec = {
             "apiVersion": "v1", "kind": "Pod",
@@ -624,23 +685,39 @@ def main():
                 }],
             },
         }
+        if catalog is not None:
+            # The user, mount and path the replacement will have: root on the
+            # host can read a file that the controller cannot, and the catalog
+            # names credential files beside it.
+            check = spec["spec"]["containers"][0]
+            catalog = catalog_probe(deployment["spec"]["template"]["spec"], selected, spec["spec"],
+                                    catalog, args.switch_review_catalog is not None)
+            check["command"][-1] += ("; if /fcd catalog-check --review-catalog " + shlex.quote(str(catalog)) + " >/dev/null; then echo "
+                                     + CATALOG_MARK + "1; else echo " + CATALOG_MARK + "0; fi")
         try:
             created = subprocess.run(k + ["create", "-f", "-"], input=json.dumps(spec), text=True, capture_output=True, timeout=30, **artifact_lease_options())
             if created.returncode:
                 raise RuntimeError("image preflight could not start; live admission is unchanged")
             command(["wait", "--for=jsonpath={.status.phase}=Succeeded", "pod/" + name, "--timeout=95s"], timeout=100)
-            marks = [line for line in command(["logs", "pod/" + name, "-c", "check"]).splitlines() if line.startswith(LOCK_MARK)]
+            output = command(["logs", "pod/" + name, "-c", "check"])
+            lines = output.splitlines()
+            missing = missing_options(options, output)
+            if missing:
+                raise RuntimeError("the new image does not know " + ", ".join("--" + option for option in missing) + "; live admission is unchanged")
+            if catalog is not None and CATALOG_MARK + "1" not in lines:
+                raise RuntimeError(catalog_probe_failure(catalog, selected, check))
+            marks = [line for line in lines if line.startswith(LOCK_MARK)]
             if len(marks) != 1 or marks[0] not in (LOCK_MARK + "0", LOCK_MARK + "1"):
                 raise RuntimeError("image preflight did not report its daemon lock capability; live admission is unchanged")
             return marks[0] == LOCK_MARK + "1"
         finally:
             command(["delete", "pod", name, "--ignore-not-found", "--timeout=30s"], timeout=35)
 
-    preflight = "git --version >/dev/null; " + managed_option_preflight(desired_args)
+    preflight = "git --version >/dev/null; /fcd --help 2>&1"
     if replacements is not None:
         preflight += "; /coderabbit --version >/dev/null 2>&1"
     started = time.monotonic()
-    target_locks = check_image(args.image, preflight)
+    target_locks = check_image(args.image, preflight, args.review_catalog, desired_args)
     # A successor may start beside the old pod only if both daemons take the
     # lock. Check what actually runs, not the template: a manual rollback
     # (kubectl rollout undo) can leave an older image under the rolling strategy.
@@ -693,7 +770,7 @@ def main():
         annotations = deployment["spec"]["template"].setdefault("metadata", {}).setdefault("annotations", {})
         annotations["firecontroller.dev/source-commit"] = args.source_revision
         annotations["firecontroller.dev/image-reference"] = args.image
-        annotations["firecontroller.dev/rollout-id"] = uuid.uuid4().hex
+        annotations["firecontroller.dev/rollout-id"] = os.environ.get("FC_ROLLOUT_ID") or uuid.uuid4().hex
         annotations.pop("firecontroller.dev/binary-sha256", None)  # Old locally built binary provenance cannot describe this image.
         # The old daemon's stop is inside the handover pause; keep its timing
         # line, which leaves with the old pod's logs.
@@ -703,6 +780,10 @@ def main():
                                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, **artifact_lease_options()))
             except (OSError, KeyError):
                 pass
+        if args.switch_review_catalog is not None:
+            # Every refusal above leaves the live catalog untouched. The host
+            # deploy recorded this switch and undoes it if the release never arrives.
+            switch_staged_catalog(args.switch_review_catalog)
         replacing = True  # A replace with a lost outcome must not resume old admission.
         # An in-flight replace must retain custody if this driver exits unexpectedly.
         result = subprocess.run(k + ["replace", "-f", "-"], input=json.dumps(deployment), text=True,

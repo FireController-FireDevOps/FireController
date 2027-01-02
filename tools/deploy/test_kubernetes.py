@@ -16,6 +16,42 @@ deployment = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(deployment)
 
 
+class CatalogProbeTests(unittest.TestCase):
+    def test_staged_file_uses_original_mount_and_effective_identity(self):
+        catalog = Path("/operator/catalog.json")
+        pod = {"volumes": [{"name": "exact", "hostPath": {"path": "/host"}}],
+               "securityContext": {"runAsUser": 1000, "runAsGroup": 1001,
+                                   "fsGroup": 1002, "supplementalGroups": [1003]}}
+        controller = {"securityContext": {"runAsGroup": 1004}, "volumeMounts": [
+            {"mountPath": "/operator", "name": "other"},
+            {"mountPath": str(catalog), "subPath": "files/current", "name": "exact"}]}
+        probe = {"containers": [{"securityContext": {}}]}
+        original = copy.deepcopy(controller)
+        self.assertEqual(deployment.catalog_probe(pod, controller, probe, catalog, True), catalog)
+        self.assertEqual(probe["containers"][0]["volumeMounts"], [
+            {"name": "exact", "mountPath": str(catalog), "readOnly": True, "subPath": "files/current.next"}])
+        self.assertEqual(probe["containers"][0]["securityContext"], {"runAsUser": 1000, "runAsGroup": 1004})
+        self.assertEqual(probe["securityContext"]["supplementalGroups"], [1002, 1003])
+        self.assertEqual(controller, original)
+
+
+    def test_catalog_failure_reports_separate_mount_coverage_without_paths(self):
+        catalog = deployment.PurePosixPath("/operator/catalog.json")
+        mount = {"name": "catalog", "mountPath": str(catalog), "subPath": "current.json"}
+        controller = {"volumeMounts": [mount]}
+        probe = {"volumeMounts": [dict(mount, readOnly=True, subPath="current.json.next")]}
+        ordinary = deployment.catalog_probe_failure(catalog, controller, probe)
+        self.assertEqual(ordinary, "the new image cannot load /operator/catalog.json as the controller's user; "
+                                   "live admission is unchanged")
+
+        other = {"name": "fixture", "mountPath": "/operator/separate"}
+        diagnostic = deployment.catalog_probe_failure(catalog, {"volumeMounts": [mount, other]}, probe)
+        self.assertIn("credential references on separate controller mounts are outside this preflight's coverage",
+                      diagnostic)
+        self.assertIn("live admission is unchanged", diagnostic)
+        self.assertNotIn(other["mountPath"], diagnostic)
+
+
 class ProjectEnumerationTests(unittest.TestCase):
     def test_checks_every_page_with_opaque_cursor(self):
         first, second = "project_" + "a" * 32, "project_" + "b" * 32
@@ -34,9 +70,10 @@ class ProjectEnumerationTests(unittest.TestCase):
             mock.call("GET", f"/api/v1/projects/{second}/reviews/operations?status=pending&limit=1"),
         ])
 
-    def test_empty_complete_project_set_needs_no_operation_read(self):
+    def test_empty_complete_project_set_is_not_verified_idle(self):
         api = mock.Mock(return_value={"items": [], "has_more": False})
-        deployment.require_no_pending_reviews(api)
+        with self.assertRaisesRegex(RuntimeError, "complete project set"):
+            deployment.require_no_pending_reviews(api)
         api.assert_called_once_with("GET", "/api/v1/projects?limit=7&include_archived=true")
 
     def test_maximum_escaped_project_names_fit_every_page_and_all_projects_are_checked(self):
@@ -87,17 +124,17 @@ class ProjectEnumerationTests(unittest.TestCase):
             nonlocal offset
             self.assertEqual(method, "GET")
             self.assertTrue(path.startswith("/api/v1/projects?"))
-            end = min(offset + 7, 4097)
+            end = min(offset + 7, 33)
             items = [{"id": f"project_{index:032x}"} for index in range(offset, end)]
             offset = end
-            page = {"items": items, "has_more": offset < 4097}
+            page = {"items": items, "has_more": offset < 33}
             if page["has_more"]:
                 page["cursor"] = str(offset)
             return page
 
         with self.assertRaisesRegex(RuntimeError, "complete project set"):
             deployment.require_no_pending_reviews(api)
-        self.assertEqual(offset, 4097)
+        self.assertEqual(offset, 33)
 
     def test_pending_operation_on_last_page_blocks_replacement(self):
         first, second = "project_" + "a" * 32, "project_" + "b" * 32
@@ -120,6 +157,41 @@ class ProjectEnumerationTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "project continuation"):
             deployment.require_no_pending_reviews(api)
         self.assertEqual(api.call_count, 2)
+
+    def test_page_cap_never_silently_shortens_project_inventory(self):
+        calls = 0
+
+        def api(method, path):
+            nonlocal calls
+            self.assertEqual(method, "GET")
+            self.assertTrue(path.startswith("/api/v1/projects?"))
+            calls += 1
+            return {"items": [{"id": f"project_{calls:032x}"}],
+                    "has_more": True, "cursor": str(calls)}
+
+        with self.assertRaisesRegex(RuntimeError, "page limit"):
+            deployment.require_no_pending_reviews(api)
+        self.assertEqual(calls, 5)
+
+    def test_malformed_or_duplicate_inventory_is_not_verified_idle(self):
+        project = {"id": "project_" + "a" * 32}
+        for pages in (
+            [{"items": [project], "has_more": 1}],
+            [{"items": [project] * 8, "has_more": False}],
+            [{"items": [{"id": "unexpected"}], "has_more": False}],
+            [{"items": [project], "has_more": False, "cursor": "unexpected"}],
+            [{"items": [], "has_more": True, "cursor": "next"}],
+            [{"items": [project], "has_more": True, "cursor": "next"},
+             {"items": [project], "has_more": False}],
+            [{"items": [project], "has_more": True, "cursor": "next"},
+             {"items": [{"id": "project_" + "b" * 32}], "has_more": True, "cursor": "next"}],
+            [{"items": [project], "has_more": True, "cursor": "x" * 4097}],
+        ):
+            with self.subTest(pages=pages):
+                api = mock.Mock(side_effect=pages)
+                with self.assertRaises(RuntimeError):
+                    deployment.require_no_pending_reviews(api)
+                self.assertEqual(api.call_count, len(pages))
 
 
 class CrashLoopRecoveryTests(unittest.TestCase):
@@ -173,7 +245,6 @@ class BackupBudgetArgumentTests(unittest.TestCase):
             (["--backup-max-bytes", "1", "--backup-max-bytes", "0"], "managed backup byte budget"),
         ):
             with (self.subTest(options=options), mock.patch("sys.argv", base + options),
-                  mock.patch.object(deployment, "artifact_lease_options", return_value={}),
                   mock.patch.object(deployment, "rollout_custody_fds", return_value=()),
                   mock.patch.object(Path, "read_text", side_effect=AssertionError("credential read")) as read,
                   mock.patch.object(deployment.subprocess, "run") as run,
@@ -197,7 +268,6 @@ class BackupBudgetArgumentTests(unittest.TestCase):
         for options in ([], ["--backup-max-bytes", "1"], ["--backup-max-bytes", str(1 << 40)],
                         ["--backup-max-bytes", "0", "--backup-max-bytes", "1"]):
             with (self.subTest(options=options), mock.patch("sys.argv", base + options),
-                  mock.patch.object(deployment, "artifact_lease_options", return_value={}),
                   mock.patch.object(deployment, "rollout_custody_fds", return_value=()),
                   mock.patch.object(Path, "read_text", side_effect=ReachedCredential),
                   mock.patch.object(deployment.subprocess, "run") as run,
@@ -209,99 +279,89 @@ class BackupBudgetArgumentTests(unittest.TestCase):
 
     def test_sets_one_budget_and_preserves_unrelated_args(self):
         now = ["--backup-destination", "/managed-backups", "--backup-max-bytes", "5368709120",
-               "--backup-keep", "24", "-backup-max-bytes=1", "--backup-timeout", "10m"]
-        expected = ["--backup-destination", "/managed-backups", "--backup-keep", "24", "--backup-timeout", "10m"]
-        self.assertEqual(deployment.backup_max_bytes_args(now, None), now)
-        self.assertEqual(deployment.backup_max_bytes_args(now, 16106127360), expected + ["--backup-max-bytes", "16106127360"])
-        self.assertEqual(deployment.backup_max_bytes_args(expected, 7), expected + ["--backup-max-bytes", "7"])
+               "--backup-keep", "24", "-backup-max-bytes=1", "--backup-timeout", "10m", "--backup-interval", "1h"]
+        expected = ["--backup-destination", "/managed-backups", "--backup-keep", "24", "--backup-timeout", "10m", "--backup-interval", "1h"]
+        self.assertEqual(deployment.managed_backup_args(now, "--backup-max-bytes", None), now)
+        self.assertEqual(deployment.managed_backup_args(now, "--backup-max-bytes", 16106127360), expected + ["--backup-max-bytes", "16106127360"])
+        self.assertEqual(deployment.managed_backup_args(expected, "--backup-max-bytes", 7), expected + ["--backup-max-bytes", "7"])
+        self.assertEqual(deployment.managed_backup_args(["--data-dir", "/data", *expected], "--backup-keep", 2),
+                         ["--data-dir", "/data", "--backup-destination", "/managed-backups", "--backup-timeout", "10m", "--backup-interval", "1h", "--backup-keep", "2"])
         for bad in (0, -1, True, (1 << 40) + 1):
             with self.assertRaises(ValueError):
-                deployment.backup_max_bytes_args(now, bad)
+                deployment.managed_backup_args(now, "--backup-max-bytes", bad)
         with self.assertRaises(ValueError):
-            deployment.backup_max_bytes_args(["--backup-max-bytes"], 5)
+            deployment.managed_backup_args(["--backup-max-bytes"], "--backup-max-bytes", 5)
+
+    def test_backup_limit_edit_preserves_an_unrelated_option_value(self):
+        # A relative directory name can begin with a dash.
+        current = ["--backup-destination", "--backup-keep", "--backup-keep=3",
+                   "--backup-interval", "10m"]
+        self.assertEqual(
+            deployment.managed_backup_args(current, "--backup-keep", 2),
+            ["--backup-destination", "--backup-keep", "--backup-interval", "10m",
+             "--backup-keep", "2"])
+
+    def test_retention_edit_requires_existing_complete_schedule(self):
+        incomplete = (
+            ["--data-dir", "/test-data"],
+            ["--backup-destination", "/test-backups", "--backup-interval", "1h"],
+            ["--backup-destination", "/test-backups", "--backup-keep", "2"],
+            ["--backup-interval", "1h", "--backup-keep", "2"],
+            ["--backup-destination=", "--backup-interval", "1h", "--backup-keep", "2"],
+        )
+        for args in incomplete:
+            with self.subTest(args=args), self.assertRaisesRegex(ValueError, "existing complete backup schedule"):
+                deployment.managed_backup_args(args, "--backup-keep", 3)
+        self.assertEqual(deployment.managed_backup_args(["--data-dir", "/test-data"], "--backup-keep", None),
+                         ["--data-dir", "/test-data"])
 
     def test_budget_changes_refuse_an_argument_terminator(self):
         current = ["--"]
-        self.assertIs(deployment.backup_max_bytes_args(current, None), current)
+        self.assertIs(deployment.managed_backup_args(current, "--backup-max-bytes", None), current)
         with self.assertRaisesRegex(ValueError, "argument terminator"):
-            deployment.backup_max_bytes_args(current, 5)
+            deployment.managed_backup_args(current, "--backup-max-bytes", 5)
 
 
-class InstanceHealthArgumentTests(unittest.TestCase):
+class OptionInventoryTests(unittest.TestCase):
+    def test_option_value_is_not_an_unrecognized_option(self):
+        help_text = "  -data-dir string\n  -backup-interval duration\n"
+        self.assertEqual(deployment.missing_options(
+            ["--data-dir", "--ordinary-folder", "-backup-interval=1h"], help_text), [])
+        self.assertEqual(deployment.missing_options(
+            ["--data-dir", "--ordinary-folder", "--old-option"], help_text), ["old-option"])
+        self.assertEqual(deployment.missing_options(
+            ["--data-dir", "--ordinary-folder"], "  -backup-interval duration\n"), ["data-dir"])
+        with self.assertRaisesRegex(RuntimeError, "argument has no value"):
+            deployment.missing_options(["--data-dir"], help_text)
+
+
+class FixedFlagArgumentTests(unittest.TestCase):
     def test_enable_replaces_existing_spellings_and_disable_removes(self):
         unrelated = ["--data-dir", "/data", "--backup-offsite-health-file", "/operator-health/s3.json"]
-        enabled = unrelated + ["--health-push-url-file", "/operator/health-push.url",
-                               "--restore-proof-health-file", "/operator-health/restore-proof.json"]
-        for existing in ([], ["--health-push-url-file", "/old"], ["-restore-proof-health-file=/old"]):
-            now = unrelated[:2] + existing + unrelated[2:]
-            with self.subTest(existing=existing):
-                self.assertIs(deployment.instance_health_args(now, None), now)
-                self.assertEqual(deployment.instance_health_args(now, "enable"), enabled)
-                self.assertEqual(deployment.instance_health_args(now, "disable"), unrelated)
+        for flags in (deployment.HEALTH_FLAGS, deployment.MERGE_GATE_FLAGS):
+            enabled = unrelated + [part for pair in flags.items() for part in pair]
+            first, last = list(flags)[0], list(flags)[-1]
+            for existing in ([], [first, "/old"], [last[1:] + "=/old"]):
+                now = unrelated[:2] + existing + unrelated[2:]
+                with self.subTest(flags=flags, existing=existing):
+                    self.assertIs(deployment.fixed_flag_args(now, None, flags), now)
+                    self.assertEqual(deployment.fixed_flag_args(now, "enable", flags), enabled)
+                    self.assertEqual(deployment.fixed_flag_args(now, "disable", flags), unrelated)
+            with self.assertRaises(ValueError):
+                deployment.fixed_flag_args([first], "enable", flags)
+
+    def test_preserves_values_consumed_by_unrelated_daemon_options(self):
+        for flags in (deployment.HEALTH_FLAGS, deployment.MERGE_GATE_FLAGS):
+            first = next(iter(flags))
+            for option in ("--github-token-file", "-review-catalog", "--backup-offsite-health-file"):
+                for value in (first, first[1:] + "=/literal-path"):
+                    for mode in ("enable", "disable"):
+                        with self.subTest(flags=flags, option=option, value=value, mode=mode):
+                            original = [option, value, first, "/old"]
+                            expected = [option, value] + deployment.fixed_flag_args([], mode, flags)
+                            self.assertEqual(deployment.fixed_flag_args(original, mode, flags), expected)
         with self.assertRaises(ValueError):
-            deployment.instance_health_args(["--health-push-url-file"], "enable")
-
-
-class ManagedOptionPreflightTests(unittest.TestCase):
-    def test_detects_retained_or_enabled_flags_without_passing_real_values(self):
-        args = ["--data-dir", "/data", "-backup-max-bytes=5368709120",
-                "--health-push-url-file", "/private/push.url",
-                "-restore-proof-health-file=/private/result.json",
-                "--merge-gate-config", "/private/gate.json",
-                "--merge-gate-config=/private/other"]
-        self.assertEqual(
-            deployment.managed_option_preflight(args),
-            "/fcd --backup-max-bytes=1 --health-push-url-file=/preflight "
-            "--restore-proof-health-file=/preflight --merge-gate-config=/preflight "
-            "--help >/dev/null 2>&1",
-        )
-
-    def test_unrequested_and_disabled_flags_are_not_probed(self):
-        plain = "/fcd --help >/dev/null 2>&1"
-        self.assertEqual(deployment.managed_option_preflight([]), plain)
-        current = ["--health-push-url-file", "/private/push.url",
-                   "--restore-proof-health-file=/private/result.json",
-                   "--merge-gate-config=/private/gate.json"]
-        disabled = deployment.merge_gate_args(deployment.instance_health_args(current, "disable"), "disable")
-        self.assertEqual(deployment.managed_option_preflight(disabled), plain)
-
-    def test_standalone_double_dash_does_not_hide_retained_managed_options(self):
-        expected = "/fcd --merge-gate-config=/preflight --help >/dev/null 2>&1"
-        # "--" can be a string flag's value; the later flag may still be parsed.
-        self.assertEqual(
-            deployment.managed_option_preflight(
-                ["--data-dir", "--", "--merge-gate-config=/private/gate.json"]),
-            expected,
-        )
-        # Deliberate conservative false positive after a genuine terminator.
-        self.assertEqual(
-            deployment.managed_option_preflight(["--", "--merge-gate-config=/private/gate.json"]),
-            expected,
-        )
-        self.assertEqual(
-            deployment.managed_option_preflight(["--data-dir", "--merge-gate-config"]),
-            expected,
-        )
-
-    def test_supported_health_push_only_is_not_coupled_by_preflight(self):
-        self.assertEqual(
-            deployment.managed_option_preflight(["--health-push-url-file", "/private/push.url"]),
-            "/fcd --health-push-url-file=/preflight --help >/dev/null 2>&1",
-        )
-
-
-class MergeGateArgumentTests(unittest.TestCase):
-    def test_enable_replaces_existing_spellings_and_disable_removes(self):
-        unrelated = ["--data-dir", "/data", "--review-catalog", "/operator/catalog.json"]
-        enabled = unrelated + ["--merge-gate-config", "/operator/merge-gate.json"]
-        for existing in ([], ["--merge-gate-config", "/old"], ["-merge-gate-config=/old"]):
-            now = unrelated[:2] + existing + unrelated[2:]
-            with self.subTest(existing=existing):
-                self.assertIs(deployment.merge_gate_args(now, None), now)
-                self.assertEqual(deployment.merge_gate_args(now, "enable"), enabled)
-                self.assertEqual(deployment.merge_gate_args(now, "disable"), unrelated)
-        with self.assertRaises(ValueError):
-            deployment.merge_gate_args(["--merge-gate-config"], "enable")
+            deployment.fixed_flag_args(["--github-token-file"], "enable", deployment.HEALTH_FLAGS)
 
 
 class RemoteMCPArgumentTests(unittest.TestCase):
@@ -401,8 +461,7 @@ class RemoteMCPForwardingTests(unittest.TestCase):
                 send = stack.enter_context(mock.patch.object(deploy, "send_release", stages.send))
                 stack.enter_context(mock.patch.object(Path, "read_bytes", return_value=b"fixture-binary"))
                 stack.enter_context(mock.patch.object(browser_asset_binding, "source_binding", return_value={}))
-                for operation in ("prepare_local_clients", "prepare_wake_helper", "refresh_local_clients",
-                                  "refresh_wake_helper", "publish_plugin"):
+                for operation in ("prepare_client_bundles", "refresh_local_clients", "publish_plugin"):
                     stack.enter_context(mock.patch.object(deploy, operation, getattr(stages, operation)))
                 lock = stack.enter_context(mock.patch.object(deploy, "local_machine_lock"))
                 tmp = Path(stack.enter_context(tempfile.TemporaryDirectory()))
@@ -423,14 +482,14 @@ class RemoteMCPForwardingTests(unittest.TestCase):
                 if not dry_run:
                     os.environ[deploy.PHASE_ENV] = "host"
                     self.assertEqual(deploy.main(argv), result)
-                operations = [] if dry_run else ["prepare_local_clients", "prepare_wake_helper", "send"]
+                operations = ["prepare_client_bundles"] if dry_run else ["prepare_client_bundles", "send"]
                 if not dry_run and result == 0:
-                    operations.extend(["refresh_local_clients", "refresh_wake_helper", "publish_plugin"])
+                    operations.extend(["refresh_local_clients", "publish_plugin"])
                 self.assertEqual([call[0] for call in stages.mock_calls], operations)
                 if not dry_run and result == 0:
                     lock.return_value.held.assert_called_once_with("deploy.py local postflight " + revision)
                     self.assertEqual(json.loads(receipt.read_text()),
-                                     {"host": "root@fc.example.net", "source": revision})
+                                     {"host": "root@fc.example.net", "source": revision, "plugin_target": None})
                 else:
                     lock.assert_not_called()
                 commands = [call.args[0] for call in wrapper_run.call_args_list]
@@ -473,7 +532,7 @@ class RemoteMCPForwardingTests(unittest.TestCase):
                 stack.enter_context(mock.patch.object(deploy_host, "snapshot", return_value=snap))
                 stack.enter_context(mock.patch.object(deploy_host, "rehearse_migration", return_value={}))
                 stack.enter_context(mock.patch.object(deploy_host, "_install_helpers_locked"))
-                stack.enter_context(mock.patch.object(deploy_host, "_reconcile_pending_helpers_locked", return_value=False))
+                stack.enter_context(mock.patch.object(deploy_host, "_settle_pending_rollout_locked", return_value=None))
                 stack.enter_context(mock.patch.object(deploy_host, "_begin_helper_rollout_locked"))
                 stack.enter_context(mock.patch.object(deploy_host, "verify", return_value={}))
                 stack.enter_context(mock.patch.object(deploy_host, "verify_assets"))
@@ -583,11 +642,11 @@ class RecoveryWindowTests(unittest.TestCase):
 class RolloutSequenceTests(unittest.TestCase):
     def exercise(self, forced=False, preflight_failure=False, replace_failure=False, memory=None,
                  remote_mode=None, controller_args=None, observed_args=None, invalid_args=False,
-                 retention_mode=None, lease_environment=None, artifact_fds=(), replacement_fds=(),
+                 retention_mode=None, lease_environment=None, replacement_fds=(), artifact_fds=(),
                  tmp_size=None, require_idle=False, hosted_pending=False, strategy=None, invalid_strategy=False,
                  target_lock=True, running_image="old", running_lock=True, recovery_failure=False,
-                 running_identity=True, missing_option=None, page_picture_mode=None,
-                 expected_page_picture_args=None, expected_page_picture_preflight=None):
+                 running_identity=True, catalog=None, staged=False, catalog_loads=True, unknown_option=None,
+                 picture_mode=None, expected_picture_args=None):
         image = "ghcr.io/example/controller@sha256:" + "a" * 64
         revision = "b" * 40
         original = {"metadata": {"resourceVersion": "7"}, "spec": {
@@ -599,13 +658,17 @@ class RolloutSequenceTests(unittest.TestCase):
             spec = original["spec"]["template"]["spec"]
             spec["containers"][0]["volumeMounts"].append({"name": "scratch", "mountPath": "/tmp"})
             spec["volumes"].append({"name": "scratch", "emptyDir": {"sizeLimit": "512Mi"}})
+        if catalog is not None:
+            spec = original["spec"]["template"]["spec"]
+            spec["containers"][0]["securityContext"] = {"runAsUser": 1234, "runAsGroup": 1235, "privileged": False}
+            spec["containers"][0]["volumeMounts"].append({"name": "operator", "mountPath": "/data/operator"})
+            spec["volumes"].append({"name": "operator", "hostPath": {"path": str(catalog.parent)}})
         current = copy.deepcopy(original)
         if controller_args is not None:
             original["spec"]["template"]["spec"]["containers"][0]["args"] = controller_args[:]
             current = copy.deepcopy(original)
         actions, http = [], []
         checks = {}
-        unsupported = set()
         running_digest = "registry.example.invalid/fixture/controller@sha256:" + "b" * 64
         beside = strategy == deployment.HANDOVER_STRATEGY and target_lock and running_lock and running_identity
         state = {"draining": False, "active_dispatches": 1 if forced else 0}
@@ -659,32 +722,37 @@ class RolloutSequenceTests(unittest.TestCase):
                 return subprocess.CompletedProcess(command, 0, json.dumps(current))
             if args[:2] == ["get", "pods"]:
                 return subprocess.CompletedProcess(command, 0, json.dumps({"items": [{"metadata": {"name": "old-pod"}, "spec": {"nodeName": "fixture-node", "containers": [{"name": "controller", "image": running_image}, {"name": "proxy", "image": "proxy"}]}, "status": {"phase": "Running", "containerStatuses": [{"name": "controller", "state": {"running": {}}, "imageID": "docker-pullable://" + running_digest}] if running_identity else []}}]}))
-            if args[0] == "wait" and args[2].removeprefix("pod/") in unsupported:
-                return subprocess.CompletedProcess(command, 1, "")
             if args[0] == "logs":
                 checked = checks[args[1].removeprefix("pod/")]
                 locks = target_lock if checked == image else running_lock
-                return subprocess.CompletedProcess(command, 0, "git version\n" + deployment.LOCK_MARK + ("1" if locks else "0") + "\n")
+                known = ["page-picture-service", "page-picture-origin", "page-pictures-enabled", "data-dir", "listen", "retention-dry-run", "retention-enabled", *(
+                    token.lstrip("-").partition("=")[0] for token in [*(controller_args or []), "--remote-mcp-origin"])]
+                usage = "".join("  -%s string\n    \tuse it with --%s\n" % (name, unknown_option) for name in known if name != unknown_option)
+                return subprocess.CompletedProcess(command, 0, "git version\n" + usage + deployment.LOCK_MARK + ("1" if locks else "0") + "\n"
+                                                   + deployment.CATALOG_MARK + ("1" if catalog_loads else "0") + "\n")
             if args[0] == "create":
                 pod = json.loads(kwargs["input"])
-                self.assertNotIn("volumes", pod["spec"])
+                check = pod["spec"]["containers"][0]
+                if catalog is not None and check["image"] == image:
+                    # Only the mount that holds the catalog, as the controller's own user.
+                    self.assertEqual(pod["spec"]["volumes"], [{"name": "operator", "hostPath": {"path": str(catalog.parent)}}])
+                    self.assertEqual(check["volumeMounts"], [{"name": "operator", "mountPath": "/data/operator", "readOnly": True}])
+                    self.assertEqual((check["securityContext"]["runAsUser"], check["securityContext"]["runAsGroup"]), (1234, 1235))
+                    self.assertNotIn("privileged", check["securityContext"])
+                    self.assertIn("catalog-check --review-catalog /data/operator/catalog.json" + (".next >" if staged else " >"), check["command"][-1])
+                else:
+                    self.assertNotIn("volumes", pod["spec"])
+                    self.assertNotIn("volumeMounts", check)
                 self.assertNotIn("env", pod["spec"]["containers"][0])
                 self.assertFalse(pod["spec"]["automountServiceAccountToken"])
                 self.assertIn(pod["spec"]["containers"][0]["image"], (image, running_digest))
                 self.assertIn("/fcd " + deployment.DAEMON_LOCK_CAPABILITY, pod["spec"]["containers"][0]["command"][-1])
                 checks[pod["metadata"]["name"]] = pod["spec"]["containers"][0]["image"]
-                if (expected_page_picture_preflight is not None
-                        and pod["spec"]["containers"][0]["image"] == image):
-                    self.assertEqual(
-                        pod["spec"]["containers"][0]["command"][-1].split("; ", 2)[1],
-                        expected_page_picture_preflight,
-                    )
-                if missing_option is not None and pod["spec"]["containers"][0]["image"] == image:
-                    if missing_option + "=" in pod["spec"]["containers"][0]["command"][-1]:
-                        unsupported.add(pod["metadata"]["name"])
                 return subprocess.CompletedProcess(command, int(preflight_failure), "")
             if args[0] == "replace":
                 self.assertIn(("POST", "deployment-drain"), http)
+                if staged:
+                    self.assertEqual(catalog.read_text(), "new", "the replacement started before the catalog switch")
                 changed = json.loads(kwargs["input"])
                 self.assertEqual(changed["metadata"]["resourceVersion"], "7")
                 expected_volumes = copy.deepcopy(original["spec"]["template"]["spec"]["volumes"])
@@ -706,8 +774,8 @@ class RolloutSequenceTests(unittest.TestCase):
                     expected_args = deployment.remote_mcp_args(expected_args, remote_mode, "https://controller.example")
                 if retention_mode is not None:
                     expected_args = deployment.retention_args(expected_args, retention_mode)
-                if expected_page_picture_args is not None:
-                    expected_args = expected_page_picture_args
+                if picture_mode is not None:
+                    expected_args = expected_picture_args
                 self.assertEqual(changed["spec"]["template"]["spec"]["containers"][0].get("args", []), expected_args)
                 current = changed
                 current["metadata"]["resourceVersion"] = "8"
@@ -725,12 +793,16 @@ class RolloutSequenceTests(unittest.TestCase):
                 argv.extend(["--tmp-size-limit", tmp_size])
             if require_idle:
                 argv.append("--require-idle")
+            if catalog is not None:
+                argv.extend(["--review-catalog", "/data/operator/catalog.json"])
+            if staged:
+                argv.extend(["--switch-review-catalog", str(catalog)])
             if remote_mode is not None:
                 argv.extend(["--remote-mcp-mode", remote_mode])
+            if picture_mode is not None:
+                argv.extend(["--page-picture-mode", picture_mode])
             if retention_mode is not None:
                 argv.extend(["--retention-mode", retention_mode])
-            if page_picture_mode is not None:
-                argv.extend(["--page-picture-mode", page_picture_mode])
             output = io.StringIO()
             with (mock.patch("sys.argv", argv),
                   mock.patch.dict(os.environ, lease_environment or {}, clear=True),
@@ -745,7 +817,7 @@ class RolloutSequenceTests(unittest.TestCase):
                     with self.assertRaises(ValueError): deployment.main()
                 elif recovery_failure:
                     with self.assertRaisesRegex(RuntimeError, "fixture API recovery failed"): deployment.main()
-                elif preflight_failure or missing_option or replace_failure or observed_args is not None or (require_idle and (forced or hosted_pending)):
+                elif preflight_failure or unknown_option or not catalog_loads or replace_failure or observed_args is not None or (require_idle and (forced or hosted_pending)):
                     with self.assertRaises(RuntimeError): deployment.main()
                 else:
                     deployment.main()
@@ -856,35 +928,6 @@ class RolloutSequenceTests(unittest.TestCase):
                 self.assertEqual(sum(action[0] == "replace" for action in actions), 1)
         self.exercise(remote_mode="enable", controller_args=now, memory="1Gi", retention_mode="enabled")
 
-    def test_page_picture_modes_replace_args_and_preflight_target_image(self):
-        unrelated = ["--data-dir", "/data", "--retention-interval=6h"]
-        current = unrelated + ["--page-picture-service=http://old:8090",
-                               "-page-picture-origin", "http://old", "--page-pictures-enabled=false"]
-        enabled = unrelated + ["--page-picture-service=http://firecontroller-page-pictures:8090",
-                               "--page-picture-origin=http://127.0.0.1", "--page-pictures-enabled=true"]
-        probes = ("/fcd --page-picture-service=http://127.0.0.1:8090 "
-                  "--page-picture-origin=http://127.0.0.1 --page-pictures-enabled=true "
-                  "--help >/dev/null 2>&1")
-        for mode, expected, preflight in (
-                ("enable", enabled, probes), ("disable", unrelated, "/fcd --help >/dev/null 2>&1")):
-            with self.subTest(mode=mode):
-                actions, http = self.exercise(
-                    page_picture_mode=mode, controller_args=current,
-                    expected_page_picture_args=expected, expected_page_picture_preflight=preflight,
-                )
-                self.assertEqual(sum(action[0] == "replace" for action in actions), 1)
-                self.assertIn(("POST", "deployment-drain"), http)
-
-        for option in ("--page-picture-service", "--page-picture-origin", "--page-pictures-enabled"):
-            with self.subTest(missing_option=option):
-                actions, http = self.exercise(
-                    page_picture_mode="enable", controller_args=unrelated, missing_option=option,
-                    expected_page_picture_preflight=probes,
-                )
-                self.assertNotIn(("POST", "deployment-drain"), http)
-                self.assertFalse(any(action[0] == "replace" for action in actions))
-                self.assertTrue(any(action[0] == "delete" for action in actions))
-
     def test_remote_mcp_checks_actually_observed_args_and_never_replaces_twice(self):
         for mode, observed in (("enable", []), ("disable", ["--remote-mcp-origin=https://old.example"]),
                                ("enable", ["--remote-mcp-origin=https://wrong.example"])):
@@ -905,22 +948,73 @@ class RolloutSequenceTests(unittest.TestCase):
         self.assertTrue(any(action[0] == "delete" for action in actions))
         self.assertFalse(any(action[0] == "replace" for action in actions))
 
-    def test_missing_retained_managed_option_refuses_before_drain(self):
-        for option in ("--backup-max-bytes", "--health-push-url-file",
-                       "--restore-proof-health-file", "--merge-gate-config"):
+    def test_page_picture_modes_replace_args_and_preflight_target_image(self):
+        unrelated = ["--data-dir", "/data", "--retention-interval=6h"]
+        current = unrelated + ["--page-picture-service=http://old:8090",
+                               "-page-picture-origin", "http://old", "--page-pictures-enabled=false"]
+        enabled = unrelated + ["--page-picture-service=http://firecontroller-page-pictures:8090",
+                               "--page-picture-origin=http://127.0.0.1", "--page-pictures-enabled=true"]
+        for mode, expected in (("enable", enabled), ("disable", unrelated)):
+            with self.subTest(mode=mode):
+                actions, http = self.exercise(picture_mode=mode, controller_args=current, expected_picture_args=expected)
+                self.assertEqual(sum(action[0] == "replace" for action in actions), 1)
+                self.assertIn(("POST", "deployment-drain"), http)
+
+        for option in ("page-picture-service", "page-picture-origin", "page-pictures-enabled"):
             with self.subTest(option=option):
-                value = "1" if option == "--backup-max-bytes" else "/private/value"
-                actions, http = self.exercise(controller_args=[option, value], missing_option=option)
+                actions, http = self.exercise(picture_mode="enable", controller_args=unrelated, unknown_option=option)
+                self.assertNotIn(("POST", "deployment-drain"), http)
+                self.assertFalse(any(action[0] == "replace" for action in actions))
+
+    def test_missing_retained_managed_option_refuses_before_drain(self):
+        for option in ("backup-max-bytes", "health-push-url-file", "restore-proof-health-file", "merge-gate-config"):
+            with self.subTest(option=option):
+                value = "1" if option == "backup-max-bytes" else "/private/value"
+                actions, http = self.exercise(controller_args=["--" + option, value], unknown_option=option)
                 self.assertNotIn(("POST", "deployment-drain"), http)
                 self.assertTrue(any(action[0] == "delete" for action in actions))
                 self.assertFalse(any(action[0] == "replace" for action in actions))
-        actions, http = self.exercise(
-            controller_args=["--data-dir", "--", "--merge-gate-config=/private/gate.json"],
-            missing_option="--merge-gate-config",
-        )
+        actions, http = self.exercise(controller_args=["--data-dir", "--", "--merge-gate-config=/private/value"],
+                                      unknown_option="merge-gate-config")
         self.assertNotIn(("POST", "deployment-drain"), http)
-        self.assertTrue(any(action[0] == "delete" for action in actions))
         self.assertFalse(any(action[0] == "replace" for action in actions))
+
+    def test_an_option_the_new_image_does_not_know_stops_before_the_drain(self):
+        live = ["--data-dir", "/data", "--merge-gate-config=/operator/merge-gate.json"]
+        for refused in ({"unknown_option": "merge-gate-config"},  # already live
+                        {"unknown_option": "remote-mcp-origin", "remote_mode": "enable"}):  # added by this rollout
+            with self.subTest(refused=refused):
+                actions, http = self.exercise(controller_args=live, **refused)
+                self.assertNotIn(("POST", "deployment-drain"), http)
+                self.assertFalse(any(action[0] == "replace" for action in actions))
+        self.exercise(controller_args=live)
+        self.assertEqual(deployment.missing_options(["--backup", "-1", "serve", "--data-dir", "/x"], "  -backup-keep int\n  -data-dir string\n"), ["backup"])
+
+    @unittest.skipUnless(os.name == "posix", "inherited POSIX leases")
+    def test_refusals_before_the_replacement_leave_the_live_catalog(self):
+        with contextlib.ExitStack() as stack:
+            custody = tuple(stack.enter_context(tempfile.TemporaryFile()).fileno() for _ in range(3))
+            environment = {"FC_ROLLOUT_CUSTODY_FDS": ",".join(map(str, custody))}
+            for refusal, live, drained in (({"catalog_loads": False}, "old", False), ({"preflight_failure": True}, "old", False),
+                                           ({"require_idle": True, "forced": True}, "old", True),
+                                           ({"require_idle": True, "hosted_pending": True}, "old", True), ({}, "new", True)):
+                with self.subTest(refusal=refusal), tempfile.TemporaryDirectory() as directory:
+                    catalog = Path(directory) / "catalog.json"
+                    catalog.write_text("old")
+                    catalog.with_name("catalog.json.next").write_text("new")
+                    actions, http = self.exercise(catalog=catalog, staged=True, lease_environment=environment,
+                                                  replacement_fds=custody, **refusal)
+                    self.assertEqual(catalog.read_text(), live)
+                    self.assertEqual(catalog.with_name("catalog.json.next").exists(), live == "old")
+                    self.assertEqual(any(action[0] == "replace" for action in actions), live == "new")
+                    self.assertEqual(("POST", "deployment-drain") in http, drained)
+
+    def test_every_rollout_loads_the_live_catalog_as_the_controller_user(self):
+        for loads in (True, False):
+            with self.subTest(loads=loads):
+                actions, http = self.exercise(catalog=Path("/host/operator/catalog.json"), catalog_loads=loads)
+                self.assertEqual(any(action[0] == "replace" for action in actions), loads)
+                self.assertEqual(("POST", "deployment-drain") in http, loads)
 
     def test_failed_api_recovery_releases_log_follower(self):
         self.exercise(recovery_failure=True)
@@ -930,18 +1024,10 @@ class RolloutSequenceTests(unittest.TestCase):
         self.assertNotIn(("DELETE", "deployment-drain"), http)
 
     @unittest.skipUnless(os.name == "posix", "inherited POSIX leases")
-    def test_only_replace_inherits_rollout_custody_and_merges_artifact_lease(self):
+    def test_only_replace_inherits_rollout_custody(self):
         with contextlib.ExitStack() as stack:
-            fds = tuple(stack.enter_context(tempfile.TemporaryFile()).fileno() for _ in range(4))
-            custody, separate = fds[:3], fds[3]
-            for artifact, replacement in ((None, custody), (separate, custody + (separate,)),
-                                          (custody[1], custody)):
-                with self.subTest(artifact=artifact):
-                    environment = {"FC_ROLLOUT_CUSTODY_FDS": ",".join(map(str, custody))}
-                    if artifact is not None:
-                        environment["FC_ARTIFACT_LEASE_FD"] = str(artifact)
-                    self.exercise(lease_environment=environment, replacement_fds=replacement,
-                                  artifact_fds=() if artifact is None else (artifact,))
+            custody = tuple(stack.enter_context(tempfile.TemporaryFile()).fileno() for _ in range(3))
+            self.exercise(lease_environment={"FC_ROLLOUT_CUSTODY_FDS": ",".join(map(str, custody))}, replacement_fds=custody)
 
     @unittest.skipUnless(os.name == "posix", "inherited POSIX leases")
     def test_invalid_rollout_custody_refuses_before_credentials_or_external_actions(self):
@@ -964,6 +1050,22 @@ class RolloutSequenceTests(unittest.TestCase):
                     read.assert_not_called()
                     run.assert_not_called()
                     opener.assert_not_called()
+
+
+    @unittest.skipUnless(os.name == "posix", "inherited POSIX leases")
+    def test_only_replace_inherits_rollout_custody_and_merges_artifact_lease(self):
+        with contextlib.ExitStack() as stack:
+            fds = tuple(stack.enter_context(tempfile.TemporaryFile()).fileno() for _ in range(4))
+            custody, separate = fds[:3], fds[3]
+            for artifact, replacement in ((None, custody), (separate, custody + (separate,)),
+                                          (custody[1], custody)):
+                with self.subTest(artifact=artifact):
+                    environment = {"FC_ROLLOUT_CUSTODY_FDS": ",".join(map(str, custody))}
+                    if artifact is not None:
+                        environment["FC_ARTIFACT_LEASE_FD"] = str(artifact)
+                    self.exercise(lease_environment=environment, replacement_fds=replacement,
+                                  artifact_fds=() if artifact is None else (artifact,))
+
 
 
 class ArtifactLeaseTests(unittest.TestCase):

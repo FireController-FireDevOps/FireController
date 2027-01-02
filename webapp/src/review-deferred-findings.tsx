@@ -126,7 +126,7 @@ function DeferredList({ number }: { number?: number }) {
   const page = query.data;
   const busy = query.isFetching || refresh.isPending;
   const notice = error && (
-    <p className="notice" role="status" data-browser-window-unsafe={terminal ? paging.number > 1 : undefined}>
+    <p className="notice" role="status" data-fc-read-error="true" data-browser-window-unsafe={terminal ? paging.number > 1 : undefined}>
       Deferred findings could not be loaded: {errorText(error)}
     </p>
   );

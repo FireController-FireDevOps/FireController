@@ -108,6 +108,7 @@ async function take(request, response) {
   cancelIdleClose();
   if (response.destroyed) return;
   if (starting || retiring) return answer(response, 502, { error: 'capture_failed' });
+  const scrollTo = request.scroll_to?.trim() ?? '';
   let timer;
   let over = false;
   // This clock starts before browser startup, not after it. Leave a small
@@ -144,6 +145,7 @@ async function take(request, response) {
       target: request.path,
       requireRequestedRoute: true,
       size: request.size,
+      scrollTo,
       scale: request.size === 'phone' ? 2 : 1,
       cookie: { name: request.cookie_name, value: request.cookie_value },
       binding: {version:1, projectID:request.project_id, instanceID:request.instance_id, sessionID:request.session_id, expiresAt:request.expires_at, selectedworkerID:request.worker_id},
@@ -154,13 +156,14 @@ async function take(request, response) {
   const running = work();
   running.catch(() => undefined);
   try {
-    const { image, text, state, page_height, cut_off, failed_requests } = await Promise.race([running, abandoned]);
+    const { image, text, state, page_height, scrolled_to, section_found, cut_off, failed_requests } = await Promise.race([running, abandoned]);
     if (image.length > MAX_IMAGE) throw new Error('size');
     let words = Buffer.from(text).subarray(0, MAX_TEXT).toString('utf8');
     while (Buffer.byteLength(words) > MAX_TEXT) words = words.slice(0, -1);
     answer(response, 200, {
       state: state === 'ready' ? 'ready' : 'still_loading',
       page_height,
+      ...(scrollTo ? { scrolled_to, section_found } : {}),
       cut_off,
       failed_requests,
       text: words,
@@ -214,6 +217,8 @@ async function read(request, response) {
       body !== null && typeof body === 'object' && !Array.isArray(body) &&
       body.origin === site.origin &&
       projectPathMatches(body.path, body.project_id) &&
+      (body.scroll_to === undefined ||
+        (typeof body.scroll_to === 'string' && Buffer.byteLength(body.scroll_to) <= 200)) &&
       typeof body.size === 'string' && Object.hasOwn(SIZES, body.size) &&
       typeof body.cookie_name === 'string' && COOKIE.test(body.cookie_name) &&
       typeof body.session_id === 'string' && /^[a-f0-9]{32}$/u.test(body.session_id) && body.cookie_name.endsWith("-"+body.session_id) &&

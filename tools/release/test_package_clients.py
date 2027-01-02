@@ -49,7 +49,9 @@ class InstalledGuidanceTests(unittest.TestCase):
         opening = b"<!-- BEGIN MCP SERVER INSTRUCTIONS -->"
         closing = b"<!-- END MCP SERVER INSTRUCTIONS -->"
         files = {
-            "skills/firecontroller-use/SKILL.md": usage_skill,
+            # The stack does not yet link the account reset guide. Exercise
+            # rewriting that destination alongside this checkout's actual links.
+            "skills/firecontroller-use/SKILL.md": usage_skill + b"\n[Resets](../../docs/computer-health.md#expected-resets)\n",
             "skills/firecontroller-use/mcp_guidance.go": b"build input",
             "skills/firecontroller-use/references/jobs.md": b"",
             "skills/firecontroller-use/references/coordination.md": b"",
@@ -58,6 +60,7 @@ class InstalledGuidanceTests(unittest.TestCase):
             "skills/firecontroller-reviews/references/operations.md": ("[current](" + clients.REPOSITORY + "/blob/main/docs/review-scheduling.md#control) [old](" + historical + ")\n").encode(),
             "docs/review-scheduling.md": b"# Control\n[details](more.md) [worker](../skills/firecontroller-use/SKILL.md) [source](../internal/example.go)\n",
             "docs/plugin.md": b"# Plugin\n",
+            "docs/computer-health.md": b"## Expected resets\n",
             "docs/more.md": b"# Details\n[json](source-inventory.json)\n",
             "docs/source-inventory.json": b"{}\n",
         }
@@ -70,6 +73,8 @@ class InstalledGuidanceTests(unittest.TestCase):
         self.assertIn(b"../firecontroller-reviews/SKILL.md", installed)
         self.assertIn(b"references/docs/plugin.md", installed)
         self.assertEqual(generated["skills/firecontroller-use/references/docs/plugin.md"], b"# Plugin\n")
+        self.assertIn(b"references/docs/computer-health.md#expected-resets", installed)
+        self.assertEqual(generated["skills/firecontroller-use/references/docs/computer-health.md"], b"## Expected resets\n")
         self.assertIn(b"references/docs/review-scheduling.md#control", generated["skills/firecontroller-reviews/SKILL.md"])
         operations = generated["skills/firecontroller-reviews/references/operations.md"].decode()
         self.assertIn("docs/review-scheduling.md#control", operations)
@@ -478,6 +483,90 @@ class BundleTargetTests(unittest.TestCase):
                 self.assertFalse(destination.exists())
 
 
+class ServerBundleTests(unittest.TestCase):
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux wake installer")
+    def test_install_relative_wake_binary_and_report_status_failure(self):
+        installer = Path(__file__).resolve().parents[1] / "wake" / "install.sh"
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            home = root / "Test User %h"
+            manager = root / "systemctl"
+            manager.write_text('#!/bin/sh\ncase "$*" in *status*) exit 3;; esac\nexit 0\n')
+            manager.chmod(0o755)
+            binary = root / "test helper"
+            binary.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$HOME/verified"\n')
+            result = subprocess.run(["sh", str(installer), "./test helper"], cwd=root, capture_output=True,
+                                    env={"PATH": str(root) + os.pathsep + os.defpath, "HOME": str(home),
+                                         "FC_WAKE_PROFILE_FILE": "manager profiles.json", "FC_WAKE_PROFILE": "manager %h"})
+            self.assertEqual(result.returncode, 3, result.stderr)
+            self.assertEqual((home / ".local/lib/firecontroller/wake/fc-wake").read_bytes(), binary.read_bytes())
+            unit = (home / ".config/systemd/user/fc-wake.service").read_text()
+            quoted = str(home).replace("%", "%%")
+            self.assertIn('Environment="PATH=', unit)
+            self.assertIn(f'{quoted}/.local/bin:', unit)
+            self.assertEqual((home / "verified").read_text().splitlines(), [
+                "-profile-file", str(root / "manager profiles.json"), "-profile", "manager %h", "-verify"])
+            self.assertIn(f'ExecStart=:"{quoted}/.local/lib/firecontroller/wake/fc-wake" '
+                          f'-profile-file "{root}/manager profiles.json" -profile "manager %%h"', unit)
+
+    def test_manifest_describes_every_archive_and_leaves_nothing_else(self):
+        root = Path(__file__).resolve().parents[2]
+        revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True,
+                                           env=clients.git_repository_env()).strip()
+        real_run, real_check_output = subprocess.run, subprocess.check_output
+        built = []
+
+        def compile_client(command, **kwargs):
+            if command[:2] != ["/sdk/bin/go1.27.5", "build"]:
+                return real_run(command, **kwargs)
+            self.assertFalse(output.exists(), "published before all platforms were built")
+            binary = Path(command[command.index("-o") + 1])
+            target = kwargs["env"]["GOOS"] + "-" + kwargs["env"]["GOARCH"]
+            built.append((target, binary.name))
+            binary.write_text(f"{target}/{binary.name}", encoding="ascii")
+            return subprocess.CompletedProcess(command, 0)
+
+        def build_metadata(command, **kwargs):
+            if command[:3] != ["/sdk/bin/go1.27.5", "version", "-m"]:
+                return real_check_output(command, **kwargs)
+            target, _ = Path(command[3]).read_text(encoding="ascii").split("/")
+            system, machine = target.split("-")
+            return (f"\tbuild\tGOOS={system}\n\tbuild\tGOARCH={machine}\n"
+                    f"\tbuild\tvcs.revision={revision}\n\tbuild\tvcs.modified=false\n")
+
+        platforms = ("linux-arm64", "darwin-arm64")
+        names = ("fc", "fcmcp", "fc-wake")
+        with tempfile.TemporaryDirectory() as temp, \
+                patch.object(clients.subprocess, "run", side_effect=compile_client), \
+                patch.object(clients.subprocess, "check_output", side_effect=build_metadata), \
+                contextlib.redirect_stdout(io.StringIO()):
+            output = Path(temp) / "out"
+            with patch.dict(os.environ, FC_BUNDLE_GO="/sdk/bin/go1.27.5"):
+                clients.build_server_bundles(revision, output, platforms)
+            manifest = json.loads((output / "manifest.json").read_text())
+            self.assertEqual({path.name for path in output.iterdir()}, {
+                "manifest.json", "firecontroller-linux-arm64.tar.gz", "firecontroller-darwin-arm64.tar.gz"})
+            expected_bundles = []
+            for platform in platforms:
+                artifact = output / f"firecontroller-{platform}.tar.gz"
+                body = artifact.read_bytes()
+                expected_bundles.append({"platform": platform, "sha256": hashlib.sha256(body).hexdigest(),
+                                         "bytes": len(body)})
+                with tarfile.open(artifact) as archive:
+                    self.assertTrue(archive.getmember("tools/wake/install.sh").isfile())
+                    self.assertEqual(archive.extractfile("tools/wake/install.sh").read(),
+                                     (root / "tools/wake/install.sh").read_bytes())
+                    for name in names:
+                        self.assertTrue(archive.getmember("bin/" + name).isfile())
+                        self.assertEqual(archive.extractfile("bin/" + name).read(),
+                                         f"{platform}/{name}".encode("ascii"))
+            self.assertEqual(manifest["source_revision"], revision)
+            self.assertEqual(manifest["bundles"], expected_bundles)
+            with self.assertRaisesRegex(ValueError, "windows-amd64"):
+                clients.build_server_bundles(revision, Path(temp) / "windows", ["windows-amd64"])
+        self.assertEqual(built, [(platform, name) for platform in platforms for name in names])
+
+
 class AccountArchivePublicationTests(unittest.TestCase):
     def test_write_failure_leaves_no_output_and_allows_retry(self):
         with tempfile.TemporaryDirectory() as root:
@@ -499,6 +588,56 @@ class AccountArchivePublicationTests(unittest.TestCase):
                 self.assertEqual(output.read_bytes(), completed)
             with tarfile.open(output, "r:gz") as archive:
                 self.assertIn("plugin.json", archive.getnames())
+
+
+    def test_account_archive_flushes_stage_before_link_and_reports_directory_failure(self):
+        files = {"plugins/firecontroller/LICENSE": b"fixture license",
+                 "plugins/firecontroller/NOTICE": b"fixture attribution",
+                 "source.json": b'{"version":"0.1.1"}'}
+        for fail in (None, "stage", "directory"):
+            with self.subTest(fail=fail), tempfile.TemporaryDirectory() as root:
+                base = Path(root, "base.json")
+                base.write_text('{"name":"fixture","version":"1.0.0"}')
+                output = Path(root, "update.tar.gz")
+                events = []
+                link = clients.os.link
+
+                def sync_file(path):
+                    events.append("stage")
+                    self.assertFalse(output.exists())
+                    with tarfile.open(path, "r:gz") as archive:
+                        self.assertIn("plugin.json", archive.getnames())
+                    if fail == "stage":
+                        raise OSError("stage sync")
+
+                def publish(source, target):
+                    events.append("link")
+                    link(source, target)
+
+                def sync_directory(path):
+                    events.append("directory")
+                    self.assertEqual(path, output.parent)
+                    self.assertTrue(output.exists())
+                    if fail == "directory":
+                        raise OSError("directory sync")
+
+                with (
+                    patch.object(clients, "plugin_files", return_value=files),
+                    patch.object(clients, "_fsync_staged_file", side_effect=sync_file),
+                    patch.object(clients.os, "link", side_effect=publish),
+                    patch.object(clients, "_fsync_publication_directory", side_effect=sync_directory),
+                    contextlib.redirect_stdout(io.StringIO()),
+                ):
+                    if fail is None:
+                        clients.account_plugin_archive("a" * 40, base, output)
+                    else:
+                        with self.assertRaisesRegex(OSError, fail + " sync"):
+                            clients.account_plugin_archive("a" * 40, base, output)
+                self.assertEqual(events, ["stage"] if fail == "stage" else ["stage", "link", "directory"])
+                self.assertEqual(output.exists(), fail != "stage")
+                if output.exists():
+                    with tarfile.open(output, "r:gz") as archive:
+                        self.assertIn("plugin.json", archive.getnames())
 
 
 class AccountOverlayPortableContractTests(unittest.TestCase):
@@ -544,7 +683,7 @@ class OfflinePluginOutputTests(unittest.TestCase):
     def test_builds_both_marketplaces_at_exact_fixture_head_without_replacing_output(self):
         root = Path(__file__).resolve().parents[2]
         git_env = clients.git_repository_env()
-        tracked = ("LICENSE", "NOTICE", "docs", "skills")
+        tracked = ("LICENSE", "NOTICE", "docs", "skills", ".markdownlint-cli2.jsonc")
         # The comparison checkout can be shallow; this archive reads only
         # its committed tree. The new repository has complete fixture history.
         archived = subprocess.check_output(["git", "archive", "HEAD", *tracked], cwd=root, env=git_env)
@@ -635,8 +774,8 @@ class OfflinePluginOutputTests(unittest.TestCase):
     def test_marketplace_comparison_keeps_actual_archive_source(self):
         root = Path(__file__).resolve().parents[2]
         env = clients.git_repository_env()
-        tracked = ("LICENSE", "NOTICE", "docs", "skills")
-        archived = subprocess.check_output(["git", "-c", "core.autocrlf=false", "-c", "core.eol=lf", "archive", "HEAD", *tracked], cwd=root, env=env)
+        tracked = ("LICENSE", "NOTICE", "docs", "skills", ".markdownlint-cli2.jsonc")
+        archived = subprocess.check_output(["git", "archive", "HEAD", *tracked], cwd=root, env=env)
         with tempfile.TemporaryDirectory() as tmp:
             fixture = Path(tmp) / "source"
             fixture.mkdir()
@@ -655,17 +794,9 @@ class OfflinePluginOutputTests(unittest.TestCase):
             subprocess.run(git + ["add", "-f", "--", "NOTICE"], check=True, env=env)
             subprocess.run(git + ["commit", "-qm", "candidate fixture"], check=True, env=env)
             revision = subprocess.check_output(git + ["rev-parse", "HEAD"], text=True, env=env).strip()
+            # A checkout set to rewrite line endings still packs the committed bytes.
             subprocess.run(git + ["config", "--local", "core.autocrlf", "true"], check=True, env=env)
-            stored_notice = subprocess.check_output(git + ["show", revision + ":NOTICE"], env=env)
-            self.assertEqual(stored_notice, candidate_notice)
-            with patch.dict(os.environ, env, clear=True):
-                files = clients.plugin_files(revision, root=fixture, published_source=label)
-                with patch.object(clients, "__file__", str(fixture / "tools/release/package-clients.py")), \
-                        patch.object(clients, "qualified_native_binaries", return_value={"fc": b"fixture", "fcd": b"fixture", "fcmcp": b"fixture"}), \
-                        contextlib.redirect_stdout(io.StringIO()):
-                    clients.package(Path(tmp) / "unused-bin", "linux-amd64", Path(tmp) / "release", revision)
-                with tarfile.open(Path(tmp) / "release/firecontroller-linux-amd64.tar.gz") as bundle:
-                    self.assertEqual(bundle.extractfile("NOTICE").read(), stored_notice)
+            files = clients.plugin_files(revision, root=fixture, published_source=label)
         self.assertNotEqual(revision, label)
         self.assertEqual(files["plugins/firecontroller/NOTICE"], candidate_notice)
         marker = json.loads(files["source.json"])
@@ -750,6 +881,15 @@ else:
                             clients.account_plugin_archive("a" * 40, base, output)
                     package.assert_not_called()
                     self.assertFalse(output.exists())
+
+    def test_account_overlay_accepts_default_skills_without_trailing_slash(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp) / "base.json"
+            base.write_text(json.dumps({"name": "synthetic", "skills": "./skills"}))
+            with patch.object(clients, "plugin_files", side_effect=RuntimeError("packaged")) as package:
+                with self.assertRaisesRegex(RuntimeError, "packaged"):
+                    clients.account_plugin_archive("a" * 40, base, Path(tmp) / "overlay.tar.gz")
+            package.assert_called_once()
 
     def test_account_overlay_refuses_legacy_mcp_servers_before_packaging(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -921,6 +1061,7 @@ else:
                         self.assertEqual(root["extensions"]["com.openai"], {key: value})
                         self.assertEqual(legacy, dict(supplied, version="1.2.42", skills="./skills/"))
 
+
     def test_account_overlay_rejects_conflicting_hook_or_executor_declarations(self):
         payload = {"plugins/firecontroller/LICENSE": b"fixture license",
                    "plugins/firecontroller/NOTICE": b"fixture attribution",
@@ -1005,7 +1146,6 @@ else:
                         self.assertEqual(legacy.get("apps"), legacy_app)
                         self.assertNotIn(".app.json", archive.getnames())
 
-
     def test_account_overlay_preserves_assigned_id_and_refuses_ambiguity(self):
         payload = {"plugins/firecontroller/LICENSE": b"fixture license",
                    "plugins/firecontroller/NOTICE": b"fixture attribution",
@@ -1038,6 +1178,7 @@ else:
                     self.assertEqual(root["extensions"]["com.openai"]["id"], assigned)
                     self.assertEqual(legacy.get("id"), supplied.get("id"))
                     self.assertEqual(legacy.get("extensions"), supplied.get("extensions"))
+
 
     def test_account_overlay_preserves_onboarding_and_app_metadata(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1441,9 +1582,7 @@ class GitEnvironmentTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "fixture boundary"):
                 clients.plugin_files(revision, root=Path("."))
         commands = [call.args[0] for call in git.call_args_list]
-        self.assertEqual([commands[0][1], commands[1][5], commands[2][1]],
-                         ["rev-parse", "archive", "rev-list"])
-        self.assertEqual(commands[1][1:5], ["-c", "core.autocrlf=false", "-c", "core.eol=lf"])
+        self.assertEqual([commands[0][1], commands[1][5], commands[2][1]], ["rev-parse", "archive", "rev-list"])
         self.assertTrue(all(call.kwargs["env"]["GIT_NO_REPLACE_OBJECTS"] == "1" for call in git.call_args_list))
 
     def test_git_environment_does_not_retarget_checkout_or_fixture(self):

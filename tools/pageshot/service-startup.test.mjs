@@ -60,7 +60,7 @@ export async function capture(browser, options) {
   if (${quick} && (!(options.captureDeadline > Date.now()) || options.captureDeadline > launchStarted + 1500)) {
     throw new Error('capture budget restarted after browser startup');
   }
-  return { image: Buffer.from('image'), text: 'text', state: 'ready', page_height: 1, cut_off: false, failed_requests: [] };
+  return { scrolled_to: options.scrollTo === 'section' ? 120 : 0, section_found: Boolean(options.scrollTo), image: Buffer.from('image'), text: 'text', state: 'ready', page_height: 1, cut_off: false, failed_requests: [] };
 }
 `);
   const probe = createServer();
@@ -103,6 +103,8 @@ export async function capture(browser, options) {
 test('malformed scalar capture inputs refuse before launching a browser', async t => {
   const f = await fixture(t, false, true);
   for (const overrides of [
+    { scroll_to: ['section'] },
+    { scroll_to: '🦉'.repeat(51) },
     { cookie_value: undefined },
     { cookie_value: null },
     { cookie_value: 123 },
@@ -126,6 +128,24 @@ test('malformed scalar capture inputs refuse before launching a browser', async 
   const valid = await f.request();
   assert.equal(valid.status, 200);
   await f.waitFor('launch 1');
+});
+
+test('optional scroll target stays inside the bound page', async t => {
+  for (const scroll_to of ['section', '  section  ', '   ']) {
+    await t.test(JSON.stringify(scroll_to), async sub => {
+      const f = await fixture(sub, false, true);
+      const response = await f.request({ scroll_to });
+      assert.equal(response.status, 200);
+      const body = await response.json();
+      if (scroll_to.trim()) {
+        assert.equal(body.scrolled_to, 120);
+        assert.equal(body.section_found, true);
+      } else {
+        assert.equal(Object.hasOwn(body, 'scrolled_to'), false);
+        assert.equal(Object.hasOwn(body, 'section_found'), false);
+      }
+    });
+  }
 });
 
 test('retained project identity binds the exact escaped path without broadening item paths', async t => {
