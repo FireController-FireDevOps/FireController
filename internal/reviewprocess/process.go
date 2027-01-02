@@ -221,6 +221,7 @@ func (r *Runner) Usage(ctx context.Context, workspace reviewworkspace.Workspace,
 	}
 	var check uint64
 	usage, err := r.readUsage(commandCtx, workspace, expectedRepository, expectedOrganization, &check)
+	r.recordRefusal(key, check, usage, err)
 	var failure *Error
 	if errors.As(err, &failure) && failure.FailureStage == FailureStageLookupFailed {
 		// Both reads share the operator's original allowance-check deadline.
@@ -231,6 +232,7 @@ func (r *Runner) Usage(ctx context.Context, workspace reviewworkspace.Workspace,
 			if commandCtx.Err() == nil {
 				if verifyErr := r.manager.Verify(commandCtx, workspace); verifyErr == nil {
 					usage, err = r.readUsage(commandCtx, workspace, expectedRepository, expectedOrganization, &check)
+					r.recordRefusal(key, check, usage, err)
 				} else if commandCtx.Err() == nil {
 					return Usage{}, processError("source_changed", false)
 				}
@@ -247,11 +249,6 @@ func (r *Runner) Usage(ctx context.Context, workspace reviewworkspace.Workspace,
 		if ctx.Err() != nil {
 			return Usage{}, processError("usage_unavailable", false)
 		}
-		if errors.As(err, &failure) && failure.billingActive {
-			r.mu.Lock()
-			r.dropOlderPermits(key, check)
-			r.mu.Unlock()
-		}
 		return Usage{}, err
 	}
 	if err := r.manager.Verify(ctx, workspace); err != nil {
@@ -265,10 +262,9 @@ func (r *Runner) Usage(ctx context.Context, workspace reviewworkspace.Workspace,
 	if generation != r.usageGeneration[key] || ctx.Err() != nil {
 		return Usage{}, processError("usage_unavailable", false)
 	}
-	// Negative allowance is retained by callers too, so it must share the
-	// same latest-query fence as a positive one-use permit.
+	// Negative allowance returned to the caller still shares the same
+	// latest-query fence as a positive one-use permit.
 	if usage.Remaining == 0 {
-		r.dropOlderPermits(key, check)
 		return usage, processError("rate_limited", false)
 	}
 	// A later check of this repository may have been refused while this older one
@@ -278,6 +274,19 @@ func (r *Runner) Usage(ctx context.Context, workspace reviewworkspace.Workspace,
 	}
 	r.permits[key] = &usagePermit{workspace: key, check: check, issued: r.now()}
 	return usage, nil
+}
+
+// A complete explicit provider refusal only withdraws permission. Record it
+// before local verification or supersession can discard the caller's answer.
+// Ordinary collection errors do not establish a repository refusal.
+func (r *Runner) recordRefusal(key workspaceKey, check uint64, usage Usage, err error) {
+	var failure *Error
+	if !(err == nil && usage.Remaining == 0) && !(errors.As(err, &failure) && failure.billingActive) {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.dropOlderPermits(key, check)
 }
 
 // dropOlderPermits is called under r.mu. Included reviews and billing belong to
