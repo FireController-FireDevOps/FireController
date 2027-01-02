@@ -62,6 +62,7 @@ type findingLine struct {
 	text                    string
 	countText               string // Rendered, comment-excluded text for contradictory count refusal only.
 	hidden, footer          bool
+	inComment               bool // The line began inside an already open HTML comment.
 	code                    bool // Hidden as quoted, fenced, indented or preformatted text, not as an HTML comment.
 }
 
@@ -92,7 +93,7 @@ func findingLines(body string) ([]findingLine, bool) {
 			quote++
 			text = strings.TrimPrefix(trimmed[1:], " ")
 		}
-		l := findingLine{start: offset, end: end, next: next, quote: quote, text: strings.TrimSpace(text)}
+		l := findingLine{start: offset, end: end, next: next, quote: quote, text: strings.TrimSpace(text), inComment: comment}
 		trimmed := strings.TrimLeft(text, " ")
 		indent := len(text) - len(trimmed)
 		preText := trimmed
@@ -478,8 +479,9 @@ func (d *findingDecoder) inline(root ReviewComment) {
 		// provider fingerprints before the footer. Later provider edits are retained
 		// raw but never supply findings; a visible marker there stays unsupported.
 		if after && !pending && blockquotes == 0 && l.footer {
-			// Only this accepted boundary puts any open block in later edits.
-			sound = true
+			// Later edits do not supply findings, but the original source
+			// must still be structurally sound on its own.
+			_, sound = findingLines(root.Body[:l.start])
 			for _, rest := range lines[i+1:] {
 				if !rest.hidden && hasFindingMarker(rest.text) {
 					d.fail("finding_format_unsupported")
@@ -1341,7 +1343,16 @@ func decodeHostedFindings(publication HostedPublication) HostedFindingInventory 
 			decoder.addCoverageLimit(fmt.Sprintf("CodeRabbit's review has %d list rows with a severity that FireController could not read. "+HostedFindingsMissing, rows))
 		}
 	}
+	withholdUnreadEmptyInventory(&result)
 	return result
+}
+
+// A read-incomplete inventory cannot be a clean result. Keep the warnings and
+// the retained publication for inspection, even when no findings were decoded.
+func withholdUnreadEmptyInventory(result *HostedFindingInventory) {
+	if result.Complete && len(result.Findings) == 0 && result.FindingsMissing() {
+		result.Complete, result.Reason = false, "finding_inventory_incomplete"
+	}
 }
 
 // HostedFindingsMissing ends every warning that findings may be missing from an
@@ -1350,6 +1361,35 @@ func decodeHostedFindings(publication HostedPublication) HostedFindingInventory 
 const HostedFindingsMissing = "Check the PR on GitHub for any finding missing here."
 
 var hostedListedGroup = regexp.MustCompile(`^<summary>&nbsp;&nbsp;<sub><picture>[^\n]*</picture></sub> · ([1-9][0-9]{0,2})</summary>(?:<blockquote>)?$`)
+
+// A paired standing comment has its own inventory even when its architecture
+// finding must retain a submitted review source key. Only confirmed matching
+// architecture rows in a counted batch can make that item satisfy a batch list.
+func hostedSummaryOnlyArchitecture(publication HostedPublication) map[string]bool {
+	info := publication.ReviewInfoSummary
+	if info == nil || len(info.Architecture) == 0 {
+		return nil
+	}
+	summaryOnly := make(map[string]bool, len(info.Architecture))
+	for _, item := range info.Architecture {
+		summaryOnly[architectureFingerprint(item)] = true
+	}
+	for _, batch := range publication.Batches {
+		if !strings.Contains(batch.Body, hostedActionableLayoutMarker) {
+			continue
+		}
+		if rows, ok := architectureRows(batch.Body); ok {
+			for _, row := range rows {
+				delete(summaryOnly, architectureFingerprint(row))
+			}
+		}
+	}
+	return summaryOnly
+}
+
+func isSummaryOnlyArchitecture(f HostedFinding, summaryOnly map[string]bool) bool {
+	return f.Kind == architectureFindingKind && summaryOnly[f.Fingerprint]
+}
 
 // hostedListedMissing counts the findings that the actionable layout's lists
 // declare, whatever their label or age, and the import does not hold. A section in a
@@ -1387,8 +1427,9 @@ func hostedListedMissing(inventory HostedFindingInventory) int {
 	// The lists name inline and body findings alike. They are
 	// counted apart too, so an unlisted comment never hides an unread item.
 	body := listed - inline
+	summaryOnly := hostedSummaryOnlyArchitecture(inventory.Publication)
 	for _, f := range inventory.Findings {
-		if !batches[f.ReviewID] {
+		if !batches[f.ReviewID] || isSummaryOnlyArchitecture(f, summaryOnly) {
 			continue
 		}
 		listed--

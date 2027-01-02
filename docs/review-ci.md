@@ -46,7 +46,7 @@ Stable mismatch candidates retain `merge_base_mismatch` facts: `pr_base_sha` fro
 
 ## Current workflow identity
 
-Two runs of the same PR workflow can start together on one head but test different bases. GitHub can later show the current base on both PR associations. When the run titles end in `pr-<number> base-<sha> head-<sha>` and one names the current comparison, FireController excludes runs of that PR and workflow that explicitly name a different base. If none names the current comparison, the usual branch policy still applies. Untagged runs and other events remain in the selection. A title alone never proves a check passed.
+Two runs of the same PR workflow can start together on one head but test different bases. GitHub can later show the current base on both PR associations. A run title is display metadata, not independently verified comparison origin, so the collector retains competing native evidence instead of excluding it by title. When multiple PR runs of an affected workflow have no independent comparison witness, a dependent required check or named/scoped-stack proof remains unproven; definite failures and unrelated contexts retain their normal assessments. An older, terminal cancelled run remains retained but does not alone create uncertainty about a newer run. Ordinary head-only reductions without a selected comparison retain their existing behavior. A retained observation remains readable as historical evidence.
 
 This selection also applies to CI notices and integration. A check on the old base can be discarded only when the same workflow, App and check name still appear in the retained runs. Otherwise the missing evidence keeps that check unproven.
 

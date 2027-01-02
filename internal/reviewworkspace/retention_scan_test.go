@@ -155,3 +155,23 @@ func TestScheduledPruneScanReturnsToRetiredPhaseAfterIncompleteRemoval(t *testin
 		t.Fatal("the ordinary phase did not follow the retired phase")
 	}
 }
+
+func TestPruneScanCompletedNegativeAdvancesAtPassEnd(t *testing.T) {
+	for _, allowed := range []bool{false, true} {
+		scan := pruneScanSession{phase: 1, cursor: pruneScanCursor{
+			pending: []os.DirEntry{pruneScanTestEntry("current"), pruneScanTestEntry("next")},
+		}}
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		scan.cursor.advanceCompletedNegative(allowed)
+		scan.finishPass(ctx, ctx.Err())
+		want := "next"
+		if allowed {
+			want = "current"
+		}
+		entry, err := scan.cursor.peek(t.Context())
+		if err != nil || entry == nil || entry.Name() != want {
+			t.Fatal(allowed, want, entry, err)
+		}
+	}
+}

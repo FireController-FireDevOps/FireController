@@ -10,14 +10,18 @@ This slice provides the read model for the [review engine](reviews.md). Optional
 
 Each review root keeps one bare Git cache per repository (`repositories/<repository-id>.git`). A fetch downloads only the two pinned commits into it, one fetch at a time, and a comparison is used only after every object it needs is present. Attempt checkouts under `workspaces` borrow their objects from the cache.
 
-A stopped fetch needs no cleanup. The next download clears its partial packs, and a cache whose creation was cut short is created again. If a download fails or leaves files missing because the cache itself lost some, the fetch downloads the two commits in full once. A leftover Git lock on a cache pin doesn't block a review; it only makes later downloads larger.
+A qualified cache retains a writer baseline and a durable hold before each cache writer starts. Only positive evidence that the owned writer is absent or never started permits settlement of its hold. Unknown disposition holds subsequent cache writes and maintenance, including after restart. The next download clears stopped partial packs only for a qualified cache with no retained hold. If a download fails or leaves files missing because the cache itself lost some, the fetch downloads the two commits in full once when writer custody is proven. A leftover Git lock on a cache pin doesn't block a review when its writer is confirmed absent; it only makes later downloads larger.
 
-If a normal retry cannot recover:
+Existing caches from before the writer-baseline protocol, and interrupted initializations without a verified baseline, are not automatically adopted. Deploying this protocol against such caches requires separately qualified migration and writer quiescence, with retained checkout dependencies preserved. A missing hold, empty directory or daemon restart is not that qualification.
+
+If a qualified cache cannot recover, or an existing cache needs migration, the project operator must qualify the recovery separately:
 
 1. **Stop the controller that uses this review root.** Verify that no Git process still uses the affected cache.
 2. **Check dependencies before moving the cache.** A retained checkout borrows objects at the original cache path even when stopped. Make any checkout you plan to retain self-contained, and check that it can read its objects with the original cache unavailable.
 3. **Set aside the affected cache only after nothing retained depends on it.** Keep the moved directory for offline recovery. Do not move the evidence store or repair an individual pack in the live cache.
-4. **Restart with the affected cache path empty.** Retry the exact comparison only if GitHub can still serve both pinned commits. Otherwise the source remains unavailable; a different SHA does not recover the original comparison.
+4. **Resume only after the operator has qualified the cache and its retained writer metadata.** A missing cache path alone does not establish writer custody. Retry the exact comparison only if GitHub can still serve both pinned commits. Otherwise the source remains unavailable; a different SHA does not recover the original comparison.
+
+Older versions may also leave a separate `fetch-scratch` directory under the review root, including retained `fetch-disposed-v1-*` directories. The current cache protocol does not reclaim these legacy downloads. Their presence is not evidence of a stopped writer or permission to delete them. Include that directory in the operator's separately qualified migration review after the controller is stopped and its Git writers are confirmed absent. Preserve retained checkout and evidence dependencies; only set aside positively identified legacy scratch that has no remaining dependencies. Unknown ownership or dependencies require retaining the directory for further investigation.
 
 ## API and scope
 
