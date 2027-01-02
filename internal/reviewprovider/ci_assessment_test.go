@@ -547,14 +547,14 @@ func TestRequiredCIWorkflowLifecycleMovementIsNotMalformedProviderData(t *testin
 	}
 }
 
-// A status posted by the required App's bot is App-bound evidence on its own;
-// any other creator still needs a current App-bound check.
-func TestAssessRequiredCICreditsStatusFromRequiredAppBot(t *testing.T) {
+// A status's retained AppID lacks historical actor proof. It cannot stand
+// in for a current App-bound check in a fresh assessment.
+func TestAssessRequiredCIWithholdsUnsupportedStatusAppCredit(t *testing.T) {
 	for _, tc := range []struct {
 		state, want string
 		app         int64
 	}{
-		{"success", "satisfied", 400}, {"failure", "failed", 400}, {"pending", "pending", 400},
+		{"success", "unproven", 400}, {"failure", "unproven", 400}, {"pending", "unproven", 400},
 		{"success", "unproven", 0}, {"success", "unproven", 401},
 	} {
 		f := requiredCIFixture()
@@ -583,5 +583,50 @@ func TestStatusAppSlugOnlyFromBotLogins(t *testing.T) {
 		if got := statusAppSlug(tc.creator); got != tc.want {
 			t.Fatalf("%+v: %q", tc.creator, got)
 		}
+	}
+}
+
+func TestAssessRequiredCIRetainsNativeAppAndStatusContext(t *testing.T) {
+	f := requiredCIFixture()
+	addCIStatus(&f, 7, "success")
+	f.Inventory.Statuses[0].AppID = 400
+	before := fixtureJSON(t, f.Inventory)
+	v, err := f.assess()
+	if err != nil || v.Checks[0].State != "satisfied" || v.Checks[0].CheckRunID != 300 || v.Checks[0].StatusID != 7 {
+		t.Fatalf("verified check or ordinary status context lost: %+v %v", v, err)
+	}
+	if !reflect.DeepEqual(before, fixtureJSON(t, f.Inventory)) {
+		t.Fatal("assessment modified its retained input")
+	}
+	f.Inventory.Statuses[0].State = "failure"
+	v, err = f.assess()
+	if err != nil || v.Checks[0].State != "failed" || v.Checks[0].StatusID != 7 {
+		t.Fatal("ordinary status failure barrier lost", v, err)
+	}
+	f.Inventory.Statuses[0].State = "success"
+
+	f.Inventory.Checks = []CICheckRun{}
+	f.Authority.Checks[0].AppID = 0
+	v, err = f.assess()
+	if err != nil || v.Checks[0].State != "satisfied" || v.Checks[0].StatusID != 7 {
+		t.Fatal("ordinary status context lost", v, err)
+	}
+}
+
+func TestRetainedRequiredCIStatusDisplayRemainsReadable(t *testing.T) {
+	f := requiredCIFixture()
+	f.Inventory.Checks = []CICheckRun{}
+	addCIStatus(&f, 7, "success")
+	f.Inventory.Statuses[0].AppID = 400
+	historical, err := assessRequiredCI(f.Authority, f.Inventory, f.Actions, f.Attempts, false, false)
+	if err != nil || historical.Checks[0].State != "satisfied" {
+		t.Fatal("fixture did not retain its earlier observation", historical, err)
+	}
+	if !ValidRetainedRequiredCIAssessment(f.Authority, f.Inventory, f.Actions, f.Attempts, historical) {
+		t.Fatal("earlier observation no longer readable")
+	}
+	current, err := f.assess()
+	if err != nil || current.Checks[0].State != "unproven" {
+		t.Fatal("fresh assessment reused historical attribution", current, err)
 	}
 }
