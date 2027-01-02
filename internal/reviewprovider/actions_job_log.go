@@ -460,7 +460,13 @@ func readJobLogPage(ctx context.Context, location *url.URL, offset int64) (Actio
 	if response.StatusCode == http.StatusRequestedRangeNotSatisfiable {
 		return ActionsJobLog{TotalBytes: total, NextOffset: -1, ResumeOffset: -1}, nil
 	}
-	return scanJobLogPage(ctx, response.Body, start, total, offset, response.StatusCode == http.StatusPartialContent)
+	return scanJobLogPageResponse(ctx, response, start, total, offset, jobLogStreamLimit)
+}
+
+func scanJobLogPageResponse(ctx context.Context, response *http.Response, start, total, offset, streamLimit int64) (ActionsJobLog, error) {
+	ranged := response.StatusCode == http.StatusPartialContent
+	unframed := response.StatusCode == http.StatusOK && !jobLogHasFramedEOF(response)
+	return scanJobLogPageWithinFraming(ctx, response.Body, start, total, offset, ranged, streamLimit, unframed)
 }
 
 func scanJobLogPage(ctx context.Context, body io.Reader, start, total, offset int64, ranged bool) (ActionsJobLog, error) {
@@ -468,6 +474,10 @@ func scanJobLogPage(ctx context.Context, body io.Reader, start, total, offset in
 }
 
 func scanJobLogPageWithin(ctx context.Context, body io.Reader, start, total, offset int64, ranged bool, streamLimit int64) (ActionsJobLog, error) {
+	return scanJobLogPageWithinFraming(ctx, body, start, total, offset, ranged, streamLimit, false)
+}
+
+func scanJobLogPageWithinFraming(ctx context.Context, body io.Reader, start, total, offset int64, ranged bool, streamLimit int64, unframed bool) (ActionsJobLog, error) {
 	lookbehind := offset - start // at most one byte of a range read
 	cutLast := ranged && total-offset > jobLogPageRead
 	var window *io.LimitedReader
@@ -478,7 +488,7 @@ func scanJobLogPageWithin(ctx context.Context, body io.Reader, start, total, off
 	// Only a full-response page may stop early. A declared size over the
 	// absolute prefix limit still needs the existing cap bookkeeping.
 	stopAtPage := !ranged && (total < 0 || total <= streamLimit)
-	out, end, err := scanJobLogWithinMode(body, start, offset, false, cutLast, streamLimit, stopAtPage)
+	out, end, err := scanJobLogWithinMode(body, start, offset, false, cutLast || unframed, streamLimit, stopAtPage)
 	if errors.Is(err, errJobLogRangeExceeded) {
 		return ActionsJobLog{}, invalidResponse(false, http.StatusPartialContent)
 	}
@@ -488,7 +498,7 @@ func scanJobLogPageWithin(ctx context.Context, body io.Reader, start, total, off
 	if err == nil && window != nil && window.N == 0 && end <= offset && len(out.Page) == 0 {
 		return ActionsJobLog{NextOffset: -1, ResumeOffset: -1}, ErrJobLogLineExceedsPageWindow
 	}
-	if !ranged && out.streamBytes >= streamLimit && (out.Truncated || err != nil || end < total) {
+	if !ranged && out.streamBytes >= streamLimit && (out.Truncated || err != nil || end < total || unframed) {
 		out.Truncated = true
 		// Paging may continue within the proven prefix, not past its fixed cap.
 		if out.NextOffset >= streamLimit {
@@ -508,6 +518,15 @@ func scanJobLogPageWithin(ctx context.Context, body io.Reader, start, total, off
 	} else if out.Truncated || err != nil || out.pageStopped {
 		out.TotalBytesUnknown = true
 	}
+	if unframed {
+		out.StorageTotalBytes, out.TotalBytesUnknown = nil, true
+		if out.NextOffset < 0 && !out.Truncated {
+			if end <= offset || len(out.Page) == 0 {
+				return ActionsJobLog{}, invalidResponse(false, http.StatusOK)
+			}
+			out.NextOffset = end
+		}
+	}
 	out.ResumeOffset = -1
 	return out, nil
 }
@@ -525,11 +544,14 @@ func readJobLogExcerptWithRangeWithin(ctx context.Context, location *url.URL, re
 	defer cancel()
 	response, start, total, err := readRange(tailCtx, location, "bytes=-"+strconv.Itoa(jobLogTailBytes))
 	if err != nil {
-		return ActionsJobLog{}, err
+		return readJobLogHeadAfterTailTimeout(ctx, tailCtx, location, readRange, streamLimit, err)
 	}
-	if response.StatusCode == http.StatusRequestedRangeNotSatisfiable { // an empty log
+	if response.StatusCode == http.StatusRequestedRangeNotSatisfiable {
 		response.Body.Close()
-		return ActionsJobLog{NextOffset: -1, ResumeOffset: -1}, nil
+		if total == 0 {
+			return ActionsJobLog{NextOffset: -1, ResumeOffset: -1}, nil
+		}
+		return ActionsJobLog{}, invalidResponse(false, response.StatusCode)
 	}
 	if response.StatusCode == http.StatusOK && response.ContentLength > jobLogTailBytes {
 		// Azure Blob storage ignores suffix ranges and sends the whole log; ask
@@ -537,19 +559,27 @@ func readJobLogExcerptWithRangeWithin(ctx context.Context, location *url.URL, re
 		response.Body.Close()
 		response, start, total, err = readRange(tailCtx, location, "bytes="+strconv.FormatInt(total-jobLogTailBytes, 10)+"-")
 		if err != nil {
-			return ActionsJobLog{}, err
+			return readJobLogHeadAfterTailTimeout(ctx, tailCtx, location, readRange, streamLimit, err)
+		}
+		if response.StatusCode == http.StatusRequestedRangeNotSatisfiable {
+			response.Body.Close()
+			if total == 0 {
+				return ActionsJobLog{NextOffset: -1, ResumeOffset: -1}, nil
+			}
+			return ActionsJobLog{}, invalidResponse(false, response.StatusCode)
 		}
 	}
 	if response.StatusCode == http.StatusOK {
 		start = 0
 	}
-	tail, tailEnd, err := scanJobLogWithin(response.Body, start, -1, start > 0, false, streamLimit)
+	unframed := response.StatusCode == http.StatusOK && !jobLogHasFramedEOF(response)
+	tail, tailEnd, err := scanJobLogWithin(response.Body, start, -1, start > 0, unframed, streamLimit)
 	response.Body.Close()
 	if errors.Is(err, errJobLogRangeExceeded) {
 		return ActionsJobLog{}, invalidResponse(false, http.StatusPartialContent)
 	}
 	if err != nil && tail.ScannedBytes == 0 {
-		return ActionsJobLog{}, providerTransportError(tailCtx, err, false)
+		return readJobLogHeadAfterTailTimeout(ctx, tailCtx, location, readRange, streamLimit-tail.streamBytes, providerTransportError(tailCtx, err, false))
 	}
 	knownStorageTotal := total
 	if response.StatusCode == http.StatusOK {
@@ -567,6 +597,17 @@ func readJobLogExcerptWithRangeWithin(ctx context.Context, location *url.URL, re
 		} else if tail.Truncated || err != nil {
 			out.TotalBytesUnknown = true
 		}
+	}
+	if unframed {
+		out.StorageTotalBytes, out.TotalBytesUnknown = nil, true
+		if tail.streamBytes >= streamLimit {
+			out.Truncated = true
+		} else if tailEnd > 0 {
+			out.ResumeOffset = tailEnd
+		} else {
+			return ActionsJobLog{}, invalidResponse(false, http.StatusOK)
+		}
+		return out, nil
 	}
 	if start == 0 && err == nil {
 		if response.StatusCode == http.StatusOK && tail.streamBytes >= streamLimit && tailEnd < total {
@@ -640,6 +681,24 @@ func readJobLogExcerptWithRangeWithin(ctx context.Context, location *url.URL, re
 	return out, nil
 }
 
+// A timed-out suffix may fall back to the head only within the original parent
+// request's remaining time and the existing absolute stream limit.
+func readJobLogHeadAfterTailTimeout(ctx, tailCtx context.Context, location *url.URL, readRange func(context.Context, *url.URL, string) (*http.Response, int64, int64, error), streamLimit int64, tailErr error) (ActionsJobLog, error) {
+	if streamLimit > 0 && errors.Is(tailCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
+		head, err := readJobLogExcerptFromRangeWithin(ctx, location, 0, streamLimit, readRange)
+		if err == nil && (head.TotalLines > 0 || head.TotalBytes == 0 && !head.TotalBytesUnknown && !head.Truncated && head.ResumeOffset < 0) {
+			return head, nil
+		}
+	}
+	return ActionsJobLog{}, tailErr
+}
+
+// The HTTP client can establish a complete response through declared length,
+// chunked encoding, or HTTP/2 framing. A bare HTTP/1 connection close cannot.
+func jobLogHasFramedEOF(response *http.Response) bool {
+	return response.ContentLength >= 0 || slices.Contains(response.TransferEncoding, "chunked") || response.ProtoMajor >= 2
+}
+
 // stitchJobLogBoundary only pads a window clipped by adjacent whole-line scans.
 // It does not join distinct failure windows or change scan coverage and offsets.
 func stitchJobLogBoundary(first [][]ActionsJobLogLine, head *ActionsJobLog, headEnd int64, tail *ActionsJobLog) {
@@ -686,9 +745,13 @@ func stitchJobLogBoundary(first [][]ActionsJobLogLine, head *ActionsJobLog, head
 // end of the log. A ranged reply must prove the complete suffix. If storage
 // ignores the range, a partial prefix can still advance the resume offset.
 func readJobLogExcerptFrom(ctx context.Context, location *url.URL, from int64) (ActionsJobLog, error) {
+	return readJobLogExcerptFromRangeWithin(ctx, location, from, jobLogStreamLimit, jobLogRange)
+}
+
+func readJobLogExcerptFromRangeWithin(ctx context.Context, location *url.URL, from, streamLimit int64, readRange func(context.Context, *url.URL, string) (*http.Response, int64, int64, error)) (ActionsJobLog, error) {
 	// The byte before tells a whole line from a position inside one.
 	readStart := max(0, from-1)
-	response, _, total, err := jobLogRange(ctx, location, "bytes="+strconv.FormatInt(readStart, 10)+"-")
+	response, _, total, err := readRange(ctx, location, "bytes="+strconv.FormatInt(readStart, 10)+"-")
 	if err != nil {
 		return ActionsJobLog{}, err
 	}
@@ -697,11 +760,15 @@ func readJobLogExcerptFrom(ctx context.Context, location *url.URL, from int64) (
 		return ActionsJobLog{TotalBytes: total, NextOffset: -1, ResumeOffset: -1}, nil
 	}
 	if response.StatusCode == http.StatusPartialContent {
+		if total-readStart > streamLimit {
+			return ActionsJobLog{}, invalidResponse(false, http.StatusPartialContent)
+		}
 		return scanTerminalJobLogExcerpt(response.Body, response.Header.Get("Content-Range"), readStart, from > 0)
 	}
 	// Storage ignored the Range header: scan from the start with exact offsets.
-	out, err := scanUnrangedJobLogExcerptFrom(ctx, response.Body, from)
-	if err == nil && total >= 0 {
+	unframed := response.StatusCode == http.StatusOK && !jobLogHasFramedEOF(response)
+	out, err := scanUnrangedJobLogExcerptFromWithinFraming(ctx, response.Body, from, streamLimit, unframed)
+	if err == nil && total >= 0 && !unframed {
 		out.StorageTotalBytes = &total
 		out.TotalBytesUnknown = false
 		if !out.Truncated && out.ResumeOffset < 0 && out.TotalBytes != total {
@@ -717,19 +784,26 @@ func scanUnrangedJobLogExcerptFrom(ctx context.Context, body io.Reader, from int
 }
 
 func scanUnrangedJobLogExcerptFromWithin(ctx context.Context, body io.Reader, from, streamLimit int64) (ActionsJobLog, error) {
-	out, end, err := scanJobLogWithin(body, 0, -1, false, false, streamLimit)
+	return scanUnrangedJobLogExcerptFromWithinFraming(ctx, body, from, streamLimit, false)
+}
+
+func scanUnrangedJobLogExcerptFromWithinFraming(ctx context.Context, body io.Reader, from, streamLimit int64, unframed bool) (ActionsJobLog, error) {
+	out, end, err := scanJobLogWithin(body, 0, -1, false, unframed, streamLimit)
 	// No new bytes at the requested resume point: do not advertise a cursor
 	// that would only repeat an earlier or the same scan.
 	if err != nil && (out.ScannedBytes == 0 || end <= from) {
 		return ActionsJobLog{}, providerTransportError(ctx, err, false)
 	}
+	if unframed && !out.Truncated && end <= from {
+		return ActionsJobLog{}, invalidResponse(false, http.StatusOK)
+	}
 	out.ResumeOffset = -1
-	if out.streamBytes >= streamLimit && (out.Truncated || err != nil) {
+	if out.streamBytes >= streamLimit && (out.Truncated || err != nil || unframed) {
 		out.Truncated = true
-	} else if err != nil {
+	} else if err != nil || unframed {
 		out.ResumeOffset = end
 	}
-	out.TotalBytesUnknown = out.Truncated || err != nil
+	out.TotalBytesUnknown = out.Truncated || err != nil || unframed
 	return out, nil
 }
 
