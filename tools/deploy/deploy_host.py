@@ -454,6 +454,59 @@ def replay_reviews(fcd, copy, captures, root, accept=False, custody_fds=()):
     return fields
 
 
+def durable_candidate_replay_digest():
+    """The existing completed replay must reach disk before its hold names it."""
+    candidate = REPLAY_DIR / "candidate.json"
+    if not candidate.is_file():
+        return None
+    _fsync_path(candidate)
+    _fsync_path(REPLAY_DIR, directory=True)
+    _fsync_path(REPLAY_DIR.parent, directory=True)
+    return sha256(candidate)
+
+
+def _matching_pending_assets(pending):
+    expected = pending.get("assets_sha256")
+    if expected is None:
+        return None
+    for name in ("candidate-assets.json", "held-assets.json"):
+        binding = REPLAY_DIR / name
+        if binding.is_file() and not binding.is_symlink() and sha256(binding) == expected:
+            return binding
+    return None
+
+
+def keep_pending_assets(pending):
+    """Keep an earlier hold's exact binding before a recovery replaces the candidate."""
+    binding = _matching_pending_assets(pending)
+    if binding == REPLAY_DIR / "candidate-assets.json":
+        binding.replace(REPLAY_DIR / "held-assets.json")
+        _fsync_path(REPLAY_DIR, directory=True)
+
+
+def retain_candidate_assets(binding_path):
+    """Retain exactly the ordinary deployment's binding, before naming it in the hold."""
+    if binding_path is None:
+        return None
+    data = Path(binding_path).read_bytes()
+    expected = hashlib.sha256(data).hexdigest()
+    REPLAY_DIR.mkdir(mode=0o700, exist_ok=True)
+    candidate = REPLAY_DIR / "candidate-assets.json"
+    _atomic_replace(candidate, data.decode("utf-8"), 0o600, os.geteuid(), os.getegid())
+    if sha256(candidate) != expected:
+        raise DeployError("retained browser asset binding differs from the deployment input")
+    _fsync_path(REPLAY_DIR.parent, directory=True)
+    return expected
+
+
+def verify_pending_assets(pending, source):
+    binding = _matching_pending_assets(pending)
+    if binding is None:
+        raise DeployError("the pending release has no matching retained browser asset binding")
+    if verify_assets(binding, source) is None:
+        raise DeployError("the pending release's browser assets were not verified")
+
+
 def promote_pending_replay(pending):
     """Publish only results bound to this candidate before clearing its hold."""
     expected = pending.get("replay_sha256")
@@ -961,7 +1014,8 @@ def _pending_controller_locked(record, source, image):
 
 
 def _begin_helper_rollout_locked(selector, releases, previous_source, previous_image, source, sha, image, *,
-                                 recover_crashloop=False, catalog=None, rollout_id=None, replay_sha256=None):
+                                 recover_crashloop=False, catalog=None, rollout_id=None, replay_sha256=None,
+                                 asset_binding=None):
     record = _record_or_none(selector, releases)
     if record is None:
         raise DeployError("active controller and helper generations must agree before rollout")
@@ -986,8 +1040,13 @@ def _begin_helper_rollout_locked(selector, releases, previous_source, previous_i
             pending["replay_sha256"] = replay_sha256
         if catalog is not None:
             pending["catalog"] = catalog
+        if record["pending"] is not None:
+            keep_pending_assets(record["pending"])
+        assets_sha256 = retain_candidate_assets(asset_binding)
+        if assets_sha256 is not None:
+            pending["assets_sha256"] = assets_sha256
         helper_generation.write_record(selector, record["current"], record["previous"], pending=pending)
-    except (OSError, helper_generation.GenerationError) as error:
+    except (OSError, ValueError, helper_generation.GenerationError) as error:
         raise DeployError("could not persist helper rollout hold: " + str(error)) from error
 
 
@@ -1114,6 +1173,7 @@ def _settle_pending_rollout_locked(selector, releases, recover_crashloop=False):
         if pending.get("replay_sha256") and replay.is_file() and sha256(replay) == pending["replay_sha256"]:
             replay.replace(REPLAY_DIR / "held.json")
             _fsync_path(REPLAY_DIR, directory=True)
+        keep_pending_assets(pending)
         log("rollout_hold_kept_for_crashloop_recovery", source=source, image=image)
         return "crashloop"
     prior = pending.get("prior_controller", record["current"])
@@ -1145,6 +1205,7 @@ def _settle_pending_rollout_locked(selector, releases, recover_crashloop=False):
         if outcome == "prior":
             catalog_restored = restore_review_catalog(pending.get("catalog"))
         else:
+            verify_pending_assets(pending, source)
             promote_pending_replay(pending)
         resume_admission()
         helper_generation.write_record(selector, live, record["previous"] if live == record["current"] else record["current"])
@@ -1765,12 +1826,11 @@ def main(argv=None):
         prepare_review_catalog(catalog, staged_catalog)
         rollout_cmd.extend(["--namespace", NAMESPACE, "--deployment", DEPLOYMENT, "--kubectl", *KUBECTL_COMMAND])
         rollout_id = uuid.uuid4().hex
-        replay = REPLAY_DIR / "candidate.json"
         _begin_helper_rollout_locked(HELPER_SELECTOR, HELPER_RELEASES, old_source, old_image,
                                      a.source, a.fcd_sha256, a.image,
                                      recover_crashloop=a.recover_crashloop,
-                                     rollout_id=rollout_id, replay_sha256=sha256(replay) if replay.is_file() else None,
-                                     catalog=catalog_switch_intent(catalog, staged_catalog))
+                                     rollout_id=rollout_id, replay_sha256=durable_candidate_replay_digest(),
+                                     catalog=catalog_switch_intent(catalog, staged_catalog), asset_binding=a.assets)
         rollback = {"rollback_image": old_image, "rollback_snapshot": str(snap)}
         try:
             rollout_env = {**os.environ, "FC_ROLLOUT_ID": rollout_id, "FC_ROLLOUT_CUSTODY_FDS": ",".join(map(str, lock_descriptors))}

@@ -50,6 +50,7 @@ class PendingRecoveryHandoffTests(unittest.TestCase):
                 patch.object(host, "verify", side_effect=problem) as verify, \
                 patch.object(host, "prior_still_serving", return_value=False), \
                 patch.object(host, "resume_admission") as resume, \
+                patch.object(host, "verify_pending_assets"), \
                 patch.object(host, "SETTLE_READY_SECONDS", 0), patch.object(host, "log"):
             self.calls = fence, verify, resume
             return host._settle_pending_rollout_locked(self.selector, self.releases, recover)
@@ -378,3 +379,119 @@ class FencedPriorRecoveryTest(unittest.TestCase):
         self.assertEqual(events, ["fence", "reject-candidate", "prior-pod", "pause",
                                   "paused-observed", "prior-pod", "prior-template", "restore-template",
                                   "verify-prior", "verify-helper", "restore-catalog", "resume", "select-prior"])
+
+
+class PendingAssetOrderingTests(unittest.TestCase):
+    def set_record(self, assets=True):
+        current = {"source": "a" * 40, "sha256": "b" * 64}
+        candidate = {"source": "c" * 40, "sha256": "d" * 64}
+        pending = {
+            "candidate": candidate,
+            "image": "localhost/example@sha256:" + "e" * 64,
+            "old_image": "localhost/example@sha256:" + "f" * 64,
+        }
+        if assets:
+            pending["assets_sha256"] = "1" * 64
+        record = generations.make_record(current, pending=pending)
+        live = {"spec": {"template": {
+            "metadata": {"annotations": {"firecontroller.dev/source-commit": candidate["source"]}},
+            "spec": {"containers": [{"name": "controller", "image": pending["image"]}]}}}}
+        return record, live
+
+    def test_candidate_assets_are_verified_before_promoting_or_clearing(self):
+        record, live = self.set_record()
+        binding = Path("retained-binding.json")
+        events = []
+        with (patch.object(host, "_record_or_none", return_value=record),
+              patch.object(host, "fence_deployment", return_value=live),
+              patch.object(host, "verify_when_ready", side_effect=lambda *_: events.append("ready")),
+              patch.object(generations, "verify_generation"),
+              patch.object(host, "_matching_pending_assets", return_value=binding),
+              patch.object(host, "verify_assets", side_effect=lambda *_: events.append("assets") or {}) as verify,
+              patch.object(host, "promote_pending_replay", side_effect=lambda *_: events.append("replay")),
+              patch.object(host, "resume_admission", side_effect=lambda: events.append("resume")),
+              patch.object(generations, "write_record", side_effect=lambda *_: events.append("select")),
+              patch.object(host, "log")):
+            self.assertEqual(host._settle_pending_rollout_locked(Path("selector"), Path("releases")), "candidate")
+        verify.assert_called_once_with(binding, record["pending"]["candidate"]["source"])
+        self.assertEqual(events, ["ready", "assets", "replay", "resume", "select"])
+
+    def test_missing_retained_asset_binding_keeps_candidate_hold(self):
+        record, live = self.set_record(assets=False)
+        with (patch.object(host, "_record_or_none", return_value=record),
+              patch.object(host, "fence_deployment", return_value=live),
+              patch.object(host, "verify_when_ready"),
+              patch.object(generations, "verify_generation"),
+              patch.object(host, "verify_assets") as verify,
+              patch.object(host, "promote_pending_replay") as promote,
+              patch.object(host, "resume_admission") as resume,
+              patch.object(generations, "write_record") as select):
+            with self.assertRaisesRegex(host.DeployError, "retained browser asset binding"):
+                host._settle_pending_rollout_locked(Path("selector"), Path("releases"))
+        for action in (verify, promote, resume, select):
+            action.assert_not_called()
+
+    def test_asset_binding_receipt_precedes_the_hold(self):
+        record, _ = self.set_record()
+        candidate = record["pending"]["candidate"]
+        binding = Path("ordinary-assets.json")
+        events = []
+        with (patch.object(host, "_record_or_none", return_value=generations.make_record(record["current"])),
+              patch.object(generations, "verify_generation"),
+              patch.object(host, "retain_candidate_assets",
+                           side_effect=lambda path: events.append(("retain", path)) or "1" * 64),
+              patch.object(generations, "write_record",
+                           side_effect=lambda *_, **kw: events.append(("hold", kw["pending"])))):
+            host._begin_helper_rollout_locked(
+                Path("selector"), Path("releases"), record["current"]["source"],
+                record["pending"]["old_image"], candidate["source"], candidate["sha256"],
+                record["pending"]["image"], asset_binding=binding)
+        self.assertEqual(events[0], ("retain", binding))
+        self.assertEqual(events[1][0], "hold")
+        self.assertEqual(events[1][1]["assets_sha256"], "1" * 64)
+
+    def test_retained_asset_binding_copies_the_ordinary_input(self):
+        root = Path("replay")
+        binding = Path("ordinary-assets.json")
+        data = b'{"source":"example"}'
+        digest = host.hashlib.sha256(data).hexdigest()
+        with (patch.object(host, "REPLAY_DIR", root),
+              patch.object(Path, "read_bytes", return_value=data) as read,
+              patch.object(Path, "mkdir"),
+              patch.object(host, "_atomic_replace") as copy,
+              patch.object(host, "sha256", return_value=digest),
+              patch.object(host, "_fsync_path") as sync):
+            self.assertEqual(host.retain_candidate_assets(binding), digest)
+        read.assert_called_once_with()
+        self.assertEqual(copy.call_args.args[:3], (root / "candidate-assets.json", data.decode("utf-8"), 0o600))
+        sync.assert_called_once_with(root.parent, directory=True)
+
+    def test_retained_candidate_binding_is_held_before_reuse(self):
+        root = Path("replay")
+        candidate = root / "candidate-assets.json"
+        digest = "1" * 64
+        events = []
+        with (patch.object(host, "REPLAY_DIR", root),
+              patch.object(Path, "is_file", return_value=True),
+              patch.object(Path, "is_symlink", return_value=False),
+              patch.object(host, "sha256", return_value=digest) as hashed):
+            self.assertEqual(host._matching_pending_assets({"assets_sha256": digest}), candidate)
+        hashed.assert_called_once_with(candidate)
+        with (patch.object(host, "REPLAY_DIR", root),
+              patch.object(host, "_matching_pending_assets", return_value=candidate),
+              patch.object(Path, "replace", side_effect=lambda path: events.append(("keep", path))),
+              patch.object(host, "_fsync_path", side_effect=lambda path, **kw: events.append(("sync", path, kw)))):
+            host.keep_pending_assets({"assets_sha256": digest})
+        self.assertEqual(events, [("keep", root / "held-assets.json"), ("sync", root, {"directory": True})])
+
+    def test_replay_is_synced_before_its_digest_can_be_published(self):
+        root = Path("replay")
+        candidate = root / "candidate.json"
+        order = []
+        with (patch.object(host, "REPLAY_DIR", root),
+              patch.object(Path, "is_file", return_value=True),
+              patch.object(host, "_fsync_path", side_effect=lambda p, **kw: order.append((p, kw))),
+              patch.object(host, "sha256", side_effect=lambda p: order.append((p, "digest")) or "1" * 64)):
+            self.assertEqual(host.durable_candidate_replay_digest(), "1" * 64)
+        self.assertEqual(order, [(candidate, {}), (root, {"directory": True}),
+                                 (root.parent, {"directory": True}), (candidate, "digest")])
