@@ -30,6 +30,10 @@ type CapturedHosted struct {
 // free for a later complete capture. It performs no provider work, publication
 // or attempt transition; the journal rechecks the actual retained binding.
 func RetainHosted(ctx context.Context, captures *HostedCaptureStore, engine *reviewexec.Engine, attempt reviewexec.Attempt, record HostedCaptureRecord) (CapturedHosted, error) {
+	return retainHostedWithHistory(ctx, captures, engine, attempt, record, "")
+}
+
+func retainHostedWithHistory(ctx context.Context, captures *HostedCaptureStore, engine *reviewexec.Engine, attempt reviewexec.Attempt, record HostedCaptureRecord, capabilityID string) (CapturedHosted, error) {
 	result, retained, err := retainHostedObservation(ctx, captures, engine, attempt, record)
 	if err != nil || result.Reason != "capture_retained" {
 		return result, err
@@ -79,6 +83,12 @@ func RetainHosted(ctx context.Context, captures *HostedCaptureStore, engine *rev
 				inventory = fallback
 			}
 		}
+	}
+	if !inventory.Complete && inventory.Publication.State == "active" && inventory.Reason == "publication_not_proven" &&
+		capabilityID != "" && retainedHostedChatRefusal(ctx, engine, captures, attempt.ProjectID, capabilityID, retained) {
+		result.rejectionState = "rate_limited"
+		result.Reason = "hosted_review_rate_limited"
+		return result, nil
 	}
 	if !inventory.Complete || inventory.Publication.State != "attributed" {
 		if inventory.Publication.State == "rate_limited" || inventory.Publication.State == "failed" {

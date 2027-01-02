@@ -78,3 +78,22 @@ func completedHostedSourceMatches(link reviewexec.RetainedCompletedHostedRequest
 		priorComment.CreatedAt.Equal(previous.CreatedAt) && currentComment.CreatedAt.Equal(previous.CreatedAt) &&
 		priorComment.UpdatedAt.Equal(previous.CreatedAt) && currentComment.UpdatedAt.Equal(previous.CreatedAt)
 }
+
+// retainedHostedChatRefusal only supplies exact historical native references
+// to the refusal-only parser. Unknown or unreadable history stays outstanding.
+func retainedHostedChatRefusal(ctx context.Context, engine *reviewexec.Engine, captures *HostedCaptureStore, project, capabilityID string, current HostedCaptureRecord) bool {
+	candidates := reviewprovider.PriorHostedRequestsForRefusal(current.Snapshot, current.Intent, current.PostingActor, current.ProviderActor, current.EarliestPosting)
+	var completed []reviewprovider.PriorHostedRequest
+	for _, candidate := range candidates {
+		link, found, err := readCompletedHostedRequestHistory(ctx, engine, captures, project, capabilityID, candidate.Intent.AttemptID, candidate.CommentID, current)
+		if ctx.Err() != nil {
+			return false
+		}
+		if err == nil && found && link.OperationID == candidate.Intent.OperationID &&
+			link.AttemptID == candidate.Intent.AttemptID && link.Anchor.CandidateSHA == candidate.Intent.HeadSHA &&
+			link.TriggerCommentID == candidate.CommentID {
+			completed = append(completed, candidate)
+		}
+	}
+	return reviewprovider.HostedChatRefusalWithCompletedHistory(current.Snapshot, current.Intent, current.PostingActor, current.ProviderActor, current.EarliestPosting, completed)
+}
