@@ -74,6 +74,7 @@ type ActionsJobLog struct {
 	ScannedBytes int64
 	scanFrom     int64 // start of the first whole line scanned
 	streamBytes  int64 // bytes consumed from this response, including incomplete fragments
+	pageStopped  bool  // an unranged page filled before the response ended
 	boundary     jobLogBoundaryContext
 }
 
@@ -130,6 +131,10 @@ func scanJobLog(r io.Reader, base, offset int64, skipFirst, cutLast bool) (Actio
 }
 
 func scanJobLogWithin(r io.Reader, base, offset int64, skipFirst, cutLast bool, streamLimit int64) (ActionsJobLog, int64, error) {
+	return scanJobLogWithinMode(r, base, offset, skipFirst, cutLast, streamLimit, false)
+}
+
+func scanJobLogWithinMode(r io.Reader, base, offset int64, skipFirst, cutLast bool, streamLimit int64, stopAtPage bool) (ActionsJobLog, int64, error) {
 	out := ActionsJobLog{NextOffset: -1, ResumeOffset: -1, scanFrom: base}
 	reader := bufio.NewReaderSize(io.LimitReader(r, streamLimit+1), 64<<10)
 	var before []ActionsJobLogLine // ring of recent lines for excerpt context
@@ -170,6 +175,10 @@ func scanJobLogWithin(r io.Reader, base, offset int64, skipFirst, cutLast bool, 
 					text := jobLogText(line)
 					if pageBytes > 0 && pageBytes+len(text) > JobLogPageBytes {
 						out.NextOffset = start
+						if stopAtPage && err == nil {
+							out.pageStopped = true
+							break
+						}
 					} else {
 						if len(out.Page) == 0 {
 							out.PageSkippedBytes = start - out.scanFrom
@@ -466,7 +475,10 @@ func scanJobLogPageWithin(ctx context.Context, body io.Reader, start, total, off
 		window = &io.LimitedReader{R: body, N: jobLogPageRead + lookbehind}
 		body = window
 	}
-	out, end, err := scanJobLogWithin(body, start, offset, false, cutLast, streamLimit)
+	// Only a full-response page may stop early. A declared size over the
+	// absolute prefix limit still needs the existing cap bookkeeping.
+	stopAtPage := !ranged && (total < 0 || total <= streamLimit)
+	out, end, err := scanJobLogWithinMode(body, start, offset, false, cutLast, streamLimit, stopAtPage)
 	if errors.Is(err, errJobLogRangeExceeded) {
 		return ActionsJobLog{}, invalidResponse(false, http.StatusPartialContent)
 	}
@@ -489,11 +501,11 @@ func scanJobLogPageWithin(ctx context.Context, body io.Reader, start, total, off
 		out.TotalBytes = total
 	} else if total >= 0 {
 		out.StorageTotalBytes = &total
-		out.TotalBytesUnknown = !out.Truncated && err == nil && end != total
+		out.TotalBytesUnknown = !out.Truncated && err == nil && end != total && (!out.pageStopped || end > total)
 		if out.TotalBytesUnknown {
 			out.StorageTotalBytes = nil
 		}
-	} else if out.Truncated || err != nil {
+	} else if out.Truncated || err != nil || out.pageStopped {
 		out.TotalBytesUnknown = true
 	}
 	out.ResumeOffset = -1
