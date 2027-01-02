@@ -273,6 +273,12 @@ func (g *GitHub) ciChecks(ctx context.Context, path, head string, budget *action
 }
 
 func (g *GitHub) ciStatuses(ctx context.Context, path string, budget *actionsBudget) ([]CICommitStatus, error) {
+	return g.collectCIStatuses(ctx, path, budget, true)
+}
+
+// collectCIStatuses can omit optional App lookups for the separate watched-
+// branch monitor. Full CI inventory callers continue to use ciStatuses.
+func (g *GitHub) collectCIStatuses(ctx context.Context, path string, budget *actionsBudget, includeAppAttribution bool) ([]CICommitStatus, error) {
 	rows := make([]CICommitStatus, 0)
 	slugs := make([]string, 0)
 	seen := map[int64]bool{}
@@ -298,13 +304,18 @@ func (g *GitHub) ciStatuses(ctx context.Context, path string, budget *actionsBud
 			}
 			seen[row.ID] = true
 			rows = append(rows, row)
-			slugs = append(slugs, statusAppSlug(value.Creator))
+			if includeAppAttribution {
+				slugs = append(slugs, statusAppSlug(value.Creator))
+			}
 		}
 		next, more, err := nextPageWithQuery(headers.Values("Link"), g.baseURL, path, page, nil)
 		if err != nil || more && (next != page+1 || len(raw) == 0) {
 			return nil, invalidResponse(false, http.StatusOK)
 		}
 		if !more {
+			if !includeAppAttribution {
+				return rows, nil
+			}
 			// Lookups have their own budget and are tried once per App: they are
 			// optional, and the reads that follow are not.
 			// Share one short deadline across all Apps, reserving time for

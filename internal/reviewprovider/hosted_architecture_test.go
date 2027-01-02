@@ -593,3 +593,11 @@ func TestArchitectureCodeSpanAndClosingProse(t *testing.T) {
 		}
 	})
 }
+
+func TestStandingArchitectureRecognisesOrdinaryListWithNarrative(t *testing.T) {
+	body := "<!-- architecture_review_start -->\nSummary for readers.\n**Architecture findings**\n- **Minor \u00b7 maintainability \u00b7 observed:** One note.\n\nClosing narrative.\n<!-- architecture_review_end -->"
+	items, present, ok := standingArchitecture(body)
+	if !present || !ok || len(items) != 1 || items[0].Severity != "Minor" {
+		t.Fatal("ordinary architecture list was not retained", present, ok, items)
+	}
+}

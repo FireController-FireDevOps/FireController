@@ -684,13 +684,13 @@ func publicationSplitActionableCount(snapshot HostedPublicationSnapshot, result 
 	// One inline root may carry several listed findings (FireController #134,
 	// 6 Dec 2026: two schema.go findings in one root), so compare the list
 	// with the findings the roots decode to, not the number of roots.
-	if !layout {
+	if !layout || !publicationCountAbsent(result) {
 		return 0, false
 	}
 	if len(linked) > 0 {
 		// Every listed ID must match a distinct decoded finding across all
 		// batches. A missing item and an unrelated extra can have equal counts.
-		if len(linked) != listed || linkCount != listed || !publicationCountAbsent(result) {
+		if len(linked) != listed || linkCount != listed {
 			return 0, false
 		}
 		inventory := decodedHostedRoots(result.Roots)

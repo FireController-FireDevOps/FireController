@@ -71,6 +71,7 @@ func findingLines(body string) ([]findingLine, bool) {
 	var lines []findingLine
 	var fence byte
 	fenceLength, fenceQuote, pre := 0, 0, 0
+	textarea, malformedPre := false, false
 	comment := false
 	for offset := 0; offset < len(body); {
 		end := strings.IndexByte(body[offset:], '\n')
@@ -95,7 +96,7 @@ func findingLines(body string) ([]findingLine, bool) {
 		trimmed := strings.TrimLeft(text, " ")
 		indent := len(text) - len(trimmed)
 		preText := trimmed
-		if pre == 0 {
+		if pre == 0 && !textarea {
 			preText = findingPreStructuralText(trimmed)
 		}
 		if quote > 1 {
@@ -111,17 +112,35 @@ func findingLines(body string) ([]findingLine, bool) {
 			}
 		} else if indent > 3 || strings.HasPrefix(trimmed, "\t") {
 			l.hidden, l.code = true, true
-			if pre > 0 {
+			if pre > 0 || textarea {
 				l.countText = submittedCountComment.ReplaceAllString(l.text, "")
 			}
-		} else if pre > 0 || findingPre.MatchString(preText) {
+		} else if pre > 0 || textarea || findingPre.MatchString(preText) {
 			l.hidden, l.code = true, true
 			// HTML preformatted text is still rendered; keep it for count refusal.
 			l.countText = submittedCountComment.ReplaceAllString(l.text, "")
 			for _, tag := range findingPre.FindAllString(preText, -1) {
-				if strings.HasPrefix(tag, "</") {
+				tag = strings.ToLower(tag)
+				closing := strings.HasPrefix(tag, "</")
+				isTextarea := strings.HasPrefix(strings.TrimPrefix(strings.TrimPrefix(tag, "<"), "/"), "textarea")
+				if textarea {
+					// Textarea text cannot close or open an outer pre block.
+					if isTextarea && closing {
+						textarea = false
+					}
+					continue
+				}
+				if isTextarea {
+					if closing {
+						malformedPre = true
+					} else {
+						textarea = true
+					}
+				} else if closing {
 					if pre > 0 {
 						pre--
+					} else {
+						malformedPre = true
 					}
 				} else {
 					pre++
@@ -159,7 +178,7 @@ func findingLines(body string) ([]findingLine, bool) {
 		lines = append(lines, l)
 		offset = next
 	}
-	return lines, fence == 0 && pre == 0 && !comment
+	return lines, fence == 0 && pre == 0 && !textarea && !malformedPre && !comment
 }
 
 // fenceInfo reports whether text may follow a code fence's opening marks. Text
@@ -1340,12 +1359,22 @@ func hostedListedMissing(inventory HostedFindingInventory) int {
 	// A split review lists everything in one batch and posts the inline
 	// comments across them, so the batches count together.
 	listed, inline, batches := 0, 0, map[int64]bool{}
+	unknownCounted := 0
 	for _, batch := range inventory.Publication.Batches {
 		batches[batch.ID] = true
+		lines, _ := findingLines(batch.Body)
 		if !strings.Contains(batch.Body, hostedActionableLayoutMarker) {
+			// The legacy decoder knows its own counted headings. An
+			// additional explicit but unsupported counted list cannot be
+			// accounted for by unrelated decoded items.
+			for _, l := range lines {
+				if !l.hidden && !l.code && l.quote == 0 && rawCountedHeading.MatchString(l.text) &&
+					!architectureReviewHeader.MatchString(l.text) && !bulletedArchitectureHeader.MatchString(l.text) && !fallbackOutsideTheDiff.MatchString(l.text) {
+					unknownCounted++
+				}
+			}
 			continue
 		}
-		lines, _ := findingLines(batch.Body)
 		for _, l := range lines {
 			if !l.code && l.quote == 0 {
 				inline += strings.Count(findingPreStructuralText(l.text), "<!-- actionable-inline:")
@@ -1369,7 +1398,7 @@ func hostedListedMissing(inventory HostedFindingInventory) int {
 			body--
 		}
 	}
-	return max(0, listed, inline, body)
+	return max(0, listed, inline, body, unknownCounted)
 }
 
 // hostedListedCount is the number of findings one group heading declares.
