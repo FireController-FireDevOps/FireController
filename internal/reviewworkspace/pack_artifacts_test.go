@@ -54,3 +54,22 @@ func TestFetchProcessReceiptFollowsCleanupAndPreservesUnknown(t *testing.T) {
 		}
 	}
 }
+
+func TestStagedRepackArtifactsRequireExactNameAndConfirmedAttempt(t *testing.T) {
+	hash := strings.Repeat("a", 40)
+	prefix := ".tmp-123-pack-" + hash
+	old := prefix + ".pack"
+	before := map[string]struct{}{old: {}}
+	expected := []string{prefix + ".idx", prefix + ".rev", prefix + ".bitmap",
+		prefix + ".mtimes", prefix + ".promisor", ".tmp-123-pack-" + strings.Repeat("b", 40) + ".pack"}
+	after := append([]string{old}, expected...)
+	after = append(after, "pack-"+hash+".pack", prefix+".keep", prefix+".idx.extra",
+		".tmp-0-pack-"+hash+".pack", ".tmp-0123-pack-"+hash+".pack",
+		".tmp-abc-pack-"+hash+".pack", ".tmp-123-pack-short.pack", ".tmp-other")
+	if got := newPackArtifactNames(before, after, fetchProcessReceipt{}, isRepackTemporary); len(got) != 0 {
+		t.Fatal("unknown receipt selected staged artifacts", got)
+	}
+	if got := newPackArtifactNames(before, after, fetchProcessReceipt{absent: true}, isRepackTemporary); !slices.Equal(got, expected) {
+		t.Fatal("unexpected staged repack artifacts", got)
+	}
+}

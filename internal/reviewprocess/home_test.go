@@ -28,14 +28,14 @@ func TestIsolatedHomesKeepRunsApartAndKeepLogin(t *testing.T) {
 	}
 	// Each run sees the exact expected copied login, writes its own stats and refreshes login.
 	expectedLogin := filepath.Join(f.dir, "expected-login")
-	script := fmt.Sprintf(`test "$(cat "$HOME/.coderabbit/auth.json")" = "$(cat %q)" || exit 9
+	script := fmt.Sprintf(`test "$(cat "$HOME/.coderabbit/auth.json")" = "$(cat %s)" || exit 9
 test -f "$HOME/.coderabbit/machine-id" || exit 9
 test ! -e "$HOME/.coderabbit/stats.json" || exit 9
 case "$XDG_CACHE_HOME" in "$HOME"/*) ;; *) exit 9;; esac
-printf '%%s' "$HOME" > %q/$$
+printf '%%s' "$HOME" > %s/$$
 printf '{"run":true}' > "$HOME/.coderabbit/stats.json"
 printf '{"token":"new"}' > "$HOME/.coderabbit/auth.json"
-printf '%%s' %q`, expectedLogin, seen, usageJSON("owner/repo", "owner", 4, 5, 12000, 3600000))
+printf '%%s' %s`, fixtureShellQuote(expectedLogin), fixtureShellQuote(seen), fixtureShellQuote(usageJSON("owner/repo", "owner", 4, 5, 12000, 3600000)))
 	r, err := New(f.manager, f.executable(t, script), map[string]string{"HOME": shared, "XDG_CACHE_HOME": filepath.Join(shared, ".cache")}, WithIsolatedHomes(filepath.Join(f.dir, "homes")))
 	if err != nil {
 		t.Fatal(err)
@@ -129,14 +129,14 @@ func TestIsolatedHomeWritebackDiagnosticDoesNotChangeReviewCapture(t *testing.T)
 	// The two private refreshes are valid. The shared directory becomes
 	// unwritable as a directory only after preparation, so both publications fail.
 	script := fmt.Sprintf(`set -e
-if [ "$1" = usage ]; then printf '%%s' %q; exit 0; fi
+if [ "$1" = usage ]; then printf '%%s' %s; exit 0; fi
 mkdir "$HOME/.coderabbit"
 printf '{"token":"private-refreshed-token"}' > "$HOME/.coderabbit/auth.json"
 printf 'private-machine-id' > "$HOME/.coderabbit/machine-id"
-printf 'occupied' > %q
+printf 'occupied' > %s
 printf 'retained stdout'
 printf 'retained stderr' >&2
-exit 7`, usageJSON("owner/repo", "owner", 4, 5, 12000, 3600000), filepath.Join(shared, ".coderabbit"))
+exit 7`, fixtureShellQuote(usageJSON("owner/repo", "owner", 4, 5, 12000, 3600000)), fixtureShellQuote(filepath.Join(shared, ".coderabbit")))
 	root := filepath.Join(f.dir, "homes")
 	r, err := New(f.manager, f.executable(t, script), map[string]string{"HOME": shared}, WithIsolatedHomes(root))
 	if err != nil {
@@ -228,8 +228,8 @@ func TestIsolatedHomePeerStartupLeavesRunningChildHome(t *testing.T) {
 	}
 	release := filepath.Join(f.dir, "release-child")
 	executable := f.executable(t, fmt.Sprintf(`set -e
-while [ ! -f %q ]; do sleep 0.01; done
-cat "$HOME/.coderabbit/machine-id"`, release))
+while [ ! -f %s ]; do sleep 0.01; done
+cat "$HOME/.coderabbit/machine-id"`, fixtureShellQuote(release)))
 	newRunner := func() (*Runner, error) {
 		return New(f.manager, executable, map[string]string{"HOME": shared}, WithIsolatedHomes(root))
 	}
@@ -371,6 +371,28 @@ func TestIsolatedHomeTreatsObservedSharedLoginLinksAsReadOnly(t *testing.T) {
 // A rate-limited run can rotate its login before exiting non-zero: that new
 // login must still reach the shared home. A run that leaves a logged-out or
 // emptied login must not replace the good one, whatever its exit code.
+func TestLoginStillHeldPreservesArrayFields(t *testing.T) {
+	for _, tc := range []struct {
+		name, before, after string
+		want                bool
+	}{
+		{"array values updated", `{"values":["before",{"nested":"before"}]}`, `{"values":["after",{"nested":"after"}]}`, true},
+		{"array extended", `{"values":[{"nested":"before"}]}`, `{"values":[{"nested":"after"},"extra"]}`, true},
+		{"array absent", `{"values":["before"]}`, `{"other":true}`, false},
+		{"array shortened", `{"values":["before","another"]}`, `{"values":["after"]}`, false},
+		{"array replaced", `{"values":["before"]}`, `{"values":{"value":"after"}}`, false},
+		{"string lost", `{"values":["before"]}`, `{"values":[""]}`, false},
+		{"object field lost", `{"values":[{"nested":"before"}]}`, `{"values":[{}]}`, false},
+		{"nested array field lost", `{"values":[["before"]]}`, `{"values":[[]]}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := loginStillHeld([]byte(tc.before), []byte(tc.after)); got != tc.want {
+				t.Fatalf("field preservation = %t, want %t", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestIsolatedHomeLoginWritebackOnAnyExitKeepsOnlyCompleteLogins(t *testing.T) {
 	for _, tc := range []struct {
 		name, written, want string
@@ -471,8 +493,8 @@ func TestUsageKeepsARetryAnsweredBeforeTheDeadline(t *testing.T) {
 	first, second := filepath.Join(f.dir, "first"), filepath.Join(f.dir, "second")
 	ready := filepath.Join(f.dir, "ready")
 	failed := `{"type":"status","phase":"usage","status":"unavailable","organization":"owner","includedReviews":{"state":"unavailable","reason":"lookup_failed"},"billingPeriod":{"state":"unavailable","reason":"lookup_failed"}}`
-	script := fmt.Sprintf(`if [ -e %q ]; then : > %q; while [ ! -e %q ]; do sleep 0.01; done; printf '%%s' %q; exit 0; fi
-: > %q; printf '%%s' %q; exit 1`, first, second, ready, usageJSON("owner/repo", "owner", 1, 3, 0, 3600000), first, failed)
+	script := fmt.Sprintf(`if [ -e %s ]; then : > %s; while [ ! -e %s ]; do sleep 0.01; done; printf '%%s' %s; exit 0; fi
+: > %s; printf '%%s' %s; exit 1`, fixtureShellQuote(first), fixtureShellQuote(second), fixtureShellQuote(ready), fixtureShellQuote(usageJSON("owner/repo", "owner", 1, 3, 0, 3600000)), fixtureShellQuote(first), fixtureShellQuote(failed))
 	r, err := New(f.manager, f.executable(t, script), map[string]string{"HOME": shared}, WithIsolatedHomes(filepath.Join(f.dir, "homes")), WithUsageTimeout(5*time.Second))
 	if err != nil {
 		t.Fatal(err)
