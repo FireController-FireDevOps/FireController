@@ -128,3 +128,12 @@ func TestPreMergeWarningsContinueAfterABlankLine(t *testing.T) {
 		t.Fatalf("%+v", result)
 	}
 }
+
+func TestPreMergeWarningCountRequiresCompleteList(t *testing.T) {
+	result := HostedFindingInventory{Complete: true}
+	d := findingDecoder{inventory: &result}
+	d.preMergeChecks(HostedReview{Body: "**Failed pre-merge checks (2)**\n\n- Description check\n"})
+	if result.Complete || result.Reason != "finding_format_unsupported" {
+		t.Fatalf("incomplete list was not held: %+v", result)
+	}
+}

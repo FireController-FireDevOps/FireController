@@ -401,6 +401,18 @@ func rawItems(body string, lines []findingLine, start, end int) []string {
 				if offset < 0 {
 					return nil
 				}
+				// Every byte outside these exact item spans must be an
+				// already-supported structural separator or wrapper.
+				unconsumedFrom := 0
+				for _, span := range spans {
+					if !rawClosing.MatchString(structural[unconsumedFrom:span[0]]) {
+						return nil
+					}
+					unconsumedFrom = span[1]
+				}
+				if !rawClosing.MatchString(structural[unconsumedFrom:]) {
+					return nil
+				}
 				for _, span := range spans {
 					items = append(items, raw[offset+span[0]:offset+span[1]])
 				}
