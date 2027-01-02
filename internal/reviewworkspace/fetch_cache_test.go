@@ -516,3 +516,37 @@ func TestFetchKeepsABoundedNumberOfRecentPins(t *testing.T) {
 		t.Fatal("recent pins are unbounded or dropped the newest", n)
 	}
 }
+
+func TestFetchRecentPinRefreshFailureStillPrunesOlderPins(t *testing.T) {
+	f := realFetch(t, true, true)
+	gitDir := "--git-dir=" + f.cache
+	old := time.Now().Add(-2 * time.Hour)
+	tree := fetchFixtureGit(t, f.source, gitDir, "rev-parse", f.base+"^{tree}")
+	for i := range recentPinLimit + 3 {
+		sha := fetchFixtureGit(t, f.source, gitDir, "commit-tree", tree, "-m", strconv.Itoa(i))
+		fetchFixtureGit(t, f.source, gitDir, "update-ref", recentPinRefs+sha, sha)
+		if err := os.Chtimes(filepath.Join(f.cache, recentPinRefs, sha), old.Add(time.Hour), old.Add(time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fetchFixtureGit(t, f.source, gitDir, "update-ref", recentPinRefs+f.base, f.base)
+	basePin := filepath.Join(f.cache, recentPinRefs, f.base)
+	if err := os.Chtimes(basePin, old, old); err != nil {
+		t.Fatal(err)
+	}
+	lock := basePin + ".lock"
+	const retained = "existing fixture lock"
+	if err := os.WriteFile(lock, []byte(retained), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.manager.Fetch(t.Context(), 77, "owner/repo", f.candidate, f.base, ""); err != nil {
+		t.Fatal(err)
+	}
+	refs := fetchFixtureGit(t, f.source, gitDir, "for-each-ref", "--format=%(objectname)", recentPinRefs)
+	if n := len(strings.Fields(refs)); n != recentPinLimit || !strings.Contains(refs, f.candidate) || !strings.Contains(refs, f.base) {
+		t.Fatal("recent pins are unbounded or dropped the current comparison", n)
+	}
+	if got, err := os.ReadFile(lock); err != nil || string(got) != retained {
+		t.Fatalf("existing lock changed: %q %v", got, err)
+	}
+}
