@@ -79,7 +79,7 @@ func (m *Manager) CoversChangedFiles(ctx context.Context, w Workspace, claims []
 
 // QualifyChangedFileCoverage distinguishes complete raw/logical comparison
 // coverage from a positive proper subset of the verified raw path set.
-// Unclaimed binary paths do not count against coverage. It
+// Unclaimed, independently proven binary paths do not count against coverage. It
 // never accepts duplicate or foreign claims. Source/workspace failures are
 // returned as unavailable with an error; invalid claims return invalid without
 // an error so callers can retain them as an ordinary failed capture.
@@ -132,9 +132,9 @@ func (m *Manager) QualifyChangedFileCoverage(ctx context.Context, w Workspace, c
 		return ChangedFileCoverageComplete, nil
 	}
 	// Review providers skip binary content such as images, so an unclaimed
-	// binary path does not make coverage partial. Every text path must still
-	// be claimed.
-	binary, err := m.binaryPaths(ctx, w, raw)
+	// binary path does not make coverage partial only when pinned object
+	// content also proves it. Every uncertain or text path must be claimed.
+	binary, err := m.binaryPaths(ctx, w, raw, missing)
 	if err != nil {
 		return ChangedFileCoverageUnavailable, err
 	}
@@ -146,11 +146,10 @@ func (m *Manager) QualifyChangedFileCoverage(ctx context.Context, w Workspace, c
 	return ChangedFileCoverageComplete, nil
 }
 
-// binaryPaths returns the changed paths Git reports as binary ("-\t-" in
-// --numstat), honouring the comparison's own attributes but no textconv.
-// A binary file that became a link or a submodule is left out: its new side is
-// text that a reviewer must claim.
-func (m *Manager) binaryPaths(ctx context.Context, w Workspace, raw []string) (map[string]bool, error) {
+// binaryPaths uses Git's binary report as a necessary filter, not proof:
+// the comparison's attributes may influence numstat. Require independent
+// content evidence from every present side of an ordinary regular file.
+func (m *Manager) binaryPaths(ctx context.Context, w Workspace, raw, missing []string) (map[string]bool, error) {
 	var output bytes.Buffer
 	if err := m.run(ctx, w.Directory, &output, changedFilesOutputLimit, "diff", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none", "--no-renames", "--numstat", "-z", w.MergeBaseSHA, w.CandidateSHA, "--"); err != nil {
 		return nil, err
@@ -185,10 +184,69 @@ func (m *Manager) binaryPaths(ctx context.Context, w Workspace, raw []string) (m
 			delete(binary, string(path))
 		}
 	}
+	// Bound the combined optional object reads to the existing output budget.
+	// A blob too large to prove, an unavailable read or a nonregular side
+	// remains claim-required rather than expanding positive coverage.
+	remaining := int64(changedFilesOutputLimit)
+	proved := make(map[string]bool)
+	for _, path := range missing {
+		if err := ctx.Err(); err != nil {
+			return nil, &operationalError{err}
+		}
+		if !binary[path] {
+			continue
+		}
+		oldPresent, oldBinary := m.binaryBlobSide(ctx, w.Directory, w.MergeBaseSHA, path, &remaining)
+		newPresent, newBinary := m.binaryBlobSide(ctx, w.Directory, w.CandidateSHA, path, &remaining)
+		if (oldPresent || newPresent) && (!oldPresent || oldBinary) && (!newPresent || newBinary) {
+			proved[path] = true
+		}
+	}
 	if err := m.verify(ctx, w); err != nil {
 		return nil, err
 	}
-	return binary, nil
+	return proved, nil
+}
+
+// Absence is proved only by a successful exact tree read. An unknown side
+// returns present but unproved, so it cannot supply a binary exemption.
+func (m *Manager) binaryBlobSide(ctx context.Context, directory, commit, path string, remaining *int64) (present, binary bool) {
+	var tree bytes.Buffer
+	if err := m.run(ctx, directory, &tree, 64<<10, "--literal-pathspecs", "ls-tree", "--full-tree", "-z", commit, "--", path); err != nil {
+		return true, false
+	}
+	data := tree.Bytes()
+	if len(data) == 0 {
+		return false, false
+	}
+	if data[len(data)-1] != 0 || bytes.Count(data, []byte{0}) != 1 {
+		return true, false
+	}
+	header, name, found := bytes.Cut(data[:len(data)-1], []byte{'\t'})
+	fields := strings.Fields(string(header))
+	if !found || string(name) != path || len(fields) != 3 || (fields[0] != "100644" && fields[0] != "100755") || fields[1] != "blob" || !validSHA(fields[2]) {
+		return true, false
+	}
+	sizeText, err := m.output(ctx, directory, "cat-file", "-s", fields[2])
+	if err != nil {
+		return true, false
+	}
+	size, err := strconv.ParseInt(sizeText, 10, 64)
+	if err != nil || size <= 0 || size > *remaining {
+		return true, false
+	}
+	*remaining -= size
+	var content bytes.Buffer
+	if err := m.run(ctx, directory, &content, size, "cat-file", "blob", fields[2]); err != nil || int64(content.Len()) != size {
+		return true, false
+	}
+	return true, binaryContentEvidence(content.Bytes())
+}
+
+// Git's content-only binary detection checks the first 8000 bytes for NUL.
+// Exact bytes, not the comparison's attributes, establish this evidence.
+func binaryContentEvidence(data []byte) bool {
+	return bytes.IndexByte(data[:min(len(data), 8000)], 0) >= 0
 }
 
 // The caller first validates every raw path under this same total deadline.
