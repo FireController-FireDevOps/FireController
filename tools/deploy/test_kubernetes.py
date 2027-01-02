@@ -262,13 +262,13 @@ class BackupBudgetArgumentTests(unittest.TestCase):
 
     def test_sets_one_budget_and_preserves_unrelated_args(self):
         now = ["--backup-destination", "/managed-backups", "--backup-max-bytes", "5368709120",
-               "--backup-keep", "24", "-backup-max-bytes=1", "--backup-timeout", "10m"]
-        expected = ["--backup-destination", "/managed-backups", "--backup-keep", "24", "--backup-timeout", "10m"]
+               "--backup-keep", "24", "-backup-max-bytes=1", "--backup-timeout", "10m", "--backup-interval", "1h"]
+        expected = ["--backup-destination", "/managed-backups", "--backup-keep", "24", "--backup-timeout", "10m", "--backup-interval", "1h"]
         self.assertEqual(deployment.managed_backup_args(now, "--backup-max-bytes", None), now)
         self.assertEqual(deployment.managed_backup_args(now, "--backup-max-bytes", 16106127360), expected + ["--backup-max-bytes", "16106127360"])
         self.assertEqual(deployment.managed_backup_args(expected, "--backup-max-bytes", 7), expected + ["--backup-max-bytes", "7"])
         self.assertEqual(deployment.managed_backup_args(["--data-dir", "/data", *expected], "--backup-keep", 2),
-                         ["--data-dir", "/data", "--backup-destination", "/managed-backups", "--backup-timeout", "10m", "--backup-keep", "2"])
+                         ["--data-dir", "/data", "--backup-destination", "/managed-backups", "--backup-timeout", "10m", "--backup-interval", "1h", "--backup-keep", "2"])
         for bad in (0, -1, True, (1 << 40) + 1):
             with self.assertRaises(ValueError):
                 deployment.managed_backup_args(now, "--backup-max-bytes", bad)
@@ -283,6 +283,20 @@ class BackupBudgetArgumentTests(unittest.TestCase):
             deployment.managed_backup_args(current, "--backup-keep", 2),
             ["--backup-destination", "--backup-keep", "--backup-interval", "10m",
              "--backup-keep", "2"])
+
+    def test_retention_edit_requires_existing_complete_schedule(self):
+        incomplete = (
+            ["--data-dir", "/test-data"],
+            ["--backup-destination", "/test-backups", "--backup-interval", "1h"],
+            ["--backup-destination", "/test-backups", "--backup-keep", "2"],
+            ["--backup-interval", "1h", "--backup-keep", "2"],
+            ["--backup-destination=", "--backup-interval", "1h", "--backup-keep", "2"],
+        )
+        for args in incomplete:
+            with self.subTest(args=args), self.assertRaisesRegex(ValueError, "existing complete backup schedule"):
+                deployment.managed_backup_args(args, "--backup-keep", 3)
+        self.assertEqual(deployment.managed_backup_args(["--data-dir", "/test-data"], "--backup-keep", None),
+                         ["--data-dir", "/test-data"])
 
     def test_budget_changes_refuse_an_argument_terminator(self):
         current = ["--"]

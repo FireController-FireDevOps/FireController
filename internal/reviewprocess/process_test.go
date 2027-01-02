@@ -1116,6 +1116,23 @@ printf '%%s' %s`, fixtureShellQuote(started), fixtureShellQuote(release), fixtur
 	}
 }
 
+func TestExplicitRefusalBookkeepingNeverGrantsPermit(t *testing.T) {
+	key := workspaceKey{repositoryCanonical: "owner/repo"}
+	r := Runner{permits: map[workspaceKey]*usagePermit{}, usageGeneration: map[workspaceKey]uint64{}, refusedAt: map[string]uint64{}}
+	r.recordRefusal(key, 1, Usage{Remaining: 0}, nil)
+	if len(r.permits) != 0 || r.refusedAt[key.repositoryCanonical] != 1 {
+		t.Fatal("explicit refusal did not retain the repository hold")
+	}
+	r.recordRefusal(key, 2, Usage{}, processError("usage_unavailable", false))
+	if len(r.permits) != 0 || r.refusedAt[key.repositoryCanonical] != 1 {
+		t.Fatal("ordinary unavailable result changed the repository hold")
+	}
+	r.recordRefusal(key, 3, Usage{}, &Error{Code: "usage_unavailable", billingActive: true})
+	if len(r.permits) != 0 || r.refusedAt[key.repositoryCanonical] != 3 {
+		t.Fatal("explicit billing refusal did not retain the repository hold")
+	}
+}
+
 func TestRefusedAllowanceWithdrawsOlderPermitsOfTheSameRepository(t *testing.T) {
 	positive := usageJSON("owner/repo", "owner", 1, 4, 0, 10)
 	for _, tc := range []struct {
