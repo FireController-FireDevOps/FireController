@@ -126,7 +126,7 @@ See [development proof](development.md) for executed checks and unproven boundar
 
 ## Domain schema startup
 
-A new database gets every table in one step, and each domain keeps its own version record. Startup checks that an existing database has exactly the current layout before serving, and [converts no older one](hosting.md#databases-from-older-versions). Do not rewrite version records. These checks never run during ordinary reads or writes.
+A new database initializes the current base and then installs domains separately; each domain keeps its own version record. A single baseline creation step and whole-catalog equality are planned, not implemented. Startup validates known installed definitions and [converts no older layout](hosting.md#databases-from-older-versions); some additional objects remain tolerated. Do not rewrite version records. These checks never run during ordinary reads or writes.
 
 The [native review workspace](review-workspace.md) owns observation appends for project managers and instance administrators, and project-scoped queue/PR/run read routes. [Prepared review import](review-import.md) adds an explicit preview/apply flow for administrators and project managers with `manage` permission against that same observation transaction. Queue/PR/run reads and import preview read indexed stored evidence; observation and apply are guarded writes. None of these handlers performs provider refresh or job/message effects.
 

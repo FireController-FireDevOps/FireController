@@ -18,7 +18,7 @@ func TestSnapshotReadUnavailableClassification(t *testing.T) {
 		sqlite3.SQLITE_LOCKED, sqlite3.SQLITE_INTERRUPT, sqlite3.SQLITE_NOMEM,
 		sqlite3.SQLITE_CANTOPEN, sqlite3.SQLITE_FULL} {
 		err := fmt.Errorf("snapshot read: %w", snapshotSQLiteError(code))
-		if !IsSnapshotReadUnavailable(err) {
+		if !IsSnapshotReadUnavailable(err) || !IsSnapshotReadUnavailable(normalizeInboxSchemaReadError(err)) {
 			t.Errorf("operational SQLite code %d lost its unavailable classification", code)
 		}
 	}
