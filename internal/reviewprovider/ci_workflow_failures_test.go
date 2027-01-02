@@ -366,3 +366,43 @@ func TestCIWorkflowFailureProjectionIsCurrentAndFinite(t *testing.T) {
 		})
 	}
 }
+
+func TestCIWorkflowChainRecheckKeepsUnrelatedAttentionSeparate(t *testing.T) {
+	original := requiredCIFixture().Actions
+	selected := original.Runs[0]
+	selected.Conclusion = "failure"
+	other := selected
+	other.ID, other.CheckSuiteID, other.WorkflowID = 81, 91, 101
+	other.Conclusion = "success"
+	original.Runs = []ActionsHeadRun{selected, other}
+	later := other
+	later.ID, later.CheckSuiteID, later.RunNumber = 82, 92, other.RunNumber+1
+	current := original
+	current.Runs = append(append([]ActionsHeadRun(nil), original.Runs...), later)
+	var ok bool
+	current.ComparisonUncertainty, ok = comparisonUncertaintyForInventory(current)
+	if !ok || len(current.ComparisonUncertainty) != 1 {
+		t.Fatal("fixture did not retain the unrelated workflow")
+	}
+	failure := CIWorkflowFailure{WorkflowID: selected.WorkflowID, RunID: selected.ID}
+	beforeOriginal, beforeCurrent := fixtureJSON(t, original), fixtureJSON(t, current)
+	if !sameCIWorkflowChain(original, current, failure) {
+		t.Fatal("unrelated workflow attention was coupled to the selected chain")
+	}
+	if !reflect.DeepEqual(beforeOriginal, fixtureJSON(t, original)) || !reflect.DeepEqual(beforeCurrent, fixtureJSON(t, current)) {
+		t.Fatal("informational recheck modified retained inventory")
+	}
+
+	// A change in the selected workflow must still invalidate its recheck.
+	related := current
+	newSelected := selected
+	newSelected.ID, newSelected.CheckSuiteID, newSelected.RunNumber = 83, 93, selected.RunNumber+1
+	related.Runs = append(append([]ActionsHeadRun(nil), current.Runs...), newSelected)
+	related.ComparisonUncertainty, ok = comparisonUncertaintyForInventory(related)
+	if !ok || len(related.ComparisonUncertainty) != 2 {
+		t.Fatal("fixture did not retain both workflows")
+	}
+	if sameCIWorkflowChain(original, related, failure) {
+		t.Fatal("selected workflow movement did not invalidate the recheck")
+	}
+}
