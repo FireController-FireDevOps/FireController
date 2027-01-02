@@ -68,6 +68,7 @@ type summaryFallback struct {
 	pendingSeverity                    string // the heading severity above that item
 	actionableLayout, actionableItem   bool
 	actionableExpected, actionableSeen int
+	actionableDepth                    int
 }
 
 func (d *findingDecoder) markedSummary(review HostedReview) {
@@ -77,6 +78,11 @@ func (d *findingDecoder) markedSummary(review HostedReview) {
 	}
 	f := summaryFallback{d: d, review: review, lines: lines, kind: "additional", declared: map[string]int{}, decoded: map[string]int{}, previous: -1, listed: -1, block: -1, pending: -1}
 	for i, l := range lines {
+		// Additional category bodies are HTML blockquotes. Markdown quoted
+		// examples may remain detail of an actual item, not new boundaries.
+		if l.quote != 0 && f.kind == "additional" {
+			continue
+		}
 		// The line reader hides a fingerprint that follows a closing tag.
 		if l.hidden && !l.code && strings.HasPrefix(l.text, "</") && fallbackMarker.MatchString(l.text) {
 			f.marker(i)
@@ -88,7 +94,11 @@ func (d *findingDecoder) markedSummary(review HostedReview) {
 					f.actionableLayout = true
 				}
 				if f.actionableExpected > 0 && fallbackActionableInline.MatchString(l.text) {
-					f.actionableSeen++
+					if f.actionableDepth != 1 {
+						d.fail("finding_format_unsupported")
+					} else {
+						f.actionableSeen++
+					}
 				}
 			}
 			// A marker inside an HTML comment line is not an example: it is a
@@ -104,8 +114,20 @@ func (d *findingDecoder) markedSummary(review HostedReview) {
 		}
 		f.heading(i)
 		switch {
+		case l.quote == 0 && l.text == "<ol>" && f.actionableExpected > 0:
+			if f.actionableDepth > 0 && !f.actionableItem {
+				d.fail("finding_format_unsupported")
+			}
+			f.actionableDepth++
 		case l.quote == 0 && l.text == "</ol>" && f.actionableExpected > 0:
-			f.closeActionableGroup()
+			if f.actionableDepth == 0 {
+				d.fail("finding_format_unsupported")
+			} else {
+				f.actionableDepth--
+				if f.actionableDepth == 0 {
+					f.closeActionableGroup()
+				}
+			}
 		case strings.HasPrefix(l.text, "<li>") && f.listed < 0:
 			f.listed = i
 			f.actionableItem = l.quote == 0 && f.actionableExpected > 0 && strings.HasPrefix(l.text, "<li><div>")
@@ -116,7 +138,7 @@ func (d *findingDecoder) markedSummary(review HostedReview) {
 			f.pending, f.pendingSeverity = i, f.severity
 		}
 	}
-	if f.actionableExpected > 0 {
+	if f.actionableExpected > 0 || f.actionableDepth != 0 {
 		d.fail("finding_format_unsupported")
 	}
 	f.flush(len(lines) - 1)
@@ -243,6 +265,10 @@ func (f *summaryFallback) closed(heading, before int) bool {
 }
 
 func (f *summaryFallback) marker(i int) {
+	if f.actionableExpected > 0 && f.actionableDepth != 1 {
+		f.d.fail("finding_format_unsupported")
+		return
+	}
 	l := f.lines[i]
 	from := f.previous + 1
 	if f.pending >= 0 {
@@ -384,6 +410,20 @@ func (f *summaryFallback) emit(first, last, rangeLine int, fingerprint string) {
 		stated := findingProse(f.lines[first : last+1])
 		if loc = fallbackHTMLLocation.FindStringSubmatch(stated); loc == nil {
 			loc = fallbackTickLocation.FindStringSubmatch(stated)
+		} else {
+			// Only the first actual location line can state the item's own
+			// severity. Retain the higher severity if it conflicts with a
+			// heading, rather than lowering the severity on ambiguous prose.
+			for j := first; j <= last; j++ {
+				l := f.lines[j]
+				if l.hidden || !fallbackHTMLLocation.MatchString(l.text) {
+					continue
+				}
+				if m := fallbackItemSeverity.FindStringSubmatch(l.text); m != nil {
+					finding.Severity = rawHigherSeverity(finding.Severity, findingSeverity(m[1]))
+				}
+				break
+			}
 		}
 	}
 	if loc != nil {
