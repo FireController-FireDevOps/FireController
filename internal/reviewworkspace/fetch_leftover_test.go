@@ -49,12 +49,12 @@ func TestFetchClearsPartialPacksOfStoppedDownloads(t *testing.T) {
 	}
 }
 
-func TestFetchRetainsUnqualifiedCacheAfterInitializationStops(t *testing.T) {
+func TestFetchRetriesFreshCacheAfterInitializationStops(t *testing.T) {
 	f := realFetch(t, false, false)
 	fresh, _ := f.manager.CachePath(78)
 	git := f.manager.git
-	// A failed init may leave private staging data without establishing a
-	// baseline. An ordinary retry cannot adopt an unqualified placeholder.
+	// Failed init may leave private staging data, but a confirmed stopped
+	// writer permits rollback of only its original empty placeholder.
 	stopped := filepath.Join(t.TempDir(), "stopped-git")
 	script := "#!/bin/sh\nfor last; do :; done\nmkdir -p \"$last/objects\" && exit 128\n"
 	if err := os.WriteFile(stopped, []byte(script), 0o700); err != nil {
@@ -67,20 +67,15 @@ func TestFetchRetainsUnqualifiedCacheAfterInitializationStops(t *testing.T) {
 	if known, err := f.manager.readCacheWriterBaseline(78); err != nil || known {
 		t.Fatalf("stopped initialization established a baseline: %v %v", known, err)
 	}
+	if _, err := os.Lstat(fresh); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("failed initialization left its empty placeholder", err)
+	}
 	f.manager.git = git
-	before, err := os.ReadFile(f.log)
-	if err != nil {
-		t.Fatal(err)
+	if err := f.manager.Fetch(t.Context(), 78, "owner/repo", f.candidate, f.base, ""); err != nil {
+		t.Fatalf("fresh initialization retry result: %v", err)
 	}
-	if err := f.manager.Fetch(t.Context(), 78, "owner/repo", f.candidate, f.base, ""); !errors.Is(err, errCacheWriterUnproven) {
-		t.Fatalf("unqualified initialization retry result: %v", err)
-	}
-	after, err := os.ReadFile(f.log)
-	if err != nil || string(after) != string(before) {
-		t.Fatalf("unqualified initialization retry invoked Git: %v", err)
-	}
-	if entries, err := os.ReadDir(fresh); err != nil || len(entries) != 0 {
-		t.Fatalf("unqualified empty cache changed: %v %v", entries, err)
+	if known, err := f.manager.readCacheWriterBaseline(78); err != nil || !known {
+		t.Fatalf("fresh retry did not establish a baseline: %v %v", known, err)
 	}
 	if left, err := filepath.Glob(filepath.Join(f.manager.root, ".cache-init-*")); err != nil || len(left) != 0 {
 		t.Fatal("initialization left its staging directory despite confirmed absence", left, err)

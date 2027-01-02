@@ -88,33 +88,17 @@ os.execv(%q,[%q]+a)
 	if err := manager.Fetch(context.Background(), 77, "owner/repo", candidate, base, ""); !errors.Is(err, errMaterialize) {
 		t.Fatalf("injected initialization failure: %v", err)
 	}
-	entries, err := os.ReadDir(cache)
-	if err != nil || len(entries) != 0 {
-		t.Fatalf("failed init did not leave the expected empty cache: %v %v", entries, err)
-	}
-	beforeRetry, err := os.ReadFile(log)
-	if err != nil {
-		t.Fatal(err)
+	if _, err := os.Lstat(cache); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("failed init did not remove its empty placeholder: %v", err)
 	}
 	if known, err := manager.readCacheWriterBaseline(77); err != nil || known {
 		t.Fatalf("failed init established a writer baseline: %v %v", known, err)
 	}
-	if err := manager.Fetch(context.Background(), 77, "owner/repo", candidate, base, ""); !errors.Is(err, errCacheWriterUnproven) {
-		t.Fatalf("unqualified empty cache retry was not refused: %v", err)
+	fresh := cache
+	if err := manager.Fetch(context.Background(), 77, "owner/repo", candidate, base, ""); err != nil {
+		t.Fatalf("fresh retry failed: %v", err)
 	}
-	afterRetry, err := os.ReadFile(log)
-	if err != nil || string(afterRetry) != string(beforeRetry) {
-		t.Fatalf("unqualified empty cache retry invoked Git: %v", err)
-	}
-	entries, err = os.ReadDir(cache)
-	if err != nil || len(entries) != 0 {
-		t.Fatalf("unqualified empty cache changed: %v %v", entries, err)
-	}
-	fresh, _ := manager.CachePath(78)
-	if err := manager.Fetch(context.Background(), 78, "owner/repo", candidate, base, ""); err != nil {
-		t.Fatalf("fresh cache initialization failed: %v", err)
-	}
-	if known, err := manager.readCacheWriterBaseline(78); err != nil || !known {
+	if known, err := manager.readCacheWriterBaseline(77); err != nil || !known {
 		t.Fatalf("fresh init did not establish the baseline: %v %v", known, err)
 	}
 	if git(dir, "--git-dir="+fresh, "rev-parse", "--is-bare-repository") != "true" {
@@ -487,7 +471,7 @@ func TestFetchVerifiesExactFetchedCommitsWithoutFallback(t *testing.T) {
 	// candidate verification. Fetch must fail instead of looking up mutable refs.
 	badScript := fmt.Sprintf(`printf 'CALL' >> %s
 for arg do printf '|%%s' "$arg" >> %s; done; printf '\n' >> %s
-case "$*" in *"rev-parse --is-bare-repository"*) echo true;; *"rev-parse --is-shallow-repository"*) echo false;; *"rev-parse --verify %s^{commit}"*) echo %s;; *"rev-parse --verify %s^{commit}"*) echo %s;; esac`, fixtureShellQuote(f.log), fixtureShellQuote(f.log), fixtureShellQuote(f.log), f.candidate, f.base, f.base, f.base)
+case "$*" in *"init --bare"*) for cache do :; done; mkdir -p "$cache/objects";; *"rev-parse --is-bare-repository"*) echo true;; *"rev-parse --is-shallow-repository"*) echo false;; *"rev-parse --verify %s^{commit}"*) echo %s;; *"rev-parse --verify %s^{commit}"*) echo %s;; esac`, fixtureShellQuote(f.log), fixtureShellQuote(f.log), fixtureShellQuote(f.log), f.candidate, f.base, f.base, f.base)
 	path := filepath.Join(f.root, "fake-replacement")
 	if err := os.WriteFile(path, []byte("#!/bin/sh\nset -eu\n"+badScript+"\n"), 0o700); err != nil {
 		t.Fatal(err)
