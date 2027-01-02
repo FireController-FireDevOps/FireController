@@ -248,6 +248,28 @@ test('slow aborted API reads stay visible without counting short cancellations o
   assert.deepEqual(failures.requests(), ['long_abort /api/jobs']);
 });
 
+test('cancellation before response headers uses the observed request lifetime', (t) => {
+  const page = new EventEmitter();
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  const failures = observeFailures(page, 'https://controller.example');
+  const read = (name) => ({
+    url: () => 'https://controller.example/api/' + name + '?private',
+    method: () => 'GET',
+    failure: () => ({ errorText: 'net::ERR_ABORTED' }),
+    timing: () => ({ startTime: 0, responseEnd: -1 }),
+  });
+  const slow = read('jobs');
+  const short = read('workers');
+  page.emit('request', slow);
+  now = 4900;
+  page.emit('request', short);
+  now = 5000;
+  page.emit('requestfailed', short);
+  page.emit('requestfailed', slow);
+  assert.deepEqual(failures.requests(), ['long_abort /api/jobs']);
+});
+
 test('the stream keeps encoded and decoded bytes distinct across visits', () => {
   const cdp = new EventEmitter();
   const take = streamMeter(cdp);

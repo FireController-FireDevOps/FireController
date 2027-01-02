@@ -139,6 +139,9 @@ const scrollPage = (page, to, deadline) =>
 // event stream it reopens after the sign-in; that is no failure.
 export function observeFailures(page, origin) {
   const failed = new Set();
+  // Before response headers, Playwright can report startTime 0 and responseEnd -1.
+  const started = new WeakMap();
+  page.on('request', (request) => started.set(request, performance.now()));
   let signInRefused = false;
   const pathname = (value) => {
     try {
@@ -168,8 +171,10 @@ export function observeFailures(page, origin) {
       // Chromium uses the same error for cancellation and the API's five-second
       // read deadline. Report long aborts without guessing the abort reason.
       if (!path.startsWith('/api/') || path.endsWith('/stream') || request.method() !== 'GET') return;
-      const { startTime, responseEnd } = request.timing();
-      const elapsed = responseEnd >= 0 ? responseEnd : Date.now() - startTime;
+      const { responseEnd } = request.timing();
+      const start = started.get(request);
+      if (responseEnd < 0 && start === undefined) return;
+      const elapsed = responseEnd >= 0 ? responseEnd : performance.now() - start;
       if (elapsed >= 5000) record('long_abort', path);
       return;
     }
