@@ -47,7 +47,7 @@ func (s *hostedComparisonScanner) inPre() bool {
 // grammar below can establish a comparison.
 func hostedComparisonClaim(text string) bool {
 	claim := strings.ToLower(strings.Join(strings.Fields(text), " "))
-	return strings.HasPrefix(claim, "reviewing files") || strings.Contains(claim, "reviewing files that changed") || hostedComparisonLead.MatchString(claim)
+	return strings.HasPrefix(claim, "reviewing files from") || strings.Contains(claim, "reviewing files that changed") || hostedComparisonLead.MatchString(claim)
 }
 
 func (s *hostedComparisonScanner) text(text, line string) bool {

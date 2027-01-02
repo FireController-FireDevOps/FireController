@@ -234,8 +234,13 @@ func TestHostedComparisonHeadingWithUnreadableSummary(t *testing.T) {
 func TestHostedComparisonIncidentalProse(t *testing.T) {
 	head, parent, merge := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
 	line := hostedScopeDeclaration(parent, head)
-	if _, ok := ResolveHostedComparison(hostedScopePublication(line+"\nWhen reviewing files, preserve the envelope."), head, parent, merge); !ok {
-		t.Fatal("ordinary prose rejected")
+	for _, prose := range []string{
+		"When reviewing files, preserve the envelope.",
+		"Reviewing files individually preserves the envelope.",
+	} {
+		if _, ok := ResolveHostedComparison(hostedScopePublication(line+"\n"+prose), head, parent, merge); !ok {
+			t.Fatal("ordinary prose rejected")
+		}
 	}
 }
 
@@ -250,6 +255,7 @@ func TestHostedComparisonClaimRecognizesOrdinaryComparisonProse(t *testing.T) {
 	}
 	for _, text := range []string{
 		"When reviewing files, preserve the envelope.",
+		"Reviewing files individually preserves the envelope.",
 		"Previewing files from the selected base to the current revision.",
 	} {
 		if hostedComparisonClaim(text) {
