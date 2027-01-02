@@ -492,7 +492,7 @@ func TestFetchNegotiatesFromEarlierPinsWhenHistoriesAlternate(t *testing.T) {
 	}
 	// Exactly the new commit, tree and blob came down, not the history again.
 	newest, size := "", 0
-	packs, _ := filepath.Glob(filepath.Join(f.cache, "objects", "pack", "*.idx"))
+	packs := fixturePackPaths(t, f.cache, ".idx")
 	for _, pack := range packs {
 		listed := fetchFixtureGit(t, f.source, "verify-pack", "-v", pack)
 		if strings.Contains(listed, next) {

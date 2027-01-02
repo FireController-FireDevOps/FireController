@@ -21,6 +21,8 @@ If a qualified cache cannot recover, or an existing cache needs migration, the p
 3. **Set aside the affected cache only after nothing retained depends on it.** Keep the moved directory for offline recovery. Do not move the evidence store or repair an individual pack in the live cache.
 4. **Resume only after the operator has qualified the cache and its retained writer metadata.** A missing cache path alone does not establish writer custody. Retry the exact comparison only if GitHub can still serve both pinned commits. Otherwise the source remains unavailable; a different SHA does not recover the original comparison.
 
+Older versions may also leave a separate `fetch-scratch` directory under the review root, including retained `fetch-disposed-v1-*` directories. The current cache protocol does not reclaim these legacy downloads. Their presence is not evidence of a stopped writer or permission to delete them. Include that directory in the operator's separately qualified migration review after the controller is stopped and its Git writers are confirmed absent. Preserve retained checkout and evidence dependencies; only set aside positively identified legacy scratch that has no remaining dependencies. Unknown ownership or dependencies require retaining the directory for further investigation.
+
 ## API and scope
 
 All paths below are relative to `/api/v1/projects/{project_id}`. Existing instance authentication, current project grants, bounded transactions and safe error envelopes apply.

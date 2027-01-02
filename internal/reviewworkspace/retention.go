@@ -122,11 +122,11 @@ func (m *Manager) pruneSweepWithScan(ctx context.Context, disposable func(contex
 			if err != nil {
 				return removed, nil, err
 			}
+			scan.cursor.advanceCompletedNegative(allowed)
 			if err := ctx.Err(); err != nil {
 				return removed, nil, err
 			}
 			if !allowed {
-				scan.cursor.advance()
 				continue
 			}
 			before, err := root.Lstat(name)

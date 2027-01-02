@@ -53,6 +53,15 @@ func (s *pruneScanCursor) advance() {
 	}
 }
 
+// advanceCompletedNegative records a finished, negative eligibility result.
+// A positive result remains pending until the caller finishes its existing
+// custody and removal checks. Call only after eligibility returned no error.
+func (s *pruneScanCursor) advanceCompletedNegative(allowed bool) {
+	if !allowed {
+		s.advance()
+	}
+}
+
 // A scheduled owner may hold one stream between passes. Its directory
 // identity is checked against the currently opened owned root on every pass;
 // neither buffered names nor entry types grant later cleanup authority.
