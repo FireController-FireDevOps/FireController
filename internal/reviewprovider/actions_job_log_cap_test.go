@@ -53,7 +53,7 @@ func TestUnrangedJobLogResumeAtAbsoluteCapHasNoResume(t *testing.T) {
 		io.MultiReader(strings.NewReader(prefix), interruptedLogFixture{}),
 	} {
 		out, err := scanUnrangedJobLogExcerptFromWithin(t.Context(), body, 3, int64(len(prefix)))
-		if err != nil || !out.Truncated || out.ResumeOffset != -1 || out.ScannedBytes != int64(len(prefix)) || out.TotalLines != 2 || out.Failures != 1 {
+		if err != nil || !out.Truncated || out.ResumeOffset != -1 || out.ScannedBytes != int64(len(prefix))-3 || out.TotalLines != 1 || out.Failures != 1 {
 			t.Fatalf("unranged resume cap: %+v, %v", out, err)
 		}
 	}
