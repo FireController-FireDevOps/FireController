@@ -37,6 +37,43 @@ func fetchFixtureGit(t *testing.T, directory string, args ...string) string {
 	return strings.TrimSpace(string(body))
 }
 
+// Keep the executable and Python program separate so interpreter paths with
+// spaces do not become ambiguous shebang arguments.
+func writePythonFixtureLauncher(t *testing.T, launcher, python, script string) {
+	t.Helper()
+	program := launcher + ".py"
+	if err := os.WriteFile(program, []byte(script), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	quote := func(value string) string {
+		return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'"
+	}
+	command := "#!/bin/sh\nexec " + quote(python) + " " + quote(program) + " \"$@\"\n"
+	if err := os.WriteFile(launcher, []byte(command), 0o700); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPythonFixtureLauncherPreservesInterpreterPath(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture launcher uses a POSIX shell")
+	}
+	dir := filepath.Join(t.TempDir(), "python tools")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	python := filepath.Join(dir, "fake python")
+	if err := os.WriteFile(python, []byte("#!/bin/sh\nprintf '%s\\n' \"$2\"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	launcher := filepath.Join(t.TempDir(), "fixture launcher")
+	writePythonFixtureLauncher(t, launcher, python, "unused in this test")
+	out, err := exec.Command(launcher, "hello world").CombinedOutput()
+	if err != nil || string(out) != "hello world\n" {
+		t.Fatalf("fixture launcher: %q %v", out, err)
+	}
+}
+
 func realFetch(t *testing.T, rejectNetwork bool, provisionLocal bool) realFetchFixture {
 	t.Helper()
 	if runtime.GOOS == "windows" {
@@ -67,8 +104,7 @@ func realFetch(t *testing.T, rejectNetwork bool, provisionLocal bool) realFetchF
 	candidate := fetchFixtureGit(t, source, "rev-parse", "HEAD")
 	root, log := filepath.Join(dir, "owned"), filepath.Join(dir, "calls.jsonl")
 	wrapper := filepath.Join(dir, "controlled-git")
-	script := fmt.Sprintf(`#!%s
-import json,os,subprocess,sys
+	script := fmt.Sprintf(`import json,os,subprocess,sys
 a=sys.argv[1:]
 record={'args':a}
 if 'fetch' in a:
@@ -86,10 +122,8 @@ if 'fetch' in a:
   a[pos:pos]=['-c','fetch.unpackLimit=1000']
  a=['-c','protocol.file.allow=always']+a
 os.execv(%q,[%q]+a)
-`, python, git, log, map[bool]string{true: "True", false: "False"}[rejectNetwork], source, git, git)
-	if err := os.WriteFile(wrapper, []byte(script), 0o700); err != nil {
-		t.Fatal(err)
-	}
+`, git, log, map[bool]string{true: "True", false: "False"}[rejectNetwork], source, git, git)
+	writePythonFixtureLauncher(t, wrapper, python, script)
 	manager, err := New(root, wrapper)
 	if err != nil {
 		t.Fatal(err)
