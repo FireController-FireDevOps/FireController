@@ -535,6 +535,10 @@ func standingArchitecture(body string) (items []ArchitectureFinding, present, ok
 				return nil, true, false
 			}
 			listed, inList = true, true
+		case strings.EqualFold(strings.TrimSuffix(line, ":"), "Architecture findings"):
+			// An explicit list label outside the supported standing grammar
+			// is unread inventory, not proof that the section has no findings.
+			return nil, true, false
 		case !inList:
 			if architectureStandingItem.MatchString(line) || severityRow.MatchString(line) {
 				return nil, true, false // an unread finding outside the recognised list

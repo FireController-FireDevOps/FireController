@@ -463,7 +463,7 @@ func resolveSubmittedReviewBound(snapshot HostedPublicationSnapshot, result Host
 	var count int
 	var selected map[string]bool
 	var repeatedOutside map[string]bool
-	additionalOnly := false
+	additionalOnly, looseEnvelope := false, false
 	if len(reviews) == 2 {
 		var valid bool
 		reviews, run, count, selected, repeatedOutside, valid = splitSubmittedReviews(reviews, intent.HeadSHA)
@@ -484,6 +484,7 @@ func resolveSubmittedReviewBound(snapshot HostedPublicationSnapshot, result Host
 			// Unknown layout: read the same facts structurally. A missing
 			// count (-1) leaves the attached roots as the inventory.
 			run, count, selected, valid = parseSubmittedReviewLoose(reviews[0].Body, intent.HeadSHA)
+			looseEnvelope = valid
 		}
 		if !valid || count == 0 && !additionalOnly {
 			return result, false
@@ -582,6 +583,21 @@ func resolveSubmittedReviewBound(snapshot HostedPublicationSnapshot, result Host
 		}
 	} else if count >= 0 && !hostedInlineCountMatches(roots, count) {
 		return result, false
+	}
+	if looseEnvelope {
+		// Reuse the existing body decoder solely to refuse explicit
+		// additional locations outside the already validated selection.
+		// This pre-read never establishes completeness or supplies evidence.
+		inventory := HostedFindingInventory{Complete: true}
+		decoder := findingDecoder{inventory: &inventory, seen: map[string]bool{}}
+		decoder.summary(review, true)
+		if inventory.Complete {
+			for _, finding := range inventory.Findings {
+				if finding.Kind == "additional" && finding.Path != "" && !selected[finding.Path] {
+					return result, false
+				}
+			}
+		}
 	}
 	sort.Slice(roots, func(i, j int) bool { return roots[i].ID < roots[j].ID })
 	result.State, result.Reason = "attributed", "submitted_review_inventory_attributed"
