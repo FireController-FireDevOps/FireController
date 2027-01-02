@@ -213,19 +213,8 @@ def managed_backup_args(current, option, value):
         raise ValueError("invalid managed backup limit")
     if "--" in current:
         raise ValueError("cannot set a backup limit after an argument terminator")
-    args, skip = [], False
-    for item in current:
-        if skip:
-            skip = False
-            continue
-        name = item.split("=", 1)[0]
-        if name in (option, option[1:]):
-            skip = "=" not in item
-            continue
-        args.append(item)
-    if skip:
-        raise ValueError("invalid existing controller arguments")
-    return args + [option, str(value)]
+    # Use the same option/value handling as other fixed argument edits.
+    return fixed_flag_args(current, "enable", {option: str(value)})
 
 
 def page_picture_mode(requested, current):
