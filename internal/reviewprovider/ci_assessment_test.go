@@ -46,6 +46,22 @@ func setCIJobState(f *ciAssessmentFixture, status, conclusion string) {
 	}
 }
 
+func TestAssessmentFactsKeepsDisplayLabelsOutOfContextIndex(t *testing.T) {
+	f := requiredCIFixture()
+	diagnostic := f.Inventory.Checks[0]
+	diagnostic.ID++
+	diagnostic.Name = boundedCheckName(strings.Repeat("ordinary display label ", 20))
+	diagnostic.NameDisplayOnly = true
+	f.Inventory.Checks = append(f.Inventory.Checks, diagnostic)
+	facts, err := assessmentFacts(f.Inventory, f.Actions, f.Actions, f.Attempts, len(f.Authority.Checks))
+	if err != nil || len(facts.checks["build"]) != 1 || len(facts.checks) != 1 {
+		t.Fatal("diagnostic display label entered the context index", err)
+	}
+	if len(f.Inventory.Checks) != 2 || !f.Inventory.Checks[1].NameDisplayOnly {
+		t.Fatal("diagnostic inventory was not retained")
+	}
+}
+
 func TestAssessRequiredCIExactCurrentJobAndOutcomeMatrix(t *testing.T) {
 	tests := []struct{ name, status, conclusion, want string }{
 		{"success", "completed", "success", "satisfied"}, {"neutral", "completed", "neutral", "satisfied"}, {"skipped", "completed", "skipped", "satisfied"},

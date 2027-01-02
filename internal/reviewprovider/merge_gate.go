@@ -61,7 +61,7 @@ func (g *GitHub) ObserveMergeGateCI(ctx context.Context, target CITarget, gateRe
 			return CIResultInventory{}, err
 		}
 		inventory.Checks = slices.DeleteFunc(inventory.Checks, func(check CICheckRun) bool {
-			return strings.EqualFold(check.Name, gateContext)
+			return !check.NameDisplayOnly && strings.EqualFold(check.Name, gateContext)
 		})
 		inventory.Statuses = slices.DeleteFunc(inventory.Statuses, func(status CICommitStatus) bool {
 			return strings.EqualFold(status.Context, gateContext)
