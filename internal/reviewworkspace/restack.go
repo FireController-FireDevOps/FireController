@@ -89,11 +89,18 @@ func (m *Manager) validBranch(ctx context.Context, branch string) bool {
 }
 
 func (m *Manager) restackFrom(ctx context.Context, token, cache, remote string, r RestackRequest) (RestackResult, error) {
+	release, err := m.reserveBorrowerPublication(ctx)
+	if err != nil {
+		return RestackResult{}, errRestack
+	}
+	defer release()
 	scratch, err := os.MkdirTemp(m.root, ".restack-")
 	if err != nil {
 		return RestackResult{}, errRestack
 	}
 	defer os.RemoveAll(scratch)
+	// Any maintenance after this point sees the scratch borrower directory.
+	release()
 	if err = os.Chmod(scratch, 0o700); err != nil {
 		return RestackResult{}, errRestack
 	}
