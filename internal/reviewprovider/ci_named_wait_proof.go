@@ -98,7 +98,7 @@ func namedWaitNativeFacts(o CIObservation, p namedWaitRequest) (namedWaitNative,
 		}
 	}
 	if checks != 1 || z.check.SuiteID != z.run.CheckSuiteID || z.check.AppID != p.checkApp ||
-		z.check.Name != p.checkName || z.check.HeadSHA != p.target.HeadSHA || z.check.Status != z.job.Status ||
+		z.check.NameDisplayOnly || z.check.Name != p.checkName || z.check.HeadSHA != p.target.HeadSHA || z.check.Status != z.job.Status ||
 		z.check.Conclusion != z.job.Conclusion || !validCIStateFacts(z.check.Status, z.check.Conclusion, z.check.StartedAt, z.check.CompletedAt) {
 		return z, false
 	}

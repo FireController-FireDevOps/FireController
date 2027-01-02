@@ -180,7 +180,7 @@ func scopedStackCIJobCheck(results CIResultInventory, attempt ActionsAttempt, ma
 }
 
 func scopedStackCICheckMatches(check CICheckRun, suiteID int64, head string) bool {
-	return check.Name == ScopedStackCIContext && check.AppID == scopedStackCIAppID && check.SuiteID == suiteID && check.HeadSHA == head &&
+	return !check.NameDisplayOnly && check.Name == ScopedStackCIContext && check.AppID == scopedStackCIAppID && check.SuiteID == suiteID && check.HeadSHA == head &&
 		scopedStackTerminal(check.Status, check.Conclusion)
 }
 
