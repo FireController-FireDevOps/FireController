@@ -87,6 +87,12 @@ func parseSubmittedReviewLoose(body, head string) (run string, count int, select
 			run = match[1]
 		}
 		for prefix, kind := range map[string]string{"- **Commit**: ": "commit", "- **File**: ": "blob"} {
+			// Unsupported rendered configuration labels can contradict
+			// the reviewed head, but never supply new comparison proof.
+			rendered := strings.TrimSpace(submittedRenderedCountText(line.text))
+			if strings.HasPrefix(rendered, strings.TrimSpace(prefix)) && !strings.HasPrefix(line.text, prefix) {
+				return "", -1, nil, false
+			}
 			if value, found := strings.CutPrefix(line.text, prefix); found {
 				if configured, proven := standingConfigurationHead(value, kind); !proven || configured != head {
 					return "", -1, nil, false
