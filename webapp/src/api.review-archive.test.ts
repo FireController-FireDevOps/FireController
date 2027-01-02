@@ -85,7 +85,136 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+// Synthetic archive row with a fractional average and mixed review history.
+const levelledOffPull = {
+  levelled_off: { cli: { rounds: 3, average_score: 2.3333333333333335 } },
+  merge_status: {
+    state: 'blocked',
+    reason: 'github_blocked',
+    auto_merge: { method: 'merge', enabled_by: 'fixture-user' },
+  },
+  diff: { files: 12, additions: 123, deletions: 34 },
+  is_draft: false,
+  number: 41,
+  title: 'Synthetic review archive row',
+  state: 'open',
+  head_sha: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+  base_ref: 'main',
+  base_sha: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+  ci_state: 'failure',
+  mergeability: 'mergeable',
+  complete: false,
+  run_count: 12,
+  run_counts: { hosted: 4, cli: 7, subagent: 1, manual: 0 },
+  attempt_count: 16,
+  recent_runs: [
+    {
+      source: 'native-executor',
+      id: 'review_run_00000000000000000000000000000109',
+      pull_number: 41,
+      source_run_id: 'review_evidence_00000000000000000000000000000111',
+      channel: 'cli',
+      head_sha: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+      reviewer: 'Fixture reviewer',
+      scope: 'Synthetic comparison',
+      outcome: 'completed',
+      attributable: true,
+      complete: true,
+      started_at: '2026-01-03T12:00:00.000000001Z',
+      finished_at: '2026-01-03T12:02:00.000000001Z',
+      found: 0,
+      accepted: 0,
+      routed: 0,
+      finalized: true,
+      fixed: 0,
+      coverage_limits: [],
+    },
+    {
+      source: 'native-executor',
+      id: 'review_run_00000000000000000000000000000130',
+      pull_number: 41,
+      source_run_id: 'review_evidence_00000000000000000000000000000132',
+      channel: 'cli',
+      head_sha: 'cccccccccccccccccccccccccccccccccccccccc',
+      reviewer: 'Fixture reviewer',
+      scope: 'Synthetic comparison',
+      outcome: 'completed',
+      attributable: true,
+      complete: true,
+      started_at: '2026-01-02T12:00:00.000000002Z',
+      finished_at: '2026-01-02T12:02:00.000000002Z',
+      found: 1,
+      accepted: 1,
+      routed: 0,
+      finalized: true,
+      fixed: 1,
+      coverage_limits: [],
+    },
+    {
+      source: 'native-executor',
+      id: 'review_run_00000000000000000000000000000151',
+      pull_number: 41,
+      source_run_id: 'review_evidence_00000000000000000000000000000153',
+      channel: 'hosted',
+      head_sha: 'dddddddddddddddddddddddddddddddddddddddd',
+      reviewer: 'Fixture reviewer',
+      scope: 'Synthetic comparison',
+      outcome: 'completed',
+      attributable: true,
+      complete: true,
+      started_at: '2026-01-01T12:00:00Z',
+      finished_at: '2026-01-01T12:04:00Z',
+      found: 3,
+      accepted: 3,
+      routed: 0,
+      finalized: true,
+      fixed: 3,
+      coverage_limits: [],
+    },
+  ],
+  latest_attempts: [
+    {
+      source_attempt_id: 'review_attempt_00000000000000000000000000000173',
+      channel: 'hosted',
+      head_sha: 'dddddddddddddddddddddddddddddddddddddddd',
+      state: 'completed',
+      started_at: '2026-01-01T11:59:59.50000001Z',
+      finished_at: '2026-01-01T12:04:00.500000001Z',
+      duration_seconds: 241,
+      source_run_id: 'review_evidence_00000000000000000000000000000153',
+      trigger_id: '12345',
+      provider_review_id: '',
+    },
+    {
+      source_attempt_id: 'review_attempt_00000000000000000000000000000185',
+      channel: 'cli',
+      head_sha: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+      state: 'completed',
+      started_at: '2026-01-03T11:59:59.900000001Z',
+      finished_at: '2026-01-03T12:02:00.900000001Z',
+      duration_seconds: 121,
+      source_run_id: 'review_evidence_00000000000000000000000000000111',
+      trigger_id: '',
+      provider_review_id: '',
+    },
+  ],
+};
+
 describe('bounded review archive API', () => {
+  it('reads a PR and a queue whose levelled-off average is a decimal, but not a decimal count', async () => {
+    const api = await connected();
+    const answer = (value: unknown) =>
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => json(value)),
+      );
+    answer({ ...metadata, pull: levelledOffPull });
+    expect((await api.reviewPull(41, snapshot)).pull.levelled_off?.cli?.average_score).toBe(2.3333333333333335);
+    answer({ ...metadata, configured: true, items: [levelledOffPull], has_more: false });
+    expect((await api.reviewQueue()).items[0].levelled_off?.cli?.average_score).toBe(2.3333333333333335);
+    answer({ ...metadata, pull: { ...levelledOffPull, run_count: 12.5 } });
+    await expect(api.reviewPull(41, snapshot)).rejects.toMatchObject({ code: 'invalid_response' });
+  });
   it('retains optional safe attempt reasons in compact and archive reads without adding requests', async () => {
     const api = await connected();
     for (const reason of [

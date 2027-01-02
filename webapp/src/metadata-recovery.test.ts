@@ -1,24 +1,18 @@
 import { InfiniteQueryObserver, QueryClient, QueryObserver } from '@tanstack/react-query';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { Api, ApiError } from './api';
-import { canRecoverWorkerOrder, refreshVisibleProjectData } from './App';
+import { Api } from './api';
 import { refreshRepositoryName, startMetadataAttempt } from './metadata-recovery';
 import {
-  refreshMetadataView,
+  isMetadataEditorialStale,
+  refreshMetadataEditorial,
+  refreshSessionProjectQueries,
+  refreshOwnedMetadataView,
   refreshProjectMetadata,
-  verifiedWorkerFirstPage,
-  WorkerOrderRefreshMismatch,
-  workerOrderKey,
 } from './project-metadata';
 import type { EventWatchCallbacks } from './events';
-import type { LiveStatus, Page, PresentationSnapshot, ProjectMetadataPage, Worker } from './types';
+import type { LiveStatus, PresentationSnapshot, ProjectMetadataPage } from './types';
 
-const project = {
-  id: 'project_one',
-  name: 'One',
-  github_repository_id: 1,
-  repository: 'owner/repo',
-};
+const project = { id: 'project_one', name: 'One', github_repository_id: 1, repository: 'owner/repo' };
 const initial: PresentationSnapshot = {
   presentation: {
     project_id: project.id,
@@ -33,19 +27,11 @@ const initial: PresentationSnapshot = {
   event_cursor: 'initial_cursor',
 };
 const fresh: PresentationSnapshot = {
-  presentation: {
-    ...initial.presentation,
-    revision: 1,
-    brand_name: 'Fresh brand',
-    updated_at: '2026-10-18T00:00:00Z',
-  },
+  presentation: { ...initial.presentation, revision: 1, brand_name: 'Fresh brand', updated_at: '2026-10-18T00:00:00Z' },
   event_cursor: 'fresh_cursor',
 };
 const json = (value: unknown, status = 200) =>
-  new Response(JSON.stringify(value), {
-    status,
-    headers: { 'content-type': 'application/json' },
-  });
+  new Response(JSON.stringify(value), { status, headers: { 'content-type': 'application/json' } });
 async function flush() {
   for (let i = 0; i < 100; i++) await Promise.resolve();
 }
@@ -55,295 +41,10 @@ afterEach(() => {
 });
 
 describe('project metadata recovery owner', () => {
-  it.each(['stream', 'editorial', 'snapshot'] as const)(
-    'closes the owning view promptly on a terminal %s result',
-    async (terminalSource) => {
-      const client = new QueryClient({
-        defaultOptions: { queries: { retry: false, staleTime: Infinity } },
-      });
-      const key = ['fc', 'scope', 'instance_one', project.id, ''];
-      const queryKey = [...key, 'map-editorial'];
-      const viewController = new AbortController();
-      const failure = new ApiError('invalid_binding', 'The session ended.');
-      const workers = {
-        orderKey: workerOrderKey(initial.presentation),
-        firstPage: async () => ({ items: [], has_more: false }),
-      };
-      const page: ProjectMetadataPage = {
-        items: [
-          {
-            event_type: 'map.entry_updated',
-            resource_id: 'entry_one',
-            revision: 1,
-            event_cursor: 'event_one',
-          },
-        ],
-        event_cursor: 'event_one',
-        has_more: false,
-      };
-      let finishRead!: (data: string) => void;
-      let failRead!: (error: unknown) => void;
-      let querySignal: AbortSignal | undefined;
-      const editorialRead = new Promise<string>((resolve, reject) => {
-        finishRead = resolve;
-        failRead = reject;
-      });
-      client.setQueryData(queryKey, {
-        pages: ['old page'],
-        pageParams: [undefined],
-      });
-      const unsubscribe = new InfiniteQueryObserver(client, {
-        queryKey,
-        initialPageParam: undefined,
-        getNextPageParam: () => undefined,
-        queryFn: ({ signal }) => {
-          querySignal = signal;
-          return editorialRead;
-        },
-      }).subscribe(() => {});
-      const fail = vi.fn(() => {
-        viewController.abort();
-        client.removeQueries({ queryKey: key });
-      });
-      const source = {
-        presentation: async () => initial,
-        watchProjectMetadata: async (
-          _snapshot: PresentationSnapshot,
-          callbacks: EventWatchCallbacks<PresentationSnapshot, ProjectMetadataPage>,
-          signal?: AbortSignal,
-        ) => {
-          if (terminalSource === 'snapshot') await callbacks.snapshot(initial);
-          else await callbacks.events(page);
-          expect(querySignal?.aborted).toBe(false);
-          if (terminalSource !== 'editorial') throw failure;
-          failRead(failure);
-          if (signal && !signal.aborted)
-            await new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve(), { once: true }));
-        },
-      };
-      const attempt = startMetadataAttempt(source, initial, {
-        retry: terminalSource === 'snapshot',
-        lifetime: viewController.signal,
-        current: () => true,
-        status: vi.fn(),
-        appearance: vi.fn(),
-        failure: fail,
-        refresh: (events, signal, _presentation, editorialTerminal) =>
-          refreshMetadataView(
-            client,
-            () => ({ key, signal: viewController.signal, workers }),
-            events,
-            signal,
-            editorialTerminal,
-          ),
-      });
-      try {
-        await vi.waitFor(() => expect(fail).toHaveBeenCalledExactlyOnceWith(failure));
-        expect(querySignal?.aborted).toBe(terminalSource !== 'editorial');
-        finishRead('late editorial response');
-        await attempt.done;
-        expect(client.getQueryData(queryKey)).toBeUndefined();
-      } finally {
-        finishRead('cleanup');
-        attempt.cancel();
-        unsubscribe();
-        client.clear();
-      }
-    },
-  );
-
-  it('retries a cursorless page only against a freshly verified matching order', async () => {
-    const captured = {
-      ...initial.presentation,
-      worker_order: ['worker_one', 'worker_two'],
-    };
-    const replacement = {
-      ...fresh,
-      presentation: {
-        ...fresh.presentation,
-        worker_order: captured.worker_order,
-      },
-    };
-    const result: Page<Worker> = { items: [], has_more: false };
-    const conflict = new ApiError('project_presentation_revision_conflict', 'Order moved', 409);
-    const signal = new AbortController().signal;
-    const workers = vi.fn<Api['workers']>().mockRejectedValueOnce(conflict).mockResolvedValueOnce(result);
-    const presentation = vi.fn<Api['presentation']>().mockResolvedValue(replacement);
-    await expect(verifiedWorkerFirstPage({ workers, presentation }, 1, captured, signal)).resolves.toBe(result);
-    expect(workers.mock.calls).toEqual([
-      [{ limit: 1, presentationRevision: 0 }, signal],
-      [{ limit: 1, presentationRevision: 1 }, signal],
-    ]);
-    workers.mockReset().mockRejectedValueOnce(conflict);
-    presentation.mockResolvedValue({
-      ...replacement,
-      presentation: {
-        ...replacement.presentation,
-        worker_order: ['worker_two', 'worker_one'],
-      },
-    });
-    await expect(verifiedWorkerFirstPage({ workers, presentation }, 1, captured, signal)).rejects.toBe(conflict);
-    expect(workers).toHaveBeenCalledTimes(1);
-  });
-
-  it('recovers a reordered visible worker page after a manual refresh while keeping healthy reads', async () => {
-    const client = new QueryClient({
-      defaultOptions: { queries: { retry: false, staleTime: Infinity } },
-    });
-    const key = ['fc', 'worker_scope', 'instance_one', project.id, ''];
-    const old = {
-      ...initial,
-      presentation: {
-        ...initial.presentation,
-        worker_order: ['worker_one', 'worker_two'],
-      },
-    };
-    const next = {
-      ...fresh,
-      presentation: {
-        ...fresh.presentation,
-        worker_order: ['worker_two', 'worker_one'],
-      },
-    };
-    const oldKey = [...key, 'workers', workerOrderKey(old.presentation), ''];
-    const nextKey = [...key, 'workers', workerOrderKey(next.presentation), ''];
-    const oldPage: Page<Worker> = {
-      items: [{ id: 'worker_one', project_id: project.id, name: 'One' }],
-      has_more: false,
-    };
-    const nextPage: Page<Worker> = {
-      items: [{ id: 'worker_two', project_id: project.id, name: 'Two' }],
-      has_more: false,
-    };
-    const conflict = new ApiError('project_presentation_revision_conflict', 'Worker order changed', 409);
-    const controller = new AbortController();
-    const appearance = vi.fn(),
-      status = vi.fn(),
-      failure = vi.fn();
-    const source = {
-      presentation: vi.fn<Api['presentation']>().mockResolvedValue(next),
-      workers: vi.fn<Api['workers']>().mockImplementation(async (options) => {
-        if (options?.presentationRevision === old.presentation.revision) throw conflict;
-        expect(options?.presentationRevision).toBe(next.presentation.revision);
-        return nextPage;
-      }),
-      watchProjectMetadata: async (
-        snapshot: PresentationSnapshot,
-        callbacks: EventWatchCallbacks<PresentationSnapshot, ProjectMetadataPage>,
-      ) => {
-        expect(snapshot.event_cursor).toBe(next.event_cursor);
-        await callbacks.snapshot(snapshot);
-        callbacks.status('live');
-      },
-    };
-    client.setQueryData(oldKey, oldPage);
-    client.setQueryData([...key, 'jobs', ''], 'old jobs');
-    const unsubscribeWorkers = new QueryObserver(client, {
-      queryKey: oldKey,
-      queryFn: ({ signal }) => verifiedWorkerFirstPage(source, 1, old.presentation, signal),
-    }).subscribe(() => {});
-    const unsubscribeJobs = new QueryObserver(client, {
-      queryKey: [...key, 'jobs', ''],
-      queryFn: async () => 'fresh jobs',
-    }).subscribe(() => {});
-    let retry: ReturnType<typeof startMetadataAttempt> | undefined;
-    const reconnect = vi.fn(() => {
-      expect(client.getQueryData([...key, 'jobs', ''])).toBe('fresh jobs');
-      retry = startMetadataAttempt(source, old, {
-        lifetime: controller.signal,
-        current: () => true,
-        retry: true,
-        appearance,
-        status,
-        failure,
-        refresh: (events, signal, current) =>
-          refreshProjectMetadata(client, key, events, signal, {
-            orderKey: workerOrderKey(current),
-            firstPage: (querySignal) => verifiedWorkerFirstPage(source, 1, current, querySignal),
-          }),
-      });
-    });
-    try {
-      await expect(
-        refreshVisibleProjectData(client, key, workerOrderKey(old.presentation), controller.signal, reconnect),
-      ).rejects.toBe(conflict);
-      expect(reconnect).toHaveBeenCalledTimes(1);
-      await retry!.done;
-      expect(failure).not.toHaveBeenCalled();
-      expect(appearance).toHaveBeenCalledWith(next.presentation);
-      expect(status).toHaveBeenLastCalledWith('live');
-      expect(client.getQueryData(oldKey)).toEqual(oldPage);
-      expect(client.getQueryData(nextKey)).toEqual(nextPage);
-    } finally {
-      controller.abort();
-      retry?.cancel();
-      unsubscribeWorkers();
-      unsubscribeJobs();
-      client.clear();
-    }
-  });
-
-  it.each([
-    'closed after refresh',
-    'reconnecting after refresh',
-    'same order while reconnecting',
-    'still live',
-    'session expired',
-  ] as const)('handles a stale continuation using the current project status: %s', async (outcome) => {
-    const client = new QueryClient({
-      defaultOptions: { queries: { retry: false, staleTime: Infinity } },
-    });
-    const key = ['fc', 'worker_scope', 'instance_one', project.id, ''];
-    const orderKey = workerOrderKey(initial.presentation);
-    const page = [...key, 'workers', orderKey, 'next'];
-    const stale = new ApiError('validation_failed', 'Worker order changed', 400);
-    const expired = new ApiError('unauthorized', 'Session expired', 401);
-    const present = vi.fn(async () => {
-      if (outcome === 'session expired') throw expired;
-      if (outcome === 'same order while reconnecting') return orderKey;
-      return workerOrderKey({
-        ...initial.presentation,
-        worker_order: ['worker_one'],
-      });
-    });
-    const reconnect = vi.fn();
-    let live: LiveStatus = 'live';
-    client.setQueryData(page, { items: [], has_more: false });
-    const unsubscribe = new QueryObserver(client, {
-      queryKey: page,
-      queryFn: async () => {
-        if (outcome === 'reconnecting after refresh' || outcome === 'same order while reconnecting')
-          live = 'reconnecting';
-        else if (outcome !== 'still live') live = 'closed';
-        throw stale;
-      },
-    }).subscribe(() => {});
-    try {
-      const refresh = refreshVisibleProjectData(
-        client,
-        key,
-        orderKey,
-        new AbortController().signal,
-        reconnect,
-        async () => (canRecoverWorkerOrder(live) ? present() : undefined),
-      );
-      await expect(refresh).rejects.toBe(outcome === 'session expired' ? expired : stale);
-      expect(present).toHaveBeenCalledTimes(outcome === 'still live' ? 0 : 1);
-      expect(reconnect).toHaveBeenCalledTimes(
-        outcome === 'closed after refresh' || outcome === 'reconnecting after refresh' ? 1 : 0,
-      );
-    } finally {
-      unsubscribe();
-      client.clear();
-    }
-  });
-
   it('recovers a closed transport only on explicit retry, from a fresh snapshot after refreshing stored queries', async () => {
     vi.stubGlobal('location', { origin: 'https://service.example' });
     const client = new QueryClient({
-      defaultOptions: {
-        queries: { retry: false, staleTime: Infinity, gcTime: Infinity },
-      },
+      defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
     });
     const key = ['fc', 'worker_scope', 'instance_one', project.id, 'worker_one'];
     let mapReads = 0,
@@ -417,10 +118,7 @@ describe('project metadata recovery owner', () => {
       appearance: (value: typeof fresh.presentation) => appearances.push(value.brand_name),
       failure: (error: unknown) => failures.push(error),
     };
-    const first = startMetadataAttempt(api, initial, {
-      ...owner,
-      retry: false,
-    });
+    const first = startMetadataAttempt(api, initial, { ...owner, retry: false });
     let retry: ReturnType<typeof startMetadataAttempt> | undefined;
     try {
       await first.done;
@@ -435,7 +133,10 @@ describe('project metadata recovery owner', () => {
       timeline.length = 0;
       retry = startMetadataAttempt(api, initial, { ...owner, retry: true });
       await vi.waitFor(() => expect(states.at(-1)).toBe('live'));
-      expect(timeline).toEqual(['snapshot', 'query', 'stream:fresh_cursor']);
+      await retry.idle();
+      // The post-snapshot refresh runs beside the stream rather than gating it.
+      expect(timeline[0]).toBe('snapshot');
+      expect([...timeline].sort()).toEqual(['query', 'snapshot', 'stream:fresh_cursor']);
       expect(states.at(-1)).toBe('live');
       expect(appearances.at(-1)).toBe('Fresh brand');
       expect(client.getQueryData([...key, 'map'])).toBe('map 1');
@@ -445,11 +146,7 @@ describe('project metadata recovery owner', () => {
       expect(opens).toBe(2);
       expect(streamSignal?.aborted).toBe(false);
       snapshot = {
-        presentation: {
-          ...fresh.presentation,
-          revision: 2,
-          brand_name: 'Live brand',
-        },
+        presentation: { ...fresh.presentation, revision: 2, brand_name: 'Live brand' },
         event_cursor: 'live_cursor',
       };
       output!.enqueue(
@@ -462,12 +159,7 @@ describe('project metadata recovery owner', () => {
                 revision: 2,
                 event_cursor: 'brand_cursor',
               },
-              {
-                event_type: 'map.entry_updated',
-                resource_id: 'entry_one',
-                revision: 2,
-                event_cursor: 'live_cursor',
-              },
+              { event_type: 'map.entry_updated', resource_id: 'entry_one', revision: 2, event_cursor: 'live_cursor' },
             ],
             event_cursor: 'live_cursor',
             has_more: false,
@@ -475,6 +167,7 @@ describe('project metadata recovery owner', () => {
         ),
       );
       await vi.waitFor(() => expect(appearances.at(-1)).toBe('Live brand'));
+      await retry.idle();
       expect(presentationReads).toBe(2);
       expect(appearances.at(-1)).toBe('Live brand');
       expect(mapReads).toBe(2);
@@ -489,697 +182,6 @@ describe('project metadata recovery owner', () => {
     }
     expect(streamSignal?.aborted).toBe(true);
   });
-
-  it('refreshes the active worker first page at the fresh revision on same-order reconnect', async () => {
-    const client = new QueryClient({
-      defaultOptions: { queries: { retry: false, staleTime: Infinity } },
-    });
-    const key = ['fc', 'worker_scope', 'instance_one', project.id, 'worker_one'];
-    const order = ['worker_one', 'worker_two'];
-    const old = {
-      ...initial,
-      presentation: { ...initial.presentation, worker_order: order },
-    };
-    const next = {
-      ...fresh,
-      presentation: { ...fresh.presentation, worker_order: order },
-    };
-    const pageKey = [...key, 'workers', workerOrderKey(old.presentation), ''];
-    const oldPage: Page<Worker> = {
-      items: [{ id: 'worker_one', project_id: project.id, name: 'Old name' }],
-      has_more: false,
-    };
-    const newPage: Page<Worker> = {
-      items: [{ id: 'worker_one', project_id: project.id, name: 'New name' }],
-      has_more: false,
-    };
-    const presentation = vi.fn<Api['presentation']>().mockResolvedValue(next);
-    const workers = vi.fn<Api['workers']>().mockResolvedValue(newPage);
-    const api = { presentation, workers };
-    const oldRead = vi.fn(({ signal }: { signal: AbortSignal }) =>
-      verifiedWorkerFirstPage(api, 1, old.presentation, signal),
-    );
-    client.setQueryData(pageKey, oldPage);
-    const unsubscribe = new QueryObserver(client, {
-      queryKey: pageKey,
-      queryFn: oldRead,
-    }).subscribe(() => {});
-    const appearance = vi.fn(),
-      status = vi.fn(),
-      failure = vi.fn();
-    const source = {
-      ...api,
-      watchProjectMetadata: async (
-        snapshot: PresentationSnapshot,
-        callbacks: EventWatchCallbacks<PresentationSnapshot, ProjectMetadataPage>,
-      ) => {
-        expect(snapshot.event_cursor).toBe(next.event_cursor);
-        await callbacks.snapshot(snapshot);
-        expect(client.getQueryData(pageKey)).toEqual(newPage);
-        callbacks.status('live');
-      },
-    };
-    const attempt = startMetadataAttempt(source, old, {
-      lifetime: new AbortController().signal,
-      current: () => true,
-      retry: true,
-      appearance,
-      status,
-      failure,
-      refresh: (events, signal, current) =>
-        refreshProjectMetadata(client, key, events, signal, {
-          orderKey: workerOrderKey(current),
-          firstPage: (querySignal) => verifiedWorkerFirstPage(api, 1, current, querySignal),
-        }),
-    });
-    try {
-      await attempt.done;
-      expect(oldRead).not.toHaveBeenCalled();
-      expect(presentation).toHaveBeenCalledOnce();
-      expect(workers.mock.calls.map(([options]) => options)).toEqual([
-        { limit: 1, presentationRevision: next.presentation.revision },
-      ]);
-      expect(client.getQueryData(pageKey)).toEqual(newPage);
-      expect(appearance).toHaveBeenCalledWith(next.presentation);
-      expect(status).toHaveBeenLastCalledWith('live');
-      expect(failure).not.toHaveBeenCalled();
-    } finally {
-      attempt.cancel();
-      unsubscribe();
-      client.clear();
-    }
-  });
-
-  it('recovers a reordered worker list without reading its old continuation', async () => {
-    const client = new QueryClient({
-      defaultOptions: { queries: { retry: false, staleTime: Infinity } },
-    });
-    const key = ['fc', 'worker_scope', 'instance_one', project.id, 'worker_one'];
-    const old = {
-      ...initial,
-      presentation: {
-        ...initial.presentation,
-        worker_order: ['worker_one', 'worker_two'],
-      },
-    };
-    const next = {
-      ...fresh,
-      presentation: {
-        ...fresh.presentation,
-        worker_order: ['worker_two', 'worker_one'],
-      },
-    };
-    const oldPage = [...key, 'workers', workerOrderKey(old.presentation), 'page_two'];
-    const currentPage = [...key, 'workers', workerOrderKey(next.presentation), ''];
-    const page: Page<Worker> = {
-      items: [{ id: 'worker_two', project_id: project.id, name: 'Worker Two' }],
-      has_more: false,
-    };
-    client.setQueryData(oldPage, {
-      items: [{ id: 'worker_one', project_id: project.id, name: 'Worker One' }],
-      has_more: false,
-    });
-    const obsoleteRead = vi.fn(async () => page);
-    const unsubscribe = new QueryObserver(client, {
-      queryKey: oldPage,
-      queryFn: obsoleteRead,
-    }).subscribe(() => {});
-    let finishPage!: (value: Page<Worker>) => void;
-    const firstPage = vi.fn(
-      () =>
-        new Promise<Page<Worker>>((resolve) => {
-          finishPage = resolve;
-        }),
-    );
-    const appearance = vi.fn(),
-      status = vi.fn(),
-      failure = vi.fn();
-    const completedSnapshot = vi.fn();
-    const source = {
-      presentation: async () => next,
-      watchProjectMetadata: async (
-        snapshot: PresentationSnapshot,
-        callbacks: EventWatchCallbacks<PresentationSnapshot, ProjectMetadataPage>,
-      ) => {
-        await callbacks.snapshot(snapshot);
-        completedSnapshot(snapshot.event_cursor);
-        callbacks.status('live');
-      },
-    };
-    const attempt = startMetadataAttempt(source, old, {
-      lifetime: new AbortController().signal,
-      current: () => true,
-      retry: true,
-      appearance,
-      status,
-      failure,
-      refresh: (events, signal, presentation) =>
-        refreshProjectMetadata(client, key, events, signal, {
-          orderKey: workerOrderKey(presentation),
-          firstPage,
-        }),
-    });
-    try {
-      await vi.waitFor(() => expect(firstPage).toHaveBeenCalledOnce());
-      expect(obsoleteRead).not.toHaveBeenCalled();
-      expect(appearance).not.toHaveBeenCalled();
-      expect(completedSnapshot).not.toHaveBeenCalled();
-      finishPage(page);
-      await attempt.done;
-      expect(client.getQueryData(currentPage)).toEqual(page);
-      expect(appearance).toHaveBeenCalledWith(next.presentation);
-      expect(completedSnapshot).toHaveBeenCalledWith(next.event_cursor);
-      expect(status).toHaveBeenLastCalledWith('live');
-      expect(failure).not.toHaveBeenCalled();
-    } finally {
-      attempt.cancel();
-      unsubscribe();
-      client.clear();
-    }
-  });
-
-  it.each(['unchanged', 'reordered', 'reordered-with-first-conflict', 'restored'] as const)(
-    'keeps a worker metadata frame live: %s',
-    async (change) => {
-      const reordered = change.startsWith('reordered');
-      const client = new QueryClient({
-        defaultOptions: { queries: { retry: false, staleTime: Infinity } },
-      });
-      const key = ['fc', 'worker_scope', 'instance_one', project.id, 'worker_one'];
-      const old = {
-        ...initial,
-        presentation: {
-          ...initial.presentation,
-          worker_order: ['worker_one', 'worker_two'],
-        },
-      };
-      const next = {
-        ...fresh,
-        presentation: {
-          ...fresh.presentation,
-          worker_order: reordered ? ['worker_two', 'worker_one'] : old.presentation.worker_order,
-        },
-      };
-      const originalFirst: Page<Worker> = {
-        items: [],
-        has_more: true,
-        cursor: 'next_worker_page',
-      };
-      const oldPage = [...key, 'workers', workerOrderKey(old.presentation), originalFirst.cursor];
-      const nextPage = [...key, 'workers', workerOrderKey(next.presentation), ''];
-      const replacement: Page<Worker> = {
-        items: [{ id: 'worker_two', project_id: project.id, name: 'Worker Two' }],
-        has_more: false,
-      };
-      const timeline: string[] = [];
-      client.setQueryData(oldPage, { items: [], has_more: false });
-      let continuationReads = 0;
-      const unsubscribe = new QueryObserver(client, {
-        queryKey: oldPage,
-        queryFn: async () => {
-          timeline.push('old continuation');
-          continuationReads++;
-          if (reordered || (change === 'restored' && continuationReads === 1))
-            throw new ApiError('validation_failed', 'The service request failed (validation_failed).', 400);
-          return replacement;
-        },
-      }).subscribe(() => {});
-      let unsubscribeFirst = () => {};
-      if (change === 'reordered-with-first-conflict') {
-        const oldFirst = [...key, 'workers', workerOrderKey(old.presentation), ''];
-        const read = async () => {
-          throw new ApiError('project_presentation_revision_conflict', 'Order changed', 409);
-        };
-        client.setQueryData(oldFirst, originalFirst);
-        await expect(client.fetchQuery({ queryKey: oldFirst, queryFn: read, staleTime: 0 })).rejects.toMatchObject({
-          status: 409,
-        });
-        unsubscribeFirst = new QueryObserver(client, {
-          queryKey: oldFirst,
-          queryFn: read,
-          refetchOnMount: false,
-        }).subscribe(() => {});
-      }
-      const presentation = vi.fn(async () => {
-        timeline.push('current presentation');
-        return next;
-      });
-      const firstPage = vi.fn(async () => {
-        timeline.push('new first page');
-        return replacement;
-      });
-      const failure = vi.fn(),
-        status = vi.fn(),
-        watermark = vi.fn();
-      const source = {
-        presentation,
-        watchProjectMetadata: async (
-          snapshot: PresentationSnapshot,
-          callbacks: EventWatchCallbacks<PresentationSnapshot, ProjectMetadataPage>,
-        ) => {
-          await callbacks.snapshot(snapshot);
-          callbacks.status('live');
-          await callbacks.events({
-            items: [
-              {
-                event_type: 'workers.created',
-                resource_id: 'worker_three',
-                revision: 1,
-                event_cursor: 'worker_frame',
-              },
-            ],
-            event_cursor: 'worker_frame',
-            has_more: false,
-          });
-          timeline.push('worker frame advanced');
-          watermark('worker_frame');
-        },
-      };
-      const attempt = startMetadataAttempt(source, old, {
-        lifetime: new AbortController().signal,
-        current: () => true,
-        retry: false,
-        status,
-        failure,
-        appearance: (value) => timeline.push(value === old.presentation ? 'old appearance' : 'new appearance'),
-        refresh: (events, signal, appearance) =>
-          refreshProjectMetadata(client, key, events, signal, {
-            orderKey: workerOrderKey(appearance),
-            firstPage,
-          }),
-      });
-      try {
-        await attempt.done;
-        expect(client.getQueryData(reordered ? nextPage : oldPage)).toEqual(replacement);
-        expect(timeline).toEqual(
-          reordered
-            ? [
-                'old appearance',
-                'old continuation',
-                'current presentation',
-                'new first page',
-                'new appearance',
-                'worker frame advanced',
-              ]
-            : change === 'restored'
-              ? [
-                  'old appearance',
-                  'old continuation',
-                  'current presentation',
-                  'old continuation',
-                  'new appearance',
-                  'worker frame advanced',
-                ]
-              : ['old appearance', 'old continuation', 'worker frame advanced'],
-        );
-        expect(watermark).toHaveBeenCalledWith('worker_frame');
-        expect(status).toHaveBeenLastCalledWith('live');
-        expect(failure).not.toHaveBeenCalled();
-      } finally {
-        attempt.cancel();
-        unsubscribe();
-        unsubscribeFirst();
-        client.clear();
-      }
-    },
-  );
-
-  it('applies the same frame after two ordinary worker-order revisions change during refresh', async () => {
-    const revisions = [0, 1, 2].map((revision) => ({
-      ...initial,
-      presentation: {
-        ...initial.presentation,
-        revision,
-        worker_order: [`worker_${revision}`],
-      },
-    }));
-    const frame: ProjectMetadataPage = {
-      items: [
-        {
-          event_type: 'workers.created',
-          resource_id: 'worker_new',
-          revision: 1,
-          event_cursor: 'worker_frame',
-        },
-      ],
-      event_cursor: 'worker_frame',
-      has_more: false,
-    };
-    const conflict = new WorkerOrderRefreshMismatch(
-      new ApiError('project_presentation_revision_conflict', 'Order moved', 409),
-    );
-    const read = vi.fn<Api['presentation']>().mockResolvedValueOnce(revisions[1]).mockResolvedValueOnce(revisions[2]);
-    const timeline: string[] = [];
-    const failure = vi.fn();
-    const attempt = startMetadataAttempt(
-      {
-        presentation: read,
-        watchProjectMetadata: async (snapshot, callbacks) => {
-          await callbacks.snapshot(snapshot);
-          await callbacks.events(frame);
-          timeline.push('acknowledged');
-        },
-      },
-      revisions[0],
-      {
-        lifetime: new AbortController().signal,
-        current: () => true,
-        retry: false,
-        appearance: (value) => timeline.push(`appearance:${value.revision}`),
-        refresh: async (page, signal, candidate) => {
-          expect(page).toBe(frame);
-          expect(signal.aborted).toBe(false);
-          timeline.push(`refresh:${candidate.revision}`);
-          if (candidate.revision < 2) throw conflict;
-        },
-        status: vi.fn(),
-        failure,
-      },
-    );
-    try {
-      await attempt.done;
-      expect(timeline).toEqual(['appearance:0', 'refresh:0', 'refresh:1', 'refresh:2', 'appearance:2', 'acknowledged']);
-      expect(read).toHaveBeenCalledTimes(2);
-      expect(failure).not.toHaveBeenCalled();
-    } finally {
-      attempt.cancel();
-    }
-  });
-
-  it('replaces a pending first-page read on a same-order presentation frame', async () => {
-    const client = new QueryClient({
-      defaultOptions: { queries: { retry: false, staleTime: Infinity } },
-    });
-    const key = ['fc', 'scope', 'instance_one', project.id, ''];
-    const orderKey = workerOrderKey(initial.presentation);
-    const firstKey = [...key, 'workers', orderKey, ''];
-    const nextKey = [...key, 'workers', orderKey, 'next'];
-    const result: Page<Worker> = { items: [], has_more: false };
-    const oldRead = vi.fn(
-      ({ signal }: { signal: AbortSignal }) =>
-        new Promise<Page<Worker>>((_, reject) => {
-          signal.addEventListener('abort', () => reject(new ApiError('cancelled', 'Replaced first page')), {
-            once: true,
-          });
-        }),
-    );
-    const replacement = vi.fn(async () => result);
-    const continuation = vi.fn(async () => result);
-    client.setQueryData(nextKey, result);
-    const first = new QueryObserver(client, {
-      queryKey: firstKey,
-      queryFn: oldRead,
-    }).subscribe(() => {});
-    const next = new QueryObserver(client, {
-      queryKey: nextKey,
-      queryFn: continuation,
-    }).subscribe(() => {});
-    try {
-      expect(oldRead).toHaveBeenCalledOnce();
-      await refreshProjectMetadata(
-        client,
-        key,
-        {
-          items: [
-            {
-              event_type: 'project.presentation_changed',
-              resource_id: project.id,
-              revision: 1,
-              event_cursor: 'next',
-            },
-          ],
-          event_cursor: 'next',
-          has_more: false,
-        },
-        new AbortController().signal,
-        { orderKey, firstPage: replacement },
-      );
-      expect(client.getQueryData(firstKey)).toEqual(result);
-      expect(replacement).toHaveBeenCalledOnce();
-      expect(continuation).not.toHaveBeenCalled();
-    } finally {
-      first();
-      next();
-      client.clear();
-    }
-  });
-
-  it.each(['workers.retired', 'workers.renamed'] as const)(
-    'refreshes an inactive order only when its worker page is visited again (%s)',
-    async (event_type) => {
-      const client = new QueryClient({
-        defaultOptions: { queries: { retry: false, staleTime: Infinity } },
-      });
-      const key = ['fc', 'worker_scope', 'instance_one', project.id, 'worker_one'];
-      const orderA = '["worker_one","worker_two"]',
-        orderB = '["worker_two","worker_one"]';
-      const pageA = [...key, 'workers', orderA, 'page_two'];
-      const oldPage: Page<Worker> = {
-        items: [{ id: 'worker_one', project_id: project.id, name: 'Worker One' }],
-        has_more: false,
-      };
-      const freshPage: Page<Worker> = {
-        items: event_type === 'workers.renamed' ? [{ ...oldPage.items[0], name: 'Renamed Worker' }] : [],
-        has_more: false,
-      };
-      const readA = vi.fn(async () => freshPage);
-      client.setQueryData(pageA, oldPage);
-      const unsubscribe = new QueryObserver(client, {
-        queryKey: pageA,
-        queryFn: readA,
-      }).subscribe(() => {});
-      unsubscribe();
-      await refreshProjectMetadata(
-        client,
-        key,
-        {
-          items: [
-            {
-              event_type,
-              resource_id: 'worker_one',
-              revision: 2,
-              event_cursor: 'next',
-            },
-          ],
-          event_cursor: 'next',
-          has_more: false,
-        },
-        new AbortController().signal,
-        { orderKey: orderB, firstPage: vi.fn() },
-      );
-      expect(client.getQueryState(pageA)?.isInvalidated).toBe(true);
-      expect(readA).not.toHaveBeenCalled();
-      expect(
-        await client.fetchQuery({
-          queryKey: pageA,
-          queryFn: readA,
-          staleTime: Infinity,
-        }),
-      ).toEqual(freshPage);
-      expect(readA).toHaveBeenCalledOnce();
-      client.clear();
-    },
-  );
-
-  it.each([false, true])(
-    'preserves batch failure authority across worker-scope replacement (access failure: %s)',
-    async (accessFailure) => {
-      const client = new QueryClient({
-        defaultOptions: { queries: { retry: false, staleTime: Infinity } },
-      });
-      const key = ['fc', 'scope', 'instance_one', project.id, 'worker_one'];
-      const nextKey = ['fc', 'next_scope', 'instance_one', project.id, 'worker_two'];
-      const orderKey = workerOrderKey(initial.presentation);
-      const first = [...key, 'workers', orderKey, 'earlier'];
-      const second = [...key, 'workers', orderKey, 'later'];
-      const next = [...nextKey, 'workers', orderKey, 'next'];
-      const page: Page<Worker> = { items: [], has_more: false };
-      let scope = new AbortController();
-      let viewKey = key;
-      const firstPage = vi.fn(async () => page);
-      const access = new ApiError('forbidden', 'Read unavailable', 403);
-      const oldFailure = accessFailure ? access : new ApiError('validation_failed', 'Order changed', 400);
-      const pending = vi.fn(
-        ({ signal }: { signal: AbortSignal }) =>
-          new Promise<Page<Worker>>((_, reject) => {
-            signal.addEventListener('abort', () => reject(new ApiError('cancelled', 'Selection changed')), {
-              once: true,
-            });
-          }),
-      );
-      const nextRead = vi.fn(async () => page);
-      for (const k of [first, second, next]) client.setQueryData(k, page);
-      const observers = [
-        new QueryObserver(client, {
-          queryKey: first,
-          queryFn: async () => {
-            throw oldFailure;
-          },
-        }).subscribe(() => {}),
-        new QueryObserver(client, {
-          queryKey: second,
-          queryFn: pending,
-        }).subscribe(() => {}),
-        new QueryObserver(client, {
-          queryKey: next,
-          queryFn: nextRead,
-        }).subscribe(() => {}),
-      ];
-      const result = refreshMetadataView(
-        client,
-        () => ({
-          key: viewKey,
-          signal: scope.signal,
-          workers: { orderKey, firstPage },
-        }),
-        {
-          items: [
-            {
-              event_type: 'workers.created',
-              resource_id: 'worker_three',
-              revision: 1,
-              event_cursor: 'next',
-            },
-          ],
-          event_cursor: 'next',
-          has_more: false,
-        },
-        new AbortController().signal,
-      );
-      const completion = accessFailure ? expect(result).rejects.toBe(access) : expect(result).resolves.toBeUndefined();
-      try {
-        await vi.waitFor(() => {
-          expect(client.getQueryState(first)?.error).toBe(oldFailure);
-          expect(pending).toHaveBeenCalledOnce();
-        });
-        scope.abort();
-        void client.cancelQueries({ queryKey: key });
-        client.removeQueries({ queryKey: key });
-        scope = new AbortController();
-        viewKey = nextKey;
-        await completion;
-        expect(nextRead).toHaveBeenCalledTimes(accessFailure ? 0 : 1);
-      } finally {
-        observers.forEach((unsubscribe) => unsubscribe());
-        client.clear();
-      }
-    },
-  );
-
-  it.each([false, true])(
-    'keeps metadata live when selection supersedes order replacement (before read: %s)',
-    async (beforeRead) => {
-      const client = new QueryClient({
-        defaultOptions: { queries: { retry: false, staleTime: Infinity } },
-      });
-      const key = ['fc', 'worker_scope', 'instance_one', project.id, 'worker_one'];
-      const nextKey = ['fc', 'next_worker_scope', 'instance_one', project.id, 'worker_two'];
-      const old = {
-        ...initial,
-        presentation: {
-          ...initial.presentation,
-          worker_order: ['worker_one', 'worker_two'],
-        },
-      };
-      const next = {
-        ...fresh,
-        presentation: {
-          ...fresh.presentation,
-          worker_order: ['worker_two', 'worker_one'],
-        },
-      };
-      const oldOrder = workerOrderKey(old.presentation),
-        newOrder = workerOrderKey(next.presentation);
-      const oldPage = [...key, 'workers', oldOrder, ''];
-      const newScopeOldPage = [...nextKey, 'workers', oldOrder, ''];
-      const page: Page<Worker> = {
-        items: [{ id: 'worker_two', project_id: project.id, name: 'Worker Two' }],
-        has_more: false,
-      };
-      const oldRead = vi.fn(() => new Promise<Page<Worker>>(() => {}));
-      const newRead = vi.fn(async () => page);
-      const scope = new AbortController();
-      let view = {
-        key,
-        signal: scope.signal,
-        workers: { orderKey: newOrder, firstPage: oldRead },
-      };
-      client.setQueryData(oldPage, page);
-      const unsubscribe = new QueryObserver(client, {
-        queryKey: oldPage,
-        queryFn: newRead,
-      }).subscribe(() => {});
-      const appearance = vi.fn(),
-        status = vi.fn(),
-        failure = vi.fn(),
-        watermark = vi.fn();
-      const source = {
-        presentation: async () => next,
-        watchProjectMetadata: async (
-          snapshot: PresentationSnapshot,
-          callbacks: EventWatchCallbacks<PresentationSnapshot, ProjectMetadataPage>,
-        ) => {
-          await callbacks.snapshot(snapshot);
-          watermark(snapshot.event_cursor);
-          callbacks.status('live');
-        },
-      };
-      let allowCancellation!: () => void;
-      const initialCancellation = new Promise<void>((resolve) => {
-        allowCancellation = resolve;
-      });
-      const cancel = client.cancelQueries.bind(client);
-      const cancellation =
-        beforeRead &&
-        vi.spyOn(client, 'cancelQueries').mockImplementationOnce(async (...args) => {
-          await cancel(...args);
-          await initialCancellation;
-        });
-      const attempt = startMetadataAttempt(source, old, {
-        lifetime: new AbortController().signal,
-        current: () => true,
-        retry: true,
-        appearance,
-        status,
-        failure,
-        refresh: (events, signal) => refreshMetadataView(client, () => view, events, signal),
-      });
-      let unsubscribeNew = () => {};
-      try {
-        if (cancellation) await vi.waitFor(() => expect(cancellation).toHaveBeenCalled());
-        else await vi.waitFor(() => expect(oldRead).toHaveBeenCalledOnce());
-        expect(watermark).not.toHaveBeenCalled();
-        scope.abort();
-        void client.cancelQueries({ queryKey: key });
-        client.removeQueries({ queryKey: key });
-        client.setQueryData(newScopeOldPage, page);
-        unsubscribeNew = new QueryObserver(client, {
-          queryKey: newScopeOldPage,
-          queryFn: newRead,
-        }).subscribe(() => {});
-        view = {
-          key: nextKey,
-          signal: new AbortController().signal,
-          workers: { orderKey: newOrder, firstPage: newRead },
-        };
-        allowCancellation();
-        await attempt.done;
-        expect(oldRead).toHaveBeenCalledTimes(beforeRead ? 0 : 1);
-        expect(newRead).toHaveBeenCalledOnce();
-        expect(client.getQueryData([...nextKey, 'workers', newOrder, ''])).toEqual(page);
-        expect(appearance).toHaveBeenCalledWith(next.presentation);
-        expect(watermark).toHaveBeenCalledWith(next.event_cursor);
-        expect(status).toHaveBeenLastCalledWith('live');
-        expect(failure).not.toHaveBeenCalled();
-      } finally {
-        allowCancellation();
-        attempt.cancel();
-        unsubscribe();
-        unsubscribeNew();
-        client.clear();
-      }
-    },
-  );
 
   it('keeps a failed fresh read closed and retryable without opening a stale watermark', async () => {
     vi.stubGlobal('location', { origin: 'https://service.example' });
@@ -1266,11 +268,7 @@ describe('project metadata recovery owner', () => {
       newStatus = vi.fn();
     const next = {
       ...fresh,
-      presentation: {
-        ...fresh.presentation,
-        project_id: currentProject,
-        brand_name: 'Other project',
-      },
+      presentation: { ...fresh.presentation, project_id: currentProject, brand_name: 'Other project' },
     };
     const sourceTwo = {
       presentation: vi.fn(),
@@ -1373,141 +371,229 @@ describe('project metadata recovery owner', () => {
     expect(failure).not.toHaveBeenCalled();
   });
 
-  it('reads one presentation for a burst in a page and applies the complete page before advancing', async () => {
-    const page: ProjectMetadataPage = {
-      items: [1, 2].map((revision) => ({
-        event_type: 'project.presentation_changed' as const,
-        resource_id: project.id,
-        revision,
-        event_cursor: 'frame_' + revision,
-      })),
-      event_cursor: 'frame_2',
-      has_more: false,
-    };
-    const latest = {
-      ...fresh,
-      presentation: { ...fresh.presentation, revision: 2 },
-    };
-    const presentation = vi.fn(async () => latest);
-    const applied: string[] = [];
-    const failure = vi.fn();
-    const attempt = startMetadataAttempt(
-      {
-        presentation,
-        watchProjectMetadata: async (snapshot, callbacks) => {
-          await callbacks.snapshot(snapshot);
-          await callbacks.events(page);
-          applied.push('cursor');
-        },
+  it('keeps the feed live when a view refresh fails and merges a backlog into one refresh', async () => {
+    let callbacks!: EventWatchCallbacks<PresentationSnapshot, ProjectMetadataPage>;
+    const source = {
+      presentation: vi.fn(),
+      watchProjectMetadata: async (
+        _initial: PresentationSnapshot,
+        selected: EventWatchCallbacks<PresentationSnapshot, ProjectMetadataPage>,
+        signal: AbortSignal,
+      ) => {
+        callbacks = selected;
+        await selected.snapshot(initial);
+        selected.status('live');
+        await new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve(), { once: true }));
       },
-      initial,
-      {
-        lifetime: new AbortController().signal,
-        current: () => true,
-        retry: false,
-        appearance: (value) => applied.push('appearance_' + value.revision),
-        refresh: async (events, _signal, value) => {
-          expect(events).toEqual(page);
-          await Promise.resolve();
-          applied.push('refresh_' + value.revision);
-        },
-        status: vi.fn(),
-        failure,
-      },
-    );
+    };
+    const oversized = Object.assign(new Error('too large'), { code: 'response_too_large' });
+    const refresh = vi.fn(async (_page: ProjectMetadataPage | undefined) => {
+      throw oversized;
+    });
+    const status = vi.fn(),
+      failure = vi.fn(),
+      lifetime = new AbortController();
+    const attempt = startMetadataAttempt(source, initial, {
+      retry: false,
+      lifetime: lifetime.signal,
+      current: () => true,
+      refresh,
+      appearance: vi.fn(),
+      status,
+      failure,
+    });
+    await flush();
+    const item = (id: string, cursor: string) => ({
+      event_type: 'job.updated' as const,
+      resource_id: id,
+      revision: 1,
+      event_cursor: cursor,
+    });
+    // Event delivery returns at once, so the stream can advance its cursor.
+    expect(callbacks.events({ items: [item('job_one', 'a')], event_cursor: 'a', has_more: true })).toBeUndefined();
+    callbacks.events({ items: [item('job_two', 'b'), item('job_one', 'c')], event_cursor: 'c', has_more: false });
+    await attempt.idle();
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(refresh.mock.calls[0][0]?.items.map((value) => value.resource_id)).toEqual(['job_one', 'job_two']);
+    expect(failure).toHaveBeenCalledWith(oversized);
+    expect(status).toHaveBeenLastCalledWith('live');
+    expect(status).not.toHaveBeenCalledWith('closed');
+    lifetime.abort();
     await attempt.done;
-    expect(failure).not.toHaveBeenCalled();
-    expect(presentation).toHaveBeenCalledTimes(1);
-    expect(applied).toEqual(['appearance_0', 'refresh_2', 'appearance_2', 'cursor']);
   });
 });
 
-it('refreshes scoped repository metadata on initial and replacement snapshots and follow events', async () => {
-  const renamed = { ...project, repository: 'new-owner/new-name' };
-  const currentRepository = vi.fn<Api['projectMetadata']>().mockResolvedValueOnce(project).mockResolvedValue(renamed);
-  const apply = vi.fn(),
-    refresh = vi.fn();
-  let callbacks!: EventWatchCallbacks<PresentationSnapshot, ProjectMetadataPage>;
-  const watch = vi.fn<Api['watchProjectMetadata']>().mockImplementation(async (_snapshot, owner) => {
-    callbacks = owner;
+describe('owned metadata refresh boundaries', () => {
+  const page: ProjectMetadataPage = {
+    items: [{ event_type: 'map.entry_updated', resource_id: 'entry_one', revision: 1, event_cursor: 'new_cursor' }],
+    event_cursor: 'new_cursor',
+    has_more: false,
+  };
+
+  it('reopens only the editorial first page rather than replay a retained continuation', async () => {
+    const client = new QueryClient();
+    const key = ['fc', 'owner', 'instance_one', project.id, 'worker_one'];
+    const queryKey = [...key, 'map-editorial'];
+    client.setQueryData(queryKey, {
+      pages: [{ cursor: 'old' }, { cursor: 'old_later' }],
+      pageParams: [undefined, 'old'],
+    });
+    const reads = vi.fn(async (_page: string | undefined) => ({ cursor: 'new' }));
+    const observer = new InfiniteQueryObserver(client, {
+      queryKey,
+      queryFn: ({ pageParam }) => reads(pageParam),
+      initialPageParam: undefined as string | undefined,
+      getNextPageParam: (current) => current.cursor,
+      staleTime: Infinity,
+    });
+    const stop = observer.subscribe(() => {});
+    try {
+      await refreshProjectMetadata(client, key, page, new AbortController().signal);
+      expect(reads.mock.calls).toEqual([[undefined]]);
+      expect(client.getQueryData(queryKey)).toEqual({ pages: [{ cursor: 'new' }], pageParams: [undefined] });
+    } finally {
+      stop();
+      client.clear();
+    }
   });
-  const lifetime = new AbortController();
+
+  it.each(['feed', 'session'] as const)(
+    'preserves the entire prefix until an exact first page succeeds: %s',
+    async (owner) => {
+      const client = new QueryClient();
+      const key = ['fc', 'owner', 'instance_one', project.id, 'worker_one'];
+      const queryKey = [...key, 'map-editorial'];
+      const retained = { pages: [{ cursor: 'old' }, { cursor: 'old_later' }], pageParams: [undefined, 'old'] };
+      client.setQueryData(queryKey, retained);
+      const readError = new Error('Synthetic editorial read failed');
+      let available = false;
+      const reads = vi.fn(async (_page: string | undefined) => {
+        if (!available) throw readError;
+        return { cursor: 'fresh' };
+      });
+      const observer = new InfiniteQueryObserver(client, {
+        queryKey,
+        queryFn: ({ pageParam }) => reads(pageParam),
+        initialPageParam: undefined as string | undefined,
+        getNextPageParam: (current) => current.cursor,
+        staleTime: Infinity,
+      });
+      const stop = observer.subscribe(() => {});
+      const signal = new AbortController().signal;
+      try {
+        const result =
+          owner === 'feed'
+            ? refreshProjectMetadata(client, key, page, signal)
+            : refreshSessionProjectQueries(client, key, signal);
+        await expect(result).rejects.toBe(readError);
+        expect(reads.mock.calls).toEqual([[undefined]]);
+        expect(client.getQueryData(queryKey)).toEqual(retained);
+        expect(isMetadataEditorialStale(client, key)).toBe(true);
+
+        available = true;
+        await refreshMetadataEditorial(client, key, signal);
+        expect(reads.mock.calls).toEqual([[undefined], [undefined]]);
+        expect(client.getQueryData(queryKey)).toEqual({ pages: [{ cursor: 'fresh' }], pageParams: [undefined] });
+        expect(isMetadataEditorialStale(client, key)).toBe(false);
+      } finally {
+        stop();
+        client.clear();
+      }
+    },
+  );
+
+  it('applies a coalesced event to the new worker view when the old owner is cancelled', async () => {
+    const client = new QueryClient();
+    const before = new AbortController();
+    const after = new AbortController();
+    const oldKey = ['fc', 'old', 'instance_one', project.id, 'worker_one'];
+    const newKey = ['fc', 'new', 'instance_one', project.id, 'worker_two'];
+    let view = { key: oldKey, signal: before.signal };
+    const filter = vi.spyOn(client, 'cancelQueries').mockImplementationOnce(async () => {
+      before.abort();
+      view = { key: newKey, signal: after.signal };
+    });
+    try {
+      await refreshOwnedMetadataView(client, () => view, page, new AbortController().signal);
+      expect(filter.mock.calls.map(([value]) => value?.queryKey)).toEqual([
+        [...oldKey, 'map-editorial'],
+        [...newKey, 'map-editorial'],
+        [...newKey, 'map-overview'],
+        [...newKey, 'map'],
+        [...newKey, 'map-entry', 'entry_one'],
+        [...newKey, 'map-history', 'entry_one'],
+        [...newKey, 'job-workstream'],
+      ]);
+    } finally {
+      client.clear();
+    }
+  });
+});
+
+it('refreshes the exact repository on snapshots and follow events without accepting late or foreign reads', async () => {
+  const renamed = { ...project, repository: 'new-owner/new-name' };
+  let late!: (value: typeof project) => void;
+  const currentRepository = vi
+    .fn<Api['projectMetadata']>()
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          late = resolve;
+        }),
+    )
+    .mockResolvedValueOnce(renamed)
+    .mockResolvedValueOnce({ ...renamed, github_repository_id: 9 })
+    .mockResolvedValueOnce(renamed);
+  const apply = vi.fn(),
+    failure = vi.fn();
+  let callbacks!: EventWatchCallbacks<PresentationSnapshot, ProjectMetadataPage>;
   const source = {
     presentation: vi.fn<Api['presentation']>(),
-    watchProjectMetadata: watch,
+    watchProjectMetadata: vi.fn<Api['watchProjectMetadata']>().mockImplementation(async (_snapshot, owner) => {
+      callbacks = owner;
+    }),
     projectMetadata: currentRepository,
   };
+  const lifetime = new AbortController();
   const attempt = startMetadataAttempt(source, initial, {
     retry: false,
     lifetime: lifetime.signal,
     current: () => true,
     appearance: vi.fn(),
-    refresh,
-    refreshProject: (signal) => refreshRepositoryName(source, project, signal, () => true, apply),
+    refresh: vi.fn(),
+    refreshProject: (signal, current) => refreshRepositoryName(source, project, signal, current, apply),
     status: vi.fn(),
-    failure: vi.fn(),
+    failure,
   });
   await attempt.done;
-  await callbacks.snapshot(initial);
-  expect(apply).toHaveBeenLastCalledWith(project.repository);
+  callbacks.snapshot(initial);
   const followPage: ProjectMetadataPage = {
     items: [
-      {
-        event_type: 'projects.repository_followed',
-        resource_id: project.id,
-        revision: 1,
-        event_cursor: 'follow',
-      },
+      { event_type: 'projects.repository_followed', resource_id: project.id, revision: 1, event_cursor: 'follow' },
     ],
     event_cursor: 'follow',
     has_more: false,
   };
-  await callbacks.events(followPage);
-  expect(apply).toHaveBeenLastCalledWith(renamed.repository);
-  expect(refresh).toHaveBeenCalledTimes(1);
-  await callbacks.snapshot(fresh);
-  expect(currentRepository).toHaveBeenCalledTimes(3);
-  expect(apply).toHaveBeenLastCalledWith(renamed.repository);
+  callbacks.events(followPage);
+  await flush();
+  expect(apply.mock.calls).toEqual([[renamed.repository]]);
+  late(project);
+  await flush();
+  expect(apply).toHaveBeenCalledTimes(1);
+  callbacks.snapshot(fresh);
+  await flush();
+  expect(failure).toHaveBeenCalledWith(expect.objectContaining({ code: 'invalid_response' }));
+  expect(apply).toHaveBeenCalledTimes(1);
+  callbacks.snapshot(fresh);
+  await flush();
+  expect(apply).toHaveBeenCalledTimes(2);
+  expect(currentRepository).toHaveBeenCalledTimes(4);
   attempt.cancel();
+  callbacks.events(followPage);
+  expect(currentRepository).toHaveBeenCalledTimes(4);
 });
 
-it('refuses foreign repository identity and ignores late repository reads after project change', async () => {
-  const apply = vi.fn(),
-    lifetime = new AbortController();
-  const renamed = { ...project, repository: 'new-owner/new-name' };
-  const source = {
-    projectMetadata: vi.fn<Api['projectMetadata']>().mockResolvedValueOnce({ ...renamed, github_repository_id: 9 }),
-  };
-  await expect(refreshRepositoryName(source, project, lifetime.signal, () => true, apply)).rejects.toMatchObject({
-    code: 'invalid_response',
-  });
-  let resolve!: (value: typeof project) => void;
-  source.projectMetadata.mockImplementationOnce(
-    () =>
-      new Promise((done) => {
-        resolve = done;
-      }),
-  );
-  let current = true;
-  const reading = refreshRepositoryName(source, project, lifetime.signal, () => current, apply);
-  current = false;
-  resolve(renamed);
-  await reading;
-  current = true;
-  source.projectMetadata.mockImplementationOnce(
-    () =>
-      new Promise((done) => {
-        resolve = done;
-      }),
-  );
-  const reconnecting = refreshRepositoryName(source, project, lifetime.signal, () => current, apply);
-  lifetime.abort();
-  resolve(renamed);
-  await reconnecting;
-  expect(apply).not.toHaveBeenCalled();
-});
-
-it('reads the current exact project without resetting its authenticated connection', async () => {
+it('reads current canonical repository metadata without rebinding the authenticated project', async () => {
   vi.stubGlobal('location', { origin: 'https://service.example' });
   let reply: unknown = project;
   const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -1523,23 +609,16 @@ it('reads the current exact project without resetting its authenticated connecti
     await api.connect();
     reply = { ...project, repository: 'new-owner/new-name' };
     await expect(api.projectMetadata()).resolves.toEqual(reply);
-    const archived = {
-      ...project,
-      archived_at: '2026-12-27T00:00:00.123456789Z',
-    };
+    const archived = { ...project, archived_at: '2026-12-27T00:00:00.123456789Z' };
     reply = archived;
     await expect(api.projectMetadata()).resolves.toEqual(archived);
     for (const archived_at of [null, 123, '', '2026-02-30T00:00:00Z']) {
       reply = { ...archived, archived_at };
-      await expect(api.projectMetadata()).rejects.toMatchObject({
-        code: 'invalid_response',
-      });
+      await expect(api.projectMetadata()).rejects.toMatchObject({ code: 'invalid_response' });
     }
     reply = { ...archived, id: 'foreign' };
-    await expect(api.projectMetadata()).rejects.toMatchObject({
-      code: 'invalid_response',
-    });
-    expect(fetch).toHaveBeenCalledTimes(9);
+    await expect(api.projectMetadata()).rejects.toMatchObject({ code: 'invalid_response' });
+    expect(api.projectId).toBe(project.id);
     reply = archived;
     const archivedClient = new Api('private-test-token', project.id);
     try {
@@ -1547,8 +626,73 @@ it('reads the current exact project without resetting its authenticated connecti
     } finally {
       archivedClient.close();
     }
-    expect(fetch).toHaveBeenCalledTimes(11);
   } finally {
     api.close();
+  }
+});
+
+it('groups review hold reads across event pages while other review views keep updating', async () => {
+  vi.useFakeTimers();
+  const lifetime = new AbortController();
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } });
+  const view = { key: ['fc', 'session'], signal: lifetime.signal };
+  const watch = (name: string) => {
+    const read = vi.fn(async () => 1);
+    const observer = new QueryObserver(client, {
+      queryKey: [...view.key, 'reviews', 'current', name],
+      initialData: 0,
+      queryFn: read,
+    });
+    return { read, stop: observer.subscribe(() => {}) };
+  };
+  const holds = watch('record-holds'),
+    progress = watch('round-progress');
+  let feed!: EventWatchCallbacks<PresentationSnapshot, ProjectMetadataPage>;
+  const failed = vi.fn();
+  const attempt = startMetadataAttempt(
+    {
+      presentation: vi.fn(),
+      watchProjectMetadata: async (_, callbacks) => {
+        feed = callbacks;
+      },
+    },
+    initial,
+    {
+      lifetime: lifetime.signal,
+      current: () => true,
+      retry: false,
+      refresh: (page, signal, mode) => refreshOwnedMetadataView(client, () => view, page, signal, mode),
+      appearance: vi.fn(),
+      status: vi.fn(),
+      failure: failed,
+    },
+  );
+  try {
+    const send = () =>
+      feed.events({
+        items: [{ event_type: 'review.merge_updated', resource_id: 'one', revision: 1, event_cursor: 'one' }],
+        has_more: false,
+        event_cursor: 'one',
+      });
+    for (let i = 0; i < 3; i++) {
+      send();
+      await vi.advanceTimersByTimeAsync(3500);
+    }
+    expect(progress.read).toHaveBeenCalledTimes(3);
+    expect(holds.read).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(holds.read).toHaveBeenCalledTimes(2);
+    send();
+    await vi.advanceTimersByTimeAsync(500);
+    lifetime.abort();
+    await vi.advanceTimersByTimeAsync(20000);
+    expect(holds.read).toHaveBeenCalledTimes(2);
+    expect(failed).not.toHaveBeenCalled();
+  } finally {
+    attempt.cancel();
+    holds.stop();
+    progress.stop();
+    client.clear();
+    vi.useRealTimers();
   }
 });

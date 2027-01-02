@@ -73,7 +73,7 @@ it('keeps every other page from writing its own clock times', () => {
           ?.map(() => name) ?? [],
     );
   // This intermediate slice retains the #269 clock writers and adds the intended
-  // calendar headings. Pin this exact inventory until
+  // calendar headings and public review hover/spoken label. Pin this exact inventory until
   // the remaining clock-formatting source modules compose. The full canonical
   // six-entry inventory remains in #45.
   expect(found.sort()).toEqual([
@@ -88,6 +88,7 @@ it('keeps every other page from writing its own clock times', () => {
     'project-landing.tsx', // the month of the first merge
     'project-map.tsx',
     'project-roles.tsx',
+    'public-reviews.tsx', // hover text and its spoken label
     'public-site.tsx',
     'worker-delivery-console.tsx',
     'worker-management.tsx',

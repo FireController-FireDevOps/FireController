@@ -20,11 +20,30 @@ import { terminalBrowserSession } from '/src/browser-session.ts';
 const client = new QueryClient();
 const project = { id: 'project-test', repository: 'fixture/repository' };
 const reads = window.fixtureReads = { list: 0, detail: 0 };
+window.fixtureDeferredReads = 0;
 const scenario = location.hash.slice(1);
 let receiver = 12;
 let visible = !scenario.startsWith('empty-');
 let failuresRemaining = scenario === 'continuation-retry-fails' ? 2 : 1;
 window.showRouteFixture = () => { visible = true; };
+window.hideRouteFixture = () => { visible = false; };
+let deferredCount = scenario === 'deferred-exit' ? 1 : 0;
+let deferredCountFailure = scenario === 'empty-deferred-count-error';
+const countKey = ['route-test', 'reviews', 'current', 'deferred-findings', 9, 'total'];
+const routedKey = ['route-test', 'reviews', 'current', 'routed-findings', 9];
+const deferredPage = total => ({ project_id: project.id, pull_number: 9, total, items: [], has_more: false });
+window.fixtureReadsSettled = () =>
+  client.getQueryCache().find({ queryKey: routedKey, exact: false })?.state.status === 'success' &&
+  client.getQueryState(countKey)?.status === 'success';
+window.clearDeferredCountFixture = () => {
+  deferredCount = 0;
+  client.setQueryData(countKey, deferredPage(0));
+};
+window.failRoutedListFixture = () => {
+  client.getQueryCache().find({ queryKey: routedKey, exact: false })?.setState({
+    status: 'error', error: new Error('fixture routed list unavailable'),
+  });
+};
 const cursors = window.fixtureCursors = [];
 window.rerouteFixture = () => { receiver = 17; };
 const item = () => ({
@@ -72,6 +91,17 @@ const session = {
       return { items: visible ? [item()] : [], counts: { open: visible ? 1 : 0, fixed: 0, rejected: 0, resolved: 0 },
         has_more: false };
     },
+    reviewDeferredFindings: async ({ limit }) => {
+      if (limit === 1) {
+        window.fixtureDeferredReads++;
+        if (deferredCountFailure) {
+          deferredCountFailure = false;
+          throw new Error('fixture deferred count unavailable');
+        }
+        return deferredPage(deferredCount);
+      }
+      return deferredPage(0);
+    },
     reviewRoute: async (id) => {
       reads.detail++;
       if (scenario === 'first-detail-retry') {
@@ -94,7 +124,7 @@ createRoot(document.getElementById('fixture')).render(
     h(MemoryRouter, null,
       h(WorkspaceContext.Provider, { value: workspace }, scenario === 'keyboard-obligations'
         ? h(ReviewObligations, { number: 9 })
-        : h(ReviewRoutedFindings, { number: scenario === 'empty-attention' || scenario === 'first-attention-retry' ? undefined : 9 })))),
+        : h(ReviewRoutedFindings, { number: scenario.endsWith('-attention') || scenario === 'first-attention-retry' ? undefined : 9 })))),
 );
 `;
 
@@ -177,7 +207,7 @@ test('populated routed list remains refreshable when its only detail read fails'
     const refresh = panel.getByRole('button', { name: 'Refresh routed findings', exact: true });
     await refresh.waitFor();
     await panel.getByRole('button', { name: 'Fixture finding' }).click();
-    await panel.getByRole('button', { name: 'Retry routed detail' }).waitFor();
+    await panel.getByRole('alert').getByRole('button', { name: 'Try again', exact: true }).waitFor();
     await page.evaluate(() => window.rerouteFixture());
     await refresh.click();
     await panel.getByRole('link', { name: 'PR #17' }).waitFor();
@@ -186,27 +216,61 @@ test('populated routed list remains refreshable when its only detail read fails'
   });
 });
 
-for (const scenario of ['empty-pull', 'empty-attention']) {
-  test('an initially empty ' + scenario + ' still permits an explicit refresh', async () => {
-    await withRoutedFixture(scenario, async (page) => {
-      const attention = scenario === 'empty-attention';
-      const panel = page.getByRole('region', {
-        name: attention ? 'Routed findings requiring attention' : 'PR #9 routed findings',
-      });
-      const refresh = page.getByRole('button', {
-        name: attention ? 'Refresh routed findings requiring attention' : 'Refresh routed findings',
-        exact: true,
-      });
-      await refresh.waitFor();
-      if (attention) assert.equal(await panel.count(), 0);
-      else await panel.getByText('No routes recorded.').waitFor();
-      await page.evaluate(() => window.showRouteFixture());
-      await refresh.click();
-      await panel.getByRole('button', { name: 'Fixture finding' }).waitFor();
-      assert.deepEqual(await page.evaluate(() => window.fixtureReads), { list: 2, detail: 0 });
-    });
+test('an initially checked-empty PR list stays hidden', async () => {
+  await withRoutedFixture('empty-pull', async (page) => {
+    const panel = page.getByRole('region', { name: 'PR #9 routed findings' });
+    await page.waitForFunction(() => window.fixtureReadsSettled());
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.equal(await panel.count(), 0);
+    assert.equal(await page.getByRole('button', { name: 'Refresh routed findings', exact: true }).count(), 0);
+    assert.deepEqual(await page.evaluate(() => window.fixtureReads), { list: 1, detail: 0 });
   });
-}
+});
+
+test('an explicit refresh keeps a previously mounted empty PR list recoverable', async () => {
+  await withRoutedFixture('refresh-to-empty', async (page) => {
+    const panel = page.getByRole('region', { name: 'PR #9 routed findings' });
+    const refresh = panel.getByRole('button', { name: 'Refresh routed findings', exact: true });
+    await panel.getByRole('button', { name: 'Fixture finding' }).waitFor();
+    await page.evaluate(() => window.hideRouteFixture());
+    await refresh.click();
+    await panel.getByText('No routes recorded.').waitFor();
+    await page.evaluate(() => window.showRouteFixture());
+    await refresh.click();
+    await panel.getByRole('button', { name: 'Fixture finding' }).waitFor();
+    assert.deepEqual(await page.evaluate(() => window.fixtureReads), { list: 3, detail: 0 });
+  });
+});
+
+test('an empty routed PR can retry its failed deferred count', async () => {
+  await withRoutedFixture('empty-deferred-count-error', async (page) => {
+    const panel = page.getByRole('region', { name: 'PR #9 routed findings' });
+    await panel.getByText('Deferred finding count could not be checked.').waitFor();
+    await panel.getByRole('button', { name: 'Deferred', exact: true }).waitFor();
+    await panel.getByRole('button', { name: 'Retry deferred count' }).click();
+    await page.waitForFunction(() => window.fixtureReadsSettled());
+    await panel.getByText('Deferred finding count could not be checked.').waitFor({ state: 'hidden' });
+    await panel.getByText('No routes recorded.').waitFor();
+    assert.equal(await page.evaluate(() => window.fixtureDeferredReads), 2);
+  });
+});
+
+test('the selected Deferred filter retains an exit after zero count and a routed read failure', async () => {
+  await withRoutedFixture('deferred-exit', async (page) => {
+    const panel = page.getByRole('region', { name: 'PR #9 routed findings' });
+    await panel.getByRole('button', { name: 'Deferred: 1', exact: true }).click();
+    await panel.getByText('No deferred findings.').waitFor();
+    await page.evaluate(() => window.clearDeferredCountFixture());
+    const exit = panel.getByRole('button', { name: 'Deferred: 0', exact: true });
+    await exit.waitFor();
+    assert.equal(await exit.getAttribute('aria-pressed'), 'true');
+    await page.evaluate(() => window.failRoutedListFixture());
+    await panel.locator('.review-routed-counts').waitFor({ state: 'hidden' });
+    await exit.click();
+    await panel.getByText(/Routed findings could not be checked/).waitFor();
+    assert.equal(await panel.getByText('No deferred findings.').count(), 0);
+  });
+});
 
 for (const recovery of ['retry', 'previous']) {
   test('a failed continuation recovers through ' + recovery, async () => {
@@ -217,7 +281,7 @@ for (const recovery of ['retry', 'previous']) {
       await panel.getByText('Page 2', { exact: true }).waitFor();
       assert.deepEqual(await page.evaluate(() => window.fixtureCursors), [null, 'second-page']);
       if (recovery === 'retry') {
-        await panel.getByRole('button', { name: 'Retry routed findings' }).click();
+        await panel.getByRole('alert').getByRole('button', { name: 'Try again', exact: true }).click();
         await panel.getByRole('button', { name: 'Second route' }).waitFor();
         assert.deepEqual(await page.evaluate(() => window.fixtureCursors), [null, 'second-page', 'second-page']);
       } else {
@@ -236,7 +300,7 @@ test('a second continuation failure leaves the previously loaded page cached', a
     const panel = page.getByRole('region', { name: 'PR #9 routed findings' });
     await panel.getByRole('button', { name: 'First route' }).waitFor();
     await panel.getByRole('button', { name: 'Next routed findings' }).click();
-    const retry = panel.getByRole('button', { name: 'Retry routed findings' });
+    const retry = panel.getByRole('alert').getByRole('button', { name: 'Try again', exact: true });
     await retry.click();
     await page.waitForFunction(() => window.fixtureCursors.length === 3);
     await panel.getByRole('button', { name: 'Previous routed findings' }).click();
@@ -250,7 +314,7 @@ test('refresh on a later page rereads earlier pages instead of reusing the old s
   await withRoutedFixture('continuation', async (page) => {
     const panel = page.getByRole('region', { name: 'PR #9 routed findings' });
     await panel.getByRole('button', { name: 'Next routed findings' }).click();
-    await panel.getByRole('button', { name: 'Retry routed findings' }).click();
+    await panel.getByRole('alert').getByRole('button', { name: 'Try again', exact: true }).click();
     await panel.getByRole('button', { name: 'Second route' }).waitFor();
     await page.evaluate(() => {
       window.firstPageTitle = 'Refreshed first route';
@@ -272,7 +336,7 @@ test('refresh on a later page rereads earlier pages instead of reusing the old s
 
 for (const [scenario, headingName, nextLabel, loading] of [
   ['keyboard-routes', 'Routed Findings', 'Next routed findings', 'Checking routed findings…'],
-  ['keyboard-obligations', 'Carried review work', 'Next carried obligations', 'Loading carried review work…'],
+  ['keyboard-obligations', 'Carried review work', 'Next carried obligations', 'Loading carried review work'],
 ]) {
   test('keyboard focus survives an uncached ' + scenario + ' page', async () => {
     await withRoutedFixture(scenario, async (page) => {
@@ -295,15 +359,31 @@ test('first failed attention read keeps the heading focused through retry', asyn
     assert.equal(await panel.count(), 0);
     await page.evaluate(() => window.releaseInitialRead());
 
-    const retry = panel.getByRole('button', { name: 'Retry routed findings' });
+    const retry = panel.getByRole('alert').getByRole('button', { name: 'Try again', exact: true });
     await retry.focus();
     await page.keyboard.press('Enter');
     await panel.getByText('Checking routed findings…', { exact: true }).waitFor();
     const heading = panel.getByRole('heading', { name: 'Routed Findings', exact: true });
     assert.ok(await heading.evaluate((node) => document.activeElement === node));
+    await page.waitForFunction(() => Boolean(window.releaseRetryRead));
     await page.evaluate(() => window.releaseRetryRead());
     await panel.getByRole('button', { name: 'Fixture finding' }).waitFor();
     assert.ok(await heading.evaluate((node) => document.activeElement === node));
+  });
+});
+
+test('the attention list folds and unfolds with keyboard focus kept', async () => {
+  await withRoutedFixture('folded-attention', async (page) => {
+    const panel = page.getByRole('region', { name: 'Routed findings requiring attention' });
+    const line = panel.getByRole('button', { name: 'Routed Findings Open: 1' });
+    await line.press('Enter');
+    await panel.getByRole('button', { name: 'Fixture finding' }).waitFor();
+    const heading = panel.getByRole('heading', { name: 'Routed Findings', exact: true });
+    assert.ok(await heading.evaluate((node) => document.activeElement === node));
+    await panel.getByRole('button', { name: 'Close', exact: true }).press('Enter');
+    await line.waitFor();
+    assert.ok(await line.evaluate((node) => document.activeElement === node));
+    assert.equal(await panel.getByRole('button', { name: 'Fixture finding' }).count(), 0);
   });
 });
 
@@ -311,11 +391,12 @@ test('first failed detail read keeps one focus anchor through retry and success'
   await withRoutedFixture('first-detail-retry', async (page) => {
     await page.getByRole('button', { name: 'Fixture finding' }).click();
     const details = page.getByRole('group', { name: 'Routed finding details' });
-    await details.getByRole('button', { name: 'Retry routed detail' }).focus();
+    await details.getByRole('alert').getByRole('button', { name: 'Try again', exact: true }).focus();
     await page.keyboard.press('Enter');
     await details.getByText('Loading finding details…', { exact: true }).waitFor();
     const pendingAnchor = await details.elementHandle();
     assert.ok(await pendingAnchor.evaluate((node) => document.activeElement === node));
+    await page.waitForFunction(() => Boolean(window.releaseRetryRead));
     await page.evaluate(() => window.releaseRetryRead());
     await page.getByRole('heading', { name: 'Original finding' }).waitFor();
     assert.ok(await pendingAnchor.evaluate((node) => node.isConnected && document.activeElement === node));
