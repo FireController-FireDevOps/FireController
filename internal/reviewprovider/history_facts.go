@@ -140,6 +140,28 @@ func historyFactShape(data []byte, t reflect.Type) bool {
 }
 
 func validPullDisplayMetadata(p Pull) bool {
+	// Retained auto-merge metadata is display-only. Apply the same
+	// accepted values as provider normalization, including a missing actor
+	// in the paired read and a missing timestamp in REST.
+	if a := p.AutoMerge; a != nil {
+		switch a.Method {
+		case "merge", "squash", "rebase":
+		default:
+			return false
+		}
+		if a.EnabledBy != "" && !validLogin(a.EnabledBy) {
+			return false
+		}
+		if a.EnabledAt != "" {
+			if len(a.EnabledAt) > 64 {
+				return false
+			}
+			if _, err := time.Parse(time.RFC3339Nano, a.EnabledAt); err != nil {
+				return false
+			}
+		}
+	}
+
 	switch p.Mergeability {
 	case "", "unknown", "mergeable", "conflicting":
 	default:
