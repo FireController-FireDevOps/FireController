@@ -30,26 +30,7 @@ func parseSubmittedReviewLoose(body, head string) (run string, count int, select
 	if !sound {
 		return
 	}
-	// HTML quotes can contain examples of the run ID or selected files.
-	// Mark them only in this metadata reader, since real finding bodies
-	// elsewhere in the same review can also be wrapped in blockquotes.
-	depth := 0
-	for i, l := range lines {
-		if l.hidden || l.quote != 0 {
-			continue
-		}
-		quoted := depth > 0
-		for _, tag := range findingQuotedHTML.FindAllString(findingPreStructuralText(l.text), -1) {
-			if strings.HasPrefix(tag, "</") {
-				depth = max(0, depth-1)
-			} else {
-				depth++
-			}
-		}
-		if quoted && depth > 0 {
-			lines[i].quote = 1
-		}
-	}
+	lines = metadataQuotedLines(lines)
 	first := -1
 	for i, line := range lines {
 		if line.text != "" {
@@ -76,6 +57,16 @@ func parseSubmittedReviewLoose(body, head string) (run string, count int, select
 			return "", -1, nil, false
 		}
 		if line.hidden || line.quote != 0 {
+			if line.hidden && !line.code && line.quote == 0 {
+				// Visible text on a mixed comment line may refuse a result,
+				// never supply a new proof of count or comparison.
+				visible := strings.TrimSpace(line.countText)
+				if hasSubmittedActionableClaim(visible) || hasBareSubmittedActionableLabel(visible) ||
+					strings.HasPrefix(visible, "- **Commit**: ") || strings.HasPrefix(visible, "- **File**: ") ||
+					hostedComparisonLine.MatchString(visible) {
+					return "", -1, nil, false
+				}
+			}
 			continue
 		}
 		if line.text == "<details>" {
@@ -121,6 +112,9 @@ func parseSubmittedReviewLoose(body, head string) (run string, count int, select
 				return "", -1, nil, false
 			}
 		} else {
+			if submittedOrderedListStart.MatchString(line.text) && invalidCount() {
+				return "", -1, nil, false
+			}
 			if hasBareSubmittedActionableLabel(line.text) || looseActionable.MatchString(looseRendered(line.text)) {
 				return "", -1, nil, false
 			}
@@ -203,4 +197,28 @@ func looseExample(lines []findingLine, start, end int) bool {
 func looseRendered(text string) string {
 	text = looseTag.ReplaceAllString(publicationHeadingMark.ReplaceAllString(text, ""), "")
 	return strings.Join(strings.Fields(strings.NewReplacer("*", "", "_", "").Replace(text)), " ")
+}
+
+func metadataQuotedLines(lines []findingLine) []findingLine {
+	// HTML quotes can contain examples of the run ID or selected files.
+	// Mark them only in this metadata reader, since real finding bodies
+	// elsewhere in the same review can also be wrapped in blockquotes.
+	depth := 0
+	for i, l := range lines {
+		if l.hidden || l.quote != 0 {
+			continue
+		}
+		quoted := depth > 0
+		for _, tag := range findingQuotedHTML.FindAllString(findingPreStructuralText(l.text), -1) {
+			if strings.HasPrefix(tag, "</") {
+				depth = max(0, depth-1)
+			} else {
+				depth++
+			}
+		}
+		if quoted && depth > 0 {
+			lines[i].quote = 1
+		}
+	}
+	return lines
 }

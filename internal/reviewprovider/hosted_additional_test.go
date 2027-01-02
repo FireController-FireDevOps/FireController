@@ -268,3 +268,18 @@ func TestFallbackPreservesDetailAndSeverity(t *testing.T) {
 		})
 	}
 }
+
+func TestHostedGroupedFallbackKeepsLiteralPathAndDetail(t *testing.T) {
+	for _, path := range []string{"source/a%20b.go", "source/file.go"} {
+		t.Run(path, func(t *testing.T) {
+			item := hfAdditionalItem("24-24", "Retain the detail.")
+			item = strings.Replace(item, "Independent rationale.", "Independent rationale.\n\n### Outside diff\n\nA related detail remains in the same item.", 1)
+			summary := hfAdditionalCategory(1, hfAdditionalGroup(path, "24-24", 1, item))
+			strict := hfWant(t, hfNew(t, []string{hfInline(1)}, summary), true, 2).Findings[1]
+			fallback := hfWant(t, hfNew(t, []string{hfInline(1)}, "A new banner.\n\n"+summary), true, 2).Findings[1]
+			if strict.Path != path || fallback.Path != path || strict.Detail != fallback.Detail || strict.Fingerprint != fallback.Fingerprint {
+				t.Fatalf("grouped location or detail changed: %q %q", strict.Path, fallback.Path)
+			}
+		})
+	}
+}

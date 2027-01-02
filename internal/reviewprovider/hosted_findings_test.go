@@ -479,3 +479,21 @@ func TestHostedInlineExampleAndFooterBoundaries(t *testing.T) {
 		}
 	})
 }
+
+func TestFindingLinesKeepTextareaTextSeparateFromPre(t *testing.T) {
+	body := "<textarea>\nLiteral example: <pre>sample text.\n</textarea>\nVisible paragraph.\n"
+	lines, sound := findingLines(body)
+	if !sound || len(lines) != 4 || !lines[1].code || lines[3].hidden || lines[3].text != "Visible paragraph." {
+		t.Fatalf("ordinary rendered contexts not retained: %v %+v", sound, lines)
+	}
+}
+
+func TestFallbackRetainsOrdinaryDuplicateGroups(t *testing.T) {
+	summary := hfDuplicateCategory(2,
+		hfDuplicateGroup("a/notes.go", 1, hfDuplicateItem(3, "7-7", "First observation.")),
+		hfDuplicateGroup("b/notes.go", 1, hfDuplicateItem(4, "8-8", "Second observation.")))
+	got := hfWant(t, hfNew(t, []string{hfInline(1)}, "A new banner.\n\n"+summary), true, 3)
+	if got.Findings[1].Path != "a/notes.go" || got.Findings[2].Path != "b/notes.go" {
+		t.Fatal("ordinary grouped locations changed", got.Findings)
+	}
+}

@@ -55,15 +55,24 @@ func TestBranchRepositoryRefusesUnusableIdentity(t *testing.T) {
 }
 
 func TestCIStatusesRetainsStatusOnlyExactHeadContract(t *testing.T) {
-	row := ciStatusFixture(1)
-	row["creator"] = map[string]any{"login": "fixture-user", "type": "User"}
-	g, calls := ciFixtureServer(t, `{"total_count":0,"check_runs":[]}`, ciJSON([]map[string]any{row}))
-	got, err := g.CIStatuses(t.Context(), "owner/repo", ciHead)
-	if err != nil || got.HeadSHA != ciHead || got.Repository != "owner/repo" || got.ObservedAt.IsZero() || got.Checks != nil || len(got.Statuses) != 1 || got.Statuses[0].ID != 1 || got.Statuses[0].AppID != 0 || calls.Load() != 1 {
-		t.Fatal("status-only read changed", got, err, calls.Load())
-	}
-	if _, err := g.CIStatuses(t.Context(), "owner/repo", strings.ToUpper(ciHead)); err == nil || calls.Load() != 1 {
-		t.Fatal("invalid selector performed provider I/O", err, calls.Load())
+	for _, tc := range []struct {
+		name, login, creatorType string
+	}{
+		{"human", "fixture-user", "User"},
+		{"app bot", "fixture-app[bot]", "Bot"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			row := ciStatusFixture(1)
+			row["creator"] = map[string]any{"login": tc.login, "type": tc.creatorType}
+			g, calls := ciFixtureServer(t, `{"total_count":0,"check_runs":[]}`, ciJSON([]map[string]any{row}))
+			got, err := g.CIStatuses(t.Context(), "owner/repo", ciHead)
+			if err != nil || got.HeadSHA != ciHead || got.Repository != "owner/repo" || got.ObservedAt.IsZero() || got.Checks != nil || len(got.Statuses) != 1 || got.Statuses[0].ID != 1 || got.Statuses[0].AppID != 0 || calls.Load() != 1 {
+				t.Fatal("status-only read changed", got, err, calls.Load())
+			}
+			if _, err := g.CIStatuses(t.Context(), "owner/repo", strings.ToUpper(ciHead)); err == nil || calls.Load() != 1 {
+				t.Fatal("invalid selector performed provider I/O", err, calls.Load())
+			}
+		})
 	}
 }
 
