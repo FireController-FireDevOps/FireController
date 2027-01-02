@@ -1,6 +1,7 @@
 package reviewworkspace
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -93,5 +94,45 @@ func TestCacheWriterBaselineDoesNotQualifyLegacyCache(t *testing.T) {
 	}
 	if hold, err := m.readCacheWriterHold(41); err != nil || hold == nil {
 		t.Fatal("refused qualification cleared hold", err)
+	}
+}
+
+func TestCacheWriterInitializationRollbackRestoresFreshRetry(t *testing.T) {
+	for _, completion := range []cacheWriterCompletion{cacheWriterConfirmedNotStarted, cacheWriterConfirmedAbsent} {
+		m, _ := cacheWriterMetadataFixture(t)
+		cache, err := m.CachePath(41)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := m.persistCacheWriterHold(41, "init-1"); err != nil {
+			t.Fatal(err)
+		}
+		witness, err := m.prepareCacheWriterBaseline(41, "init-1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The fixture contains only the original known-owned empty directory.
+		// No Git process, stopped subprocess, or nonempty tree is involved.
+		if err := m.rollbackCacheWriterInitialization(41, "init-1", completion, witness); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Lstat(cache); !errors.Is(err, os.ErrNotExist) {
+			t.Fatal("fresh placeholder was not removed", err)
+		}
+		if hold, err := m.readCacheWriterHold(41); err != nil || hold != nil {
+			t.Fatal("settled hold remains", err)
+		}
+		if known, err := m.readCacheWriterBaseline(41); err != nil || known {
+			t.Fatal("rollback fabricated a baseline", err)
+		}
+		if err := os.Mkdir(cache, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := m.persistCacheWriterHold(41, "init-2"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := m.prepareCacheWriterBaseline(41, "init-2"); err != nil {
+			t.Fatal("a fresh retry could not obtain its own witness", err)
+		}
 	}
 }
