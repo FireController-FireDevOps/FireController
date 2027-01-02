@@ -835,8 +835,8 @@ fi`, fixtureShellQuote(usageJSON("owner/repo", "owner", 1, 1, 1, 1)), body))
 				t.Fatal("fixture never started")
 			}
 			if mode == "wrapper-exit" {
-				if result.err != nil || string(result.capture.Stdout) != "wrapper capture" || result.capture.ExitCode != 0 {
-					t.Fatal("ordinary wrapper result changed", result.err)
+				if !ordinaryWrapperOutcome(result.capture, result.err) {
+					t.Fatal("ordinary wrapper result changed", result.capture, result.err)
 				}
 			} else if !outcomeUnknown(result.err) {
 				t.Fatal("interrupted review was falsely completed", result.err)
@@ -1360,6 +1360,52 @@ func TestInterruptedCaptureRetainsStartedEvidence(t *testing.T) {
 		got := c.interrupted()
 		if c.Interrupted || got.Interrupted != started || got.Started != started || !got.Exited || got.ExitCode != 1 || string(got.Stdout) != "fixture" {
 			t.Fatalf("interrupted capture changed evidence: %+v", got)
+		}
+	}
+}
+
+// A normal wrapper exit preserves its raw result. Completion itself requires
+// the confirmed-absence receipt; uncertain cleanup must remain unknown.
+func ordinaryWrapperOutcome(capture Capture, err error) bool {
+	if !capture.Started || string(capture.Stdout) != "wrapper capture" || capture.ExitCode != 0 {
+		return false
+	}
+	if capture.Exited {
+		return err == nil
+	}
+	return outcomeUnknown(err)
+}
+
+func TestOrdinaryWrapperOutcomeWithSyntheticCapture(t *testing.T) {
+	capture := Capture{Started: true, Stdout: []byte("wrapper capture")}
+	unknown := processError("process_failed", true)
+	for _, tc := range []struct {
+		name   string
+		exited bool
+		err    error
+		want   bool
+	}{
+		{"confirmed", true, nil, true},
+		{"unconfirmed", false, unknown, true},
+		{"unconfirmed success", false, nil, false},
+		{"confirmed error", true, unknown, false},
+		{"unconfirmed known refusal", false, processError("process_failed", false), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			current := capture
+			current.Exited = tc.exited
+			if got := ordinaryWrapperOutcome(current, tc.err); got != tc.want {
+				t.Fatalf("ordinaryWrapperOutcome() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+	for _, changed := range []Capture{
+		{Started: false, Exited: true, Stdout: capture.Stdout},
+		{Started: true, Exited: true, Stdout: []byte("changed")},
+		{Started: true, Exited: true, Stdout: capture.Stdout, ExitCode: 7},
+	} {
+		if ordinaryWrapperOutcome(changed, nil) {
+			t.Fatal("wrapper outcome accepted changed capture")
 		}
 	}
 }
