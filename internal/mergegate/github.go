@@ -184,6 +184,9 @@ func (a *GitHubApp) Publish(ctx context.Context, repo string, check Check) error
 		return err
 	}
 	if until := a.waits[repo]; a.now().Before(until) {
+		if until.Equal(unsupportedRetryFloor) {
+			return errors.New("GitHub merge gate has unsupported provider retry timing; automatic requests are held")
+		}
 		return fmt.Errorf("GitHub merge gate is rate limited until %s", until.UTC().Format(time.RFC3339))
 	}
 	if err := a.installationToken(ctx, repo); err != nil {
@@ -522,6 +525,10 @@ func (a *GitHubApp) postStatus(ctx context.Context, endpoint, key, sha string, d
 	return errors.New("GitHub merge gate status publication is unconfirmed")
 }
 
+// A provider floor outside the supported scheduling window must never turn
+// into an earlier automated attempt.
+var unsupportedRetryFloor = time.Date(9999, time.January, 1, 0, 0, 0, 0, time.UTC)
+
 func (a *GitHubApp) appRequest(ctx context.Context, method, path string, input, output any, expectedStatus int) (int, http.Header, error) {
 	status, headers, err := a.request(ctx, method, path, a.credential.Token, input, output, expectedStatus)
 	if status == http.StatusUnauthorized {
@@ -529,8 +536,24 @@ func (a *GitHubApp) appRequest(ctx context.Context, method, path string, input, 
 		a.credential = installationCredential{}
 	}
 	if status == http.StatusForbidden || status == http.StatusTooManyRequests {
-		seconds := min(reviewprovider.RetryAfterSeconds(headers, a.now()), int64(time.Hour/time.Second))
-		a.waits[a.credential.repository] = a.now().Add(time.Duration(seconds) * time.Second)
+		now := a.now()
+		timing := reviewprovider.GitHubSourceRetryTiming(headers, now)
+		var until time.Time
+		switch timing.State {
+		case "proven":
+			until = timing.NotBefore
+		case "unsupported":
+			// Do not translate an unsupported longer provider floor to an
+			// earlier retry. Keep the existing process-local hold.
+			until = unsupportedRetryFloor
+		default:
+			if status == http.StatusTooManyRequests || headers.Get("Retry-After") != "" || headers.Get("X-RateLimit-Remaining") == "0" {
+				until = now.Add(time.Minute)
+			}
+		}
+		if until.After(a.waits[a.credential.repository]) {
+			a.waits[a.credential.repository] = until
+		}
 	}
 	return status, headers, err
 }
