@@ -371,6 +371,28 @@ func TestIsolatedHomeTreatsObservedSharedLoginLinksAsReadOnly(t *testing.T) {
 // A rate-limited run can rotate its login before exiting non-zero: that new
 // login must still reach the shared home. A run that leaves a logged-out or
 // emptied login must not replace the good one, whatever its exit code.
+func TestLoginStillHeldPreservesArrayFields(t *testing.T) {
+	for _, tc := range []struct {
+		name, before, after string
+		want                bool
+	}{
+		{"array values updated", `{"values":["before",{"nested":"before"}]}`, `{"values":["after",{"nested":"after"}]}`, true},
+		{"array extended", `{"values":[{"nested":"before"}]}`, `{"values":[{"nested":"after"},"extra"]}`, true},
+		{"array absent", `{"values":["before"]}`, `{"other":true}`, false},
+		{"array shortened", `{"values":["before","another"]}`, `{"values":["after"]}`, false},
+		{"array replaced", `{"values":["before"]}`, `{"values":{"value":"after"}}`, false},
+		{"string lost", `{"values":["before"]}`, `{"values":[""]}`, false},
+		{"object field lost", `{"values":[{"nested":"before"}]}`, `{"values":[{}]}`, false},
+		{"nested array field lost", `{"values":[["before"]]}`, `{"values":[[]]}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := loginStillHeld([]byte(tc.before), []byte(tc.after)); got != tc.want {
+				t.Fatalf("field preservation = %t, want %t", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestIsolatedHomeLoginWritebackOnAnyExitKeepsOnlyCompleteLogins(t *testing.T) {
 	for _, tc := range []struct {
 		name, written, want string

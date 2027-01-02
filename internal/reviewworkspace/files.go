@@ -288,6 +288,10 @@ func reconcileRenamePaths(data []byte, raw []string) ([]string, error) {
 }
 
 func reconcileRenamePathsWithSources(data []byte, raw []string, renames map[string]string) ([]string, error) {
+	return reconcileRenamePathsWithinTokenLimit(data, raw, renames, 2*changedFilesCountLimit)
+}
+
+func reconcileRenamePathsWithinTokenLimit(data []byte, raw []string, renames map[string]string, tokenLimit int) ([]string, error) {
 	logical := make([]string, 0, len(raw))
 	if len(data) == 0 {
 		if len(raw) != 0 {
@@ -295,7 +299,7 @@ func reconcileRenamePathsWithSources(data []byte, raw []string, renames map[stri
 		}
 		return logical, nil
 	}
-	if data[len(data)-1] != 0 || bytes.Count(data, []byte{0}) > 2*changedFilesCountLimit {
+	if data[len(data)-1] != 0 || bytes.Count(data, []byte{0}) > tokenLimit {
 		return nil, errVerification
 	}
 	remaining := make(map[string]struct{}, len(raw))

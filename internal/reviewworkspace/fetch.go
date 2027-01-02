@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -242,7 +243,34 @@ func snapshotPackArtifacts(cache string) *packArtifactSnapshot {
 }
 
 func isRepackTemporary(name string) bool {
-	return strings.HasPrefix(name, "tmp_pack_")
+	if strings.HasPrefix(name, "tmp_pack_") {
+		return true
+	}
+	// Git repack stages its own output with a decimal process ID, full
+	// pack hash and one of the pack extensions. This predicate is used
+	// only with the confirmed attempt's new-file snapshot.
+	staged, ok := strings.CutPrefix(name, ".tmp-")
+	if !ok {
+		return false
+	}
+	pid, rest, ok := strings.Cut(staged, "-pack-")
+	if !ok {
+		return false
+	}
+	number, err := strconv.ParseInt(pid, 10, 32)
+	if err != nil || number <= 0 || strconv.FormatInt(number, 10) != pid {
+		return false
+	}
+	hash, extension, ok := strings.Cut(rest, ".")
+	if !ok || !validSHA(hash) {
+		return false
+	}
+	switch extension {
+	case "pack", "idx", "rev", "mtimes", "bitmap", "promisor":
+		return true
+	default:
+		return false
+	}
 }
 
 func isFetchKeep(name string) bool {
