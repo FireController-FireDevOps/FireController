@@ -353,17 +353,25 @@ def controller_args(deployment):
 
 def controller_option(deployment, name):
     """The value the controller uses for one flag: the last one before `--`."""
+    # The verified rollout module is available here after receive_release copies it.
+    from kubernetes import CONTROLLER_VALUE_NAMES
+
     selected = None
     tokens = iter(controller_args(deployment))
     for token in tokens:
         if token == "--":
             break
         flag, equals, value = token.partition("=")
-        if flag not in ("-" + name, "--" + name):
+        wanted = flag in ("-" + name, "--" + name)
+        if not wanted and flag not in CONTROLLER_VALUE_NAMES:
             continue
-        selected = value if equals else next(tokens, None)
-        if not selected:
-            raise DeployError("the controller's --%s argument has no value; live service unchanged" % name)
+        selected_value = value if equals else next(tokens, None)
+        if wanted:
+            if not selected_value:
+                raise DeployError("the controller's --%s argument has no value; live service unchanged" % name)
+            selected = selected_value
+        elif selected_value is None:
+            raise DeployError("an existing controller argument has no value; live service unchanged")
     return selected
 
 

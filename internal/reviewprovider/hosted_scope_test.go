@@ -238,3 +238,22 @@ func TestHostedComparisonIncidentalProse(t *testing.T) {
 		t.Fatal("ordinary prose rejected")
 	}
 }
+
+func TestHostedComparisonClaimRecognizesOrdinaryComparisonProse(t *testing.T) {
+	for _, text := range []string{
+		"Reviewing files that changed from the base of the PR",
+		"Review status: reviewing files from the selected base to the current revision.",
+	} {
+		if !hostedComparisonClaim(text) {
+			t.Fatalf("comparison-shaped metadata was not recognized: %q", text)
+		}
+	}
+	for _, text := range []string{
+		"When reviewing files, preserve the envelope.",
+		"Previewing files from the selected base to the current revision.",
+	} {
+		if hostedComparisonClaim(text) {
+			t.Fatalf("ordinary prose was mistaken for comparison metadata: %q", text)
+		}
+	}
+}

@@ -33,7 +33,15 @@ PRE_STOP_SECONDS = 1
 def missing_options(arguments, help_text):
     """Name the options that fcd's own help does not list; it exits on those."""
     known = set(re.findall(r"^  -([a-z][a-z0-9-]*)", help_text, re.M))
-    names = {token.lstrip("-").partition("=")[0] for token in arguments if re.match(r"--?[a-z]", token)}
+    names = set()
+    tokens = iter(arguments)
+    for token in tokens:
+        flag, equals, _ = token.partition("=")
+        if re.match(r"--?[a-z]", flag):
+            names.add(flag.lstrip("-"))
+        if flag in CONTROLLER_VALUE_NAMES and not equals:
+            if next(tokens, None) is None:
+                raise RuntimeError("an existing controller argument has no value; live admission is unchanged")
     return sorted(names - known)
 
 

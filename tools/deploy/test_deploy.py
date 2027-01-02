@@ -1121,6 +1121,24 @@ class Snapshots(unittest.TestCase):
                 self.assertEqual(recovered.execute("SELECT count(*) FROM samples").fetchone(), (2,))
 
 
+class ControllerOptionTests(unittest.TestCase):
+    def test_option_value_is_not_a_timeout(self):
+        def deployment(arguments):
+            return {"spec": {"template": {"spec": {"containers": [
+                {"name": "controller", "args": arguments},
+            ]}}}}
+        name = "schema-migration-timeout"
+        self.assertIsNone(h.controller_option(deployment(["--data-dir", "--schema-migration-timeout"]), name))
+        self.assertEqual(h.controller_option(deployment([
+            "--data-dir", "--schema-migration-timeout", "-schema-migration-timeout=1m",
+            "--schema-migration-timeout", "2m", "--", "--schema-migration-timeout", "3m",
+        ]), name), "2m")
+        with self.assertRaisesRegex(h.DeployError, "argument has no value"):
+            h.controller_option(deployment(["--data-dir"]), name)
+        with self.assertRaisesRegex(h.DeployError, "argument has no value"):
+            h.controller_option(deployment(["--schema-migration-timeout"]), name)
+
+
 class MigrationRehearsal(unittest.TestCase):
     def test_uses_the_pod_deadline_and_clears_a_killed_rehearsal(self):
         with tempfile.TemporaryDirectory() as d:
