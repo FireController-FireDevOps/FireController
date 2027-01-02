@@ -28,7 +28,7 @@ const (
 	JobLogPageBytes     = 32 << 10 // text in one paged read
 	JobLogMaxMarks      = 50       // further failure-line offsets listed
 	jobLogStreamLimit   = 128 << 20
-	jobLogTailBytes     = 2 << 20   // bytes read from the end of the log
+	jobLogTailBytes     = 2 << 20   // payload bytes read from the end of the log
 	jobLogPageRead      = 256 << 10 // bytes fetched for one page
 )
 
@@ -542,7 +542,13 @@ func readJobLogExcerptWithRange(ctx context.Context, location *url.URL, readRang
 func readJobLogExcerptWithRangeWithin(ctx context.Context, location *url.URL, readRange func(context.Context, *url.URL, string) (*http.Response, int64, int64, error), streamLimit int64) (ActionsJobLog, error) {
 	tailCtx, cancel := context.WithTimeout(ctx, jobLogTailLimit)
 	defer cancel()
-	response, start, total, err := readRange(tailCtx, location, "bytes=-"+strconv.Itoa(jobLogTailBytes))
+	// The one framing byte precedes the existing payload window. Only ask
+	// for it when it fits the existing absolute raw-stream allowance.
+	tailReadBytes := int64(jobLogTailBytes)
+	if streamLimit > tailReadBytes {
+		tailReadBytes++
+	}
+	response, start, total, err := readRange(tailCtx, location, "bytes=-"+strconv.FormatInt(tailReadBytes, 10))
 	if err != nil {
 		return readJobLogHeadAfterTailTimeout(ctx, tailCtx, location, readRange, streamLimit, err)
 	}
@@ -557,7 +563,7 @@ func readJobLogExcerptWithRangeWithin(ctx context.Context, location *url.URL, re
 		// Azure Blob storage ignores suffix ranges and sends the whole log; ask
 		// again for the explicit last bytes now that the size is known.
 		response.Body.Close()
-		response, start, total, err = readRange(tailCtx, location, "bytes="+strconv.FormatInt(total-jobLogTailBytes, 10)+"-")
+		response, start, total, err = readRange(tailCtx, location, "bytes="+strconv.FormatInt(max(0, total-tailReadBytes), 10)+"-")
 		if err != nil {
 			return readJobLogHeadAfterTailTimeout(ctx, tailCtx, location, readRange, streamLimit, err)
 		}
@@ -573,7 +579,28 @@ func readJobLogExcerptWithRangeWithin(ctx context.Context, location *url.URL, re
 		start = 0
 	}
 	unframed := response.StatusCode == http.StatusOK && !jobLogHasFramedEOF(response)
-	tail, tailEnd, err := scanJobLogWithin(response.Body, start, -1, start > 0, unframed, streamLimit)
+	skipFirst := start > 0
+	var lookbehind int64
+	if response.StatusCode == http.StatusPartialContent && skipFirst &&
+		tailReadBytes > jobLogTailBytes && total-start == tailReadBytes {
+		// A complete, correctly sized suffix supplies the preceding byte.
+		// A narrower or changed range does not establish that boundary.
+		var previous [1]byte
+		n, readErr := io.ReadFull(response.Body, previous[:])
+		lookbehind = int64(n)
+		if readErr != nil {
+			response.Body.Close()
+			if errors.Is(readErr, errJobLogRangeExceeded) {
+				return ActionsJobLog{}, invalidResponse(false, http.StatusPartialContent)
+			}
+			return readJobLogHeadAfterTailTimeout(ctx, tailCtx, location, readRange, streamLimit-lookbehind, providerTransportError(tailCtx, readErr, false))
+		}
+		start++
+		skipFirst = previous[0] != '\n'
+	}
+	tail, tailEnd, err := scanJobLogWithin(response.Body, start, -1, skipFirst, unframed, streamLimit-lookbehind)
+	// The framing byte is not a scanned log line, but is charged to raw I/O.
+	tail.streamBytes += lookbehind
 	response.Body.Close()
 	if errors.Is(err, errJobLogRangeExceeded) {
 		return ActionsJobLog{}, invalidResponse(false, http.StatusPartialContent)
@@ -634,13 +661,16 @@ func readJobLogExcerptWithRangeWithin(ctx context.Context, location *url.URL, re
 	head := ActionsJobLog{}
 	headEnd := int64(0)
 	headUnranged := false
+	// Reserve the same one byte from the head allowance as well, so the
+	// two-request aggregate maximum has not grown.
+	headLimit := streamLimit - lookbehind
 	if ctx.Err() == nil && tail.scanFrom > 0 {
 		response, _, _, rangeErr := readRange(ctx, location, "bytes=0-"+strconv.FormatInt(tail.scanFrom-1, 10))
 		if rangeErr == nil {
 			// Storage can ignore the Range header and send the entire log.
 			// Keep the head and already-counted tail on disjoint intervals.
 			headUnranged = response.StatusCode == http.StatusOK
-			head, headEnd, err = scanJobLogWithin(io.LimitReader(response.Body, tail.scanFrom), 0, -1, false, tail.scanFrom < total, streamLimit)
+			head, headEnd, err = scanJobLogWithin(io.LimitReader(response.Body, tail.scanFrom), 0, -1, false, tail.scanFrom < total, headLimit)
 			response.Body.Close()
 			if errors.Is(err, errJobLogRangeExceeded) {
 				return ActionsJobLog{}, invalidResponse(false, http.StatusPartialContent)
@@ -648,7 +678,7 @@ func readJobLogExcerptWithRangeWithin(ctx context.Context, location *url.URL, re
 		}
 	}
 	if headEnd < tail.scanFrom {
-		if headUnranged && head.streamBytes >= streamLimit {
+		if headUnranged && head.streamBytes >= headLimit {
 			out.Truncated = true
 		} else {
 			out.ResumeOffset = headEnd

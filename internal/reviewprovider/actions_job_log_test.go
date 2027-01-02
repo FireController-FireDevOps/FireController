@@ -375,7 +375,7 @@ func TestReadActionsJobLogDoesNotDoubleCountTailWhenPrefixRangeIsIgnored(t *test
 				}
 			}
 			got, err := readJobLogExcerptWithRange(t.Context(), &url.URL{}, read)
-			if len(ranges) != 2 || ranges[0] != fmt.Sprintf("bytes=-%d", jobLogTailBytes) || ranges[1] != fmt.Sprintf("bytes=0-%d", tailFirst-1) {
+			if len(ranges) != 2 || ranges[0] != fmt.Sprintf("bytes=-%d", jobLogTailBytes+1) || ranges[1] != fmt.Sprintf("bytes=0-%d", tailFirst-1) {
 				t.Fatalf("unexpected ranges: %v", ranges)
 			}
 			if err != nil || got.Failures != 2 || got.TotalLines != 5 ||

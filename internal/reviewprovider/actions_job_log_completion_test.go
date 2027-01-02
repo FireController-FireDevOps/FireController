@@ -215,3 +215,81 @@ func TestJobLogTailBodyTimeoutChargesConsumedBytesBeforeFallback(t *testing.T) {
 		t.Fatal("fallback did not preserve the remaining raw-byte allowance", got, err, calls)
 	}
 }
+
+func TestJobLogTailLookbehindRetainsOnlyProvenWholeFirstLine(t *testing.T) {
+	const first = "ordinary first line\n"
+	payload := first + strings.Repeat("z", jobLogTailBytes-len(first)-1) + "\n"
+	for _, tc := range []struct {
+		name, prefix string
+		retry, whole bool
+	}{
+		{"suffix whole", "prefix\n", false, true},
+		{"suffix partial", "prefix!", false, false},
+		{"explicit retry whole", "prefix\n", true, true},
+		{"explicit retry partial", "prefix!", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			log := tc.prefix + payload
+			total := int64(len(log))
+			calls := 0
+			read := func(_ context.Context, _ *url.URL, spec string) (*http.Response, int64, int64, error) {
+				calls++
+				if calls == 1 && tc.retry {
+					return ordinaryJobLogFixture("", total, 1), 0, total, nil
+				}
+				if strings.HasPrefix(spec, "bytes=0-") {
+					return nil, 0, 0, errors.New("synthetic prefix unavailable")
+				}
+				start, end, ok := requestedLogRange(spec, total)
+				if !ok || end != total-1 {
+					t.Fatal("invalid fixture suffix range", spec)
+				}
+				return &http.Response{StatusCode: http.StatusPartialContent,
+					Body: io.NopCloser(strings.NewReader(log[start : end+1]))}, start, total, nil
+			}
+			got, err := readJobLogExcerptWithRange(t.Context(), &url.URL{}, read)
+			wantLines, wantOffset, wantScanned := 2, int64(len(tc.prefix)), int64(len(payload))
+			if !tc.whole {
+				wantLines, wantOffset, wantScanned = 1, wantOffset+int64(len(first)), wantScanned-int64(len(first))
+			}
+			wantCalls := 2
+			if tc.retry {
+				wantCalls++
+			}
+			if err != nil || calls != wantCalls || got.ResumeOffset != 0 || len(got.Tail) != wantLines ||
+				got.TotalLines != int64(wantLines) || got.Tail[0].Offset != wantOffset || got.ScannedBytes != wantScanned ||
+				got.streamBytes != jobLogTailBytes+1 {
+				t.Fatal("first suffix boundary was not preserved", got.TotalLines, got.Tail, got.ResumeOffset, got.ScannedBytes, err, calls)
+			}
+			if tc.whole && got.Tail[0].Text != "ordinary first line" {
+				t.Fatal("whole line missing", got.Tail[0])
+			}
+		})
+	}
+}
+
+func TestJobLogTailLookbehindDoesNotExpandTightStreamAllowance(t *testing.T) {
+	const first = "ordinary first line\n"
+	payload := first + strings.Repeat("z", jobLogTailBytes-len(first)-1) + "\n"
+	const prefix = "prefix\n"
+	log := prefix + payload
+	total := int64(len(log))
+	calls := 0
+	read := func(_ context.Context, _ *url.URL, spec string) (*http.Response, int64, int64, error) {
+		calls++
+		if strings.HasPrefix(spec, "bytes=0-") {
+			return nil, 0, 0, errors.New("synthetic prefix unavailable")
+		}
+		start, end, ok := requestedLogRange(spec, total)
+		if !ok || end-start+1 != jobLogTailBytes {
+			t.Fatal("suffix grew beyond the tight allowance", spec)
+		}
+		return &http.Response{StatusCode: http.StatusPartialContent,
+			Body: io.NopCloser(strings.NewReader(log[start : end+1]))}, start, total, nil
+	}
+	got, err := readJobLogExcerptWithRangeWithin(t.Context(), &url.URL{}, read, jobLogTailBytes)
+	if err != nil || calls != 2 || got.streamBytes != jobLogTailBytes || got.TotalLines != 1 ||
+		got.ResumeOffset != 0 || got.Tail[0].Offset != int64(len(prefix)+len(first)) {
+		t.Fatal("tight allowance lost conservative boundary handling", got, err, calls)
+	}
+}
