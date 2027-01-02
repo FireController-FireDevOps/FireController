@@ -5,6 +5,8 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -173,5 +175,74 @@ func TestPruneScanCompletedNegativeAdvancesAtPassEnd(t *testing.T) {
 		if err != nil || entry == nil || entry.Name() != want {
 			t.Fatal(allowed, want, entry, err)
 		}
+	}
+}
+
+func TestScheduledEligibilityInterruptionYieldsWithoutRetiring(t *testing.T) {
+	for _, failed := range []bool{false, true} {
+		name := "positive result after stop"
+		if failed {
+			name = "callback context error"
+		}
+		t.Run(name, func(t *testing.T) {
+			root := filepath.Join(t.TempDir(), "isolated")
+			workspaces := filepath.Join(root, "workspaces")
+			for _, path := range []string{root, filepath.Join(root, "repositories"), workspaces} {
+				if err := os.Mkdir(path, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ids := []string{
+				"review_attempt_" + strings.Repeat("1", 32),
+				"review_attempt_" + strings.Repeat("2", 32),
+				"review_attempt_" + strings.Repeat("3", 32),
+			}
+			for _, id := range ids {
+				if err := os.Mkdir(filepath.Join(workspaces, id), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			m := fixturePruneManager(t, root)
+			var scan pruneScanSession
+			defer scan.close()
+			checked := map[string]int{}
+			var blocked string
+			for pass := range 4 {
+				ctx, cancel := context.WithCancel(t.Context())
+				removed, local, err := m.pruneSweepWithScan(ctx, func(ctx context.Context, id string) (bool, error) {
+					checked[id]++
+					if blocked == "" {
+						blocked = id
+					}
+					if pass < 2 && id == blocked {
+						cancel()
+						if failed {
+							return false, ctx.Err()
+						}
+						return true, nil
+					}
+					return false, nil
+				}, func(*os.Root, string, string) error {
+					t.Fatal("no fixture checkout may be retired")
+					return nil
+				}, &scan)
+				cancel()
+				if removed != 0 || local != nil {
+					t.Fatalf("fixture cleanup occurred: %d %v", removed, local)
+				}
+				if pass < 2 {
+					if !errors.Is(err, context.Canceled) || len(checked) != 1 || checked[blocked] != pass+1 {
+						t.Fatalf("interrupted pass %d: checked=%v err=%v", pass, checked, err)
+					}
+				} else if err != nil || len(checked) != 3 || checked[blocked] != pass {
+					t.Fatalf("yielded pass %d: checked=%v err=%v", pass, checked, err)
+				}
+			}
+			for _, id := range ids {
+				if _, err := os.Stat(filepath.Join(workspaces, id)); err != nil {
+					t.Fatalf("fixture checkout %q changed: %v", id, err)
+				}
+			}
+		})
 	}
 }
