@@ -40,6 +40,7 @@ export interface Worker {
   project_id: string;
   name: string;
   retired?: boolean;
+  worker_type?: string;
 }
 
 export interface WorkerRetirementBlockers {
@@ -55,6 +56,7 @@ export interface WorkerRetirementBlockerGroups {
 export interface WorkerRetirement {
   worker_id: string;
   retired: boolean;
+  automatic?: boolean;
   can_retire: boolean;
   blockers: WorkerRetirementBlockerGroups;
   messages_to_forward: WorkerRetirementBlockers;
@@ -2003,7 +2005,7 @@ export const apiShapes = {
   WorkStyleReceipt: { style: 's', changed: '[]@WorkStyleChange' },
   WorkStyleSuggestion: { style: 's', reason: 's' },
   WorkStyleView: { styles: '[]@WorkStylePreset', amounts: '[]@WorkStyleAmount', current: '@WorkStyleCurrent', reviews: 's', main_branch: 's', branch: 's', suggested: '?@WorkStyleSuggestion', default_rounds: 's', basis: 's' },
-  Worker: { management: '?@WorkerManagement', id: 's', project_id: 's', name: 's', retired: '?b' },
+  Worker: { management: '?@WorkerManagement', id: 's', project_id: 's', name: 's', retired: '?b', worker_type: '?s' },
   WorkerContact: { worker_id: 's', attached: 'b', last_seen_at: '~s' },
   WorkerInbox: { worker_id: 's', name: 's', roles: '[]s', retired: '?b', questions: 'i', messages: 'i', notices: 'i', waiting_since: '?s', active_jobs: 'i', jobs_moved_at: '?s' },
   WorkerInboxes: { project_id: 's', people_id: 's', items: '[]@WorkerInbox' },
@@ -2013,7 +2015,7 @@ export const apiShapes = {
   WorkerPresence: { project_id: 's', evaluated_at: 's', observed_since: 's', complete: 'b', items: '[]@WorkerContact' },
   WorkerPrimary: { worker_id: 's', revision: 'i', job_id: 's' },
   WorkerPrimaryHistoryEntry: { worker_id: 's', revision: 'i', job_id: 's', actor_id: 's', actor_worker_id: 's', reason: 's', created_at: 's' },
-  WorkerRetirement: { worker_id: 's', retired: 'b', can_retire: 'b', blockers: '@WorkerRetirementBlockerGroups', messages_to_forward: '@WorkerRetirementBlockers' },
+  WorkerRetirement: { worker_id: 's', retired: 'b', automatic: '?b', can_retire: 'b', blockers: '@WorkerRetirementBlockerGroups', messages_to_forward: '@WorkerRetirementBlockers' },
   WorkerRetirementBlockerGroups: { jobs: '@WorkerRetirementBlockers', notes: '@WorkerRetirementBlockers' },
   WorkerRetirementBlockers: { count: 'i', ids: '[]s' },
   WorkerRoleBrief: { worker_id: 's', revision: 'i', body: 's', updated_at: '?s' },

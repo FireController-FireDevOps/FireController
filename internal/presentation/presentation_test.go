@@ -59,7 +59,7 @@ func setup(t *testing.T) *fixture {
 	f.other = f.newProject("two")
 	f.token = f.grant("writer", "read", "write")
 	f.reader = f.grant("reader", "read")
-	w := f.call("POST", "/api/v1/projects/"+f.project+"/workers", f.admin, "worker", map[string]string{"name": "worker"})
+	w := f.call("POST", "/api/v1/projects/"+f.project+"/workers", f.admin, "worker", map[string]string{"worker_type": "permanent", "name": "worker"})
 	expect(t, w, 200)
 	var v struct {
 		ID string `json:"id"`
@@ -609,7 +609,7 @@ func TestPresentationWorkerOrderControlsWorkerPagesAndPreservesLegacyCursor(t *t
 	f := setup(t)
 	list := "/api/v1/projects/" + f.project + "/workers"
 	makeWorker := func(name string) string {
-		w := f.call("POST", list, f.admin, "display-"+name, map[string]string{"name": name})
+		w := f.call("POST", list, f.admin, "display-"+name, map[string]string{"name": name, "worker_type": "permanent"})
 		expect(t, w, 200)
 		var item struct{ ID string }
 		decode(t, w, &item)

@@ -70,7 +70,7 @@ it('reopens unknown writes with the exact saved values, even after a grant refre
     workers: ['worker_one'],
     actor: 'actor',
   });
-  await retain(['worker-create'], { name: 'Original name', actor: 'actor' });
+  await retain(['worker-create'], { name: 'Original name', workerType: 'permanent', actor: 'actor' });
   try {
     const html = renderToStaticMarkup(
       <QueryClientProvider client={client}>
@@ -84,6 +84,7 @@ it('reopens unknown writes with the exact saved values, even after a grant refre
     for (const value of ['credential_original', 'Original name', 'Original label', 'worker_one'])
       expect(inputs.find((field) => field.includes(`value="${value}"`))).toContain('disabled=""');
     expect(html).toMatch(/aria-label="Acts as" disabled=""[^>]*>.*?value="worker_one" selected=""/su);
+    expect(html).toContain('value="permanent" selected=""');
     expect(html).toContain('type="checkbox" disabled=""');
     expect(html).not.toContain('checked=""');
     expect(html.match(/<button type="button" class="text-button">Try again/g)).toHaveLength(4);

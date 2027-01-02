@@ -13,6 +13,7 @@ import (
 
 	"github.com/FireController-FireDevOps/FireController/internal/client"
 	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
+	"github.com/FireController-FireDevOps/FireController/internal/workermodel"
 	"github.com/FireController-FireDevOps/FireController/internal/workerspawn"
 )
 
@@ -27,6 +28,7 @@ type ownerManagementInvocation struct {
 	recordFix                                client.FixReviewRecordRequest
 	pull                                     int64
 	worker                                   client.CreateWorkerRequest
+	workerType                               client.SetWorkerTypeRequest
 	rename                                   client.RenameWorkerRequest
 	effective                                bool
 	spawn                                    workerspawn.Request
@@ -38,7 +40,7 @@ type ownerManagementInvocation struct {
 
 func ownerManagementOperation(operation string) bool {
 	switch operation {
-	case "reviews operation-control", "reviews policy", "reviews execution-configure", "reviews attempt-settle", "reviews hosted-recover", "reviews hosted-release", "reviews ci-pass", "reviews record-holds", "reviews record-fix", "workers create", "workers spawn", "workers startup-receipt", "workers retirement", "workers retire", "workers rename", "credentials grant", "credentials revoke", "credentials update":
+	case "reviews operation-control", "reviews policy", "reviews execution-configure", "reviews attempt-settle", "reviews hosted-recover", "reviews hosted-release", "reviews ci-pass", "reviews record-holds", "reviews record-fix", "workers create", "workers spawn", "workers startup-receipt", "workers retirement", "workers retire", "workers rename", "workers type-set", "credentials grant", "credentials revoke", "credentials update":
 		return true
 	}
 	return false
@@ -86,7 +88,7 @@ func parseOwnerManagement(operation string, args []string) (*ownerManagementInvo
 		}
 		flag, value, assigned := strings.Cut(args[i], "=")
 		switch flag {
-		case "--file", "--key", "--name", "--expect-name", "--token-sha256", "--credential-file", "--permission", "--connector-worker", "--project":
+		case "--file", "--key", "--worker-type", "--expect-type", "--name", "--expect-name", "--token-sha256", "--credential-file", "--permission", "--connector-worker", "--project":
 		default:
 			return nil, false
 		}
@@ -115,13 +117,13 @@ func parseOwnerManagement(operation string, args []string) (*ownerManagementInvo
 	allowed := map[string]bool{"--key": true}
 	in.project = values["--project"]
 	switch operation {
-	case "workers create", "workers retire", "workers rename", "credentials grant", "credentials revoke", "credentials update", "reviews execution-configure":
+	case "workers create", "workers retire", "workers rename", "workers type-set", "credentials grant", "credentials revoke", "credentials update", "reviews execution-configure":
 		allowed["--project"] = true
 		if in.project != "" && !validResourceID(in.project) {
 			return nil, false
 		}
 	}
-	idRequired := operation == "workers startup-receipt" || operation == "workers retire" || operation == "workers rename" || operation == "reviews attempt-settle" || operation == "reviews hosted-recover" || operation == "reviews hosted-release" || operation == "credentials revoke" || operation == "credentials update"
+	idRequired := operation == "workers startup-receipt" || operation == "workers retire" || operation == "workers rename" || operation == "workers type-set" || operation == "reviews attempt-settle" || operation == "reviews hosted-recover" || operation == "reviews hosted-release" || operation == "credentials revoke" || operation == "credentials update"
 	if idRequired {
 		if len(positions) != 1 || !validResourceID(positions[0]) {
 			return nil, false
@@ -137,9 +139,25 @@ func parseOwnerManagement(operation string, args []string) (*ownerManagementInvo
 			return nil, false
 		}
 	case "workers create":
-		allowed["--name"] = true
-		in.worker.Name = values["--name"]
+		allowed["--name"], allowed["--worker-type"] = true, true
+		in.worker = client.CreateWorkerRequest{Name: values["--name"], WorkerType: values["--worker-type"]}
+		if !workermodel.ValidType(in.worker.WorkerType) {
+			in.argumentDiagnostic = &diagnostic{Code: "invalid_arguments", Message: workermodel.TypeRequired, Action: "Add --worker-type temporary or --worker-type permanent. No request was sent."}
+			return in, false
+		}
 		if client.ValidateCreateWorker(in.worker) != nil {
+			return nil, false
+		}
+	case "workers type-set":
+		allowed["--worker-type"], allowed["--expect-type"] = true, true
+		expected := values["--expect-type"]
+		if expected == "untyped" {
+			expected = ""
+		} else if !workermodel.ValidType(expected) {
+			return nil, false
+		}
+		in.workerType = client.SetWorkerTypeRequest{WorkerType: values["--worker-type"], ExpectedWorkerType: expected}
+		if client.ValidateSetWorkerType(in.workerType) != nil {
 			return nil, false
 		}
 	case "workers rename":
@@ -290,6 +308,8 @@ func executeOwnerManagement(ctx, parent context.Context, c *client.Client, in *o
 		v, err = c.FixReviewRecord(ctx, in.key, in.recordFix)
 	case "workers retirement":
 		v, err = c.WorkerRetirement(ctx, in.id)
+	case "workers type-set":
+		v, err = c.SetWorkerType(ctx, in.key, in.id, in.workerType)
 	case "workers rename":
 		v, err = c.RenameWorker(ctx, in.key, in.id, in.rename)
 	case "workers retire":

@@ -71,7 +71,7 @@ func TestInboxSnapshotAndEventsToolsUseScopedCommittedReplay(t *testing.T) {
 	projectReceipt := apiRequest(t, handler, http.MethodPost, "/api/v1/projects", adminToken, "mcp-project-create", "", `{"name":"MCP events","repository":"owner/mcp-events"}`, http.StatusOK)
 	projectID := projectReceipt["id"].(string)
 	createWorker := func(name, key string) string {
-		receipt := apiRequest(t, handler, http.MethodPost, "/api/v1/projects/"+projectID+"/workers", adminToken, key, "", `{"name":"`+name+`"}`, http.StatusOK)
+		receipt := apiRequest(t, handler, http.MethodPost, "/api/v1/projects/"+projectID+"/workers", adminToken, key, "", `{"worker_type":"permanent","name":"`+name+`"}`, http.StatusOK)
 		return receipt["id"].(string)
 	}
 	sender := createWorker("Builder", "mcp-worker-builder")

@@ -39,6 +39,7 @@ export const settingLabels: Record<string, string> = {
   'settings.inbox.reminder_second_seconds': 'Later reminders',
   'settings.inbox.friction_review_days': 'Mistakes log review',
   'settings.inbox.project_review_days': 'Project page review',
+  'settings.workers.retirement_idle_seconds': 'Temporary worker idle time',
   'settings.jobs.quiet_timeout_seconds': 'Quiet job threshold',
   'settings.workers.launch_deadline_seconds': 'Worker startup deadline',
   'settings.workers.computer_steps': 'When a computer is tight',

@@ -194,7 +194,7 @@ func seedRefreshProofTarget(t *testing.T, ctx context.Context, data, instance, a
 		return receipt.ID
 	}
 	project := call("/api/v1/projects", map[string]any{"name": "Refresh target B", "repository": "synthetic/refresh-target-b"})
-	worker := call("/api/v1/projects/"+project+"/workers", map[string]any{"name": "Target worker"})
+	worker := call("/api/v1/projects/"+project+"/workers", map[string]any{"worker_type": "permanent", "name": "Target worker"})
 	if lookups != 1 {
 		t.Fatal("unexpected target repository lookups")
 	}

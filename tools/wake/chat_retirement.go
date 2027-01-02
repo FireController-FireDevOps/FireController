@@ -123,7 +123,15 @@ func scanChatRetirements(ctx context.Context, config *Config, state chatRetireme
 			return err
 		}
 	}
-	return reconcileChatRetirements(ctx, config.Host, projects, state, save, localCodexArchived, setCodexArchived)
+	err := reconcileChatRetirements(ctx, config.Host, projects, state, save, localCodexArchived, setCodexArchived)
+	for _, project := range projects {
+		if project.manage {
+			if service, ok := project.service.(automaticChatRetirementClient); ok {
+				err = errors.Join(err, checkTemporaryWorkerChats(ctx, service, config.Host, codexChatIdleForRetirement))
+			}
+		}
+	}
+	return err
 }
 
 func (p *chatRetirementProject) readWorkers(ctx context.Context) error {
@@ -145,7 +153,7 @@ func (p *chatRetirementProject) readWorkers(ctx context.Context) error {
 	return errors.New("worker inventory exceeds chat lifecycle budget")
 }
 
-func reconcileChatRetirements(ctx context.Context, host string, projects map[string]*chatRetirementProject, state chatRetirementState, save func() error, archived func(string) (bool, error), change func(context.Context, string, bool) error) error {
+func reconcileChatRetirements(ctx context.Context, host string, projects map[string]*chatRetirementProject, state chatRetirementState, save func() error, archived func(string) (bool, error), change func(context.Context, string, bool, bool) error) error {
 	var activeChats map[string]bool
 	loadActive := func() error {
 		if activeChats != nil {
@@ -236,7 +244,7 @@ func reconcileChatRetirements(ctx context.Context, host string, projects map[str
 	return errors.Join(failures...)
 }
 
-func reconcileWorkerChat(ctx context.Context, host string, service chatRetirementClient, worker string, state chatRetirement, activeChats, owned map[string]bool, archived func(string) (bool, error), change func(context.Context, string, bool) error, save func(chatRetirement) error) error {
+func reconcileWorkerChat(ctx context.Context, host string, service chatRetirementClient, worker string, state chatRetirement, activeChats, owned map[string]bool, archived func(string) (bool, error), change func(context.Context, string, bool, bool) error, save func(chatRetirement) error) error {
 	current, err := service.WorkerRetirement(ctx, worker)
 	if err != nil || current.Retired != state.Retired {
 		return err
@@ -268,7 +276,10 @@ func reconcileWorkerChat(ctx context.Context, host string, service chatRetiremen
 				return err
 			}
 		}
-		if err := change(ctx, target, state.Retired); err != nil {
+		if err := change(ctx, target, state.Retired, current.Automatic); err != nil {
+			if errors.Is(err, errBusy) {
+				return nil
+			}
 			return err
 		}
 		if state.Retired {
@@ -307,12 +318,15 @@ func localCodexArchived(target string) (bool, error) {
 	return false, nil
 }
 
-func setCodexArchived(ctx context.Context, target string, archive bool) error {
+func setCodexArchived(ctx context.Context, target string, archive, automatic bool) error {
 	unlock, err := lockCodexQueue(ctx, target)
 	if err != nil {
 		return err
 	}
 	defer unlock()
+	if archive && automatic && !codexChatIdleForRetirement(ctx, target) {
+		return errBusy
+	}
 	verb := "unarchive"
 	if archive {
 		verb = "archive"

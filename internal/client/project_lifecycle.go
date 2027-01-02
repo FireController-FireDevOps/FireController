@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/FireController-FireDevOps/FireController/internal/workermodel"
 )
 
 // Manager-run project lifecycle. See docs/project-lifecycle.md.
@@ -23,6 +25,7 @@ type CreateProjectRequest struct {
 	Repository string `json:"repository"`
 	Handle     string `json:"handle,omitempty"`
 	WorkerName string `json:"worker_name,omitempty"`
+	WorkerType string `json:"worker_type,omitempty"`
 	// WatchedBranches are the branches whose head CI the instance health
 	// monitor watches, typically main and develop. Optional; none by default.
 	WatchedBranches []string `json:"watched_branches,omitempty"`
@@ -142,6 +145,9 @@ func (c *Client) ForProjectWorker(project, worker string) (*Client, error) {
 }
 
 func ValidateCreateProject(r CreateProjectRequest) error {
+	if r.WorkerName != "" && !workermodel.ValidType(r.WorkerType) || r.WorkerName == "" && r.WorkerType != "" {
+		return fail("validation_failed", "Supply worker_name with worker_type temporary or permanent to create the first worker.", "", 400)
+	}
 	if !ownerText(r.Name, 200, false) || !repositoryPattern.MatchString(r.Repository) || r.Handle != "" && !handlePattern.MatchString(r.Handle) || r.WorkerName != "" && !ownerText(r.WorkerName, 200, false) || !ValidWatchedBranches(r.WatchedBranches) {
 		return validation()
 	}

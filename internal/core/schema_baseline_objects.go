@@ -86,22 +86,26 @@ func MatchesBaselineSchema(ctx context.Context, q interface {
 		want = maps.Clone(want)
 		delete(want, "inbox_forwarded_delivery")
 	}
-	// Only a pre-watch snapshot can omit all three watch schema objects.
-	// An incomplete or modified watch schema is not a canonical snapshot.
-	watchObjects := [...]string{"named_ci_watches", "sqlite_autoindex_named_ci_watches_1", "named_ci_watch_pending"}
-	watchObjectsPresent := 0
-	for _, name := range watchObjects {
-		if _, ok := got[name]; ok {
-			watchObjectsPresent++
+	// An earlier baseline snapshot can omit an entire additive feature.
+	// Partial or changed feature schemas are never canonical.
+	for _, objects := range [][]string{
+		{"named_ci_watches", "sqlite_autoindex_named_ci_watches_1", "named_ci_watch_pending"},
+		{"worker_lifecycles", "sqlite_autoindex_worker_lifecycles_1", "worker_lifecycle_job_update", "worker_lifecycle_job_delete", "worker_lifecycle_wake_claim"},
+	} {
+		present := 0
+		for _, name := range objects {
+			if _, ok := got[name]; ok {
+				present++
+			}
 		}
-	}
-	if watchObjectsPresent == 0 {
-		want = maps.Clone(want)
-		for _, name := range watchObjects {
-			delete(want, name)
+		if present == 0 {
+			want = maps.Clone(want)
+			for _, name := range objects {
+				delete(want, name)
+			}
+		} else if present != len(objects) {
+			return false, nil
 		}
-	} else if watchObjectsPresent != len(watchObjects) {
-		return false, nil
 	}
 	return maps.Equal(want, got), nil
 }

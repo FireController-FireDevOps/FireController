@@ -68,7 +68,7 @@ func TestPublicationStrictHTTPAndScopedPreview(t *testing.T) {
 	}
 	oldProject, oldWorker := f.project, f.worker
 	f.project, f.worker = f.other, ""
-	w := f.call(t, "POST", f.base()+"/workers", f.admin, "other-worker", map[string]string{"name": "Other private worker"})
+	w := f.call(t, "POST", f.base()+"/workers", f.admin, "other-worker", map[string]string{"worker_type": "permanent", "name": "Other private worker"})
 	var worker struct {
 		ID string `json:"id"`
 	}

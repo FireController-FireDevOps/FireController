@@ -77,6 +77,16 @@ func (f *fixture) route() {
 
 func (f *fixture) create(path string, body any) string {
 	f.t.Helper()
+	if strings.HasSuffix(path, "/workers") {
+		var name string
+		switch input := body.(type) {
+		case map[string]string:
+			name = input["name"]
+		case map[string]any:
+			name, _ = input["name"].(string)
+		}
+		body = map[string]string{"name": name, "worker_type": "permanent"}
+	}
 	w := f.do(http.MethodPost, path, f.admin, "", body)
 	var out struct {
 		ID string `json:"id"`

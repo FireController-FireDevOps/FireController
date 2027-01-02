@@ -110,7 +110,7 @@ func provisionWorkerLaunch(ctx context.Context, tx *sql.Tx, instance string, sco
 			return result, core.Fail("job_not_active", "Only an active job can start a new worker chat.", 409)
 		}
 	}
-	worker, err := core.InsertWorker(ctx, tx, scope, req.Name)
+	worker, err := core.InsertWorker(ctx, tx, scope, req.Name, req.WorkerType)
 	if err != nil {
 		return result, err
 	}

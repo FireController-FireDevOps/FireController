@@ -329,7 +329,7 @@ func (a *testAPI) createProject(name, repository string) string {
 
 func (a *testAPI) createWorker(project, name string) string {
 	a.t.Helper()
-	response := a.call(http.MethodPost, "/api/v1/projects/"+project+"/workers", a.admin, "worker-"+name, map[string]string{"name": name})
+	response := a.call(http.MethodPost, "/api/v1/projects/"+project+"/workers", a.admin, "worker-"+name, map[string]string{"worker_type": "permanent", "name": name})
 	if response.Code != http.StatusOK {
 		a.t.Fatalf("create worker status=%d body=%s", response.Code, response.Body.String())
 	}

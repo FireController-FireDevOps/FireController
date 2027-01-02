@@ -43,3 +43,9 @@
   max-width: 42%;
   text-decoration: underline;
 }
+
+.worker-type-label {
+  flex: none;
+  padding-inline: 10px;
+  white-space: nowrap;
+}

@@ -87,9 +87,9 @@ func TestAllToolsReadRealScopedAPIWithoutProvidersOrMutations(t *testing.T) {
 	p := invoke("POST", "/api/v1/projects", "", map[string]string{"name": "Alpha", "repository": "example/alpha"})["id"].(string)
 	q := invoke("POST", "/api/v1/projects", "", map[string]string{"name": "Beta", "repository": "example/beta"})["id"].(string)
 	base := "/api/v1/projects/" + p
-	worker := invoke("POST", base+"/workers", "", map[string]string{"name": "Builder"})["id"].(string)
-	sender := invoke("POST", base+"/workers", "", map[string]string{"name": "Sender"})["id"].(string)
-	otherWorker := invoke("POST", "/api/v1/projects/"+q+"/workers", "", map[string]string{"name": "Builder"})["id"].(string)
+	worker := invoke("POST", base+"/workers", "", map[string]string{"worker_type": "permanent", "name": "Builder"})["id"].(string)
+	sender := invoke("POST", base+"/workers", "", map[string]string{"worker_type": "permanent", "name": "Sender"})["id"].(string)
+	otherWorker := invoke("POST", "/api/v1/projects/"+q+"/workers", "", map[string]string{"worker_type": "permanent", "name": "Builder"})["id"].(string)
 	for _, project := range []string{p, q} {
 		credentialValue := token
 		if project == q {

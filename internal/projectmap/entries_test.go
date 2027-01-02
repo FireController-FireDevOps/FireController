@@ -61,7 +61,7 @@ func setupWithMapSchema(t *testing.T, initialize func(context.Context, *core.Sto
 	f.other = f.newProject("two")
 	f.token = f.grant("writer", "read", "write")
 	f.reader = f.grant("reader", "read")
-	w := f.call("POST", "/api/v1/projects/"+f.project+"/workers", f.admin, "worker", map[string]string{"name": "worker"})
+	w := f.call("POST", "/api/v1/projects/"+f.project+"/workers", f.admin, "worker", map[string]string{"worker_type": "permanent", "name": "worker"})
 	expect(t, w, 200)
 	var v struct {
 		ID string `json:"id"`

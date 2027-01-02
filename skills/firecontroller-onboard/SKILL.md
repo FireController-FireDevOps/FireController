@@ -40,7 +40,7 @@ Prefer the `fc` commands above. The underlying setup operations use HTTP JSON; a
 | Operation | Endpoint and JSON body |
 | --- | --- |
 | Find your projects | `GET /api/v1/projects`; follow `has_more`/`cursor` pagination. |
-| Register project, manager of any project | `POST /api/v1/projects` with `{name, repository, worker_name?}`. |
+| Register project, manager of any project | `POST /api/v1/projects` with `{name, repository, worker_name?, worker_type?}`. |
 | Inspect selected project | `GET /api/v1/projects/PROJECT_ID`. |
 | Find workers | `GET /api/v1/projects/PROJECT_ID/workers`; follow pagination. |
 | Create worker, project write permission | `POST /api/v1/projects/PROJECT_ID/workers` with `{name}`. |
@@ -67,7 +67,7 @@ Setup receipts are compact results, not complete resource documents. Read detail
 
 ## Add a worker for a new chat
 
-Call `worker_spawn` with any project writer's MCP connection or use `fctl workers spawn --help` from its bound CLI. One request creates the worker, sets its role brief, assigns an active job and queues the chat's first turn. Keep the task in the job brief and use the role brief for how the worker operates. Supply either the existing job ID and current revision or the title and complete brief for a new job. Include the host, `codex` or `claude`, the model, the effort, and a permission mode for Claude Code. Model and effort are required and have no default: use the ones you were asked for, and ask if no model was named. Send effort `not_applicable` only for a model without effort levels. After launch, `started_model` and `started_effort` show what Codex actually opened.
+Call `worker_spawn` with any project writer's MCP connection or use `fctl workers spawn --help` from its bound CLI. One request creates the worker, sets its role brief, assigns an active job and queues the chat's first turn. Keep the task in the job brief and use the role brief for how the worker operates. Supply either the existing job ID and current revision or the title and complete brief for a new job. Include the worker type (`temporary` or `permanent`), host, `codex` or `claude`, the model, the effort, and a permission mode for Claude Code. Model and effort are required and have no default: use the ones you were asked for, and ask if no model was named. Send effort `not_applicable` only for a model without effort levels. After launch, `started_model` and `started_effort` show what Codex actually opened.
 
 The [host launch configuration](https://github.com/FireController-FireDevOps/FireController/blob/main/tools/wake/README.md#start-a-chat-for-a-new-worker) must map the canonical project handle to its absolute main checkout path in `project_checkouts`. Run `fc-wake -check` to verify the mapping. Confirm the selected runtime's connector may act as new project workers (`credentials list` shows `worker_ids: ["*"]` for a wildcard grant). For a runtime that needs a dedicated binding, use the private-profile setup below and the helper's manual launch command with `-project HANDLE`.
 

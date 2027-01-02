@@ -596,6 +596,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 			exitCode = 3
 		}
 	}()
+	retirementDone := server.RunTemporaryWorkerRetirement(reviewCtx, store, func(err error) { diagnosticError(stderr, err) })
+	defer func() {
+		cancelReviews()
+		<-retirementDone
+	}()
 	healthDone := monitor.Run(reviewCtx)
 	defer func() {
 		defer shutdown.phase("health_monitor")()

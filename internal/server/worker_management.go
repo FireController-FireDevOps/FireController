@@ -45,7 +45,7 @@ var managementSQL = presentation.WorkerOrderCTE + `,
  (SELECT 1 FROM worker_retirements r WHERE r.project_id=o.project_id AND r.worker_id=o.worker_id)
  ),
  roster AS MATERIALIZED (
- SELECT w.*,coalesce(c.active,0) active,coalesce(c.blocked,0) blocked,coalesce(c.parked,0) parked,
+ SELECT w.*,` + workerTypeSQL + ` worker_type,coalesce(c.active,0) active,coalesce(c.blocked,0) blocked,coalesce(c.parked,0) parked,
  coalesce(c.quiet,0) quiet,coalesce(c.runnable,0) runnable,coalesce(c.waiting,0) waiting,
  coalesce(p.paused,0) paused,coalesce(l.state='started' AND b.revision=1,0) spawned,
  (SELECT json_group_array(role) FROM (SELECT role FROM project_roles WHERE project_id=?2 AND worker_id=w.id ORDER BY role)) roles,
@@ -67,7 +67,7 @@ var managementSQL = presentation.WorkerOrderCTE + `,
  WHEN quiet>0 THEN 'quiet' WHEN runnable>0 THEN 'working'
  WHEN waiting>0 THEN 'waiting' WHEN blocked+parked>0 THEN 'stopped'
  WHEN roles<>'[]' OR operator THEN 'assigned'
- WHEN NOT spawned THEN 'free'
+ WHEN worker_type='permanent' OR (worker_type='' AND NOT spawned) THEN 'free'
  WHEN notes>0 OR (messages>0 AND (?5='' OR ?5=id) AND NOT coordinator) THEN 'blocked'
  ELSE 'finished' END category FROM roster
  ),
@@ -75,7 +75,7 @@ var managementSQL = presentation.WorkerOrderCTE + `,
  AND (?7='' OR (w.worker_rank,lower(w.name),w.id) >
  (SELECT worker_rank,lower(name),id FROM ordered_workers WHERE id=?7))
  ORDER BY w.worker_rank,lower(w.name),w.id LIMIT ?8)
- SELECT w.id,w.name,w.category,w.active,w.blocked,w.parked,w.quiet,w.paused,w.roles,w.notes,w.messages,
+ SELECT w.id,w.name,w.worker_type,w.category,w.active,w.blocked,w.parked,w.quiet,w.paused,w.roles,w.notes,w.messages,
  w.last_operator,w.no_forward,w.coordinator,coalesce(loc.kind,''),
  EXISTS(SELECT 1 FROM worker_host_wake_claims WHERE project_id=?2 AND worker_id=w.id),
  coalesce((SELECT max(updated_at) FROM jobs WHERE project_id=?2 AND worker_id=w.id),''),
@@ -165,7 +165,7 @@ func scanManagedWorker(rows *sql.Rows, project string) (workerValue, error) {
 	v := workerValue{ProjectID: project, Management: m}
 	var last, noForward, coordinator, host bool
 	var roles, notes, jobs, waits, kind string
-	if err := rows.Scan(&v.ID, &v.Name, &m.Group, &m.Active, &m.Blocked, &m.Parked, &m.Quiet, &m.Paused, &roles, &m.PendingNotes, &m.MessagesToForward, &last, &noForward, &coordinator, &kind, &host, &m.LastJobChange, &notes, &jobs, &waits); err != nil {
+	if err := rows.Scan(&v.ID, &v.Name, &v.WorkerType, &m.Group, &m.Active, &m.Blocked, &m.Parked, &m.Quiet, &m.Paused, &roles, &m.PendingNotes, &m.MessagesToForward, &last, &noForward, &coordinator, &kind, &host, &m.LastJobChange, &notes, &jobs, &waits); err != nil {
 		return v, err
 	}
 	for _, entry := range []struct {

@@ -27,6 +27,7 @@ import { JobTitle, WorkerName } from './record-names';
 import { RelativeTime } from './relative-time';
 import './coordination.css';
 import { WorkerRetirementPanel } from './worker-retirement';
+import { WorkerTypeSetting } from './worker-type';
 import { WorkerNameEditor } from './worker-name-editor';
 import { WorkerWake } from './worker-wake';
 import { ApiError } from './api';
@@ -151,6 +152,12 @@ export function WorkerDetails({ workerId }: { workerId: string }) {
                     editable={editable && session.api.browserCapabilities.can_edit_presentation}
                   />
                 )}
+              </dd>
+            </div>
+            <div>
+              <dt>Worker type</dt>
+              <dd>
+                <WorkerTypeSetting key={workerId} worker={retained} editable={editable} />
               </dd>
             </div>
             <div>

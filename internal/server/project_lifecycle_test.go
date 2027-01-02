@@ -55,7 +55,7 @@ func TestManagerProjectLifecycle(t *testing.T) {
 	managerID := f.grantWith(t, base, manager, `"permissions":["manage"]`)
 	f.grant(t, base, writer, true)
 	connectorID := f.grantWith(t, base, connector, `"permissions":["read","write"],"connector_worker_id":"`+baseWorker+`"`)
-	create := `{"name":"Two","repository":"owner/two","worker_name":"Overseer"}`
+	create := `{"name":"Two","repository":"owner/two","worker_name":"Overseer","worker_type":"permanent"}`
 
 	if code := errorCode(t, require(t, request(f.handler, "POST", "/api/v1/projects", writer, "c0", "", create), 403)); code != "forbidden" {
 		t.Fatalf("writer created a project: %s", code)
@@ -233,7 +233,7 @@ func TestBrowserSignInWithArchivedProject(t *testing.T) {
 		t.Fatalf("archived write: %s", code)
 	}
 	write("/restore", "restore", `{}`, 200)
-	write("/workers", "allowed", `{"name":"Other"}`, 200)
+	write("/workers", "allowed", `{"worker_type":"permanent","name":"Other"}`, 200)
 }
 
 // A manager's browser session can use the settings lifecycle panels; a
@@ -260,9 +260,9 @@ func TestBrowserManagerLifecycleRoutes(t *testing.T) {
 	if items := act("GET", base+"/credentials", "", "", 200)["items"].([]any); len(items) != 2 {
 		t.Fatalf("credentials: %v", items)
 	}
-	worker := act("POST", base+"/workers", "m1", `{"name":"Helper"}`, 200)["id"].(string)
+	worker := act("POST", base+"/workers", "m1", `{"worker_type":"permanent","name":"Helper"}`, 200)["id"].(string)
 	act("POST", base+"/archive", "m2", `{}`, 200)
-	act("POST", base+"/workers", "m3", `{"name":"Other"}`, 409)
+	act("POST", base+"/workers", "m3", `{"worker_type":"permanent","name":"Other"}`, 409)
 	act("POST", base+"/restore", "m4", `{}`, 200)
 	act("PUT", base+"/credentials/"+writerID+"/label", "m45", `{"label":"Writer"}`, 200)
 	if got := act("PUT", base+"/credentials/"+writerID, "m46", `{"expected_permissions":["read","write"],"permissions":["manage"]}`, 200); got["outcome"] != "updated" {

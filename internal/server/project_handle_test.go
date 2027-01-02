@@ -35,8 +35,8 @@ func TestProjectHandlesCreationCollisionAndAuthenticatedResolution(t *testing.T)
 	if got := require(t, request(f.handler, "GET", "/api/v1/projects/chosen", reader, "", "", ""), 200); got["id"] != firstID {
 		t.Fatalf("granted handle resolved incorrectly: %#v", got)
 	}
-	worker := require(t, request(f.handler, "POST", "/api/v1/projects/chosen/workers", f.admin, "handle-worker", "", `{"name":"Handle worker"}`), 200)
-	if replay := require(t, request(f.handler, "POST", "/api/v1/projects/"+firstID+"/workers", f.admin, "handle-worker", "", `{"name":"Handle worker"}`), 200); replay["id"] != worker["id"] {
+	worker := require(t, request(f.handler, "POST", "/api/v1/projects/chosen/workers", f.admin, "handle-worker", "", `{"worker_type":"permanent","name":"Handle worker"}`), 200)
+	if replay := require(t, request(f.handler, "POST", "/api/v1/projects/"+firstID+"/workers", f.admin, "handle-worker", "", `{"worker_type":"permanent","name":"Handle worker"}`), 200); replay["id"] != worker["id"] {
 		t.Fatalf("handle and opaque routes did not share the canonical receipt namespace: first=%#v replay=%#v", worker, replay)
 	}
 	require(t, request(f.handler, "GET", "/api/v1/projects/"+secondHandle, reader, "", "", ""), 403)
@@ -116,9 +116,9 @@ func TestAuthenticatedEnabledPublicationSlugResolution(t *testing.T) {
 	}
 	// Public slugs support reads and browser entry, not durable writes. The
 	// immutable handle and opaque identity still share the same write receipt.
-	require(t, request(f.handler, "POST", "/api/v1/projects/first-public/workers", f.admin, "stable-worker", "", `{"name":"Stable worker"}`), 404)
-	worker := require(t, request(f.handler, "POST", "/api/v1/projects/first/workers", f.admin, "stable-worker", "", `{"name":"Stable worker"}`), 200)
-	replay := require(t, request(f.handler, "POST", "/api/v1/projects/"+firstID+"/workers", f.admin, "stable-worker", "", `{"name":"Stable worker"}`), 200)
+	require(t, request(f.handler, "POST", "/api/v1/projects/first-public/workers", f.admin, "stable-worker", "", `{"worker_type":"permanent","name":"Stable worker"}`), 404)
+	worker := require(t, request(f.handler, "POST", "/api/v1/projects/first/workers", f.admin, "stable-worker", "", `{"worker_type":"permanent","name":"Stable worker"}`), 200)
+	replay := require(t, request(f.handler, "POST", "/api/v1/projects/"+firstID+"/workers", f.admin, "stable-worker", "", `{"worker_type":"permanent","name":"Stable worker"}`), 200)
 	if worker["id"] != replay["id"] {
 		t.Fatal("canonical project routes did not share the stable receipt")
 	}

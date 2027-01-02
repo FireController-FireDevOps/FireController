@@ -101,6 +101,7 @@ export function WorkerRetirementPanel({ worker, current = true }: { worker: Work
         {preview.data && (
           <>
             <RetirementBlockers value={preview.data} home={home} />
+            {preview.data.automatic && <p>Automatically retired after its idle period.</p>}
             {!preview.data.retired && preview.data.messages_to_forward.count > 0 && (
               <p>
                 {session.worker && session.worker.id !== worker.id

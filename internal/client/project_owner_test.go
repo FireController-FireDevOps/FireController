@@ -102,11 +102,11 @@ func TestProjectOwnerClientActualScopedManagement(t *testing.T) {
 	if err != nil || current.Queue == nil || len(current.Queue) != 0 {
 		t.Fatal(current, err)
 	}
-	worker, err := writer.CreateWorker(t.Context(), "create-inspector", client.CreateWorkerRequest{Name: "Inspector"})
+	worker, err := writer.CreateWorker(t.Context(), "create-inspector", client.CreateWorkerRequest{WorkerType: "permanent", Name: "Inspector"})
 	if err != nil || worker.Outcome != "created" {
 		t.Fatal(worker, err)
 	}
-	_, err = reader.CreateWorker(t.Context(), "read-create", client.CreateWorkerRequest{Name: "Denied"})
+	_, err = reader.CreateWorker(t.Context(), "read-create", client.CreateWorkerRequest{WorkerType: "permanent", Name: "Denied"})
 	checkError(t, err, "forbidden")
 	digest := sha256.Sum256([]byte("synthetic-new-nonadmin-token"))
 	newGrant, err := owner.GrantProjectCredential(t.Context(), "create-grant", client.GrantProjectCredentialRequest{TokenSHA256: hex.EncodeToString(digest[:]), Permissions: []string{"read"}})
@@ -199,7 +199,7 @@ func TestOwnerClientLocalValidation(t *testing.T) {
 			return e
 		},
 		func() error {
-			_, e := c.CreateWorker(t.Context(), "k", client.CreateWorkerRequest{Name: " padded "})
+			_, e := c.CreateWorker(t.Context(), "k", client.CreateWorkerRequest{WorkerType: "permanent", Name: " padded "})
 			return e
 		},
 	} {
@@ -357,7 +357,7 @@ func TestSelectedWorkerInboxOutboxReadKeepsReceiptAuthority(t *testing.T) {
 		t.Fatal("read impersonated recipient", delivery, err)
 	}
 	other := f.call(t, "POST", "/api/v1/projects", f.admin, "", map[string]any{"name": "foreign", "repository": "owner/foreign"})["id"].(string)
-	foreign := f.call(t, "POST", "/api/v1/projects/"+other+"/workers", f.admin, "", map[string]any{"name": "Foreign"})["id"].(string)
+	foreign := f.call(t, "POST", "/api/v1/projects/"+other+"/workers", f.admin, "", map[string]any{"worker_type": "permanent", "name": "Foreign"})["id"].(string)
 	_, err = c.Inbox(t.Context(), client.PageOptions{}, client.InboxFilter{}, foreign)
 	checkError(t, err, "not_found")
 }

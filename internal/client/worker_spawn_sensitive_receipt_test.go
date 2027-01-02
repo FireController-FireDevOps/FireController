@@ -14,7 +14,7 @@ import (
 
 func TestWorkerLaunchRejectsDecodedSensitiveReceiptsWithoutReturningContent(t *testing.T) {
 	req := workerspawn.Request{
-		Name: "worker", RoleBrief: "role fixture", JobID: "job_fixture", ExpectedRevision: 1,
+		WorkerType: "temporary", Name: "worker", RoleBrief: "role fixture", JobID: "job_fixture", ExpectedRevision: 1,
 		Host: "host", Kind: "codex", Model: "fixture-model", Effort: "high",
 	}
 	receipt := workerspawn.Receipt{

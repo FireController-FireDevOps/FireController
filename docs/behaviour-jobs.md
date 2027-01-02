@@ -110,6 +110,12 @@
 - **Origin.** The user, 13 Dec 2026.
 - **Pinned by.** `TestCodexRetirementAndRestoreAcrossPolls`.
 
+## B121 Temporary workers retire when idle
+
+- **Rule.** Creating or spawning a worker requires an explicit temporary or permanent type. Temporary workers retire and their eligible local Codex chats archive after the project's idle period without an open job. The [retirement policy](worker-retirement.md#temporary-and-permanent-workers) defines the guards, forwarding and restore clock.
+- **Origin.** The user, 2 Jan 2027.
+- **Pinned by.** `TestWorkerTypeRequiredAndManaged`, `TestAutomaticRetirementGuards`, `TestTemporaryWorkerClockFollowsJobAssignmentAndCompletion`, `TestAutomaticRetirementForwardsWorkAndRestartsClockOnRestore` and `TestAutomaticRetirementRequiresIdleCodexTurn`.
+
 ## B65 Spawning a worker always names its model and effort
 
 - **Rule.** Every request that starts a new worker chat names the model and the effort, for Codex and Claude Code alike: the API, MCP `worker_spawn`, `workers spawn` and the wake helper's manual launch. A request without either is refused with a message asking for it. There is no default, and both go to the runtime as given; `not_applicable` is the explicit effort for a model without effort levels. When Codex opens the chat with other settings, no task is sent and the launch fails.

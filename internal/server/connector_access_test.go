@@ -47,8 +47,8 @@ INSERT INTO project_handles(project_id,handle) VALUES(?,'outside')`, outside, ou
 	require(t, request(f.handler, "GET", "/api/v1/projects/"+one, token, "", "", ""), http.StatusOK)
 	require(t, request(f.handler, "GET", "/api/v1/projects/"+two, token, "", "", ""), http.StatusOK)
 	require(t, request(f.handler, "GET", "/api/v1/projects/"+outside, token, "", "", ""), http.StatusForbidden)
-	require(t, request(f.handler, "POST", "/api/v1/projects/"+one+"/workers", token, "allowed-write", "", `{"name":"synthetic"}`), http.StatusOK)
-	require(t, request(f.handler, "POST", "/api/v1/projects/"+two+"/workers", token, "denied-write", "", `{"name":"synthetic"}`), http.StatusForbidden)
+	require(t, request(f.handler, "POST", "/api/v1/projects/"+one+"/workers", token, "allowed-write", "", `{"worker_type":"permanent","name":"synthetic"}`), http.StatusOK)
+	require(t, request(f.handler, "POST", "/api/v1/projects/"+two+"/workers", token, "denied-write", "", `{"worker_type":"permanent","name":"synthetic"}`), http.StatusForbidden)
 }
 
 func connectorGrantBody(t *testing.T, token string, projects ...testConnectorGrant) string {
@@ -117,8 +117,8 @@ WHERE b.credential_id=? AND b.project_id=?`
 	req("GET", "/api/v1/projects/"+one, token, "", worker1, "", http.StatusOK)
 	req("GET", "/api/v1/projects/"+two, token, "", worker2, "", http.StatusOK)
 	req("GET", "/api/v1/projects/"+two, token, "", worker1, "", http.StatusForbidden)
-	req("POST", "/api/v1/projects/"+one+"/workers", token, "write-one", worker1, `{"name":"first project"}`, http.StatusOK)
-	req("POST", "/api/v1/projects/"+two+"/workers", token, "deny-read-only", worker2, `{"name":"second project"}`, http.StatusForbidden)
+	req("POST", "/api/v1/projects/"+one+"/workers", token, "write-one", worker1, `{"worker_type":"permanent","name":"first project"}`, http.StatusOK)
+	req("POST", "/api/v1/projects/"+two+"/workers", token, "deny-read-only", worker2, `{"worker_type":"permanent","name":"second project"}`, http.StatusForbidden)
 	req("POST", multiProjectConnectorPath, token, "deny-self-escalation", "", body, http.StatusForbidden)
 
 	req("DELETE", "/api/v1/projects/"+one+"/credentials/"+credential, manager, "revoke-project-one", "", "", http.StatusOK)

@@ -24,6 +24,7 @@ type workerRetirementBlockers struct {
 type workerRetirementStatus struct {
 	WorkerID          string                   `json:"worker_id"`
 	Retired           bool                     `json:"retired"`
+	Automatic         bool                     `json:"automatic,omitempty"`
 	CanRetire         bool                     `json:"can_retire"`
 	Blockers          workerRetirementBlockers `json:"blockers"`
 	MessagesToForward workerRetirementItems    `json:"messages_to_forward"`
@@ -64,7 +65,8 @@ func readWorkerRetirement(ctx context.Context, tx *sql.Tx, project, worker strin
 	if err := core.CheckWorker(ctx, tx, project, worker); err != nil {
 		return status, err
 	}
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM worker_retirements WHERE project_id=? AND worker_id=?)`, project, worker).Scan(&status.Retired); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM worker_retirements WHERE project_id=?1 AND worker_id=?2),
+ EXISTS(SELECT 1 FROM worker_retirements WHERE project_id=?1 AND worker_id=?2 AND actor_id=?3)`, project, worker, automaticRetirementActor).Scan(&status.Retired, &status.Automatic); err != nil {
 		return status, err
 	}
 	var err error
@@ -134,10 +136,8 @@ func (a *api) retireWorker(w http.ResponseWriter, r *http.Request) {
 			if !status.CanRetire {
 				return nil, &core.Error{Code: "worker_retirement_blocked", Message: "Finish or reassign the listed jobs and resolve or reassign the listed notes before retiring this worker.", Status: 409, Details: status.Blockers}
 			}
-			var lastOperator bool
-			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM instance_operators WHERE project_id=? AND worker_id=?)
- AND NOT EXISTS(SELECT 1 FROM instance_operators o WHERE NOT (o.project_id=? AND o.worker_id=?)
-  AND NOT EXISTS(SELECT 1 FROM worker_retirements r WHERE r.project_id=o.project_id AND r.worker_id=o.worker_id))`, scope.ProjectID, id, scope.ProjectID, id).Scan(&lastOperator); err != nil {
+			lastOperator, err := isLastOperator(ctx, tx, scope.ProjectID, id)
+			if err != nil {
 				return nil, err
 			}
 			if lastOperator {
@@ -146,10 +146,7 @@ func (a *api) retireWorker(w http.ResponseWriter, r *http.Request) {
 			if err := inbox.ForwardOnRetirement(ctx, tx, scope, id); err != nil {
 				return nil, err
 			}
-			if _, err := tx.ExecContext(ctx, `INSERT INTO worker_retirements(project_id,worker_id,retired_at,actor_id) VALUES(?,?,?,?)`, scope.ProjectID, id, time.Now().UTC().Format(time.RFC3339Nano), scope.PrincipalID); err != nil {
-				return nil, err
-			}
-			if err := recordWorkerLifecycle(ctx, tx, scope, id, "retired", 2); err != nil {
+			if err := retireWorkerRecord(ctx, tx, scope, id, "", time.Now()); err != nil {
 				return nil, err
 			}
 			// Roles the worker held become vacant; tell the coordinator, or operations.
@@ -163,8 +160,30 @@ func (a *api) retireWorker(w http.ResponseWriter, r *http.Request) {
 	complete(w, result, err)
 }
 
-func recordWorkerLifecycle(ctx context.Context, tx *sql.Tx, scope core.Scope, worker, transition string, revision int64) error {
-	if err := core.AppendEvent(ctx, tx, scope, "workers."+transition, worker, revision, map[string]string{"worker_id": worker}); err != nil {
+const lastOperatorSQL = `EXISTS(SELECT 1 FROM instance_operators WHERE project_id=? AND worker_id=?)
+ AND NOT EXISTS(SELECT 1 FROM instance_operators o WHERE NOT (o.project_id=? AND o.worker_id=?)
+  AND NOT EXISTS(SELECT 1 FROM worker_retirements r WHERE r.project_id=o.project_id AND r.worker_id=o.worker_id))`
+
+func isLastOperator(ctx context.Context, tx *sql.Tx, project, worker string) (bool, error) {
+	var last bool
+	err := tx.QueryRowContext(ctx, "SELECT "+lastOperatorSQL, project, worker, project, worker).Scan(&last)
+	return last, err
+}
+
+func retireWorkerRecord(ctx context.Context, tx *sql.Tx, scope core.Scope, worker, reason string, now time.Time) error {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO worker_retirements(project_id,worker_id,retired_at,actor_id) VALUES(?,?,?,?)`, scope.ProjectID, worker, now.UTC().Format(time.RFC3339Nano), scope.PrincipalID); err != nil {
+		return err
+	}
+	return recordWorkerLifecycle(ctx, tx, scope, worker, "retired", 2, reason)
+}
+
+func recordWorkerLifecycle(ctx context.Context, tx *sql.Tx, scope core.Scope, worker, transition string, revision int64, automaticReason string) error {
+	data := map[string]string{"worker_id": worker}
+	if automaticReason != "" {
+		data["mode"] = "automatic"
+		data["reason"] = automaticReason
+	}
+	if err := core.AppendEvent(ctx, tx, scope, "workers."+transition, worker, revision, data); err != nil || automaticReason != "" {
 		return err
 	}
 	var name, kind, target string

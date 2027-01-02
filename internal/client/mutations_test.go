@@ -66,8 +66,8 @@ func newMutationFixture(t *testing.T, extraSchemas ...func(context.Context, *cor
 	inbox.Register(mux, store)
 	f.handler = mux
 	f.project = f.call(t, http.MethodPost, "/api/v1/projects", f.admin, "", map[string]string{"name": "project", "repository": "owner/repository"})["id"].(string)
-	f.sender = f.call(t, http.MethodPost, "/api/v1/projects/"+f.project+"/workers", f.admin, "", map[string]string{"name": "Sender"})["id"].(string)
-	f.recipient = f.call(t, http.MethodPost, "/api/v1/projects/"+f.project+"/workers", f.admin, "", map[string]string{"name": "Recipient"})["id"].(string)
+	f.sender = f.call(t, http.MethodPost, "/api/v1/projects/"+f.project+"/workers", f.admin, "", map[string]string{"worker_type": "permanent", "name": "Sender"})["id"].(string)
+	f.recipient = f.call(t, http.MethodPost, "/api/v1/projects/"+f.project+"/workers", f.admin, "", map[string]string{"worker_type": "permanent", "name": "Recipient"})["id"].(string)
 	return f
 }
 
@@ -253,7 +253,7 @@ func TestMutationsCannotCrossProjectAndReadOnlyCredentialsCannotWrite(t *testing
 	clientOne := f.newClient(t, f.admin, f.sender, server.URL)
 
 	foreignProject := f.call(t, http.MethodPost, "/api/v1/projects", f.admin, "", map[string]string{"name": "other", "repository": "other/repository"})["id"].(string)
-	foreignWorker := f.call(t, http.MethodPost, "/api/v1/projects/"+foreignProject+"/workers", f.admin, "", map[string]string{"name": "Other"})["id"].(string)
+	foreignWorker := f.call(t, http.MethodPost, "/api/v1/projects/"+foreignProject+"/workers", f.admin, "", map[string]string{"worker_type": "permanent", "name": "Other"})["id"].(string)
 	foreignJob := f.call(t, http.MethodPost, "/api/v1/projects/"+foreignProject+"/jobs", f.admin, foreignWorker, map[string]string{"title": "foreign", "brief": "", "worker_id": foreignWorker, "status": "active"})["id"].(string)
 	newTitle := "cross project"
 	_, err := clientOne.UpdateJob(context.Background(), "cross-project-edit", foreignJob, client.UpdateJobRequest{ExpectedRevision: 1, Title: &newTitle})

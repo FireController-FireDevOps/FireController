@@ -2,6 +2,8 @@ import { ConfirmButton, FormButtons } from './form-actions';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import type { ProjectCredential } from './api';
+import type { WorkerType } from './types';
+import { WorkerTypeSelect } from './worker-type';
 import { ActionNotice, credentialAccessChanged, useBrowserAction } from './browser-actions';
 import { DetailJoin } from './detail-separator';
 import { RelativeTime } from './relative-time';
@@ -14,16 +16,20 @@ export function WorkerCreatePanel() {
   const { session, key } = useWorkspace();
   const client = useQueryClient();
   const [name, setName] = useState('');
-  const action = useBrowserAction<{ name: string; actor: string }, { id: string }>(
+  const [workerType, setWorkerType] = useState<WorkerType | ''>('');
+  const action = useBrowserAction<{ name: string; workerType: WorkerType; actor: string }, { id: string }>(
     JSON.stringify(['worker-create']),
-    (input, actionKey, signal) => session.api.createWorker(input.name, input.actor, actionKey, signal),
+    (input, actionKey, signal) =>
+      session.api.createWorker(input.name, input.workerType, input.actor, actionKey, signal),
     async () => {
       setName('');
+      setWorkerType('');
       await client.invalidateQueries({ queryKey: [...key, 'workers'] });
     },
   );
   const shownName = action.retained?.input.name ?? name;
   const trimmed = shownName.trim();
+  const type = action.retained?.input.workerType ?? workerType;
   return (
     <section className="panel panel-padded" aria-label="Add a worker">
       <h3>Add a worker</h3>
@@ -33,7 +39,7 @@ export function WorkerCreatePanel() {
         className="worker-create"
         onSubmit={(event) => {
           event.preventDefault();
-          if (trimmed) void action.run({ name: trimmed, actor: session.worker?.id ?? '' });
+          if (trimmed && type) void action.run({ name: trimmed, workerType: type, actor: session.worker?.id ?? '' });
         }}
       >
         <label>
@@ -45,15 +51,18 @@ export function WorkerCreatePanel() {
             onChange={(event) => setName(event.target.value)}
           />
         </label>
+        <WorkerTypeSelect value={type} onChange={setWorkerType} disabled={action.locked} />
         <FormButtons
-          reason={!action.locked && !action.done && !trimmed && 'Enter a name first.'}
+          reason={
+            !action.locked && !action.done && (!trimmed ? 'Enter a name first.' : !type && 'Choose a worker type.')
+          }
           notice={
             <ActionNotice action={action} error={action.error} done={action.done}>
               Worker added.
             </ActionNotice>
           }
         >
-          <button className="primary" type="submit" disabled={action.locked || !trimmed}>
+          <button className="primary" type="submit" disabled={action.locked || !trimmed || !type}>
             {action.busy ? 'Adding…' : 'Add worker'}
           </button>
         </FormButtons>

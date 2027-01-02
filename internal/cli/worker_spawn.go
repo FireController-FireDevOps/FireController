@@ -2,13 +2,14 @@ package cli
 
 import (
 	"strconv"
+	"strings"
 
 	"github.com/FireController-FireDevOps/FireController/internal/workerspawn"
 )
 
 func parseWorkerSpawn(in *ownerManagementInvocation, args []string) (*ownerManagementInvocation, bool) {
 	allowed := map[string]bool{
-		"--name": true, "--job": true, "--expect-revision": true, "--title": true, "--key": true,
+		"--name": true, "--worker-type": true, "--job": true, "--expect-revision": true, "--title": true, "--key": true,
 		"--host": true, "--kind": true, "--model": true, "--effort": true, "--permission-mode": true, "--show-visitors": true,
 	}
 	files := map[string]int{"--role-brief": workerspawn.MaxRoleBrief, "--brief": workerspawn.MaxJobBrief, "--extra-instructions": workerspawn.MaxExtraInstructions}
@@ -19,11 +20,11 @@ func parseWorkerSpawn(in *ownerManagementInvocation, args []string) (*ownerManag
 	if !ok || !validMutationKey(values["--key"]) {
 		return nil, false
 	}
-	settings := workerspawn.Request{Model: values["--model"], Effort: values["--effort"]}
+	settings := workerspawn.Request{Model: values["--model"], Effort: values["--effort"], WorkerType: values["--worker-type"]}
 	if field, missing := settings.MissingSettings(); missing != "" {
 		in.argumentDiagnostic = &diagnostic{
 			Code: "invalid_arguments", Message: missing,
-			Action: "Add --" + field + " and run the command again. No request was sent.",
+			Action: "Add --" + strings.ReplaceAll(field, "_", "-") + " and run the command again. No request was sent.",
 		}
 		return in, false
 	}
@@ -48,7 +49,7 @@ func parseWorkerSpawn(in *ownerManagementInvocation, args []string) (*ownerManag
 	}
 	in.key = values["--key"]
 	in.spawn = workerspawn.Request{
-		Name: values["--name"], JobID: values["--job"], ExpectedRevision: revision,
+		Name: values["--name"], WorkerType: values["--worker-type"], JobID: values["--job"], ExpectedRevision: revision,
 		Title: values["--title"], Brief: values["--brief"], RoleBrief: values["--role-brief"],
 		Host: values["--host"], Kind: values["--kind"], Model: values["--model"], Effort: values["--effort"],
 		PermissionMode: values["--permission-mode"], ExtraInstructions: values["--extra-instructions"],

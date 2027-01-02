@@ -977,8 +977,8 @@ func seedAccess(t *testing.T, ctx context.Context, data, instance, admin, privat
 	}
 	project := call("/api/v1/projects", map[string]any{"name": "Packaged smoke", "repository": "synthetic/packaged-smoke"})
 	prefix := "/api/v1/projects/" + project
-	worker := call(prefix+"/workers", map[string]any{"name": "Builder"})
-	other := call(prefix+"/workers", map[string]any{"name": "Inspector"})
+	worker := call(prefix+"/workers", map[string]any{"worker_type": "permanent", "name": "Builder"})
+	other := call(prefix+"/workers", map[string]any{"worker_type": "permanent", "name": "Inspector"})
 	secret := make([]byte, 32)
 	if _, err := rand.Read(secret); err != nil {
 		t.Fatal("fixture credential unavailable")

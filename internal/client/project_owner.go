@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewtiers"
+	"github.com/FireController-FireDevOps/FireController/internal/workermodel"
 	"math"
 	"net/http"
 	"net/url"
@@ -52,7 +53,8 @@ type ReviewAttemptSettlementReceipt struct {
 	Outcome     string `json:"outcome"`
 }
 type CreateWorkerRequest struct {
-	Name string `json:"name"`
+	WorkerType string `json:"worker_type"`
+	Name       string `json:"name"`
 }
 type RecoverHostedReviewRequest struct {
 	ExpectedRevision int64  `json:"expected_revision"`
@@ -179,6 +181,9 @@ func ValidateSettleReviewAttempt(id string, r SettleReviewAttemptRequest) error 
 	return nil
 }
 func ValidateCreateWorker(r CreateWorkerRequest) error {
+	if !workermodel.ValidType(r.WorkerType) {
+		return fail("validation_failed", workermodel.TypeRequired, "Supply worker_type and send the request again.", 400)
+	}
 	if !ownerText(r.Name, 200, false) {
 		return mutationValidation()
 	}
@@ -360,7 +365,10 @@ func (c *Client) PassReviewCI(ctx context.Context, key string, r PassReviewCIReq
 
 func (c *Client) CreateWorker(ctx context.Context, key string, r CreateWorkerRequest) (WorkerCreateReceipt, error) {
 	var v WorkerCreateReceipt
-	if !validMutationKey(key) || ValidateCreateWorker(r) != nil {
+	if err := ValidateCreateWorker(r); err != nil {
+		return v, err
+	}
+	if !validMutationKey(key) {
 		return v, mutationValidation()
 	}
 	if err := c.mutate(ctx, http.MethodPost, c.projectPath("workers"), key, r, http.StatusOK, &v); err != nil {

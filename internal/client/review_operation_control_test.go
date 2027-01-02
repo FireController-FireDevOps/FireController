@@ -170,7 +170,7 @@ func TestReviewOperationControlActualWriterReadAndProjectIsolation(t *testing.T)
 	}
 	foreign := mutationFixture{store: f.store, admin: f.admin, tokenFile: f.tokenFile}
 	foreign.project = f.call(t, "POST", "/api/v1/projects", f.admin, "", map[string]any{"name": "Other", "repository": "other/repository"})["id"].(string)
-	otherWorker := f.call(t, "POST", "/api/v1/projects/"+foreign.project+"/workers", f.admin, "", map[string]any{"name": "Other"})["id"].(string)
+	otherWorker := f.call(t, "POST", "/api/v1/projects/"+foreign.project+"/workers", f.admin, "", map[string]any{"worker_type": "permanent", "name": "Other"})["id"].(string)
 	_, err = foreign.newClient(t, f.admin, otherWorker, srv.URL).ControlReviewOperation(t.Context(), "foreign-pause", queued.ID, client.ReviewOperationControl{ExpectedRevision: 2, Action: "pause"})
 	checkError(t, err, "not_found")
 	_, err = peer.ControlReviewOperation(t.Context(), "cancel", queued.ID, client.ReviewOperationControl{ExpectedRevision: 2, Action: "cancel"})

@@ -202,6 +202,8 @@ A valid large retained history can exceed the default. After diagnosing the fail
 
 A step must stay small enough for that budget on the largest supported history: schema changes and small fixed-size updates only. Filling derived data for existing rows belongs in an [online backfill](#online-backfills), never in the step.
 
+Temporary worker retirement adds an empty lifecycle table and triggers at startup. The SQLite baseline remains version 7 and existing workers keep their untyped state. If reverting to a binary that predates the new table, use the validated pre-upgrade database copy for backup-source compatibility.
+
 ### Online backfills
 
 A schema change whose derived data must cover rows that already exist runs that work after startup, not inside the startup transaction. The design lives in `internal/core/backfill.go`:

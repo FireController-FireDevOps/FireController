@@ -214,8 +214,8 @@ func seedProjectSwitchBrowser(t *testing.T, ctx context.Context, data, instance,
 		p := &projects[i]
 		p.ID = call("/api/v1/projects", map[string]any{"name": p.Name, "handle": p.Handle, "repository": "synthetic/" + p.Handle}, 200)
 		prefix := "/api/v1/projects/" + p.ID
-		p.Worker = call(prefix+"/workers", map[string]any{"name": p.WorkerName}, 200)
-		other := call(prefix+"/workers", map[string]any{"name": p.WorkerName + " colleague"}, 200)
+		p.Worker = call(prefix+"/workers", map[string]any{"worker_type": "permanent", "name": p.WorkerName}, 200)
+		other := call(prefix+"/workers", map[string]any{"worker_type": "permanent", "name": p.WorkerName + " colleague"}, 200)
 		p.Workers = []string{p.Worker, other}
 		p.Job = call(prefix+"/jobs", map[string]any{"title": p.Title, "brief": p.Brief, "worker_id": p.Worker}, 201)
 		call(prefix+"/jobs", map[string]any{"title": p.Name + " follow-up", "brief": "Synthetic project-local follow-up.", "worker_id": other}, 201)

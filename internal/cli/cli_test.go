@@ -685,7 +685,7 @@ func (f *serviceFixture) project(t *testing.T, name string) string {
 
 func (f *serviceFixture) worker(t *testing.T, project, name string) string {
 	t.Helper()
-	result := f.call(t, http.MethodPost, "/api/v1/projects/"+project+"/workers", f.admin, "", map[string]string{"name": name})
+	result := f.call(t, http.MethodPost, "/api/v1/projects/"+project+"/workers", f.admin, "", map[string]string{"worker_type": "permanent", "name": name})
 	return result["id"].(string)
 }
 

@@ -77,7 +77,7 @@ func TestBrowserSessionPublicReadOnlyIsolationAndRestart(t *testing.T) {
 		for _, path := range []string{"/api/v1/projects", "/api/v1/projects/" + other} {
 			require(t, browserRequest(f, "GET", path, "", id, "", "localhost", cookie), 403)
 		}
-		require(t, browserRequest(f, "POST", "/api/v1/projects/"+p+"/workers", "", id, `{"name":"blocked"}`, "localhost", cookie), 403)
+		require(t, browserRequest(f, "POST", "/api/v1/projects/"+p+"/workers", "", id, `{"worker_type":"permanent","name":"blocked"}`, "localhost", cookie), 403)
 		require(t, browserRequest(f, "POST", "/api/v1/projects/"+p+"/browser-session", "", id, `{"session_id":"`+id+`"}`, "localhost", cookie), 401)
 	}
 	id1, id2 := strings.Repeat("d", 32), strings.Repeat("e", 32)

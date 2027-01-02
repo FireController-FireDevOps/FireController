@@ -97,7 +97,7 @@ func (f *fixture) project(t *testing.T, repository string) string {
 }
 func (f *fixture) worker(t *testing.T, project, name string) string {
 	t.Helper()
-	value := require(t, request(f.handler, "POST", "/api/v1/projects/"+project+"/workers", f.admin, core.NewID("key"), "", `{"name":"`+name+`"}`), 200)
+	value := require(t, request(f.handler, "POST", "/api/v1/projects/"+project+"/workers", f.admin, core.NewID("key"), "", `{"worker_type":"permanent","name":"`+name+`"}`), 200)
 	return value["id"].(string)
 }
 func (f *fixture) grant(t *testing.T, project, token string, write bool) string {
@@ -262,13 +262,13 @@ func TestProjectClientsWorkersAttributionAndRevocation(t *testing.T) {
 	require(t, request(f.handler, "POST", path, readToken, "read-only", "", `{"name":"other"}`), 403)
 	require(t, request(f.handler, "POST", "/api/v1/projects", writeToken, "admin-denied", "", `{"name":"third","repository":"owner/third"}`), 403)
 	require(t, request(f.handler, "GET", "/api/v1/instance", writeToken, "", "", ""), 200)
-	first := request(f.handler, "POST", path, writeToken, "worker-create", "", `{"name":"other"}`)
+	first := request(f.handler, "POST", path, writeToken, "worker-create", "", `{"worker_type":"permanent","name":"other"}`)
 	require(t, first, 200)
-	changedActor := request(f.handler, "POST", path, writeToken, "worker-create", workerP, `{"name":"other"}`)
+	changedActor := request(f.handler, "POST", path, writeToken, "worker-create", workerP, `{"worker_type":"permanent","name":"other"}`)
 	require(t, changedActor, 409)
 	beforeEvents := count(t, f.store, "events")
 	require(t, request(f.handler, "DELETE", "/api/v1/projects/"+p+"/credentials/"+credential, f.admin, "revoke", "", ""), 200)
-	require(t, request(f.handler, "POST", path, writeToken, "worker-create", "", `{"name":"other"}`), 401)
+	require(t, request(f.handler, "POST", path, writeToken, "worker-create", "", `{"worker_type":"permanent","name":"other"}`), 401)
 	require(t, request(f.handler, "GET", path, writeToken, "", "", ""), 401)
 	if count(t, f.store, "events") != beforeEvents+1 || f.calls.Load() != calls {
 		t.Fatal("revoked replay wrote state or ordinary operation called provider")
@@ -410,7 +410,7 @@ func TestConcurrentKeysAndRepositoryBindingAreAtomic(t *testing.T) {
 		group.Add(1)
 		go func() {
 			defer group.Done()
-			results <- request(f.handler, "POST", "/api/v1/projects/"+project+"/workers", f.admin, "shared-key", "", `{"name":"Builder"}`)
+			results <- request(f.handler, "POST", "/api/v1/projects/"+project+"/workers", f.admin, "shared-key", "", `{"worker_type":"permanent","name":"Builder"}`)
 		}()
 	}
 	group.Wait()
@@ -487,7 +487,7 @@ func TestBusyWriteFailsBoundedlyAndRetrySucceeds(t *testing.T) {
 	defer conn.ExecContext(context.Background(), "ROLLBACK")
 	path := "/api/v1/projects/" + p + "/workers"
 	start := time.Now()
-	w := request(f.handler, "POST", path, f.admin, "busy-key", "", `{"name":"Builder"}`)
+	w := request(f.handler, "POST", path, f.admin, "busy-key", "", `{"worker_type":"permanent","name":"Builder"}`)
 	value := require(t, w, 503)
 	if value["error"].(map[string]any)["code"] != "overloaded" || time.Since(start) > time.Second {
 		t.Fatal("busy write did not fail promptly")
@@ -495,7 +495,7 @@ func TestBusyWriteFailsBoundedlyAndRetrySucceeds(t *testing.T) {
 	if _, err = conn.ExecContext(context.Background(), "ROLLBACK"); err != nil {
 		t.Fatal(err)
 	}
-	require(t, request(f.handler, "POST", path, f.admin, "busy-key", "", `{"name":"Builder"}`), 200)
+	require(t, request(f.handler, "POST", path, f.admin, "busy-key", "", `{"worker_type":"permanent","name":"Builder"}`), 200)
 	if count(t, f.store, "workers") != 1 || count(t, f.store, "events") != 2 || count(t, f.store, "receipts") != 2 {
 		t.Fatal("busy failure persisted partial state")
 	}
@@ -572,7 +572,7 @@ func TestExpectedInstanceGuardsReadsMutationsAndProviderWork(t *testing.T) {
 	paths := []struct{ method, path, credential, body string }{
 		{"GET", "/api/v1/instance", token, ""},
 		{"GET", "/api/v1/projects/" + p + "/workers/" + worker, token, ""},
-		{"POST", "/api/v1/projects/" + p + "/workers", token, `{"name":"Unwanted"}`},
+		{"POST", "/api/v1/projects/" + p + "/workers", token, `{"worker_type":"permanent","name":"Unwanted"}`},
 		{"POST", "/api/v1/projects", f.admin, `{"name":"Unwanted","repository":"owner/two"}`},
 	}
 	for _, tc := range paths {
@@ -624,7 +624,7 @@ END`}
 		}
 		beforeWorkers, beforeEvents, beforeReceipts := count(t, f.store, "workers"), count(t, f.store, "events"), count(t, f.store, "receipts")
 		key := core.NewID("key")
-		body := `{"name":"` + key + `"}`
+		body := `{"worker_type":"permanent","name":"` + key + `"}`
 		path := "/api/v1/projects/" + project + "/workers"
 		r := httptest.NewRequest("POST", path, strings.NewReader(body))
 		r.Header.Set("Authorization", "Bearer "+f.admin)
@@ -764,7 +764,7 @@ func TestWorkerCreationReusesOnlyRetiredNames(t *testing.T) {
 	path := "/api/v1/projects/" + project + "/workers"
 	writer := "worker-name-reuse-writer"
 	f.grant(t, project, writer, true)
-	const body = `{"name":"Retiring"}`
+	const body = `{"worker_type":"permanent","name":"Retiring"}`
 	create := func(key string) *httptest.ResponseRecorder {
 		return request(f.handler, "POST", path, writer, key, actor, body)
 	}

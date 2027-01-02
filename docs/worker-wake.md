@@ -38,10 +38,10 @@ Install or upgrade `fc-wake` before adding a new config field. [Client updates](
 
 Choose a model and effort for the job’s difficulty first. Compare the accounts on the target host in Health, `fctl health computers` or `health_computers_list`. Check the age of each reading. Between equally suitable accounts, prefer more remaining usage or a sooner reset. Only the coordinator chooses. [Expected resets](computer-health.md#expected-resets) are estimates.
 
-From any project writer's bound connection, call MCP `worker_spawn` or CLI `fctl workers spawn`. Supply a worker `name`, `role_brief`, target `host`, `kind`, `model` and `effort`. A request without a model or effort is refused. Neither has a default, and both go to the runtime exactly as given. For a model without effort levels, such as some Claude models, send effort `not_applicable`. Choose either `job_id` plus the current `expected_revision` of an active job, or `title` plus `brief` for a new active job. Claude Code also requires `permission_mode` (`default`, `acceptEdits`, `plan`, `dontAsk` or `auto`). Optional `extra_instructions` appear after the generated first message. Keep the job brief as the authoritative task.
+From any project writer's bound connection, call MCP `worker_spawn` or CLI `fctl workers spawn`. Supply a worker `name`, `worker_type` (`temporary` or `permanent`), `role_brief`, target `host`, `kind`, `model` and `effort`. Worker type, model and effort are required. Model and effort go to the runtime exactly as given. For a model without effort levels, such as some Claude models, send effort `not_applicable`. Choose either `job_id` plus the current `expected_revision` of an active job, or `title` plus `brief` for a new active job. Claude Code also requires `permission_mode` (`default`, `acceptEdits`, `plan`, `dontAsk` or `auto`). Optional `extra_instructions` appear after the generated first message. Keep the job brief as the authoritative task.
 
 ```sh
-fctl --profile project-manager workers spawn --key start-next-job --name "Build worker" \
+fctl --profile project-manager workers spawn --key start-next-job --name "Build worker" --worker-type temporary \
   --role-brief "Implement the assigned job and report verification." \
   --host dev-workstation --kind codex --model MODEL --effort high \
   --job JOB_ID --expect-revision 3

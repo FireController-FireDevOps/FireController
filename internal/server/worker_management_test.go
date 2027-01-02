@@ -85,6 +85,8 @@ func TestWorkerManagementPage(t *testing.T) {
 	exec(`INSERT INTO worker_wake_locations(project_id,worker_id,revision,kind,host,target,actor_id,actor_worker_id,claimed_at) VALUES(?,?,1,'codex','pc','chat','test',?,'2026-01-01T00:00:00Z')`, project, target, actor)
 	exec(`INSERT INTO worker_host_wake_claims(project_id,worker_id,generation) VALUES(?,?,1)`, project, target)
 	finishJob(t, f, base, writer, actor, job)
+	// A pre-type worker still uses the launch heuristic.
+	exec(`DELETE FROM worker_lifecycles WHERE project_id=? AND worker_id=?`, project, target)
 	exec(`INSERT INTO worker_launches(project_id,id,instance_id,worker_id,job_id,host,kind,state,launch_json,created_unix) VALUES(?,'test',?,?,?,'pc','codex','started','',1)`, project, f.store.InstanceID(), target, job)
 	exec(`INSERT INTO worker_role_briefs(project_id,worker_id,revision,body,actor_id,actor_worker_id,updated_at) VALUES(?,?,1,'Task','test',?,'2026-01-01T00:00:00Z')`, project, target, actor)
 	if m := get("finished").Management; !m.CanRetire || m.LastJobChange == "" || m.Connection != "unknown" || m.ChatArchive != "wake_helper" {

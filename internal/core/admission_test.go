@@ -69,7 +69,7 @@ func newAdmissionFixture(t *testing.T) *admissionFixture {
 		return receipt.ID
 	}
 	f.project = create("/api/v1/projects", `{"name":"Admission project","repository":"owner/admission"}`, "setup-project", 200)
-	f.worker = create("/api/v1/projects/"+f.project+"/workers", `{"name":"Builder"}`, "setup-worker", 200)
+	f.worker = create("/api/v1/projects/"+f.project+"/workers", `{"worker_type":"permanent","name":"Builder"}`, "setup-worker", 200)
 	f.job = create("/api/v1/projects/"+f.project+"/jobs", `{"title":"Admission job"}`, "setup-job", 201)
 	return f
 }
@@ -108,7 +108,7 @@ func TestMutationAdmissionAcrossPublicRoutes(t *testing.T) {
 	base := "/api/v1/projects/" + f.project
 	routes := []struct{ name, method, path, body, code string }{
 		{"project", "POST", "/api/v1/projects", `{"name":"Other","repository":"owner/other"}`, "validation_failed"},
-		{"worker", "POST", base + "/workers", `{"name":"Other"}`, "validation_failed"},
+		{"worker", "POST", base + "/workers", `{"worker_type":"permanent","name":"Other"}`, "validation_failed"},
 		{"job", "POST", base + "/jobs", `{"title":"Other"}`, "idempotency_key_required"},
 		{"job-edit", "PATCH", base + "/jobs/" + f.job, `{"expected_revision":1,"title":"Other"}`, "idempotency_key_required"},
 		{"message", "POST", base + "/messages", `{"recipient_worker_id":"` + f.worker + `","body":"Private synthetic body"}`, "validation_failed"},

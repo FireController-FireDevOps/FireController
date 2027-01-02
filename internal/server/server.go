@@ -16,6 +16,7 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/backuphealth"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/presentation"
+	"github.com/FireController-FireDevOps/FireController/internal/workermodel"
 	"github.com/FireController-FireDevOps/FireController/internal/workerview"
 )
 
@@ -92,6 +93,9 @@ func Register(mux apiroutes.Registrar, store *core.Store, options ...Option) {
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/workers", a.listWorkers)
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/workers/{worker_id}", a.worker)
 	apiroutes.Client(mux).HandleFunc("POST /api/v1/projects/{project_id}/workers/{worker_id}/rename", a.renameWorker)
+	apiroutes.Client(mux).HandleFunc("POST /api/v1/projects/{project_id}/workers/{worker_id}/type", a.setWorkerType)
+	apiroutes.Private(mux).HandleFunc("GET /api/v1/projects/{project_id}/wake/temporary-workers", a.temporaryWorkerCandidates)
+	apiroutes.Private(mux).HandleFunc("POST /api/v1/projects/{project_id}/wake/temporary-workers/{worker_id}/retire", a.retireIdleWorkerOnHost)
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/workers/{worker_id}/retirement", a.workerRetirement)
 	apiroutes.Client(mux).HandleFunc("POST /api/v1/projects/{project_id}/workers/{worker_id}/retire", a.retireWorker)
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/workers/presence", a.workerPresence)
@@ -164,6 +168,7 @@ type workerValue struct {
 	ProjectID  string                 `json:"project_id"`
 	Name       string                 `json:"name"`
 	Retired    bool                   `json:"retired,omitempty"`
+	WorkerType string                 `json:"worker_type,omitempty"`
 }
 
 func (a *api) createProject(w http.ResponseWriter, r *http.Request) {
@@ -177,11 +182,16 @@ func (a *api) createProject(w http.ResponseWriter, r *http.Request) {
 		Repository string `json:"repository"`
 		Handle     string `json:"handle,omitempty"`
 		WorkerName string `json:"worker_name,omitempty"`
+		WorkerType string `json:"worker_type,omitempty"`
 		// Optional at setup; see core.WatchedBranches.
 		WatchedBranches []string `json:"watched_branches,omitempty"`
 	}
 	if err = core.ReadJSON(w, r, &request); err != nil {
 		core.WriteError(w, err)
+		return
+	}
+	if request.WorkerName != "" && !workermodel.ValidType(request.WorkerType) || request.WorkerName == "" && request.WorkerType != "" {
+		core.WriteError(w, core.Fail("validation_failed", "Supply a worker_name with worker_type temporary or permanent to create the first worker.", 400))
 		return
 	}
 	if !boundedText(request.Name, 200) || strings.IndexFunc(request.Name, unicode.IsControl) >= 0 || !validRepository(request.Repository) || request.Handle != "" && !core.ValidProjectHandle(request.Handle) || request.WorkerName != "" && !validWorkerName(request.WorkerName) || request.WatchedBranches != nil && !core.ValidWatchedBranches(request.WatchedBranches) {
@@ -270,7 +280,7 @@ func (a *api) createProject(w http.ResponseWriter, r *http.Request) {
 			receipt["manager_credential_id"] = manager
 		}
 		if request.WorkerName != "" {
-			worker, err := core.InsertWorker(ctx, tx, eventScope, request.WorkerName)
+			worker, err := core.InsertWorker(ctx, tx, eventScope, request.WorkerName, request.WorkerType)
 			if err != nil {
 				return nil, err
 			}
@@ -380,10 +390,15 @@ func (a *api) createWorker(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var request struct {
-		Name string `json:"name"`
+		Name       string `json:"name"`
+		WorkerType string `json:"worker_type"`
 	}
 	if err = core.ReadJSON(w, r, &request); err != nil {
 		core.WriteError(w, err)
+		return
+	}
+	if !workermodel.ValidType(request.WorkerType) {
+		core.WriteError(w, core.Fail("validation_failed", workermodel.TypeRequired, 400))
 		return
 	}
 	if !validWorkerName(request.Name) {
@@ -396,7 +411,7 @@ func (a *api) createWorker(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result, err := a.store.Mutate(r.Context(), scope, core.Mutation{Operation: "workers.create", Target: "workers", Key: k, Request: request}, func(ctx context.Context, tx *sql.Tx) (any, error) {
-		id, err := core.InsertWorker(ctx, tx, scope, request.Name)
+		id, err := core.InsertWorker(ctx, tx, scope, request.Name, request.WorkerType)
 		if err != nil {
 			return nil, err
 		}
@@ -461,14 +476,14 @@ func (a *api) listWorkers(w http.ResponseWriter, r *http.Request) {
 		var rows *sql.Rows
 		var err error
 		if legacy {
-			rows, err = tx.QueryContext(ctx, `SELECT w.id,w.project_id,w.name,EXISTS(SELECT 1 FROM worker_retirements r WHERE r.project_id=w.project_id AND r.worker_id=w.id) FROM workers w WHERE w.project_id=? AND w.id>? AND (? OR NOT EXISTS(SELECT 1 FROM worker_retirements r WHERE r.project_id=w.project_id AND r.worker_id=w.id)) ORDER BY w.id LIMIT ?`, scope.ProjectID, after, includeRetired, limit+1)
+			rows, err = tx.QueryContext(ctx, `SELECT w.id,w.project_id,w.name, `+workerTypeSQL+`,EXISTS(SELECT 1 FROM worker_retirements r WHERE r.project_id=w.project_id AND r.worker_id=w.id) FROM workers w WHERE w.project_id=? AND w.id>? AND (? OR NOT EXISTS(SELECT 1 FROM worker_retirements r WHERE r.project_id=w.project_id AND r.worker_id=w.id)) ORDER BY w.id LIMIT ?`, scope.ProjectID, after, includeRetired, limit+1)
 		} else {
 			order, readErr := presentation.WorkerOrderJSON(ctx, tx, scope.ProjectID)
 			if readErr != nil {
 				return readErr
 			}
 			tail := strings.Replace(presentation.WorkerOrderTail, " WHERE ", " WHERE (? OR NOT EXISTS(SELECT 1 FROM worker_retirements r WHERE r.project_id=w.project_id AND r.worker_id=w.id)) AND ", 1)
-			rows, err = tx.QueryContext(ctx, presentation.WorkerOrderCTE+`SELECT w.id,w.project_id,w.name,EXISTS(SELECT 1 FROM worker_retirements r WHERE r.project_id=w.project_id AND r.worker_id=w.id) FROM ordered_workers w`+tail, order, scope.ProjectID, includeRetired, after, after, limit+1)
+			rows, err = tx.QueryContext(ctx, presentation.WorkerOrderCTE+`SELECT w.id,w.project_id,w.name, `+workerTypeSQL+`,EXISTS(SELECT 1 FROM worker_retirements r WHERE r.project_id=w.project_id AND r.worker_id=w.id) FROM ordered_workers w`+tail, order, scope.ProjectID, includeRetired, after, after, limit+1)
 		}
 		if err != nil {
 			return err
@@ -476,7 +491,7 @@ func (a *api) listWorkers(w http.ResponseWriter, r *http.Request) {
 		defer rows.Close()
 		for rows.Next() {
 			var value workerValue
-			if err := rows.Scan(&value.ID, &value.ProjectID, &value.Name, &value.Retired); err != nil {
+			if err := rows.Scan(&value.ID, &value.ProjectID, &value.Name, &value.WorkerType, &value.Retired); err != nil {
 				return err
 			}
 			values = append(values, value)
@@ -508,7 +523,7 @@ func (a *api) worker(w http.ResponseWriter, r *http.Request) {
 	}
 	var value workerValue
 	err = a.store.Read(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
-		err := tx.QueryRowContext(ctx, `SELECT id,project_id,name,EXISTS(SELECT 1 FROM worker_retirements r WHERE r.project_id=w.project_id AND r.worker_id=w.id) FROM workers w WHERE project_id=? AND id=?`, scope.ProjectID, r.PathValue("worker_id")).Scan(&value.ID, &value.ProjectID, &value.Name, &value.Retired)
+		err := tx.QueryRowContext(ctx, `SELECT w.id,w.project_id,w.name, `+workerTypeSQL+`,EXISTS(SELECT 1 FROM worker_retirements r WHERE r.project_id=w.project_id AND r.worker_id=w.id) FROM workers w WHERE project_id=? AND id=?`, scope.ProjectID, r.PathValue("worker_id")).Scan(&value.ID, &value.ProjectID, &value.Name, &value.WorkerType, &value.Retired)
 		if errors.Is(err, sql.ErrNoRows) {
 			return core.Fail("not_found", "The worker is unavailable in this project.", 404)
 		}

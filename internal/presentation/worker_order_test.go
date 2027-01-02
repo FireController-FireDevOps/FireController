@@ -10,7 +10,7 @@ func TestWorkerOrderAcrossSelectorsDeliveryPaginationAndClear(t *testing.T) {
 	f := setup(t)
 	base := "/api/v1/projects/" + f.project
 	create := func(name string) string {
-		w := f.call("POST", base+"/workers", f.admin, "worker-order-create-"+name, map[string]string{"name": name})
+		w := f.call("POST", base+"/workers", f.admin, "worker-order-create-"+name, map[string]string{"worker_type": "permanent", "name": name})
 		expect(t, w, 200)
 		var value struct {
 			ID string `json:"id"`

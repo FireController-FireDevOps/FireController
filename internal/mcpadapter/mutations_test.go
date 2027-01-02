@@ -86,8 +86,8 @@ func mutationFixture(t *testing.T) *mutationAPI {
 		return result
 	}
 	f.project = setup("/api/v1/projects", map[string]string{"name": "project", "repository": "example/adapter"})["id"].(string)
-	f.sender = setup("/api/v1/projects/"+f.project+"/workers", map[string]string{"name": "Sender"})["id"].(string)
-	f.recipient = setup("/api/v1/projects/"+f.project+"/workers", map[string]string{"name": "Recipient"})["id"].(string)
+	f.sender = setup("/api/v1/projects/"+f.project+"/workers", map[string]string{"worker_type": "permanent", "name": "Sender"})["id"].(string)
+	f.recipient = setup("/api/v1/projects/"+f.project+"/workers", map[string]string{"worker_type": "permanent", "name": "Recipient"})["id"].(string)
 	sum := sha256.Sum256([]byte(token))
 	setup("/api/v1/projects/"+f.project+"/credentials", map[string]any{"token_sha256": hex.EncodeToString(sum[:]), "any_worker": true, "permissions": []string{"read", "write"}})
 	return f

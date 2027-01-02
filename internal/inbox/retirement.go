@@ -21,6 +21,16 @@ func RetirementPendingMessages(ctx context.Context, tx *sql.Tx, project, worker 
 // ForwardOnRetirement moves pending messages inside the retirement transaction.
 // A fresh receipt gets the next revision so historic events still have meaning.
 func ForwardOnRetirement(ctx context.Context, tx *sql.Tx, scope core.Scope, worker string) error {
+	return forwardOnRetirement(ctx, tx, scope, worker, scope.WorkerID)
+}
+
+// ForwardAutomaticRetirement preserves the service as actor while delivering
+// to the active launcher or coordinator selected by the retirement policy.
+func ForwardAutomaticRetirement(ctx context.Context, tx *sql.Tx, scope core.Scope, worker, recipient string) error {
+	return forwardOnRetirement(ctx, tx, scope, worker, recipient)
+}
+
+func forwardOnRetirement(ctx context.Context, tx *sql.Tx, scope core.Scope, worker, recipient string) error {
 	rows, err := tx.QueryContext(ctx, `SELECT m.id,m.conversation_id,COALESCE(m.sender_worker_id,''),m.origin_kind,r.seen,r.revision`+retirementPending+` ORDER BY m.sequence`, scope.ProjectID, worker)
 	if err != nil {
 		return err
@@ -37,7 +47,6 @@ func ForwardOnRetirement(ctx context.Context, tx *sql.Tx, scope core.Scope, work
 		return err
 	}
 
-	recipient := scope.WorkerID
 	if recipient == "" || recipient == worker {
 		recipient, _, err = resolveRecipient(ctx, tx, scope.ProjectID, CoordinatorRecipient)
 		if err != nil {

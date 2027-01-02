@@ -84,7 +84,7 @@ func newPublicationFixture(t *testing.T) *publicationFixture {
 	}
 	f.project = create("one")
 	f.other = create("two")
-	w := f.call(t, "POST", f.base()+"/workers", f.admin, "worker", map[string]string{"name": "Private worker sentinel"})
+	w := f.call(t, "POST", f.base()+"/workers", f.admin, "worker", map[string]string{"worker_type": "permanent", "name": "Private worker sentinel"})
 	var worker struct {
 		ID string `json:"id"`
 	}

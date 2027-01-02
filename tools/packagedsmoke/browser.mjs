@@ -845,7 +845,7 @@ try {
   checkpoint = 'builder-inbox-link';
   await listedWorker('Builder').waitFor();
   checkpoint = 'create-worker';
-  await write('POST', '/workers', {name:'Live newcomer'});
+  await write('POST', '/workers', {name:'Live newcomer', worker_type:'permanent'});
   checkpoint = 'newcomer-visible';
   await listedWorker('Live newcomer').waitFor();
   checkpoint = 'builder-details';

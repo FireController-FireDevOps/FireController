@@ -10,6 +10,7 @@ import type {
   WorkerOptions,
   WorkerInboxes,
   WorkerRetirement,
+  WorkerType,
   WorkerRetirementReceipt,
   WorkerPrimary,
   WorkerPrimaryHistoryEntry,
@@ -831,7 +832,11 @@ function validProject(value: unknown, expected: string): value is Project {
   );
 }
 function validWorker(value: unknown, projectId: string): value is Worker {
-  return conforms(value, 'Worker') && value.project_id === projectId;
+  return (
+    conforms(value, 'Worker') &&
+    value.project_id === projectId &&
+    (value.worker_type === undefined || value.worker_type === 'temporary' || value.worker_type === 'permanent')
+  );
 }
 function validSummary(value: unknown): value is JobSummary {
   return conforms(value, 'JobSummary') && jobStatuses.has(value.status);
@@ -3016,8 +3021,30 @@ export class Api {
       ),
     );
   }
-  createWorker(name: string, actingWorker: string, key: string, signal?: AbortSignal) {
-    return this.panel(this.createWorkerUnchecked(name, actingWorker, key, signal));
+  createWorker(name: string, workerType: WorkerType, actingWorker: string, key: string, signal?: AbortSignal) {
+    return this.panel(this.createWorkerUnchecked(name, workerType, actingWorker, key, signal));
+  }
+  setWorkerType(
+    workerId: string,
+    workerType: WorkerType,
+    expected: WorkerType | '',
+    actor: string,
+    key: string,
+    signal?: AbortSignal,
+  ) {
+    return this.panel(
+      this.browserMutation(
+        this.projectRoute(`workers/${encodeURIComponent(workerId)}/type`),
+        'POST',
+        actor,
+        key,
+        { worker_type: workerType, expected_worker_type: expected },
+        200,
+        (value): value is { id: string; worker_type: WorkerType } =>
+          record(value) && value.id === workerId && value.worker_type === workerType,
+        signal,
+      ),
+    );
   }
   restoreWorker(workerId: string, actingWorker: string, key: string, signal?: AbortSignal) {
     return this.panel(this.restoreWorkerUnchecked(workerId, actingWorker, key, signal));
@@ -3130,15 +3157,23 @@ export class Api {
       signal,
     );
   }
-  private async createWorkerUnchecked(name: string, actingWorker: string, key: string, signal?: AbortSignal) {
+  private async createWorkerUnchecked(
+    name: string,
+    workerType: WorkerType,
+    actingWorker: string,
+    key: string,
+    signal?: AbortSignal,
+  ) {
     if (!text(name, 200) || name.trim() !== name || (actingWorker !== '' && !id(actingWorker)) || !mutationKey(key))
       throw new ApiError('invalid_request', 'Use a worker name without surrounding spaces.');
+    if (workerType !== 'temporary' && workerType !== 'permanent')
+      throw new ApiError('invalid_request', 'Choose a worker type.');
     return this.browserMutation(
       this.projectRoute('workers'),
       'POST',
       actingWorker,
       key,
-      { name },
+      { name, worker_type: workerType },
       200,
       (value): value is { id: string; outcome: 'created' } =>
         record(value) && id(value.id) && value.outcome === 'created',

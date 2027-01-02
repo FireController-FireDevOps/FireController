@@ -139,6 +139,7 @@ type Worker struct {
 	ID         string                 `json:"id"`
 	ProjectID  string                 `json:"project_id"`
 	Name       string                 `json:"name"`
+	WorkerType string                 `json:"worker_type,omitempty"`
 }
 type JobSummary struct {
 	ID                string   `json:"id"`

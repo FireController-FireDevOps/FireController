@@ -144,7 +144,7 @@ func TestProjectOwnerSDKManagementAndSelectedWorker(t *testing.T) {
 			t.Fatal("SDK enrollment changed existing controls or missed defaults", control)
 		}
 	}
-	create := map[string]any{"name": "SDK Inspector", "idempotency_key": "create-worker"}
+	create := map[string]any{"worker_type": "permanent", "name": "SDK Inspector", "idempotency_key": "create-worker"}
 	lose.Store(true)
 	diagnosticResult(t, call(t, session, "worker_create", create), "invalid_response", true)
 	var worker client.WorkerCreateReceipt
@@ -235,7 +235,7 @@ func TestProjectOwnerSDKInvalidBeforeCredentials(t *testing.T) {
 		{"inbox_ack", `{"message_id":"msg-one","worker_id":"","idempotency_key":"x"}`},
 		{"review_execution_configure", `{"expected_revision":0,"capability_id":"x","mode":"independent","queue":[],"channels":["cli"],"idempotency_key":"x"}`},
 		{"review_attempt_settle", `{"attempt_id":"review_attempt_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","expected_revision":1,"expected_repository_id":1,"expected_head_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","expected_external_id":"","external_action_stopped":null,"reason":"Stopped","evidence_reference":"proof","idempotency_key":"x"}`},
-		{"worker_create", `{"name":" padded ","idempotency_key":"x"}`},
+		{"worker_create", `{"worker_type":"permanent","name":" padded ","idempotency_key":"x"}`},
 		{"project_credential_grant", `{"token":"raw secret","permissions":["manage"],"idempotency_key":"x"}`},
 		{"project_credential_update", `{"credential_id":"credential-one","expected_permissions":["read"],"permissions":null,"idempotency_key":"x"}`},
 		{"project_credential_revoke", `{"credential_id":"bad/id","idempotency_key":"x"}`},

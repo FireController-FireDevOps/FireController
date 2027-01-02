@@ -82,7 +82,7 @@ func setup(t *testing.T, selectable ...string) *fixture {
 	opvars.Register(f.mux, store, stores...)
 	workstyle.Register(f.mux, store, engine, opvars.NewProjectSettings(store, stores...))
 	f.project = f.created("/api/v1/projects", map[string]any{"name": "one", "repository": "owner/one"})
-	f.worker = f.created(f.path("workers"), map[string]any{"name": "lead"})
+	f.worker = f.created(f.path("workers"), map[string]any{"name": "lead", "worker_type": "permanent"})
 	f.manager, f.writer = f.grant("manager", "read", "write", "manage"), f.grant("writer", "read", "write")
 	return f
 }

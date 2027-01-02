@@ -18,7 +18,7 @@ import (
 func TestWorkerSpawnProvisionClaimAndReplay(t *testing.T) {
 	a, project, writer, _, dispatcher, _, _ := primaryFixture(t)
 	base := "/api/v1/projects/" + project
-	req := workerspawn.Request{Name: "New Claude worker", RoleBrief: "Build the assigned feature.", Title: "Implement a feature",
+	req := workerspawn.Request{WorkerType: "temporary", Name: "New Claude worker", RoleBrief: "Build the assigned feature.", Title: "Implement a feature",
 		Brief: "Private job brief", Host: "DevHost", Kind: "claude",
 		Model: "sonnet[1m]", Effort: "high", PermissionMode: "acceptEdits", ExtraInstructions: "Use a worktree."}
 	spawn := func(key string, want int) workerspawn.Receipt {
@@ -37,13 +37,16 @@ func TestWorkerSpawnProvisionClaimAndReplay(t *testing.T) {
 	reader := a.grant(project, "spawn-reader", "read")
 	progressOK(t, a.callWorker("POST", base+"/workers/spawn", reader, dispatcher, "no-permission", req), 403)
 	for _, kind := range []string{"codex", "claude"} {
-		for _, missing := range []string{"model", "effort"} {
+		for _, missing := range []string{"model", "effort", "worker_type"} {
 			incomplete, want := req, workerspawn.ModelRequired
 			incomplete.Kind = kind
-			if missing == "model" {
+			switch missing {
+			case "model":
 				incomplete.Model = ""
-			} else {
+			case "effort":
 				incomplete.Effort, want = "", workerspawn.EffortRequired
+			case "worker_type":
+				incomplete.WorkerType, want = "", "Choose worker_type temporary or permanent."
 			}
 			refused := a.callWorker("POST", base+"/workers/spawn", writer, dispatcher, "no-"+missing+"-"+kind, incomplete)
 			progressOK(t, refused, 400)
@@ -223,7 +226,7 @@ func TestWorkerSpawnExistingJobGuardAndReassignmentBeforeLaunch(t *testing.T) {
 	progressOK(t, a.call("PATCH", base+"/jobs/"+jobID, writer, "advance-revision", map[string]any{
 		"expected_revision": 1, "title": "Changed by another worker",
 	}), 200)
-	req := workerspawn.Request{Name: "New Codex worker", RoleBrief: "Handle this job.",
+	req := workerspawn.Request{WorkerType: "temporary", Name: "New Codex worker", RoleBrief: "Handle this job.",
 		JobID: jobID, ExpectedRevision: 1, Kind: "codex", Host: "fixture", Model: "fixture-model", Effort: "high"}
 	progressOK(t, a.call("POST", base+"/workers/spawn", a.admin, "stale", req), 409)
 	req.ExpectedRevision = 2
@@ -257,7 +260,7 @@ func TestWorkerSpawnExistingJobGuardAndReassignmentBeforeLaunch(t *testing.T) {
 func TestFreshLaunchWakeRegistrationBindsClaimAndAssignment(t *testing.T) {
 	a, project, writer, _, dispatcher, _, _ := primaryFixture(t)
 	base := "/api/v1/projects/" + project
-	req := workerspawn.Request{Name: "Fresh worker", RoleBrief: "Follow assigned brief.", Title: "Bound task", Brief: "Private", Host: "devhost", Kind: "codex", Model: "fixture-model", Effort: "high"}
+	req := workerspawn.Request{WorkerType: "temporary", Name: "Fresh worker", RoleBrief: "Follow assigned brief.", Title: "Bound task", Brief: "Private", Host: "devhost", Kind: "codex", Model: "fixture-model", Effort: "high"}
 	var spawned workerspawn.Receipt
 	decodeResponse(t, a.callWorker("POST", base+"/workers/spawn", writer, dispatcher, "fresh-wake-spawn", req), &spawned)
 	path := base + "/wake/launches/" + spawned.LaunchID
@@ -326,7 +329,7 @@ func TestFreshLaunchWakeReplayRechecksChangedAssignment(t *testing.T) {
 	base := "/api/v1/projects/" + project
 	var spawned workerspawn.Receipt
 	decodeResponse(t, a.callWorker("POST", base+"/workers/spawn", writer, dispatcher, "spawn-stale-registration", workerspawn.Request{
-		Name: "Change worker", RoleBrief: "Read exact brief.", Title: "Valid fixture", Brief: "Only the test.", Host: "devhost", Kind: "codex", Model: "fixture-model", Effort: "high"}), &spawned)
+		WorkerType: "temporary", Name: "Change worker", RoleBrief: "Read exact brief.", Title: "Valid fixture", Brief: "Only the test.", Host: "devhost", Kind: "codex", Model: "fixture-model", Effort: "high"}), &spawned)
 	path := base + "/wake/launches/" + spawned.LaunchID
 	var claim workerspawn.Claim
 	decodeResponse(t, a.call("POST", path+"/claim-verified", a.admin, "claim-stale", map[string]string{"host": "devhost"}), &claim)
@@ -390,7 +393,7 @@ func TestWorkerLaunchReportsStartedSettings(t *testing.T) {
 		{"matching", "asked-model", "", "started", "01a1fb81-dc7a-7f33-bdee-000000000105"},
 		{"mismatched", "host-default", workerspawn.SettingsMismatch, "failed", "01a1fb81-dc7a-7f33-bdee-000000000106"},
 	} {
-		req := workerspawn.Request{Name: tc.name, RoleBrief: "Follow the brief.", Title: tc.name, Brief: "Only the test.",
+		req := workerspawn.Request{WorkerType: "temporary", Name: tc.name, RoleBrief: "Follow the brief.", Title: tc.name, Brief: "Only the test.",
 			Host: "devhost", Kind: "codex", Model: "asked-model", Effort: "low"}
 		var spawned workerspawn.Receipt
 		decodeResponse(t, a.callWorker("POST", base+"/workers/spawn", writer, dispatcher, tc.name, req), &spawned)

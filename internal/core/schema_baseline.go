@@ -1121,6 +1121,7 @@ var baselineSchema = []string{
 	browserRevocationsTable,
 	namedCIWatchSchema,
 	namedCIWatchPendingIndex,
+	workerLifecycleTable, workerLifecycleJobUpdate, workerLifecycleJobDelete, workerLifecycleWakeClaim,
 	jobChangesRecentIndexSQL,
 	importRevisionIndexSQL,
 	`CREATE INDEX jobs_project_order ON jobs(project_id, id)`,

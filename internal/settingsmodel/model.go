@@ -40,6 +40,7 @@ const (
 	CoordinatorFeed  = Prefix + "coordinator.feed"
 
 	JobQuietTimeout      = Prefix + "jobs.quiet_timeout_seconds"
+	WorkerRetirementIdle = Prefix + "workers.retirement_idle_seconds"
 	WorkerLaunchDeadline = Prefix + "workers.launch_deadline_seconds"
 	ComputerSteps        = Prefix + "workers.computer_steps"
 	ReportOnly           = "report"
@@ -201,6 +202,7 @@ var registry = []spec{
 	{key: FrictionDays, description: "Days between inbox reminders to the project coordinator to review open mistakes log entries (notes with phase friction). The reminder wakes nobody. 0 turns it off.", boundary: "next_health_check", def: "7", scopes: bothScopes, min: 0, max: 90, unit: "days"},
 	{key: ProjectReviewDays, description: "Days the goal, big pieces of work and areas on the Project page can go without an update before the project coordinator gets an inbox reminder to look them over. The reminder wakes nobody. 0 turns it off.", boundary: "next_health_check", def: "14", scopes: bothScopes, min: 0, max: 90, unit: "days"},
 	{key: JobQuietTimeout, description: "Seconds before an active job without a blocker is quiet.", boundary: "before_quiet_work_check", def: "14400", scopes: bothScopes, min: 1, max: 30 * day, unit: "seconds"},
+	{key: WorkerRetirementIdle, description: "Seconds without an open job before an idle temporary worker can retire.", boundary: "next_temporary_worker_retirement", def: "86400", scopes: projectScope, min: 1, max: 365 * day, unit: "seconds"},
 	{key: WorkerLaunchDeadline, description: "Seconds for a spawned worker to claim its wake and send its startup receipt.", boundary: "before_worker_launch_queued", def: "600", scopes: bothScopes, min: 1, max: 30 * day, unit: "seconds"},
 	{key: ComputerSteps, description: "What FireController does when a computer that runs this project's agents gets short of memory. Report only tells the coordinator what it saw and would have done. Act also holds back new workers there and asks working chats to slow down or finish. It never stops anything itself.", boundary: "next_worker_launch_poll_or_computer_reading", def: ReportOnly, values: []string{ReportOnly, Act}, scopes: projectScope},
 	{key: ReviewPaused, description: "Pause all review execution for the project. Running work settles.", boundary: "before_review_selection", def: Off, values: []string{Off, On}, scopes: projectScope, store: StoreExecution, write: "project_write"},

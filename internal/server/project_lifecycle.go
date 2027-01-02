@@ -474,7 +474,10 @@ func (a *api) restoreWorker(w http.ResponseWriter, r *http.Request) {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM worker_retirements WHERE project_id=? AND worker_id=?`, scope.ProjectID, id); err != nil {
 			return nil, err
 		}
-		if err := recordWorkerLifecycle(ctx, tx, scope, id, "restored", 3); err != nil {
+		if err := core.ResetWorkerIdleClock(ctx, tx, scope.ProjectID, id); err != nil {
+			return nil, err
+		}
+		if err := recordWorkerLifecycle(ctx, tx, scope, id, "restored", 3, ""); err != nil {
 			return nil, err
 		}
 		return map[string]any{"id": id, "outcome": "restored"}, nil

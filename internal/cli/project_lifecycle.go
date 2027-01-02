@@ -16,7 +16,7 @@ import (
 // lifecycleInvocation covers manager-run project setup and lifecycle:
 //
 //	projects list [--archived] [--cursor CURSOR]
-//	projects create --name TEXT --repository OWNER/REPO [--handle H] [--worker NAME] [--watch-branch B]... --key KEY
+//	projects create --name TEXT --repository OWNER/REPO [--handle H] [--worker NAME --worker-type temporary|permanent] [--watch-branch B]... --key KEY
 //	projects watched-branches [--project ID]
 //	projects repository-set --repository OWNER/REPO [--project ID] --key KEY
 //	projects work-style [--branch B] [--project ID]
@@ -61,7 +61,7 @@ func parseLifecycle(operation string, args []string) (*lifecycleInvocation, bool
 	case "projects list":
 		allowed = map[string]bool{"--archived": true, "--cursor": true}
 	case "projects create":
-		allowed = map[string]bool{"--key": true, "--name": true, "--repository": true, "--handle": true, "--worker": true, "--watch-branch": true}
+		allowed = map[string]bool{"--key": true, "--name": true, "--repository": true, "--handle": true, "--worker": true, "--worker-type": true, "--watch-branch": true}
 		repeat["--watch-branch"] = true
 	case "projects watched-branches":
 		allowed = map[string]bool{"--project": true}
@@ -159,7 +159,7 @@ func parseLifecycle(operation string, args []string) (*lifecycleInvocation, bool
 	}
 	switch operation {
 	case "projects create":
-		in.create = client.CreateProjectRequest{Name: first("--name"), Repository: first("--repository"), Handle: first("--handle"), WorkerName: first("--worker"), WatchedBranches: values["--watch-branch"]}
+		in.create = client.CreateProjectRequest{Name: first("--name"), Repository: first("--repository"), Handle: first("--handle"), WorkerName: first("--worker"), WorkerType: first("--worker-type"), WatchedBranches: values["--watch-branch"]}
 		if client.ValidateCreateProject(in.create) != nil {
 			return nil, false
 		}
@@ -320,9 +320,9 @@ func lifecycleHelp(operation string) (operationHelpResponse, bool) {
 		out.Optional = []string{"--archived (include archived projects)", "--cursor CURSOR (next page with the same archive filter)"}
 		out.Semantics = []string{"Projects your credential can read; the instance administrator sees all. Archived projects are hidden unless --archived."}
 	case "projects create":
-		out.Usage += " --name TEXT --repository OWNER/REPO [--handle HANDLE] [--worker NAME] [--watch-branch BRANCH]... --key KEY"
+		out.Usage += " --name TEXT --repository OWNER/REPO [--handle HANDLE] [--worker NAME --worker-type temporary|permanent] [--watch-branch BRANCH]... --key KEY"
 		out.Required = []string{"--name TEXT", "--repository OWNER/REPO (GitHub)", "--key KEY"}
-		out.Optional = []string{"--handle HANDLE (lowercase, digits and -)", "--worker NAME (create the first worker too)", "--watch-branch BRANCH (repeat; usually main and develop: a red head CI alerts the operators)"}
+		out.Optional = []string{"--handle HANDLE (lowercase, digits and -)", "--worker NAME --worker-type temporary|permanent (create the first worker too)", "--watch-branch BRANCH (repeat; usually main and develop: a red head CI alerts the operators)"}
 		out.Semantics = append(out.Semantics, "Needs a credential that manages a project (not a connector). Your credential becomes a manager of the new project. One repository belongs to one project: an archived project keeps its repository; delete it to reuse the repository.")
 	case "projects watched-branches":
 		out.Usage += " [--project PROJECT_ID]"

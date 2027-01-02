@@ -47,7 +47,7 @@ func TestWorkerNameReusePreservesRetiredHistoriesAndReceipts(t *testing.T) {
 	retire(original)
 	requireWorkerNameError(t, rename(original, "rename-retired", `{"expected_name":"Shared","name":"Different"}`), "worker_retired")
 
-	const createBody = `{"name":"Shared"}`
+	const createBody = `{"worker_type":"permanent","name":"Shared"}`
 	created := request(f.handler, "POST", workers, writer, "reuse-create", actor, createBody)
 	recreated := require(t, created, http.StatusOK)["id"].(string)
 	if recreated == original {
@@ -94,7 +94,7 @@ func TestWorkerNameCreateAndRenameRaceForRetiredName(t *testing.T) {
 	results := make(chan *httptest.ResponseRecorder, 2)
 	go func() {
 		<-start
-		results <- request(f.handler, "POST", workers, f.admin, "race-create-name", actor, `{"name":"Retiring"}`)
+		results <- request(f.handler, "POST", workers, f.admin, "race-create-name", actor, `{"worker_type":"permanent","name":"Retiring"}`)
 	}()
 	go func() {
 		<-start

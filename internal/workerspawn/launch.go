@@ -7,6 +7,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/FireController-FireDevOps/FireController/internal/workermodel"
 )
 
 const (
@@ -32,6 +34,7 @@ const (
 
 type Request struct {
 	Name              string `json:"name"`
+	WorkerType        string `json:"worker_type"`
 	RoleBrief         string `json:"role_brief"`
 	JobID             string `json:"job_id,omitempty"`
 	ExpectedRevision  int64  `json:"expected_revision,omitempty"`
@@ -50,7 +53,7 @@ type Request struct {
 func (r Request) Valid() bool {
 	existing := Token(r.JobID, 128) && r.ExpectedRevision > 0 && r.ExpectedRevision < math.MaxInt64 && r.Title == "" && r.Brief == "" && !r.ShowVisitors
 	newJob := r.JobID == "" && r.ExpectedRevision == 0 && text(r.Title, 240, false) && strings.TrimSpace(r.Title) == r.Title && strings.TrimSpace(r.Brief) != "" && len(r.Brief) <= MaxJobBrief && utf8.ValidString(r.Brief)
-	return (existing || newJob) && text(r.Name, 200, false) &&
+	return (existing || newJob) && workermodel.ValidType(r.WorkerType) && text(r.Name, 200, false) &&
 		strings.TrimSpace(r.Name) == r.Name && !strings.HasPrefix(r.Name, "-") &&
 		strings.TrimSpace(r.RoleBrief) != "" && text(r.RoleBrief, MaxRoleBrief, true) && text(r.ExtraInstructions, MaxExtraInstructions, true) &&
 		r.Launch("").ValidSettings()
@@ -64,6 +67,8 @@ func (r Request) MissingSettings() (field, message string) {
 		return "model", ModelRequired
 	case r.Effort == "":
 		return "effort", EffortRequired
+	case !workermodel.ValidType(r.WorkerType):
+		return "worker_type", workermodel.TypeRequired
 	}
 	return "", ""
 }

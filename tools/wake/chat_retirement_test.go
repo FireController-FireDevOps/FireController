@@ -62,7 +62,7 @@ func TestCodexRetirementAndRestoreAcrossPolls(t *testing.T) {
 			archived := tc.manualArchive
 			var actions []bool
 			read := func(string) (bool, error) { return archived, nil }
-			change := func(_ context.Context, target string, archive bool) error {
+			change := func(_ context.Context, target string, archive, _ bool) error {
 				if target != lifecycleTestChat {
 					t.Fatalf("acted on an earlier retirement: %s", target)
 				}

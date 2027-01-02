@@ -25,7 +25,7 @@ func TestFreshLaunchWakeGenerationReceiptCompatibilityAndReplay(t *testing.T) {
 func checkWakeGenerationReceipt(t *testing.T, firstOptIn bool) {
 	a, project, writer, _, dispatcher, _, _ := primaryFixture(t)
 	base := "/api/v1/projects/" + project
-	req := workerspawn.Request{Name: "Fresh worker", RoleBrief: "Follow assigned brief.", Title: "Bound task", Brief: "Private",
+	req := workerspawn.Request{WorkerType: "temporary", Name: "Fresh worker", RoleBrief: "Follow assigned brief.", Title: "Bound task", Brief: "Private",
 		Host: "devhost", Kind: "codex", Model: "fixture-model", Effort: "high"}
 	var spawned workerspawn.Receipt
 	decodeResponse(t, a.callWorker("POST", base+"/workers/spawn", writer, dispatcher, "generation-spawn", req), &spawned)

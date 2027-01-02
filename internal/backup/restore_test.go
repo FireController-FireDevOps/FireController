@@ -56,7 +56,7 @@ func newRestoreFixture(t *testing.T) *restoreFixture {
 	reviews.Register(mux, s)
 	p := f.request(t, "POST", "/api/v1/projects", map[string]any{"name": "Synthetic restore", "repository": "synthetic/restore"})
 	f.project = p["id"].(string)
-	w := f.request(t, "POST", "/api/v1/projects/"+f.project+"/workers", map[string]any{"name": "Fixture worker"})
+	w := f.request(t, "POST", "/api/v1/projects/"+f.project+"/workers", map[string]any{"worker_type": "permanent", "name": "Fixture worker"})
 	f.worker = w["id"].(string)
 	f.request(t, "POST", "/api/v1/projects/"+f.project+"/credentials", map[string]any{"token_sha256": strings.Repeat("1", 64), "any_worker": true, "permissions": []string{"read", "write"}})
 	f.request(t, "POST", "/api/v1/projects/"+f.project+"/jobs", map[string]any{"title": "Retained job", "brief": "Original brief", "worker_id": f.worker, "status": "active"})

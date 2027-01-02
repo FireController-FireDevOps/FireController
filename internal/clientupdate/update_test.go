@@ -149,7 +149,7 @@ func setup(t *testing.T) *fixture {
 		return out.ID
 	}
 	project := create("/api/v1/projects", map[string]any{"name": "Home", "repository": "example/home"})
-	worker := create("/api/v1/projects/"+project+"/workers", map[string]any{"name": "Builder"})
+	worker := create("/api/v1/projects/"+project+"/workers", map[string]any{"worker_type": "permanent", "name": "Builder"})
 	f.binding = Binding{ProfilesFile: filepath.Join(dir, "profiles.json"), Profile: "builder"}
 	if err := writeJSON(f.binding.ProfilesFile, map[string]any{"version": 1, "profiles": map[string]any{"builder": map[string]any{
 		"server_url": f.service.URL, "instance_id": f.store.InstanceID(), "project_id": project, "worker_id": worker, "credential_file": token,

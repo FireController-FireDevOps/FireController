@@ -26,7 +26,7 @@ The profile says `none` because no project exists yet. The last command prints t
 
 ```sh
 PROJECT=project_...
-admin workers create --project "$PROJECT" --name agent-b --key create-agent-b
+admin workers create --project "$PROJECT" --name agent-b --worker-type permanent --key create-agent-b
 ```
 
 Give each agent a login that can act only as that agent, and a command of its own:

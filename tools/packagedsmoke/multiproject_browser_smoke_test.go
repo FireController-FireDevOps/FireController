@@ -122,8 +122,8 @@ func seedSecondBrowserProject(t *testing.T, ctx context.Context, data, instance,
 		return result.ID
 	}
 	project := call("/api/v1/projects", map[string]any{"name": "Second project", "repository": "synthetic/second-project"})
-	worker := call("/api/v1/projects/"+project+"/workers", map[string]any{"name": "Second builder"})
-	other := call("/api/v1/projects/"+project+"/workers", map[string]any{"name": "Second inspector"})
+	worker := call("/api/v1/projects/"+project+"/workers", map[string]any{"worker_type": "permanent", "name": "Second builder"})
+	other := call("/api/v1/projects/"+project+"/workers", map[string]any{"worker_type": "permanent", "name": "Second inspector"})
 	if lookups != 1 {
 		t.Fatal("unexpected second fixture lookup")
 	}

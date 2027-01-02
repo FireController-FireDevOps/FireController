@@ -46,7 +46,7 @@ var fields = map[string]map[string]string{
 	"JobChanges": {"project_id": slug, "days": show, "items": inside("JobChange"), "truncated": show},
 	"JobChange":  {"job_id": alias, "title": show, "body": show, "at": show, "at_is_latest_possible_start": show, "size": show},
 
-	"Worker":      {"id": alias, "project_id": slug, "name": show, "retired": omit, "management": omit},
+	"Worker":      {"id": alias, "project_id": slug, "name": show, "retired": omit, "management": omit, "worker_type": omit},
 	"ProjectRole": {"role": show, "worker_id": alias, "state": show, "revision": blank, "updated_at": omit},
 
 	"ReviewQueue": {

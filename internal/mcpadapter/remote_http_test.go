@@ -193,7 +193,7 @@ func TestRemoteConnectorSDKCatalogBindingAndNativeReplay(t *testing.T) {
 	other := connectorNative(t, f, "POST", "/api/v1/projects", f.admin, "", "other-project",
 		map[string]string{"name": "Other", "repository": "example/other"}, 200)["id"].(string)
 	foreignWorker := connectorNative(t, f, "POST", "/api/v1/projects/"+other+"/workers", f.admin, "", "other-worker",
-		map[string]string{"name": "Other worker"}, 200)["id"].(string)
+		map[string]string{"worker_type": "permanent", "name": "Other worker"}, 200)["id"].(string)
 	// Failure of the worker check leaves the digest available for the actual binding.
 	connectorGrant(t, f, bearer, foreignWorker, "failed-grant", []string{"read"}, 404)
 	original := connectorGrant(t, f, bearer, f.sender, "grant-connector", []string{"write", "read"}, 200)
@@ -270,7 +270,7 @@ func TestRemoteConnectorSDKCatalogBindingAndNativeReplay(t *testing.T) {
 	}
 
 	spawn := map[string]any{
-		"name": "Spawned from SDK", "role_brief": "Work on the assigned job.", "title": "Synthetic spawn", "brief": "Check the new job.",
+		"worker_type": "temporary", "name": "Spawned from SDK", "role_brief": "Work on the assigned job.", "title": "Synthetic spawn", "brief": "Check the new job.",
 		"host": "fixture-host", "kind": "codex", "model": "fixture-model", "effort": "high", "idempotency_key": "spawn-through-connector", "as_worker": f.sender,
 	}
 	// A write connector spawns like it creates workers; hosts opt in separately.

@@ -8,6 +8,7 @@ import (
 
 	"github.com/FireController-FireDevOps/FireController/internal/client"
 	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
+	"github.com/FireController-FireDevOps/FireController/internal/workermodel"
 	"github.com/FireController-FireDevOps/FireController/internal/workerspawn"
 )
 
@@ -27,6 +28,7 @@ type ownerManagementInvocation struct {
 	recordFix             client.FixReviewRecordRequest
 	pull                  int64
 	worker                client.CreateWorkerRequest
+	workerType            client.SetWorkerTypeRequest
 	rename                client.RenameWorkerRequest
 	spawn                 workerspawn.Request
 	grant                 client.GrantProjectCredentialRequest
@@ -36,7 +38,7 @@ type ownerManagementInvocation struct {
 
 func ownerManagementTool(name string) bool {
 	switch name {
-	case "review_operation_control", "review_policy_read", "review_execution_configure", "review_attempt_settle", "review_hosted_recover", "review_hosted_release", "review_ci_pass", "review_record_holds", "review_record_fix", "worker_create", "worker_spawn", "worker_startup_receipt", "worker_retirement_read", "worker_retire", "worker_rename", "project_repository_set", "project_credential_grant", "project_credential_revoke", "project_credential_update", "project_list", "project_create", "project_archive", "project_restore", "project_delete", "project_credentials_list", "project_credential_add", "project_credential_label", "worker_restore", "worker_wake_location_clear", "project_watched_branches_read":
+	case "review_operation_control", "review_policy_read", "review_execution_configure", "review_attempt_settle", "review_hosted_recover", "review_hosted_release", "review_ci_pass", "review_record_holds", "review_record_fix", "worker_create", "worker_spawn", "worker_startup_receipt", "worker_retirement_read", "worker_retire", "worker_rename", "worker_type_set", "project_repository_set", "project_credential_grant", "project_credential_revoke", "project_credential_update", "project_list", "project_create", "project_archive", "project_restore", "project_delete", "project_credentials_list", "project_credential_add", "project_credential_label", "worker_restore", "worker_wake_location_clear", "project_watched_branches_read":
 		return true
 	}
 	return false
@@ -45,14 +47,14 @@ func ownerManagementWrite(name string) bool {
 	return ownerManagementTool(name) && name != "review_policy_read" && name != "review_record_holds" && name != "worker_retirement_read" && name != "project_list" && name != "project_credentials_list" && name != "project_watched_branches_read"
 }
 func ownerManagementDestructive(name string) bool {
-	return ownerManagementWrite(name) && name != "worker_startup_receipt" && name != "worker_create" && name != "worker_rename" && name != "project_credential_grant" && name != "project_create" && name != "project_credential_add" && name != "project_credential_label" && name != "project_restore" && name != "worker_restore"
+	return ownerManagementWrite(name) && name != "worker_startup_receipt" && name != "worker_create" && name != "worker_rename" && name != "worker_type_set" && name != "project_credential_grant" && name != "project_create" && name != "project_credential_add" && name != "project_credential_label" && name != "project_restore" && name != "worker_restore"
 }
 
 // targetProjectTool lists tools that accept target_project: another project
 // the same credential manages, addressed without an acting worker.
 func targetProjectTool(name string) bool {
 	switch name {
-	case "review_execution_configure", "worker_create", "worker_retire", "worker_rename", "project_repository_set", "worker_restore", "project_credential_label", "project_credential_grant", "project_credential_revoke", "project_credential_update", "project_credential_add", "project_credentials_list", "project_archive", "project_restore", "project_delete", "project_watched_branches_read":
+	case "review_execution_configure", "worker_create", "worker_retire", "worker_rename", "worker_type_set", "project_repository_set", "worker_restore", "project_credential_label", "project_credential_grant", "project_credential_revoke", "project_credential_update", "project_credential_add", "project_credentials_list", "project_archive", "project_restore", "project_delete", "project_watched_branches_read":
 		return true
 	}
 	return false
@@ -187,7 +189,7 @@ func ownerManagementArguments(name string, raw json.RawMessage) (arguments, erro
 		idField = "attempt_id"
 	case "worker_startup_receipt":
 		idField = "launch_id"
-	case "worker_retire", "worker_rename", "worker_restore":
+	case "worker_retire", "worker_rename", "worker_type_set", "worker_restore":
 		idField = "worker_id"
 	case "project_credential_add", "project_credential_label":
 		idField = "credential_id"
@@ -236,7 +238,7 @@ func ownerManagementArguments(name string, raw json.RawMessage) (arguments, erro
 				Details: map[string]any{"field": field, "reason": "missing_field"},
 			}
 		}
-		valid = ownerDecode(body, &in.spawn, "name", "role_brief", "host", "kind", "model", "effort") && in.spawn.Valid()
+		valid = ownerDecode(body, &in.spawn, "name", "role_brief", "host", "kind", "model", "effort", "worker_type") && in.spawn.Valid()
 	case "worker_rename":
 		valid = ownerDecode(body, &in.rename, "expected_name", "name") && client.ValidateRenameWorker(in.rename) == nil
 	case "project_repository_set":
@@ -245,8 +247,14 @@ func ownerManagementArguments(name string, raw json.RawMessage) (arguments, erro
 		}
 		valid = ownerDecode(body, &input, "repository") && client.ValidateRepositoryName(input.Repository) == nil
 		in.confirm = input.Repository
+	case "worker_type_set":
+		valid = ownerDecode(body, &in.workerType, "worker_type", "expected_worker_type") && client.ValidateSetWorkerType(in.workerType) == nil
 	case "worker_create":
-		valid = ownerDecode(body, &in.worker, "name") && client.ValidateCreateWorker(in.worker) == nil
+		_ = json.Unmarshal(body, &in.worker)
+		if !workermodel.ValidType(in.worker.WorkerType) {
+			return args, &Diagnostic{Code: "invalid_arguments", Message: workermodel.TypeRequired, Action: "Supply worker_type and call again. No request was sent."}
+		}
+		valid = ownerDecode(body, &in.worker, "name", "worker_type") && client.ValidateCreateWorker(in.worker) == nil
 	case "project_credential_grant":
 		valid = ownerDecode(body, &in.grant, "token_sha256", "permissions") && (fields["connector_worker_id"] == nil || validID(in.grant.ConnectorWorkerID)) && client.ValidateGrantProjectCredential(in.grant) == nil
 	case "worker_startup_receipt", "worker_retire", "project_credential_revoke", "worker_restore", "project_archive", "project_restore":
@@ -344,6 +352,8 @@ func executeOwnerManagement(ctx context.Context, c *client.Client, in *ownerMana
 		return c.SpawnWorker(ctx, in.key, in.spawn)
 	case "worker_startup_receipt":
 		return c.WorkerStartupReceipt(ctx, in.key, in.id)
+	case "worker_type_set":
+		return c.SetWorkerType(ctx, in.key, in.id, in.workerType)
 	case "worker_rename":
 		return c.RenameWorker(ctx, in.key, in.id, in.rename)
 	case "project_repository_set":
@@ -402,13 +412,14 @@ func ownerManagementDefinitions() []definition {
 	spawnEffort["minLength"] = 1
 	spawnEffort["description"] = "Required: the reasoning effort for the new chat, passed to the runtime exactly as given. There is no default. Send not_applicable only for a model without effort levels."
 	add("worker_spawn", "Project writer: create a worker, set its role, assign an active job and queue its first Codex or Claude Code chat in the project checkout configured on the host. Choose by task difficulty first. Compare remaining usage, age and reset times on the host with health_computers_list. Always name the model and effort. Supply job_id with expected_revision, or title with brief. Replay the exact request and key for the latest launch state, chat ID and the started_model and started_effort the runtime reported.", map[string]any{
-		"idempotency_key": key, "name": text(200), "role_brief": text(workerspawn.MaxRoleBrief),
+		"idempotency_key": key, "name": text(200), "worker_type": strEnum(workermodel.Temporary, workermodel.Permanent), "role_brief": text(workerspawn.MaxRoleBrief),
 		"job_id": text(128), "expected_revision": integer(1, math.MaxInt64-1), "title": text(240), "brief": text(workerspawn.MaxJobBrief),
 		"host": text(253), "kind": strEnum("codex", "claude"), "model": spawnModel, "effort": spawnEffort,
 		"permission_mode": strEnum("default", "acceptEdits", "plan", "dontAsk", "auto"), "extra_instructions": text(workerspawn.MaxExtraInstructions), "show_visitors": showVisitorsSchema(),
-	}, "idempotency_key", "name", "role_brief", "host", "kind", "model", "effort")
+	}, "idempotency_key", "name", "worker_type", "role_brief", "host", "kind", "model", "effort")
 
-	add("worker_create", "Project writer: create one named worker in this bound project. Returns its ID; does not switch the acting worker, create credentials or start an agent.", map[string]any{"idempotency_key": key, "name": text(200)}, "idempotency_key", "name")
+	add("worker_create", "Project writer: create one named worker in this bound project. Returns its ID; does not switch the acting worker, create credentials or start an agent.", map[string]any{"idempotency_key": key, "name": text(200), "worker_type": strEnum(workermodel.Temporary, workermodel.Permanent)}, "idempotency_key", "name", "worker_type")
+	add("worker_type_set", "Project writer: set a worker to temporary or permanent. Supply its current type, or an empty expected_worker_type for an existing untyped worker.", map[string]any{"idempotency_key": key, "worker_id": text(128), "worker_type": strEnum(workermodel.Temporary, workermodel.Permanent), "expected_worker_type": strEnum("", workermodel.Temporary, workermodel.Permanent)}, "idempotency_key", "worker_id", "worker_type", "expected_worker_type")
 	add("worker_rename", "Project writer: rename a worker. expected_name must be its current name. The worker keeps its ID, jobs, messages and credentials.", map[string]any{"idempotency_key": key, "worker_id": text(128), "expected_name": text(200), "name": text(200)}, "idempotency_key", "worker_id", "expected_name", "name")
 	add("project_credential_grant", "Project manager: grant this project to a distinct non-admin credential using only its lowercase SHA-256 digest. Raw tokens never enter tool arguments/output; generate/store credentials privately through onboarding. manage implies read/write. A login with read and write needs connector_worker_id, the one worker it acts as, or any_worker:true to act as every worker. Explicit key; no other-project or instance authority.", map[string]any{"idempotency_key": key, "token_sha256": digest, "permissions": permissions, "connector_worker_id": text(128), "any_worker": map[string]any{"type": "boolean"}}, "idempotency_key", "token_sha256", "permissions")
 	target := text(128)
@@ -418,7 +429,7 @@ func ownerManagementDefinitions() []definition {
 	branchList := map[string]any{"type": "array", "maxItems": 10, "uniqueItems": true, "items": branch}
 	workerList := map[string]any{"type": "array", "minItems": 1, "maxItems": 16, "uniqueItems": true, "items": text(128)}
 	add("project_list", "List projects your credential can read (the instance administrator sees all). Archived projects are hidden unless include_archived. Continue with the returned cursor and the same archive filter.", map[string]any{"include_archived": map[string]any{"type": "boolean"}, "cursor": map[string]any{"type": "string", "maxLength": 4096}})
-	add("project_create", "Project manager: register a GitHub repository as a new project with your own (non-connector) credential, which becomes its manager. Optional worker_name creates the first worker. One repository belongs to one project. See docs/project-lifecycle.md.", map[string]any{"idempotency_key": key, "name": text(200), "repository": text(140), "handle": text(63), "worker_name": text(200), "watched_branches": branchList}, "idempotency_key", "name", "repository")
+	add("project_create", "Project manager: register a GitHub repository as a new project with your own (non-connector) credential, which becomes its manager. Optional worker_name with worker_type creates the first worker. One repository belongs to one project. See docs/project-lifecycle.md.", map[string]any{"idempotency_key": key, "name": text(200), "repository": text(140), "handle": text(63), "worker_name": text(200), "worker_type": strEnum(workermodel.Temporary, workermodel.Permanent), "watched_branches": branchList}, "idempotency_key", "name", "repository")
 	add("project_watched_branches_read", "Read this project's watched branches: the branches whose head CI the instance health monitor watches, with the revision to pass when replacing them.", map[string]any{"target_project": target})
 	add("project_repository_set", "Project manager: record the repository's new OWNER/NAME after GitHub transferred or renamed it. The server checks the immutable repository ID. Retain the original request and key after an unknown outcome.", map[string]any{"idempotency_key": key, "repository": text(140), "target_project": target}, "idempotency_key", "repository")
 	add("project_archive", "Project manager: hide a project and make it read-only for everyone, keeping all data and its repository. project_restore undoes it.", map[string]any{"idempotency_key": key, "target_project": target}, "idempotency_key")

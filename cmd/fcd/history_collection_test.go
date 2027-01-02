@@ -44,7 +44,7 @@ func historyCollectionDaemonSource(t *testing.T) activationCommandFixture {
 		target     *string
 	}{
 		{"/api/v1/projects", `{"name":"Synthetic history daemon","repository":"synthetic/history-daemon"}`, &f.project},
-		{"", `{"name":"collector"}`, &f.worker},
+		{"", `{"name":"collector","worker_type":"permanent"}`, &f.worker},
 	} {
 		path := route.path
 		if path == "" {

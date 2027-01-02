@@ -237,7 +237,7 @@ func TestControllerInboxRollbackChangedKeyAndRetiredRecipient(t *testing.T) {
 	if !errors.As(err, &conflict) || conflict.Code != "idempotency_conflict" {
 		t.Fatal("changed key silently rewrote notice", err)
 	}
-	retired := f.create(f.path(f.a, "workers"), map[string]any{"name": "Retired recipient"}, "")
+	retired := f.create(f.path(f.a, "workers"), map[string]any{"worker_type": "permanent", "name": "Retired recipient"}, "")
 	if _, err = f.store.DB().Exec(`INSERT INTO worker_retirements VALUES(?,?,'2026-11-02T00:00:00Z','service-lifecycle-sync')`, f.a, retired); err != nil {
 		t.Fatal(err)
 	}

@@ -53,7 +53,7 @@ func TestRolesRouteMessagesAndSurviveRetirement(t *testing.T) {
 	// Neither old address is an alias for the coordinator. Contact is an ordinary role.
 	send("project", "to-project", http.StatusNotFound)
 	send("role:contact", "to-vacant-contact", http.StatusConflict)
-	contact := f.create(f.path(f.a, "workers"), map[string]any{"name": "Contact"}, "")
+	contact := f.create(f.path(f.a, "workers"), map[string]any{"worker_type": "permanent", "name": "Contact"}, "")
 	set("contact", contact, 0, "contact-1", http.StatusOK)
 	if got := send("role:contact", "to-contact", http.StatusCreated); got["recipient_worker_id"] != contact {
 		t.Fatal("contact did not reach its own holder", got)
@@ -191,7 +191,7 @@ func TestRolesRouteMessagesAndSurviveRetirement(t *testing.T) {
 	if _, err := f.store.DB().Exec(`INSERT INTO instance_operators(project_id,worker_id) VALUES(?,?)`, f.b, f.bRecipient); err != nil {
 		t.Fatal(err)
 	}
-	other := f.create(f.path(f.a, "workers"), map[string]any{"name": "Closer"}, "")
+	other := f.create(f.path(f.a, "workers"), map[string]any{"worker_type": "permanent", "name": "Closer"}, "")
 	if r := f.request(http.MethodPost, f.path(f.a, "workers/"+f.sender+"/retire"), f.clientA, other, "retire-coordinator", map[string]any{}); r.Code != http.StatusOK {
 		t.Fatal("retire coordinator", r.Code, r.Body.String())
 	}

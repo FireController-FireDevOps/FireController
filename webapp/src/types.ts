@@ -28,6 +28,7 @@ export interface SchedulingReceipt {
   state: 'scheduling_configured' | 'pull_scheduling_updated';
   revision: number;
 }
+export type WorkerType = 'temporary' | 'permanent';
 export interface WorkerOptions extends PageOptions {
   view?: string;
   include_retired?: boolean;

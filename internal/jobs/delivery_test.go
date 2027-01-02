@@ -388,7 +388,7 @@ func TestDeliveryPreservesAPIAcceptedControlCharactersInNamesAndTitles(t *testin
 				if operation == "worker-create" {
 					name = "Builder" + chars.value + "Lane"
 				}
-				workerResponse := a.call(http.MethodPost, base+"/workers", token, "control-worker", map[string]any{"name": name})
+				workerResponse := a.call(http.MethodPost, base+"/workers", token, "control-worker", map[string]any{"worker_type": "permanent", "name": name})
 				progressOK(t, workerResponse, http.StatusOK)
 				var workerReceipt receipt
 				decodeResponse(t, workerResponse, &workerReceipt)

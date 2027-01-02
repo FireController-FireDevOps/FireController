@@ -89,7 +89,8 @@ func TestFilterSendsNothingWithoutARule(t *testing.T) {
 func TestWorkerManagementStaysPrivate(t *testing.T) {
 	in := object{
 		"id": "", "project_id": "project_private", "name": "Helper",
-		"management": object{"last_contact": "private", "note_ids": []string{"private"}},
+		"management":  object{"last_contact": "private", "note_ids": []string{"private"}},
+		"worker_type": "temporary",
 	}
 	got, err := (filter{slug: "public"}).object(in, "Worker")
 	if err != nil || got["name"] != "Helper" {
@@ -97,5 +98,8 @@ func TestWorkerManagementStaysPrivate(t *testing.T) {
 	}
 	if _, present := got["management"]; present {
 		t.Fatal("visitor received private worker management details")
+	}
+	if _, present := got["worker_type"]; present {
+		t.Fatal("visitor received private worker type")
 	}
 }

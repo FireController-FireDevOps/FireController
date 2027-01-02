@@ -75,7 +75,7 @@ func TestMessageKindLifecycle(t *testing.T) {
 		errorCode(t, f.request("POST", ackPath, f.clientA, f.recipient, core.NewID("test"), map[string]string{"close_reason": invalid}), http.StatusBadRequest, "validation_failed")
 	}
 	errorCode(t, f.request("POST", ackPath, f.clientA, f.sender, "wrong-close-actor", map[string]string{"close_reason": "obsolete"}), http.StatusForbidden, "forbidden")
-	peer := f.create(f.path(f.a, "workers"), map[string]string{"name": "A third participant"}, "")
+	peer := f.create(f.path(f.a, "workers"), map[string]string{"worker_type": "permanent", "name": "A third participant"}, "")
 	f.send(f.a, f.clientA, f.recipient, peer, "Reply addressed to another worker", q.ID, "")
 	f.send(f.a, f.clientA, peer, f.sender, "Answer from a different worker", q.ID, "")
 	f.send(f.a, f.clientA, f.recipient, f.sender, "Reply to earlier report", report.ID, "")

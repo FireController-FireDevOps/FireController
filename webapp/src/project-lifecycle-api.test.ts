@@ -47,7 +47,7 @@ describe('project lifecycle panels', () => {
     for (const call of [
       () => api.projectCredentials(),
       () => api.setProjectArchived(true, '', 'archive-key'),
-      () => api.createWorker('Helper', '', 'create-key'),
+      () => api.createWorker('Helper', 'temporary', '', 'create-key'),
     ]) {
       const error = await call().then(
         () => undefined,

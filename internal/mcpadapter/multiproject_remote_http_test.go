@@ -23,7 +23,7 @@ func TestRemoteMultiProjectConnectorSDKScopesDiscoveryAndReplay(t *testing.T) {
 	second := connectorNative(t, f, "POST", "/api/v1/projects", f.admin, "", "multi-second-project",
 		map[string]string{"name": "Second project", "repository": "example/second", "handle": "second-project"}, 200)["id"].(string)
 	secondWorker := connectorNative(t, f, "POST", "/api/v1/projects/"+second+"/workers", f.admin, "", "multi-second-worker",
-		map[string]string{"name": "Second worker"}, 200)["id"].(string)
+		map[string]string{"worker_type": "permanent", "name": "Second worker"}, 200)["id"].(string)
 	third := connectorNative(t, f, "POST", "/api/v1/projects", f.admin, "", "multi-third-project",
 		map[string]string{"name": "Third project", "repository": "example/third"}, 200)["id"].(string)
 	bearer := core.NewID("synthetic")
@@ -231,7 +231,7 @@ func TestRemoteWorkerSpawnAdvertisedFields(t *testing.T) {
 	second := connectorNative(t, f, "POST", "/api/v1/projects", f.admin, "", "spawn-second-project",
 		map[string]string{"name": "Other project", "repository": "example/spawn-other", "handle": "spawn-other"}, 200)["id"].(string)
 	worker := connectorNative(t, f, "POST", "/api/v1/projects/"+second+"/workers", f.admin, "", "spawn-second-worker",
-		map[string]string{"name": "Other worker"}, 200)["id"].(string)
+		map[string]string{"worker_type": "permanent", "name": "Other worker"}, 200)["id"].(string)
 	token := core.NewID("synthetic")
 	sum := sha256.Sum256([]byte(token))
 	connectorNative(t, f, "POST", "/api/v1/operator/connector-credentials", f.admin, "", "spawn-multi-grant",
@@ -252,13 +252,13 @@ func TestRemoteWorkerSpawnAdvertisedFields(t *testing.T) {
 		map[string]string{"title": "Existing synthetic job", "brief": "Keep these instructions."}, 201)
 	existing := map[string]any{
 		"project": f.project, "as_worker": f.sender, "idempotency_key": "spawn-existing-job",
-		"name": "Claude launch", "role_brief": "Follow the assigned job.", "host": "fixture-host", "kind": "claude",
+		"worker_type": "temporary", "name": "Claude launch", "role_brief": "Follow the assigned job.", "host": "fixture-host", "kind": "claude",
 		"job_id": job["id"], "expected_revision": job["revision"],
 		"model": "sonnet[1m]", "effort": "high", "permission_mode": "acceptEdits", "extra_instructions": "Use a separate worktree.",
 	}
 	created := map[string]any{
 		"project": f.project, "as_worker": f.sender, "idempotency_key": "spawn-new-job",
-		"name": "Codex launch", "role_brief": "Work on the new job.", "host": "fixture-host", "kind": "codex",
+		"worker_type": "permanent", "name": "Codex launch", "role_brief": "Work on the new job.", "host": "fixture-host", "kind": "codex",
 		"model": "fixture-model", "effort": "not_applicable", "title": "New synthetic job", "brief": "Keep this new brief.", "show_visitors": true,
 	}
 	covered := maps.Clone(existing)
@@ -277,7 +277,7 @@ func TestRemoteWorkerSpawnAdvertisedFields(t *testing.T) {
 		t.Fatalf("stale checkout argument produced an unexpected diagnostic: %v", errorBody)
 	}
 	for _, args := range []map[string]any{existing, created} {
-		for field, want := range map[string]string{"model": workerspawn.ModelRequired, "effort": workerspawn.EffortRequired} {
+		for field, want := range map[string]string{"model": workerspawn.ModelRequired, "effort": workerspawn.EffortRequired, "worker_type": "Choose worker_type temporary or permanent."} {
 			incomplete := maps.Clone(args)
 			delete(incomplete, field)
 			refusal := call(t, session, "worker_spawn", incomplete)
@@ -326,7 +326,7 @@ func TestRemoteConnectorSDKSelectsEitherBoundWorker(t *testing.T) {
 	second := connectorNative(t, f, "POST", "/api/v1/projects", f.admin, "", "two-worker-second-project",
 		map[string]string{"name": "Second", "repository": "example/second", "handle": "second-project"}, 200)["id"].(string)
 	secondWorker := connectorNative(t, f, "POST", "/api/v1/projects/"+second+"/workers", f.admin, "", "two-worker-second-worker",
-		map[string]string{"name": "Second worker"}, 200)["id"].(string)
+		map[string]string{"worker_type": "permanent", "name": "Second worker"}, 200)["id"].(string)
 	hash := sha256.Sum256([]byte(bearer))
 	grant := connectorNative(t, f, "POST", "/api/v1/operator/connector-credentials", f.admin, "", "two-worker-connector",
 		map[string]any{"token_sha256": hex.EncodeToString(hash[:]), "projects": []map[string]any{

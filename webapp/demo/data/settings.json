@@ -712,6 +712,27 @@
     "unit": "seconds"
   },
   {
+    "key": "settings.workers.retirement_idle_seconds",
+    "type": "integer",
+    "read_authority": "project_read",
+    "write_authority": {
+      "project": "project_admin"
+    },
+    "description": "Seconds without an open job before an idle temporary worker can retire.",
+    "default": "86400",
+    "values": [],
+    "scopes": [
+      "project"
+    ],
+    "effect": "live",
+    "effect_boundary": "next_temporary_worker_retirement",
+    "instance_off_veto": false,
+    "restart_required": false,
+    "minimum": 1,
+    "maximum": 31536000,
+    "unit": "seconds"
+  },
+  {
     "key": "settings.workers.launch_deadline_seconds",
     "type": "integer",
     "read_authority": "project_read",

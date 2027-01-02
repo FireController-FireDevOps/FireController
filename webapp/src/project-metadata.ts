@@ -221,7 +221,13 @@ export async function refreshProjectMetadata(
       record(records.checklist.key);
       record(historyPages.checklist.key);
     }
-    if (all || type === 'workers.renamed' || type === 'workers.created' || type === 'workers.retired') {
+    if (
+      all ||
+      type === 'workers.renamed' ||
+      type === 'workers.type_changed' ||
+      type === 'workers.created' ||
+      type === 'workers.retired'
+    ) {
       add('delivery');
       add('workers');
       add('worker-inboxes');

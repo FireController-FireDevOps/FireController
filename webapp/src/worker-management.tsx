@@ -7,6 +7,7 @@ import { workerPath } from './worker-path';
 import type { Worker, WorkerManagement } from './types';
 import { LoadMore, usePages } from './paged-read';
 import { ReadState, signalFor, useVisitor, useWorkspace } from './workspace';
+import { workerTypeName } from './worker-type';
 import './worker-management.css';
 
 const groups = {
@@ -119,6 +120,7 @@ function WorkGroups({ workers }: { workers: Worker[] }) {
                     <Link to={workerPath(home, worker.id)}>
                       <strong>{worker.name}</strong>
                     </Link>
+                    <span className="item-meta worker-type-label">{workerTypeName(worker.worker_type)}</span>
                     <WorkLinks id={worker.id} work={worker.management!} />
                   </div>
                   <WorkDetails work={worker.management!} name={worker.name} />

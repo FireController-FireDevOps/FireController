@@ -66,7 +66,7 @@ func TestProjectOwnerCLIExistingOperationsAndPrivateCredentialHash(t *testing.T)
 	executionFile := file("execution.json", client.ConfigureReviewExecutionRequest{ExpectedRevision: 1, CapabilityID: "fixture", Mode: "independent", Queue: []int64{2}, Channels: []string{"cli", "hosted"}})
 	invoke("reviews", "execution-configure", "--file", executionFile, "--key", "execution-change")
 	var created client.WorkerCreateReceipt
-	if json.Unmarshal([]byte(invoke("workers", "create", "--name", "CLI Inspector", "--key", "create-worker")), &created) != nil || created.ID == "" {
+	if json.Unmarshal([]byte(invoke("workers", "create", "--worker-type", "permanent", "--name", "CLI Inspector", "--key", "create-worker")), &created) != nil || created.ID == "" {
 		t.Fatal(created)
 	}
 	spawnArgs := []string{"workers", "spawn", "--key", "spawn-cli-worker", "--name", "Launched worker",
@@ -80,6 +80,10 @@ func TestProjectOwnerCLIExistingOperationsAndPrivateCredentialHash(t *testing.T)
 		t.Fatalf("spawn without an effort: %d, %s, %s", code, out, stderr)
 	}
 	spawnArgs = append(spawnArgs, "--effort", "high")
+	if code, out, stderr := mutationInvoke(t, profiles, "owner", spawnArgs...); code != cli.ExitUsage || out != "" || !strings.Contains(stderr, "--worker-type") {
+		t.Fatalf("spawn without a worker type: %d, %s, %s", code, out, stderr)
+	}
+	spawnArgs = append(spawnArgs, "--worker-type", "temporary")
 	if code, out, stderr := mutationInvoke(t, profiles, "owner", append(slices.Clone(spawnArgs), "--cwd", "/former/checkout")...); code != cli.ExitUsage || out != "" || !strings.Contains(stderr, "invalid_arguments") {
 		t.Fatalf("retired spawn flag accepted: %d, %s, %s", code, out, stderr)
 	}
@@ -174,7 +178,7 @@ func TestProjectOwnerCLIHelpAndMalformedBeforeProfiles(t *testing.T) {
 	if code == cli.ExitSuccess || out != "" || !strings.Contains(stderr, "invalid_management_input") {
 		t.Fatal(code, out, stderr)
 	}
-	for _, args := range [][]string{{"workers", "create", "--name", " padded ", "--key", "x"}, {"credentials", "grant", "--token-sha256", "raw secret", "--permission", "read", "--key", "x"}, {"credentials", "update", "bad/id", "--file", p, "--key", "x"}} {
+	for _, args := range [][]string{{"workers", "create", "--worker-type", "permanent", "--name", " padded ", "--key", "x"}, {"credentials", "grant", "--token-sha256", "raw secret", "--permission", "read", "--key", "x"}, {"credentials", "update", "bad/id", "--file", p, "--key", "x"}} {
 		code, out, stderr := run(append([]string{"--profiles-file", "/missing"}, args...), nil)
 		if code != cli.ExitUsage || out != "" || !strings.Contains(stderr, "invalid_arguments") {
 			t.Fatal(args, code, out, stderr)

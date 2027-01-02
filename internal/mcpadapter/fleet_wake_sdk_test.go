@@ -36,7 +36,7 @@ func TestFleetWakeReportSDKAndCLIReadOnlyParity(t *testing.T) {
 	managerCredential := grant(f.project, "manager", []string{"manage"})
 	readerCredential := grant(f.project, "reader", []string{"read"})
 	foreignProject := apiRequest(t, f.handler, "POST", "/api/v1/projects", f.admin, "fleet-report-foreign-project", "", `{"name":"Foreign","repository":"example/foreign"}`, http.StatusOK)["id"].(string)
-	foreignWorker := apiRequest(t, f.handler, "POST", "/api/v1/projects/"+foreignProject+"/workers", f.admin, "fleet-report-foreign-worker", "", `{"name":"Foreign worker"}`, http.StatusOK)["id"].(string)
+	foreignWorker := apiRequest(t, f.handler, "POST", "/api/v1/projects/"+foreignProject+"/workers", f.admin, "fleet-report-foreign-worker", "", `{"worker_type":"permanent","name":"Foreign worker"}`, http.StatusOK)["id"].(string)
 	foreignCredential := grant(foreignProject, "foreign-manager", []string{"manage"})
 	// The single retained message would also satisfy omitted selectors.
 	// Inspect each actual SDK/CLI read, including deliberately omitted defaults.

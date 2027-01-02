@@ -636,7 +636,7 @@ func TestServerReplacementAfterHandshakeIsRejectedByRealGuard(t *testing.T) {
 			return server.RepositoryIdentity{ID: 1, FullName: "owner/repository"}, nil
 		}))
 		project := invoke(mux, admin, "/api/v1/projects", map[string]string{"name": "project", "repository": "owner/repository"})["id"].(string)
-		worker := invoke(mux, admin, "/api/v1/projects/"+project+"/workers", map[string]string{"name": "Builder"})["id"].(string)
+		worker := invoke(mux, admin, "/api/v1/projects/"+project+"/workers", map[string]string{"worker_type": "permanent", "name": "Builder"})["id"].(string)
 		return fixture{store, mux, admin, path, project, worker}
 	}
 	first, second := open(), open()

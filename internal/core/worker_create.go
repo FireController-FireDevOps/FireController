@@ -7,12 +7,15 @@ import (
 )
 
 // InsertWorker creates one active worker in scope.ProjectID.
-func InsertWorker(ctx context.Context, tx *sql.Tx, scope Scope, name string) (string, error) {
+func InsertWorker(ctx context.Context, tx *sql.Tx, scope Scope, name, workerType string) (string, error) {
 	if err := CheckWorkerNameAvailable(ctx, tx, scope.ProjectID, name); err != nil {
 		return "", err
 	}
 	id := NewID("worker")
 	if _, err := tx.ExecContext(ctx, "INSERT INTO workers(project_id,id,name) VALUES(?,?,?)", scope.ProjectID, id, name); err != nil {
+		return "", err
+	}
+	if err := writeWorkerType(ctx, tx, scope.ProjectID, id, workerType, scope.WorkerID); err != nil {
 		return "", err
 	}
 	if err := AppendEvent(ctx, tx, scope, "workers.created", id, 1, map[string]string{"id": id}); err != nil {

@@ -63,7 +63,7 @@ func TestDefaultJobHelperSQLiteLocksRemainRetryable(t *testing.T) {
 		return receipt.ID
 	}
 	project := request("/api/v1/projects", map[string]any{"name": "Context storage", "repository": "synthetic/context"})
-	worker := request("/api/v1/projects/"+project+"/workers", map[string]any{"name": "Context reader"})
+	worker := request("/api/v1/projects/"+project+"/workers", map[string]any{"worker_type": "permanent", "name": "Context reader"})
 	job := request("/api/v1/projects/"+project+"/jobs", map[string]any{"title": "Retained context", "brief": "Literal selected job", "worker_id": worker})
 	r := httptest.NewRequest("GET", "/", nil)
 	r.SetPathValue("project_id", project)

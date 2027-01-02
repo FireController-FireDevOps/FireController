@@ -19,6 +19,7 @@ type WorkerRetirementBlockers struct {
 type WorkerRetirement struct {
 	WorkerID          string                   `json:"worker_id"`
 	Retired           bool                     `json:"retired"`
+	Automatic         bool                     `json:"automatic,omitempty"`
 	CanRetire         bool                     `json:"can_retire"`
 	Blockers          WorkerRetirementBlockers `json:"blockers"`
 	MessagesToForward WorkerRetirementBlocker  `json:"messages_to_forward"`
@@ -53,7 +54,7 @@ func (c *Client) WorkerRetirement(ctx context.Context, worker string) (WorkerRet
 		return WorkerRetirement{}, err
 	}
 	empty := value.Blockers.Jobs.Count == 0 && value.Blockers.Notes.Count == 0
-	if value.WorkerID != worker || !validWorkerRetirementGroups(value.Blockers.Jobs, value.Blockers.Notes, value.MessagesToForward) || value.CanRetire != (!value.Retired && empty) {
+	if value.WorkerID != worker || value.Automatic && !value.Retired || !validWorkerRetirementGroups(value.Blockers.Jobs, value.Blockers.Notes, value.MessagesToForward) || value.CanRetire != (!value.Retired && empty) {
 		return WorkerRetirement{}, invalidResponse()
 	}
 	return value, nil

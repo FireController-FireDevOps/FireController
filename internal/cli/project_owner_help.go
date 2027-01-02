@@ -72,6 +72,10 @@ func ownerManagementHelp(operation string) (operationHelpResponse, bool) {
 			out.Semantics = append(out.Semantics, "Read-only preview reports exact counts and up to 20 IDs each for unfinished jobs, pending notes and messages to forward.")
 		}
 		out.Documentation = "docs/worker-retirement.md"
+	case "workers type-set":
+		out.Usage += " WORKER_ID --expect-type untyped|temporary|permanent --worker-type temporary|permanent --key KEY"
+		out.Required = []string{"WORKER_ID", "--expect-type untyped|temporary|permanent", "--worker-type temporary|permanent", "--key KEY"}
+		out.Documentation = "docs/worker-retirement.md"
 	case "workers rename":
 		out.Usage += " WORKER_ID --expect-name OLD --name NEW --key KEY"
 		out.Required = []string{"WORKER_ID", "--expect-name OLD (the current name; a mismatch is refused)", "--name NEW (1-200 UTF-8 bytes, no surrounding whitespace, free in this project)", "--key KEY"}
@@ -83,15 +87,15 @@ func ownerManagementHelp(operation string) (operationHelpResponse, bool) {
 		out.Semantics = []string{"Confirm startup as the spawned worker after claiming this session's wake location on the launch host."}
 		out.Documentation = "docs/worker-wake.md#spawn-a-worker"
 	case "workers spawn":
-		out.Usage += " --key KEY --name NAME --role-brief TEXT --host HOST --kind codex|claude --model MODEL --effort EFFORT (--job JOB_ID --expect-revision N | --title TITLE --brief TEXT)"
-		out.Required = []string{"--key KEY", "--name NAME", "--role-brief TEXT or --role-brief-file PATH", "--host HOST", "--kind codex|claude", "--model MODEL (no default; passed to the runtime as given)", "--effort EFFORT (no default; not_applicable for a model without effort levels)", "--job JOB_ID and --expect-revision N, or --title TITLE and --brief TEXT (or --brief-file PATH)", "--permission-mode MODE (Claude Code only)"}
+		out.Usage += " --key KEY --name NAME --worker-type temporary|permanent --role-brief TEXT --host HOST --kind codex|claude --model MODEL --effort EFFORT (--job JOB_ID --expect-revision N | --title TITLE --brief TEXT)"
+		out.Required = []string{"--key KEY", "--name NAME", "--worker-type temporary|permanent", "--role-brief TEXT or --role-brief-file PATH", "--host HOST", "--kind codex|claude", "--model MODEL (no default; passed to the runtime as given)", "--effort EFFORT (no default; not_applicable for a model without effort levels)", "--job JOB_ID and --expect-revision N, or --title TITLE and --brief TEXT (or --brief-file PATH)", "--permission-mode MODE (Claude Code only)"}
 		out.Optional = []string{"--extra-instructions TEXT or --extra-instructions-file PATH", "--show-visitors true|false (with --title)"}
 		out.Semantics = []string{"Choose by task difficulty first. Compare remaining usage, age and reset times on the host with health computers.", "Project writer. Atomically provision the worker and job on this project and queue a chat on an opted-in host.", "--show-visitors: " + client.ShowVisitorsHint, "Replay the original arguments and key to read the latest launch state and chat ID."}
 		out.Documentation = "docs/worker-wake.md#spawn-a-worker"
 
 	case "workers create":
-		out.Usage += " --name TEXT --key KEY"
-		out.Required = []string{"--name TEXT (1-200 UTF-8 bytes, no surrounding whitespace)", "--key KEY"}
+		out.Usage += " --name TEXT --worker-type temporary|permanent --key KEY"
+		out.Required = []string{"--name TEXT (1-200 UTF-8 bytes, no surrounding whitespace)", "--worker-type temporary|permanent", "--key KEY"}
 		out.Semantics = append(out.Semantics, "Project writer; create one named worker. Does not change the acting worker, create credentials or start an agent.")
 		out.Documentation = "docs/local-api.md"
 	case "credentials grant":
@@ -115,7 +119,7 @@ func ownerManagementHelp(operation string) (operationHelpResponse, bool) {
 		return operationHelpResponse{}, false
 	}
 	switch operation {
-	case "workers create", "workers retire", "workers rename", "credentials grant", "credentials revoke", "credentials update", "reviews execution-configure":
+	case "workers create", "workers retire", "workers rename", "workers type-set", "credentials grant", "credentials revoke", "credentials update", "reviews execution-configure":
 		out.Optional = append(out.Optional, "--project PROJECT_ID (another project your credential manages, such as one just created; no acting worker is sent)")
 	}
 	return out, true

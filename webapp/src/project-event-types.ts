@@ -13,6 +13,7 @@ export const projectEventTypes = [
   'job.checklist_replaced',
   'workers.created',
   'workers.renamed',
+  'workers.type_changed',
   'workers.retired',
   'worker.pause_changed',
   'worker.wake_location_changed',

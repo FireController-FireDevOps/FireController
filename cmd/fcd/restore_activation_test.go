@@ -104,7 +104,7 @@ func newActivationCommandFixture(t *testing.T) activationCommandFixture {
 	}
 	project := p["id"].(string)
 	base := "/api/v1/projects/" + project
-	status, w := activationHTTP(t, host.URL, "POST", base+"/workers", oldAdmin, s.InstanceID(), "", map[string]any{"name": "Retained worker"})
+	status, w := activationHTTP(t, host.URL, "POST", base+"/workers", oldAdmin, s.InstanceID(), "", map[string]any{"worker_type": "permanent", "name": "Retained worker"})
 	if status != 200 {
 		t.Fatal(status, w)
 	}

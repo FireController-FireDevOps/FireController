@@ -23,7 +23,7 @@ func TestReadWriteLoginNeedsItsWorkerNamed(t *testing.T) {
 	// Creating a worker needs write, and the acting worker is in the header.
 	write := func(token, worker string, want int) {
 		t.Helper()
-		require(t, request(f.handler, "POST", "/api/v1/projects/"+project+"/workers", token, core.NewID("key"), worker, `{"name":"`+core.NewID("w")+`"}`), want)
+		require(t, request(f.handler, "POST", "/api/v1/projects/"+project+"/workers", token, core.NewID("key"), worker, `{"worker_type":"permanent","name":"`+core.NewID("w")+`"}`), want)
 	}
 
 	before := count(t, f.store, "credentials")
@@ -78,7 +78,7 @@ func TestGivingAReaderWriteNeedsItsWorkerNamed(t *testing.T) {
 	}
 	write := func(token, worker string, want int) {
 		t.Helper()
-		require(t, request(f.handler, "POST", "/api/v1/projects/"+project+"/workers", token, core.NewID("key"), worker, `{"name":"`+core.NewID("w")+`"}`), want)
+		require(t, request(f.handler, "POST", "/api/v1/projects/"+project+"/workers", token, core.NewID("key"), worker, `{"worker_type":"permanent","name":"`+core.NewID("w")+`"}`), want)
 	}
 	const read, readWrite, manage = `"read"`, `"read","write"`, `"read","write","manage"`
 	asOne, asAny := `,"connector_worker_id":"`+one+`"`, `,"any_worker":true`
@@ -135,7 +135,7 @@ func TestAddingALoginWithWriteNeedsEveryWorkerSaid(t *testing.T) {
 	add("reader-login-token", `{"permissions":["read"]}`, 200)
 	add("manager-login-token", `{"permissions":["manage"]}`, 200)
 	add("every-login-token", `{"permissions":["read","write"],"worker_ids":["*"]}`, 200)
-	require(t, request(f.handler, "POST", "/api/v1/projects/"+to+"/workers", "every-login-token", core.NewID("key"), worker, `{"name":"Three"}`), 200)
+	require(t, request(f.handler, "POST", "/api/v1/projects/"+to+"/workers", "every-login-token", core.NewID("key"), worker, `{"worker_type":"permanent","name":"Three"}`), 200)
 	// It is still a personal login, so it keeps reading its first project.
 	if bound := count(t, f.store, "connector_credentials"); bound != 0 {
 		t.Fatalf("the login was tied to %d workers", bound)
