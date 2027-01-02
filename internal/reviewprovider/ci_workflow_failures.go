@@ -386,7 +386,13 @@ func sameCIWorkflowChain(original, current ActionsHeadInventory, failure CIWorkf
 	if original.RepositoryID != current.RepositoryID || !strings.EqualFold(original.Repository, current.Repository) || original.HeadSHA != current.HeadSHA {
 		return false
 	}
+	if _, err := LatestActionsRuns(original); err != nil {
+		return false
+	}
 	if _, err := LatestActionsRuns(current); err != nil {
+		return false
+	}
+	if !original.validComparisonUncertainty() || !current.validComparisonUncertainty() {
 		return false
 	}
 	minimum := int64(0)
@@ -408,7 +414,27 @@ func sameCIWorkflowChain(original, current ActionsHeadInventory, failure CIWorkf
 		}
 		return out
 	}
-	return sameCIActions(prefix(original), prefix(current))
+	a, b := prefix(original), prefix(current)
+	if sameCIActions(a, b) {
+		return true
+	}
+	// Only an informational attention recheck may ignore unrelated hold
+	// metadata. Never use this fallback for a competing selected workflow,
+	// even when a historical inventory did not retain the derived carrier.
+	if original.comparisonWorkflowHeld(failure.WorkflowID) || current.comparisonWorkflowHeld(failure.WorkflowID) {
+		return false
+	}
+	selected := func(in ActionsHeadInventory) []comparisonUncertainty {
+		var holds []comparisonUncertainty
+		for _, hold := range in.ComparisonUncertainty {
+			if hold.affectsWorkflow(in.RepositoryID, in.Repository, in.HeadSHA, failure.WorkflowID) {
+				holds = append(holds, hold)
+			}
+		}
+		return holds
+	}
+	a.ComparisonUncertainty, b.ComparisonUncertainty = selected(original), selected(current)
+	return sameCIActions(a, b)
 }
 
 // CIWorkflowFailureApplies validates optional current-attempt attention. An
