@@ -46,6 +46,11 @@ func completePreMergeCheckOnly(snapshot HostedPublicationSnapshot, result Hosted
 		if !l.code && l.quote == 0 && hasFindingMarker(l.text) {
 			return false // A marked finding is not a check-only result.
 		}
+		// An explicit legacy outside-diff group prevents check-only
+		// completion even when its provider items use Markdown quoting.
+		if !l.code && !l.inComment && findingOutsideHeader.MatchString(l.text) {
+			return false
+		}
 	}
 	header, run, charged := 0, 0, 0
 	rich := false
@@ -103,6 +108,8 @@ func preMergeReviewedFiles(body string) bool {
 		return false
 	}
 	lines = metadataQuotedLines(lines)
+	var selected map[string]bool
+	ignored := map[string]bool{}
 	for i := 0; i < len(lines); i++ {
 		line := lines[i]
 		if line.hidden || line.quote != 0 {
@@ -114,12 +121,25 @@ func preMergeReviewedFiles(body string) bool {
 				continue
 			}
 		}
+		if match := standingIgnoredFile.FindStringSubmatch(line.text); match != nil {
+			ignored[match[1]] = true
+		}
 		if match := looseSelectedHeader.FindStringSubmatch(strings.TrimSpace(looseTag.ReplaceAllString(line.text, ""))); match != nil {
-			files := looseSelectedFiles(lines, i)
-			return len(files) > 0 && match[1] == strconv.Itoa(len(files))
+			if selected != nil {
+				return false
+			}
+			selected = looseSelectedFiles(lines, i)
+			if len(selected) == 0 || match[1] != strconv.Itoa(len(selected)) {
+				return false
+			}
 		}
 	}
-	return false
+	for path := range ignored {
+		if selected[path] {
+			return false
+		}
+	}
+	return len(selected) > 0
 }
 
 var hostedPreMergeItem = regexp.MustCompile("^- `?([A-Za-z0-9][A-Za-z0-9 ._/()-]{0,119}?)`?$")
