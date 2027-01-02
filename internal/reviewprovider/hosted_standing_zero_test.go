@@ -1194,10 +1194,29 @@ func TestHostedStandingRiskDetailsCoverage(t *testing.T) {
 	if got, ok := parseStandingZero(details); !ok || got.HeadSHA != head || got.BaseSHA != base || got.ProviderRunID != standingTestRun {
 		t.Fatal("explicit risk details presentation not read")
 	}
+	// A second declaration after valid coverage can share the assessed prefix.
+	other := head[:12] + strings.Repeat("d", 28)
+	label := "**Merge Risk:** **⚪ Minimal** · up to `" + other + "`"
+	declarations := map[string]string{
+		"assessed commit":   "Assessed commit `" + base[:12] + "`.",
+		"Markdown label":    label,
+		"HTML label":        "<summary><strong>Merge Risk:</strong> <strong>🔵 Low</strong> · up to <code>" + base[:5] + "</code></summary>",
+		"duplicate label":   "<!-- final_review_risk_label\n**Merge Risk:** **⚪ Minimal** · up to `" + head + "`\n-->",
+		"conflicting label": "<!-- final_review_risk_label\n" + label + "\n-->",
+		"coverage":          `<!-- final_review_risk_coverage:{"sourceCommitId":"` + other + `","coveredCommitId":"` + other + `","kind":"reviewed"} -->`,
+	}
 	for indent := 0; indent <= 3; indent++ {
 		body := strings.Replace(details, "<!-- final_review_risk_end -->", strings.Repeat(" ", indent)+"Ordinary assessment prose.\n<!-- final_review_risk_end -->", 1)
 		if got, ok := parseStandingZero(body); !ok || got.HeadSHA != head || got.BaseSHA != base || got.ProviderRunID != standingTestRun {
 			t.Fatalf("ordinary assessment prose at indentation %d was refused", indent)
+		}
+		for name, declaration := range declarations {
+			t.Run(fmt.Sprintf("%s/indent_%d", name, indent), func(t *testing.T) {
+				conflict := strings.Replace(body, "Ordinary assessment prose.", declaration, 1)
+				if _, ok := parseStandingZero(conflict); ok {
+					t.Fatal("accepted a second risk declaration")
+				}
+			})
 		}
 	}
 	// An inconsistent visible assessed commit must not be retained.
