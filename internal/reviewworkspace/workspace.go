@@ -252,21 +252,30 @@ func (m *Manager) verify(ctx context.Context, w Workspace) error {
 			return err
 		}
 	}
-	patch, err := m.patch(ctx, w)
+	// Retained workspaces may have a digest made before the patch
+	// pinned gitlink inclusion. This checks only the same immutable
+	// base and candidate; new workspaces always use patch.
+	return verifyPinnedPatchDigest(w.PatchSHA256,
+		func() (string, error, patchOutputReceipt) { return m.patchWithOutputReceipt(ctx, w, true, true) },
+		func() (string, error) { return m.patchWithSubmodulePolicy(ctx, w, false) })
+}
+
+func verifyPinnedPatchDigest(expected string, current func() (string, error, patchOutputReceipt), legacy func() (string, error)) error {
+	patch, err, receipt := current()
+	if err != nil && !receipt.stdoutBound {
+		return err
+	}
+	if err == nil && patch == expected {
+		return nil
+	}
+	// A confirmed stdout bound is not a digest. The same pinned legacy
+	// representation must still produce its exact saved digest.
+	patch, err = legacy()
 	if err != nil {
 		return err
 	}
-	if patch != w.PatchSHA256 {
-		// Retained workspaces may have a digest made before the patch
-		// pinned gitlink inclusion. This checks only the same immutable
-		// base and candidate; new workspaces always use patch.
-		legacy, err := m.patchWithSubmodulePolicy(ctx, w, false)
-		if err != nil {
-			return err
-		}
-		if legacy != w.PatchSHA256 {
-			return errVerification
-		}
+	if patch != expected {
+		return errVerification
 	}
 	return nil
 }
@@ -279,17 +288,38 @@ func (m *Manager) patch(ctx context.Context, w Workspace) (string, error) {
 }
 
 func (m *Manager) patchWithSubmodulePolicy(ctx context.Context, w Workspace, includeGitlinks bool) (string, error) {
+	digest, err, _ := m.patchWithOutputReceipt(ctx, w, includeGitlinks, false)
+	return digest, err
+}
+
+type patchOutputReceipt struct {
+	stdoutBound bool
+}
+
+func (m *Manager) patchWithOutputReceipt(ctx context.Context, w Workspace, includeGitlinks, observeBound bool) (string, error, patchOutputReceipt) {
 	hash := sha256.New()
+	var receipt patchOutputReceipt
+	var process fetchProcessReceipt
 	args := []string{"diff", "--no-ext-diff", "--no-textconv", "--no-color", "--binary", "--full-index", "--no-renames", "--diff-algorithm=myers", "--src-prefix=a/", "--dst-prefix=b/"}
 	if includeGitlinks {
 		args = append(args, "--ignore-submodules=none", "--submodule=short")
 	}
 	args = append(args, w.MergeBaseSHA, w.CandidateSHA, "--")
-	err := m.run(ctx, w.Directory, hash, patchLimit, args...)
-	if err != nil {
-		return "", err
+	var err error
+	if observeBound {
+		err = m.runWithReceipts(ctx, w.Directory, hash, patchLimit, &process, &receipt, args...)
+	} else {
+		err = m.run(ctx, w.Directory, hash, patchLimit, args...)
 	}
-	return hex.EncodeToString(hash.Sum(nil)), nil
+	if err != nil {
+		// A failed current patch must be fully stopped before attempting
+		// another representation. Unknown process custody remains held.
+		if !process.absent {
+			receipt = patchOutputReceipt{}
+		}
+		return "", err, receipt
+	}
+	return hex.EncodeToString(hash.Sum(nil)), nil, receipt
 }
 
 func (m *Manager) output(ctx context.Context, directory string, args ...string) (string, error) {
@@ -329,9 +359,16 @@ func (m *Manager) run(ctx context.Context, directory string, stdout io.Writer, l
 	return m.runWithReceipt(ctx, directory, stdout, limit, nil, args...)
 }
 
-func (m *Manager) runWithReceipt(ctx context.Context, directory string, stdout io.Writer, limit int64, receipt *fetchProcessReceipt, args ...string) (result error) {
+func (m *Manager) runWithReceipt(ctx context.Context, directory string, stdout io.Writer, limit int64, receipt *fetchProcessReceipt, args ...string) error {
+	return m.runWithReceipts(ctx, directory, stdout, limit, receipt, nil, args...)
+}
+
+func (m *Manager) runWithReceipts(ctx context.Context, directory string, stdout io.Writer, limit int64, receipt *fetchProcessReceipt, patchReceipt *patchOutputReceipt, args ...string) (result error) {
 	if receipt != nil {
 		*receipt = fetchProcessReceipt{}
+	}
+	if patchReceipt != nil {
+		*patchReceipt = patchOutputReceipt{}
 	}
 	commandCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -344,13 +381,17 @@ func (m *Manager) runWithReceipt(ctx context.Context, directory string, stdout i
 	defer func() {
 		finishFetchProcess(cleanup, func() bool { return confirmFetchProcessAbsent(command) }, receipt, result != nil)
 	}()
-	command.Stdout = &boundedWriter{writer: stdout, remaining: limit, cancel: cancel}
-	command.Stderr = &boundedWriter{writer: io.Discard, remaining: 64 << 10, cancel: cancel}
+	stdoutBound := &boundedWriter{writer: stdout, remaining: limit, cancel: cancel}
+	stderrBound := &boundedWriter{writer: io.Discard, remaining: 64 << 10, cancel: cancel}
+	command.Stdout, command.Stderr = stdoutBound, stderrBound
 	err := command.Run()
 	if ctx.Err() != nil {
 		return &operationalError{ctx.Err()}
 	}
 	if commandCtx.Err() != nil {
+		if patchReceipt != nil && stdoutBound.exceeded && !stderrBound.exceeded {
+			patchReceipt.stdoutBound = true
+		}
 		return errVerification
 	}
 	if err != nil {
@@ -363,10 +404,12 @@ type boundedWriter struct {
 	writer    io.Writer
 	remaining int64
 	cancel    context.CancelFunc
+	exceeded  bool
 }
 
 func (w *boundedWriter) Write(data []byte) (int, error) {
 	if int64(len(data)) > w.remaining {
+		w.exceeded = true
 		w.cancel()
 		return 0, errMaterialize
 	}
