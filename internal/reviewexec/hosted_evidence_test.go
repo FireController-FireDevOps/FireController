@@ -351,3 +351,27 @@ func TestHostedEvidenceArchitectureRemainsPathlessAndBound(t *testing.T) {
 		})
 	}
 }
+
+func TestHostedSupplementalReviewMetadataPreservesPrimaryIdentity(t *testing.T) {
+	h, anchor, review := hostedEvidenceMetadataFixture()
+	anchor.CandidateSHA = strings.Repeat("d", 40)
+	h.SupplementalReviews = []HostedSupplementalReviewMetadata{{
+		ReviewID: 203, HeadSHA: anchor.CandidateSHA, BaseSHA: anchor.ParentSHA,
+		SubmittedAt: "2026-01-02T03:04:05Z", ActorID: 42, ActorKind: "Bot",
+	}}
+	source := HostedFindingSource{ReviewID: 203, Kind: "outside_diff", Fingerprint: strings.Repeat("4", 24)}
+	source.SourceKey = fmt.Sprintf("hosted-review:%d:%s:%s", source.ReviewID, source.Kind, source.Fingerprint)
+	h.Sources = append(h.Sources, source)
+	review.Findings = append(review.Findings, reviewprovider.ParsedFinding{Path: "supplement.go", StartLine: 1, EndLine: 1})
+	review.ReportedFindings++
+	if err := validateHostedEvidenceMetadata(h, anchor, review); err != nil {
+		t.Fatal("independently bound source rejected", err)
+	}
+	if len(h.ReviewIDs) != 2 || !ownsHostedReviewID(h, 203) {
+		t.Fatal("supplemental source changed the primary publication identity")
+	}
+	h.SupplementalReviews = nil
+	if err := validateHostedEvidenceMetadata(h, anchor, review); err == nil {
+		t.Fatal("missing supplemental proof was accepted")
+	}
+}
