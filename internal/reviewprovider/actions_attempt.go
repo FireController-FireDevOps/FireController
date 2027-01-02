@@ -14,9 +14,11 @@ import (
 )
 
 type ActionsJob struct {
-	ID              int64     `json:"id"`
-	CheckRunID      int64     `json:"check_run_id"`
-	Name            string    `json:"name"`
+	ID         int64  `json:"id"`
+	CheckRunID int64  `json:"check_run_id"`
+	Name       string `json:"name"`
+	// NameDisplayOnly marks a bounded or normalized label, not an exact provider name.
+	NameDisplayOnly bool      `json:"name_display_only,omitempty"`
 	HeadSHA         string    `json:"head_sha"`
 	Status          string    `json:"status"`
 	Conclusion      string    `json:"conclusion"`
@@ -448,8 +450,9 @@ func emptySteps(data json.RawMessage) bool {
 }
 
 func normalizeActionsJob(raw githubActionsJob, repository string, run githubActionsRun, diagnostic bool) (ActionsJob, bool) {
-	raw.Name = boundedCheckName(raw.Name)
-	job := ActionsJob{ID: raw.ID, Name: raw.Name, HeadSHA: raw.HeadSHA, Status: raw.Status}
+	label := boundedCheckName(raw.Name)
+	job := ActionsJob{ID: raw.ID, Name: label, NameDisplayOnly: label != raw.Name, HeadSHA: raw.HeadSHA, Status: raw.Status}
+	raw.Name = label
 	conclusion, valid := actionsState(raw.Status, raw.Conclusion)
 	if !valid || raw.ID <= 0 || raw.RunID != run.ID || raw.RunAttempt != nil && *raw.RunAttempt != run.RunAttempt || raw.HeadSHA != run.HeadSHA || !validPlainText(raw.Name, 255) || strings.TrimSpace(raw.Name) == "" {
 		return ActionsJob{}, false
@@ -460,6 +463,7 @@ func normalizeActionsJob(raw githubActionsJob, repository string, run githubActi
 		if job.Name, valid = NormalizeActionsDiagnosticJobLabel(job.Name); !valid {
 			return ActionsJob{}, false
 		}
+		job.NameDisplayOnly = job.NameDisplayOnly || job.Name != raw.Name
 	}
 	prefix := githubAPIURL + "/repos/" + repository + "/check-runs/"
 	if !strings.HasPrefix(raw.CheckRunURL, prefix) {

@@ -141,13 +141,19 @@ func (d *findingDecoder) preMergeChecks(review HostedReview) {
 		d.fail("finding_format_unsupported")
 		return
 	}
-	inList, found := false, 0
+	inList, found, declared := false, 0, 0
 	for _, line := range lines {
 		if line.hidden || line.code {
 			continue
 		}
 		text := strings.TrimSpace(line.text)
 		if hostedFailedPreMergeHeader.MatchString(text) {
+			if inList {
+				d.fail("finding_format_unsupported")
+				return
+			}
+			count := strings.TrimSuffix(strings.TrimPrefix(text, "**Failed pre-merge checks ("), ")**")
+			declared, _ = strconv.Atoi(count)
 			inList = true
 			continue
 		}
@@ -172,7 +178,7 @@ func (d *findingDecoder) preMergeChecks(review HostedReview) {
 		}
 		d.addCoverageLimit(note)
 	}
-	if found == 0 {
+	if found == 0 || found != declared {
 		d.fail("finding_format_unsupported")
 	}
 }
