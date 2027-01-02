@@ -75,18 +75,29 @@ func publicationChatLimited(snapshot HostedPublicationSnapshot, result HostedPub
 	var refusals []refusal
 	var own, other []time.Time
 	for _, comment := range snapshot.IssueComments {
-		if !inside(comment.CreatedAt) || !inside(comment.UpdatedAt) {
-			continue
-		}
 		if publicationActor(comment.Author, provider) {
+			if !inside(comment.CreatedAt) || !inside(comment.UpdatedAt) {
+				continue
+			}
 			if chat, login, _ := hostedChatLimit(comment.Body, comment.CreatedAt); chat && (login == "" || strings.EqualFold(login, posting.Login)) {
 				refusals = append(refusals, refusal{comment.UpdatedAt, login != ""})
 			}
 		} else if publicationChatRequest(comment.Body) {
+			at := comment.CreatedAt
+			if comment.CreatedAt.Before(result.Trigger.CreatedAt) {
+				// An earlier question may still explain a current refusal. Its
+				// current body is not proof of a question before its last edit.
+				at = comment.UpdatedAt
+				if at.After(result.Trigger.CreatedAt) && !inside(at) {
+					continue
+				}
+			} else if !inside(comment.CreatedAt) || !inside(comment.UpdatedAt) {
+				continue
+			}
 			if publicationActor(comment.Author, posting) {
-				own = append(own, comment.CreatedAt)
+				own = append(own, at)
 			} else {
-				other = append(other, comment.CreatedAt)
+				other = append(other, at)
 			}
 		}
 	}
