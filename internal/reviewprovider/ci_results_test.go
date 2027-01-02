@@ -1189,9 +1189,8 @@ func TestUnavailableStatusAppKeepsTheResults(t *testing.T) {
 	}
 }
 
-// Statuses of one unavailable App must not repeat its lookup until the page
-// budget, which the final suite count needs, is used up.
-func TestUnavailableStatusAppIsLookedUpOnce(t *testing.T) {
+// Status history does not consult current App slugs to prove historical App identity.
+func TestStatusHistoryDoesNotLookUpAppSlug(t *testing.T) {
 	rows := make([]map[string]any, 100)
 	for i := range rows {
 		rows[i] = ciStatusFixture(int64(i + 1))
@@ -1213,12 +1212,12 @@ func TestUnavailableStatusAppIsLookedUpOnce(t *testing.T) {
 	}))
 	defer server.Close()
 	got, err := testGitHub(server, "synthetic").CIResults(t.Context(), "owner/repo", ciHead)
-	if err != nil || len(got.Statuses) != 100 || lookups.Load() != 1 {
+	if err != nil || len(got.Statuses) != 100 || lookups.Load() != 0 {
 		t.Fatalf("%d statuses, %d lookups, %v", len(got.Statuses), lookups.Load(), err)
 	}
 }
 
-func TestSlowStatusAppLeavesTimeForRequiredReads(t *testing.T) {
+func TestStatusHistoryLeavesTimeForRequiredReadsWithoutAppLookup(t *testing.T) {
 	status := ciStatusFixture(1)
 	status["creator"] = map[string]any{"login": "fixture-app[bot]", "type": "Bot"}
 	var lookedUp atomic.Bool
@@ -1243,7 +1242,28 @@ func TestSlowStatusAppLeavesTimeForRequiredReads(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
 	got, err := testGitHub(server, "synthetic").CIResults(WithGitHubDispatchBudget(ctx, t.Context()), "owner/repo", ciHead)
-	if !lookedUp.Load() || ctx.Err() != nil || err != nil || len(got.Statuses) != 1 || got.Statuses[0].AppID != 0 {
+	if lookedUp.Load() || ctx.Err() != nil || err != nil || len(got.Statuses) != 1 || got.Statuses[0].AppID != 0 {
 		t.Fatalf("slow App lost status rows: %+v, %v, context %v", got, err, ctx.Err())
+	}
+}
+
+func TestNormalizeStatusDoesNotInferAppIdentityFromCreator(t *testing.T) {
+	raw := ciStatusFixture(1)
+	raw["creator"] = map[string]any{"login": "fixture-app[bot]", "type": "Bot"}
+	var status githubCIStatus
+	if err := json.Unmarshal(fixtureJSON(t, raw), &status); err != nil {
+		t.Fatal(err)
+	}
+	row, ok := normalizeCIStatus(status)
+	if !ok || row.AppID != 0 || row.Context != status.Context || row.State != status.State {
+		t.Fatal("status context or state changed, or unproven App identity assigned")
+	}
+	var check githubCICheck
+	if err := json.Unmarshal(fixtureJSON(t, ciCheckFixture(1)), &check); err != nil {
+		t.Fatal(err)
+	}
+	run, ok := normalizeCICheck(check, ciHead)
+	if !ok || run.AppID <= 0 || run.AppID != check.App.ID {
+		t.Fatal("verified native check identity changed")
 	}
 }
