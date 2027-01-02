@@ -75,14 +75,12 @@ func TestHostedOutsidePictureKeepsUnknownIconsAndInventoryGuardsClosed(t *testin
 				if kept := got.Findings; len(kept) != 5 || hostedFindingLocation(kept[4]) != "engine/queue.go:12-15" {
 					t.Fatalf("finding lost or moved: %+v", kept)
 				}
-				return
-			}
-			if got.Complete || got.Reason == "finding_inventory_complete" || got.Publication.State != "attributed" {
+			} else if got.Complete || got.Reason == "finding_inventory_complete" || got.Publication.State != "attributed" {
 				t.Fatal("picture support bypassed unknown markup or source inventory guard", got.Reason)
 			}
 			after, _ := json.Marshal(f.snapshot)
 			if string(before) != string(after) {
-				t.Fatal("refusal changed original provider snapshot")
+				t.Fatal("decoder changed original provider snapshot")
 			}
 		})
 	}

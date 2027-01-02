@@ -203,3 +203,31 @@ func TestHostedChatRefusalAttribution(t *testing.T) {
 		})
 	}
 }
+
+func TestHostedChatRefusalAccountsForReviewCommentActivity(t *testing.T) {
+	s, _, poster, bot, _ := standingTestFixture(t)
+	trigger, reply := s.IssueComments[0], s.IssueComments[2]
+	result := HostedPublication{Trigger: HostedTriggerRecovery{CreatedAt: trigger.CreatedAt}}
+	reply.Body = chatLimitReply(poster.Login)
+	s.IssueComments = []IssueComment{reply}
+	s.Reviews = nil
+	for _, tc := range []struct {
+		name string
+		at   time.Time
+		want bool
+	}{
+		{"prior activity", trigger.CreatedAt.Add(-time.Second), true},
+		{"activity within window", reply.CreatedAt, false},
+		{"activity after refusal", reply.UpdatedAt.Add(time.Second), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			snapshot := s
+			snapshot.ReviewComments = []ReviewComment{{
+				Author: bot, CreatedAt: trigger.CreatedAt.Add(-time.Minute), UpdatedAt: tc.at,
+			}}
+			if got := publicationChatLimited(snapshot, result, bot, poster, time.Time{}); got != tc.want {
+				t.Fatalf("terminal refusal = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
