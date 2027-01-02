@@ -346,18 +346,34 @@ func loginStillHeld(copied, data []byte) bool {
 	return keepsFields(previous, next)
 }
 
-// keepsFields compares nested objects too: a credential may sit inside one.
+// keepsFields compares nested objects and arrays too: a credential may sit inside either.
 func keepsFields(previous, next map[string]any) bool {
 	for key, value := range previous {
-		switch was := value.(type) {
-		case string:
-			if now, ok := next[key].(string); was != "" && (!ok || now == "") {
-				return false
-			}
-		case map[string]any:
-			// An absent or replaced object reads as empty, which loses its fields.
-			now, _ := next[key].(map[string]any)
-			if !keepsFields(was, now) {
+		if !keepsField(value, next[key]) {
+			return false
+		}
+	}
+	return true
+}
+
+func keepsField(previous, next any) bool {
+	switch was := previous.(type) {
+	case string:
+		now, ok := next.(string)
+		return was == "" || ok && now != ""
+	case map[string]any:
+		// An absent or replaced object reads as empty, which loses its fields.
+		now, _ := next.(map[string]any)
+		return keepsFields(was, now)
+	case []any:
+		// Without a known array schema, preserve its existing positions and
+		// recursively apply the same field-preservation rule to each value.
+		now, _ := next.([]any)
+		if len(now) < len(was) {
+			return false
+		}
+		for i, value := range was {
+			if !keepsField(value, now[i]) {
 				return false
 			}
 		}

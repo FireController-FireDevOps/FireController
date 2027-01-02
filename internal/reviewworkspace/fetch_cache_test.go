@@ -383,7 +383,7 @@ func TestFetchCancellationTerminatesOwnedBackgroundDescendants(t *testing.T) {
 			started := filepath.Join(dir, "descendant-started")
 			release := filepath.Join(dir, "release-descendant")
 			behavior := fmt.Sprintf(`sh -c 'echo "$$" > "$1"; n=0; while [ ! -e "$2" ] && [ "$n" -lt 300 ]; do sleep 0.01; n=$((n+1)); done; [ -e "$2" ] && echo survived > "$3"' sh %s %s %s </dev/null >/dev/null 2>&1 &
-while [ ! -s %s ]; do sleep 0.01; done`, strconv.Quote(started), strconv.Quote(release), strconv.Quote(marker), strconv.Quote(started))
+while [ ! -s %s ]; do sleep 0.01; done`, fixtureShellQuote(started), fixtureShellQuote(release), fixtureShellQuote(marker), fixtureShellQuote(started))
 			if deadline {
 				behavior += "; sleep 30"
 			}
