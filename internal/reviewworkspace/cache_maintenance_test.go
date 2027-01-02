@@ -10,6 +10,30 @@ import (
 	"time"
 )
 
+func TestBorrowerPublicationGateBookkeeping(t *testing.T) {
+	m := &Manager{fetchGate: make(chan struct{}, 1)}
+	release, err := m.reserveBorrowerPublication(context.Background())
+	if err != nil || len(m.fetchGate) != 1 || m.fetchers != 1 {
+		t.Fatalf("borrower publication not reserved: %v", err)
+	}
+	release()
+	release()
+	if len(m.fetchGate) != 0 || m.fetchers != 0 {
+		t.Fatal("borrower publication reservation was not released exactly once")
+	}
+
+	m.fetchGate <- struct{}{}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err = m.reserveBorrowerPublication(ctx); !errors.Is(err, errMaterialize) {
+		t.Fatalf("canceled borrower publication: %v", err)
+	}
+	if len(m.fetchGate) != 1 || m.fetchers != 0 {
+		t.Fatal("canceled borrower publication changed an occupied gate")
+	}
+	<-m.fetchGate
+}
+
 func TestCacheMaintenanceDueUsesLiteralPackDirectory(t *testing.T) {
 	cache := filepath.Join(t.TempDir(), "cache[1]")
 	if due, err := cacheMaintenanceDue(cache, time.Now()); due || err != nil {

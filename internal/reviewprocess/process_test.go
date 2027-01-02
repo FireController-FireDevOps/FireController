@@ -1137,18 +1137,51 @@ func TestCompletedUsageObservationOnlyRecordsRefusal(t *testing.T) {
 	}
 }
 
+func TestBillingRefusalKeepsOrganizationAndRepositoryScopesSeparate(t *testing.T) {
+	repository := workspaceKey{repositoryCanonical: "owner/repo"}
+	sameOrganization := workspaceKey{repositoryCanonical: "owner/another"}
+	otherOrganization := workspaceKey{repositoryCanonical: "another/repo"}
+	for _, tc := range []struct {
+		name                     string
+		err                      error
+		sameOrganizationRetained bool
+		billingRefused           uint64
+	}{
+		{"repository quota", nil, true, 0},
+		{"organization billing", &Error{Code: "usage_unavailable", billingActive: true}, false, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := Runner{
+				permits: map[workspaceKey]*usagePermit{
+					repository:        {workspace: repository, organization: "team-one", check: 1},
+					sameOrganization:  {workspace: sameOrganization, organization: "team-one", check: 1},
+					otherOrganization: {workspace: otherOrganization, organization: "team-two", check: 1},
+				},
+				usageGeneration: map[workspaceKey]uint64{},
+				refusedAt:       map[string]uint64{},
+			}
+			r.recordRefusal(repository, "team-one", 2, Usage{Remaining: 0}, tc.err)
+			if r.permits[repository] != nil || (r.permits[sameOrganization] != nil) != tc.sameOrganizationRetained ||
+				r.permits[otherOrganization] == nil || r.billingRefusedAt["team-one"] != tc.billingRefused ||
+				r.billingRefusedAt["team-two"] != 0 {
+				t.Fatal("refusal did not retain the intended repository and organization scopes")
+			}
+		})
+	}
+}
+
 func TestExplicitRefusalBookkeepingNeverGrantsPermit(t *testing.T) {
 	key := workspaceKey{repositoryCanonical: "owner/repo"}
 	r := Runner{permits: map[workspaceKey]*usagePermit{}, usageGeneration: map[workspaceKey]uint64{}, refusedAt: map[string]uint64{}}
-	r.recordRefusal(key, 1, Usage{Remaining: 0}, nil)
+	r.recordRefusal(key, "owner", 1, Usage{Remaining: 0}, nil)
 	if len(r.permits) != 0 || r.refusedAt[key.repositoryCanonical] != 1 {
 		t.Fatal("explicit refusal did not retain the repository hold")
 	}
-	r.recordRefusal(key, 2, Usage{}, processError("usage_unavailable", false))
+	r.recordRefusal(key, "owner", 2, Usage{}, processError("usage_unavailable", false))
 	if len(r.permits) != 0 || r.refusedAt[key.repositoryCanonical] != 1 {
 		t.Fatal("ordinary unavailable result changed the repository hold")
 	}
-	r.recordRefusal(key, 3, Usage{}, &Error{Code: "usage_unavailable", billingActive: true})
+	r.recordRefusal(key, "owner", 3, Usage{}, &Error{Code: "usage_unavailable", billingActive: true})
 	if len(r.permits) != 0 || r.refusedAt[key.repositoryCanonical] != 3 {
 		t.Fatal("explicit billing refusal did not retain the repository hold")
 	}
