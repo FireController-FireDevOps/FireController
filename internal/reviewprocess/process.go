@@ -96,26 +96,28 @@ func (c Capture) interrupted() Capture {
 }
 
 type Runner struct {
-	manager         *reviewworkspace.Manager
-	executable      string
-	env             []string
-	mu              sync.Mutex
-	permits         map[workspaceKey]*usagePermit
-	usageGeneration map[workspaceKey]uint64
-	nextGeneration  uint64
-	nextCheck       uint64            // provider process start order, including retries
-	refusedAt       map[string]uint64 // latest refused check per repository
-	usageTimeout    time.Duration
-	now             func() time.Time
-	home            string // configured HOME, the source of login files
-	homeRoot        string // private parent of per-run homes, when isolated
-	homeMu          sync.Mutex
+	manager          *reviewworkspace.Manager
+	executable       string
+	env              []string
+	mu               sync.Mutex
+	permits          map[workspaceKey]*usagePermit
+	usageGeneration  map[workspaceKey]uint64
+	nextGeneration   uint64
+	nextCheck        uint64            // provider process start order, including retries
+	refusedAt        map[string]uint64 // latest refused check per repository
+	billingRefusedAt map[string]uint64 // latest active-billing refusal per verified organization
+	usageTimeout     time.Duration
+	now              func() time.Time
+	home             string // configured HOME, the source of login files
+	homeRoot         string // private parent of per-run homes, when isolated
+	homeMu           sync.Mutex
 }
 
 type usagePermit struct {
-	check     uint64
-	workspace workspaceKey
-	issued    time.Time
+	check        uint64
+	workspace    workspaceKey
+	organization string
+	issued       time.Time
 }
 
 type workspaceKey struct {
@@ -166,7 +168,7 @@ func New(manager *reviewworkspace.Manager, executable string, authenticationEnvi
 	}
 	env = append(env, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_TERMINAL_PROMPT=0", "GIT_PAGER=cat", "LANG=C.UTF-8", "NO_COLOR=1")
 	home := authenticationEnvironment["HOME"]
-	runner := &Runner{home: home, manager: manager, executable: resolved, env: env, now: time.Now, usageTimeout: usageTimeout, permits: map[workspaceKey]*usagePermit{}, usageGeneration: map[workspaceKey]uint64{}, refusedAt: map[string]uint64{}}
+	runner := &Runner{home: home, manager: manager, executable: resolved, env: env, now: time.Now, usageTimeout: usageTimeout, permits: map[workspaceKey]*usagePermit{}, usageGeneration: map[workspaceKey]uint64{}, refusedAt: map[string]uint64{}, billingRefusedAt: map[string]uint64{}}
 	for _, option := range options {
 		if option == nil {
 			return nil, processError("configuration_invalid", false)
@@ -228,7 +230,7 @@ func (r *Runner) Usage(ctx context.Context, workspace reviewworkspace.Workspace,
 	var check uint64
 	var capturedAt time.Time
 	usage, err := r.readUsage(commandCtx, workspace, key, expectedRepository, expectedOrganization, &check, &capturedAt)
-	r.recordRefusal(key, check, usage, err)
+	r.recordRefusal(key, expectedOrganization, check, usage, err)
 	var failure *Error
 	if errors.As(err, &failure) && failure.FailureStage == FailureStageLookupFailed {
 		// Both reads share the operator's original allowance-check deadline.
@@ -239,7 +241,7 @@ func (r *Runner) Usage(ctx context.Context, workspace reviewworkspace.Workspace,
 			if commandCtx.Err() == nil {
 				if verifyErr := r.manager.Verify(commandCtx, workspace); verifyErr == nil {
 					usage, err = r.readUsage(commandCtx, workspace, key, expectedRepository, expectedOrganization, &check, &capturedAt)
-					r.recordRefusal(key, check, usage, err)
+					r.recordRefusal(key, expectedOrganization, check, usage, err)
 				} else if commandCtx.Err() == nil {
 					return Usage{}, processError("source_changed", false)
 				}
@@ -274,39 +276,61 @@ func (r *Runner) Usage(ctx context.Context, workspace reviewworkspace.Workspace,
 	if usage.Remaining == 0 {
 		return usage, processError("rate_limited", false)
 	}
-	// A later check of this repository may have been refused while this older one
-	// was still being answered.
-	if check < r.refusedAt[key.repositoryCanonical] {
+	// A later repository quota or verified organization billing refusal may
+	// have arrived while this earlier check was still being answered.
+	if check < r.refusedAt[key.repositoryCanonical] || check < r.billingRefusedAt[expectedOrganization] {
 		return Usage{}, processError("usage_unavailable", false)
 	}
 	if !permitFresh(r.now(), capturedAt) {
 		return Usage{}, processError("usage_unavailable", false)
 	}
-	r.permits[key] = &usagePermit{workspace: key, check: check, issued: capturedAt}
+	r.permits[key] = &usagePermit{workspace: key, organization: expectedOrganization, check: check, issued: capturedAt}
 	return usage, nil
 }
 
 // A complete explicit provider refusal only withdraws permission. Record it
 // before local verification or supersession can discard the caller's answer.
 // Ordinary collection errors do not establish a repository refusal.
-func (r *Runner) recordRefusal(key workspaceKey, check uint64, usage Usage, err error) {
+func (r *Runner) recordRefusal(key workspaceKey, organization string, check uint64, usage Usage, err error) {
 	var failure *Error
-	if !(err == nil && usage.Remaining == 0) && !(errors.As(err, &failure) && failure.billingActive) {
+	billingActive := errors.As(err, &failure) && failure.billingActive
+	if !(err == nil && usage.Remaining == 0) && !billingActive {
 		return
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	// Preserve the existing repository refusal in both cases. Only an explicit
+	// active-billing observation also withdraws older permits of the verified
+	// organization; an exhausted repository quota cannot do that.
 	r.dropOlderPermits(key, check)
+	if billingActive && validSelector(organization) {
+		r.dropOlderBillingPermits(organization, check)
+	}
 }
 
-// dropOlderPermits is called under r.mu. Included reviews and billing belong to
-// the repository, so a check that refuses them also withdraws the unused permits
-// that other workspaces of that repository got from earlier checks. Earlier
-// checks still being answered may not issue one either.
+// dropOlderPermits is called under r.mu. A repository refusal withdraws unused
+// permits for all earlier checks of that repository, including checks still
+// being answered.
 func (r *Runner) dropOlderPermits(key workspaceKey, check uint64) {
 	r.refusedAt[key.repositoryCanonical] = max(r.refusedAt[key.repositoryCanonical], check)
 	for other, permit := range r.permits {
 		if other.repositoryCanonical == key.repositoryCanonical && permit.check < check {
+			delete(r.permits, other)
+			delete(r.usageGeneration, other)
+		}
+	}
+}
+
+// dropOlderBillingPermits is called under r.mu. The organization is the
+// expected identity already verified by the usage parser, never inferred from
+// the repository name or an optional billing field.
+func (r *Runner) dropOlderBillingPermits(organization string, check uint64) {
+	if r.billingRefusedAt == nil {
+		r.billingRefusedAt = map[string]uint64{}
+	}
+	r.billingRefusedAt[organization] = max(r.billingRefusedAt[organization], check)
+	for other, permit := range r.permits {
+		if permit.organization == organization && permit.check < check {
 			delete(r.permits, other)
 			delete(r.usageGeneration, other)
 		}
@@ -327,7 +351,7 @@ func (r *Runner) observeCompletedRefusal(observation *usageRefusalObservation, c
 	var refusal *Error
 	if (code == 0 && err == nil && usage.Remaining == 0) ||
 		(errors.As(err, &refusal) && refusal.billingActive) {
-		r.recordRefusal(observation.key, check, usage, err)
+		r.recordRefusal(observation.key, observation.organization, check, usage, err)
 	}
 }
 
