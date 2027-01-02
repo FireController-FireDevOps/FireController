@@ -1236,6 +1236,26 @@ func TestPermitFreshnessDoesNotExtendTheOriginalCollection(t *testing.T) {
 	}
 }
 
+func TestOwnedExitRequiresConfirmedCleanupReceipt(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		waited    bool
+		cleanup   error
+		confirmed bool
+	}{
+		{"leader reaped and group absent", true, os.ErrProcessDone, true},
+		{"group absent but leader wait unconfirmed", false, os.ErrProcessDone, false},
+		{"signal delivery only", true, nil, false},
+		{"cleanup unavailable", true, errors.New("unavailable fixture"), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ownedExitConfirmed(tc.waited, tc.cleanup); got != tc.confirmed {
+				t.Fatalf("confirmed=%v, got=%v", tc.confirmed, got)
+			}
+		})
+	}
+}
+
 func TestReviewPermitStillRevocableAtStart(t *testing.T) {
 	key := workspaceKey{repositoryCanonical: "owner/repo"}
 	now := time.Now()
