@@ -417,9 +417,14 @@ while [ ! -s %s ]; do sleep 0.01; done`, fixtureShellQuote(started), fixtureShel
 				if !errors.Is(err, context.DeadlineExceeded) || !repack && !errors.Is(err, errMaterialize) {
 					t.Fatalf("deadline not retained: %v", err)
 				}
-			} else if err != nil {
+			} else if err != nil && (repack || !errors.Is(err, errCacheWriterUnproven)) {
 				t.Fatal(err)
 			}
+			// An unreaped descendant may have stopped executing without providing
+			// the positive absence receipt needed to clear a fetch's retained hold.
+			// This test still requires cessation and a real persistent hold, not
+			// success or permission to reuse the cache on ambiguous evidence.
+			heldFetch := !repack && !deadline && errors.Is(err, errCacheWriterUnproven)
 			if _, err := os.Stat(started); err != nil {
 				t.Fatalf("the owned descendant never started: %v", err)
 			}
@@ -457,6 +462,12 @@ while [ ! -s %s ]; do sleep 0.01; done`, fixtureShellQuote(started), fixtureShel
 			time.Sleep(150 * time.Millisecond)
 			if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
 				t.Fatalf("owned descendant survived Git command: %v", err)
+			}
+			if heldFetch {
+				hold, err := f.manager.readCacheWriterHold(88)
+				if err != nil || hold == nil {
+					t.Fatalf("unproven writer did not retain a readable hold: %v", err)
+				}
 			}
 		})
 	}
