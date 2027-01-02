@@ -169,7 +169,7 @@ export function ReadState({
   }, [error, fail]);
   if (error)
     return (
-      <div className="notice" role="alert">
+      <div className="notice" role="alert" data-fc-read-error="true">
         {errorText(error)}
       </div>
     );
