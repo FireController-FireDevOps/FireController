@@ -1178,6 +1178,24 @@ def _settle_pending_rollout_locked(selector, releases, recover_crashloop=False):
         return "crashloop"
     prior = pending.get("prior_controller", record["current"])
     outcome = "candidate" if live == pending["candidate"] else "prior"
+    catalog_restored = False
+    if (source, image) == (prior["source"], pending["old_image"]) and outcome == "candidate":
+        observed = deployment["spec"]["template"].get("metadata", {}).get("annotations", {})
+        if "rollout_id" in pending:
+            if observed.get("firecontroller.dev/rollout-id") != pending["rollout_id"]:
+                outcome, live = "prior", prior
+        elif "catalog" in pending:
+            raise DeployError("cannot identify the catalog of this older interrupted redeploy")
+    # The fence already identifies a prior template, including a same-image
+    # redeploy's rollout identity. Verify its helper and undo the recorded
+    # catalog switch before waiting for that release to become ready.
+    prior_catalog_checked = outcome == "prior"
+    if prior_catalog_checked:
+        try:
+            helper_generation.verify_generation(live, releases)
+            catalog_restored = restore_review_catalog(pending.get("catalog"))
+        except (OSError, ValueError, helper_generation.GenerationError) as error:
+            raise DeployError("could not settle the interrupted rollout: " + str(error)) from error
     try:
         verify_when_ready(source, image)
     except DeployError:
@@ -1192,18 +1210,12 @@ def _settle_pending_rollout_locked(selector, releases, recover_crashloop=False):
         # The fenced deployment describes the failed candidate, even when
         # both images use the same helper generation.
         outcome = "prior"
-    catalog_restored = False
-    if (source, image) == (prior["source"], pending["old_image"]) and outcome == "candidate":
-        observed = deployment["spec"]["template"].get("metadata", {}).get("annotations", {})
-        if "rollout_id" in pending:
-            if observed.get("firecontroller.dev/rollout-id") != pending["rollout_id"]:
-                outcome, live = "prior", prior
-        elif "catalog" in pending:
-            raise DeployError("cannot identify the catalog of this older interrupted redeploy")
     try:
-        helper_generation.verify_generation(live, releases)
+        if not prior_catalog_checked:
+            helper_generation.verify_generation(live, releases)
         if outcome == "prior":
-            catalog_restored = restore_review_catalog(pending.get("catalog"))
+            if not prior_catalog_checked:
+                catalog_restored = restore_review_catalog(pending.get("catalog"))
         else:
             verify_pending_assets(pending, source)
             promote_pending_replay(pending)
