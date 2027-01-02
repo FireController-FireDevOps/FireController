@@ -162,6 +162,10 @@ func TestHostedChatRefusalAttribution(t *testing.T) {
 	unnamed := reply
 	unnamed.ID, unnamed.Body = 9005, hostedChatLimitHeading+"Please wait **5 minutes**"
 	unnamed.UpdatedAt = unnamed.CreatedAt
+	prior := question
+	prior.CreatedAt, prior.UpdatedAt = trigger.CreatedAt.Add(-time.Millisecond), trigger.CreatedAt.Add(-time.Millisecond)
+	priorOther := other
+	priorOther.CreatedAt, priorOther.UpdatedAt = prior.CreatedAt, prior.UpdatedAt
 	fenced := question
 	fenced.Body = "```text\n" + question.Body + "\n```"
 	between := reply.CreatedAt.Add(time.Second)
@@ -176,6 +180,8 @@ func TestHostedChatRefusalAttribution(t *testing.T) {
 	}{
 		{"code mention", []IssueComment{reply, fenced}, time.Time{}, false, false},
 		{"other author", []IssueComment{reply, other}, time.Time{}, false, true},
+		{"earlier own question", []IssueComment{prior, reply}, time.Time{}, false, false},
+		{"earlier other question", []IssueComment{priorOther, unnamed}, time.Time{}, false, false},
 		{"question after refusal", []IssueComment{later, reply}, time.Time{}, false, true},
 		{"unnamed reply", []IssueComment{unnamed, other}, time.Time{}, false, false},
 		{"mixed replies", []IssueComment{reply, question, unnamed, other}, time.Time{}, false, false},

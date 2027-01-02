@@ -495,3 +495,52 @@ class PendingAssetOrderingTests(unittest.TestCase):
             self.assertEqual(host.durable_candidate_replay_digest(), "1" * 64)
         self.assertEqual(order, [(candidate, {}), (root, {"directory": True}),
                                  (root.parent, {"directory": True}), (candidate, "digest")])
+
+
+class PendingCatalogOrderingTests(unittest.TestCase):
+    def test_recorded_template_catalog_order(self):
+        prior = {"source": "a" * 40, "sha256": "b" * 64}
+        distinct_candidate = {"source": "c" * 40, "sha256": "d" * 64}
+        old_image, new_image = "prior-fixture", "candidate-fixture"
+        selector, releases = Path("selector"), Path("releases")
+        catalog = {"path": "catalog-fixture", "candidate": "e" * 64, "previous": "f" * 64}
+        for shared, is_candidate in ((False, False), (False, True), (True, False), (True, True)):
+            with self.subTest(shared=shared, is_candidate=is_candidate):
+                candidate = prior if shared else distinct_candidate
+                candidate_image = old_image if shared else new_image
+                live = candidate if is_candidate else prior
+                image = candidate_image if is_candidate else old_image
+                pending = {"candidate": candidate, "image": candidate_image, "old_image": old_image,
+                           "rollout_id": "2" * 32, "catalog": catalog}
+                record = {"current": prior, "previous": None, "pending": pending}
+                deployment = {"spec": {"template": {
+                    "metadata": {"annotations": {"firecontroller.dev/source-commit": live["source"],
+                                                 "firecontroller.dev/rollout-id": ("2" if is_candidate else "1") * 32}},
+                    "spec": {"containers": [{"name": "controller", "image": image}]}}}}
+                events = []
+                with (patch.object(host, "_record_or_none", return_value=record),
+                      patch.object(host, "fence_deployment", return_value=deployment),
+                      patch.object(host.helper_generation, "verify_generation",
+                                   side_effect=lambda *args: events.append("helper")) as helper,
+                      patch.object(host, "restore_review_catalog",
+                                   side_effect=lambda *args: events.append("catalog") or True) as restore,
+                      patch.object(host, "verify_when_ready",
+                                   side_effect=lambda *args: events.append("ready")) as ready,
+                      patch.object(host, "verify_pending_assets", side_effect=lambda *args: events.append("assets")),
+                      patch.object(host, "promote_pending_replay", side_effect=lambda *args: events.append("replay")),
+                      patch.object(host, "return_to_prior") as rollback,
+                      patch.object(host, "resume_admission", side_effect=lambda: events.append("resume")),
+                      patch.object(host.helper_generation, "write_record",
+                                   side_effect=lambda *args: events.append("selector")),
+                      patch.object(host, "log")):
+                    self.assertEqual(host._settle_pending_rollout_locked(selector, releases),
+                                     "candidate" if is_candidate else "prior")
+                helper.assert_called_once_with(live, releases)
+                ready.assert_called_once_with(live["source"], image)
+                rollback.assert_not_called()
+                if is_candidate:
+                    restore.assert_not_called()
+                    self.assertEqual(events, ["ready", "helper", "assets", "replay", "resume", "selector"])
+                else:
+                    restore.assert_called_once_with(catalog)
+                    self.assertEqual(events, ["helper", "catalog", "ready", "resume", "selector"])
