@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -234,7 +233,7 @@ LIMIT ?`, target.project, target.number, nativeLimit+1)
 			return externalHostedNativeIdentityRefusal()
 		}
 		for _, candidate := range identity.ReviewIDs {
-			if slices.Contains(native.ReviewIDs, candidate) {
+			if ownsHostedReviewID(native, candidate) {
 				return externalHostedNativeIdentityRefusal()
 			}
 		}

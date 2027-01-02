@@ -777,3 +777,23 @@ func TestActionsTimeUTCYearIsWireRepresentable(t *testing.T) {
 		t.Fatalf("offset timestamp: %v, %v", got, ok)
 	}
 }
+
+func TestJobsWithoutMachineDoesNotInferSummaryFromTime(t *testing.T) {
+	ended := time.Date(2027, 1, 2, 10, 0, 0, 0, time.UTC)
+	missing := ActionsJob{Name: "queued fixture", NoRunner: true, Conclusion: "cancelled", CompletedAt: ended}
+	ordinary := ActionsJob{Name: "ordinary fixture", Conclusion: "success", CompletedAt: ended}
+	attempt := ActionsAttempt{Jobs: []ActionsJob{missing, ordinary}}
+	if got := attempt.JobsWithoutMachine(); len(got) != 1 || got[0] != missing.Name {
+		t.Fatalf("missing machine classification = %v", got)
+	}
+	for _, conclusion := range []string{"failure", "timed_out", "cancelled"} {
+		t.Run(conclusion, func(t *testing.T) {
+			later := ActionsJob{Name: "later fixture", Conclusion: conclusion, StartedAt: ended.Add(time.Minute),
+				CompletedAt: ended.Add(2 * time.Minute)}
+			attempt := ActionsAttempt{Jobs: []ActionsJob{missing, ordinary, later}}
+			if got := attempt.JobsWithoutMachine(); got != nil {
+				t.Fatalf("later %s did not establish a machine-only cause: %v", conclusion, got)
+			}
+		})
+	}
+}

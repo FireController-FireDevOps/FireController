@@ -363,7 +363,7 @@ func externalCapturedIdentity(captures []externalNativeCapture, run reviewprovid
 		}
 		overlap := false
 		for _, id := range run.ReviewIDs {
-			if slices.Contains(h.ReviewIDs, id) {
+			if ownsHostedReviewID(h, id) {
 				overlap = true
 				break
 			}
