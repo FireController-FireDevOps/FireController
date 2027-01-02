@@ -35,6 +35,23 @@ class CatalogProbeTests(unittest.TestCase):
         self.assertEqual(controller, original)
 
 
+    def test_catalog_failure_reports_separate_mount_coverage_without_paths(self):
+        catalog = deployment.PurePosixPath("/operator/catalog.json")
+        mount = {"name": "catalog", "mountPath": str(catalog), "subPath": "current.json"}
+        controller = {"volumeMounts": [mount]}
+        probe = {"volumeMounts": [dict(mount, readOnly=True, subPath="current.json.next")]}
+        ordinary = deployment.catalog_probe_failure(catalog, controller, probe)
+        self.assertEqual(ordinary, "the new image cannot load /operator/catalog.json as the controller's user; "
+                                   "live admission is unchanged")
+
+        other = {"name": "fixture", "mountPath": "/operator/separate"}
+        diagnostic = deployment.catalog_probe_failure(catalog, {"volumeMounts": [mount, other]}, probe)
+        self.assertIn("credential references on separate controller mounts are outside this preflight's coverage",
+                      diagnostic)
+        self.assertIn("live admission is unchanged", diagnostic)
+        self.assertNotIn(other["mountPath"], diagnostic)
+
+
 class ProjectEnumerationTests(unittest.TestCase):
     def test_checks_every_page_with_opaque_cursor(self):
         first, second = "project_" + "a" * 32, "project_" + "b" * 32

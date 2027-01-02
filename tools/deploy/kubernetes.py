@@ -473,7 +473,11 @@ def running_image_digests(pods, container):
 
 
 def catalog_probe(pod, controller, check_pod, catalog, staged):
-    """Project the effective identity and visible catalog mount into the probe."""
+    """Project the effective identity and visible catalog mount into the probe.
+
+    This checks the catalog in its selected mount, not separately mounted
+    credential paths. A successful probe is not proof of those other mounts.
+    """
     check = check_pod["containers"][0]
     pod_identity = pod.get("securityContext") or {}
     identity = {**pod_identity, **(controller.get("securityContext") or {})}
@@ -501,6 +505,16 @@ def catalog_probe(pod, controller, check_pod, catalog, staged):
     check["volumeMounts"] = [mount]
     check_pod["volumes"] = [volume]
     return catalog
+
+
+def catalog_probe_failure(catalog, controller, check):
+    """Describe the isolated probe's coverage without inspecting credential references."""
+    message = "the new image cannot load " + str(catalog) + " as the controller's user"
+    probe_paths = {mount.get("mountPath") for mount in check.get("volumeMounts", [])}
+    if any(mount.get("mountPath") not in probe_paths for mount in controller.get("volumeMounts", [])):
+        message += ("; the isolated catalog probe only receives its catalog mount, so credential references "
+                    "on separate controller mounts are outside this preflight's coverage")
+    return message + "; live admission is unchanged"
 
 
 def switch_staged_catalog(catalog):
@@ -549,7 +563,7 @@ def main():
     p.add_argument("--instance-health-mode", choices=["enable", "disable"], help="set the health push URL and restore-proof file flags; stage both host files first; omit to preserve current args")
     p.add_argument("--merge-gate-mode", choices=["enable", "disable"], help="set or remove the GitHub merge gate config flag; stage the host files first; omit to preserve current args")
     p.add_argument("--page-picture-mode", choices=["enable", "disable"], help="connect or disconnect the page picture service; apply its manifest first; omit to preserve current args")
-    p.add_argument("--review-catalog", type=PurePosixPath, help="path of the review catalog inside the controller; the image preflight loads it there as the controller's user")
+    p.add_argument("--review-catalog", type=PurePosixPath, help="path of the review catalog inside the controller; image preflight loads it as the controller's user using the selected catalog mount only; separate credential mounts are not qualified by this probe")
     p.add_argument("--switch-review-catalog", type=Path, help="host path of the review catalog: check its staged .next instead and rename that into place just before the replacement")
     args = p.parse_args()
     if args.switch_review_catalog is not None and (args.review_catalog is None or not custody_fds):
@@ -691,7 +705,7 @@ def main():
             if missing:
                 raise RuntimeError("the new image does not know " + ", ".join("--" + option for option in missing) + "; live admission is unchanged")
             if catalog is not None and CATALOG_MARK + "1" not in lines:
-                raise RuntimeError("the new image cannot load " + str(catalog) + " as the controller's user; live admission is unchanged")
+                raise RuntimeError(catalog_probe_failure(catalog, selected, check))
             marks = [line for line in lines if line.startswith(LOCK_MARK)]
             if len(marks) != 1 or marks[0] not in (LOCK_MARK + "0", LOCK_MARK + "1"):
                 raise RuntimeError("image preflight did not report its daemon lock capability; live admission is unchanged")
