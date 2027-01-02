@@ -84,6 +84,11 @@ func namedWaitNativeFacts(o CIObservation, p namedWaitRequest) (namedWaitNative,
 	jobs := 0
 	for _, j := range owned.Jobs {
 		if j.Name == p.selector.Name {
+			// A matching display label is not exact job-name evidence.
+			// Refuse it rather than discarding an ambiguous match.
+			if j.NameDisplayOnly {
+				return z, false
+			}
 			z.job = j
 			jobs++
 		}
