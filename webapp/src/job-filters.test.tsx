@@ -45,6 +45,8 @@ function markup(search: string) {
               key,
               home: '/projects/project_one',
               fail: () => {},
+              selectWorker: () => {},
+              ready: true,
             }}
           >
             <Jobs />

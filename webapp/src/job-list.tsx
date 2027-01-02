@@ -47,7 +47,6 @@ export function JobList({ filters }: { filters: JobFilters }) {
   return (
     <>
       <ReadState
-        read={query}
         error={query.error}
         loading={query.isPending}
         empty={!jobs.length && !(waiting.size && !paging.cursor)}

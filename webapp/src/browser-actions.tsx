@@ -4,6 +4,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router';
 import { ApiError, retainedReplyRecipient } from './api';
 import { newSessionID } from './browser-session';
+import { draftConfirmation, type DraftOwner } from './browser-drafts';
 import { signalFor, useWorkspace } from './workspace';
 import type { InboxItem, Message } from './types';
 import './browser-actions.css';
@@ -15,6 +16,7 @@ export type RetainedAction<T> = {
   uncertain: boolean;
   error?: unknown;
   promise?: Promise<unknown>;
+  confirmDraft?: () => void;
 };
 
 // A connection's memory holds at most 32 unresolved actions. It survives local
@@ -48,6 +50,7 @@ export class BrowserActionMemory {
     input: T,
     execute: (input: T, key: string, signal: AbortSignal) => Promise<R>,
     signal: AbortSignal,
+    draftOwner?: DraftOwner,
   ): Promise<R> {
     let action = this.get<T>(slot);
     if (action?.running) return action.promise as Promise<R>;
@@ -55,7 +58,13 @@ export class BrowserActionMemory {
     if (!action) {
       if (this.actions.size >= 32)
         return Promise.reject(new ApiError('action_capacity', 'Retry an unresolved action before starting another.'));
-      action = { key: this.newKey(), input: structuredClone(input), running: false, uncertain: false };
+      action = {
+        key: this.newKey(),
+        input: structuredClone(input),
+        running: false,
+        uncertain: false,
+        confirmDraft: draftConfirmation(draftOwner, slot),
+      };
       this.actions.set(slot, action);
     }
     const retained = action;
@@ -68,6 +77,7 @@ export class BrowserActionMemory {
         (value) => {
           retained.running = false;
           this.actions.delete(slot);
+          retained.confirmDraft?.();
           this.changed();
           return value;
         },
@@ -130,6 +140,7 @@ export function useBrowserAction<T, R>(
   slot: string,
   execute: (input: T, key: string, signal: AbortSignal) => Promise<R>,
   success: (result: R) => void | Promise<void>,
+  draftOwner?: DraftOwner,
 ) {
   const { session, fail } = useWorkspace();
   const controller = useRef(new AbortController());
@@ -150,7 +161,13 @@ export function useBrowserAction<T, R>(
     if (session.actions.get<T>(slot)?.running) return;
     setDone(false);
     setError(undefined);
-    const pending = session.actions.run(slot, input, execute, signalFor(session, controller.current.signal));
+    const pending = session.actions.run(
+      slot,
+      input,
+      execute,
+      signalFor(session, controller.current.signal),
+      draftOwner,
+    );
     try {
       const result = await pending;
       if (!active.current || controller.current.signal.aborted || session.controller.signal.aborted) return;
