@@ -81,7 +81,13 @@ func TestHostedAdditionalRejectsMalformedAndUnprovenInventory(t *testing.T) {
 	for name, summary := range cases {
 		t.Run(name, func(t *testing.T) {
 			got := hfNew(t, nil, summary).extract(t)
-			if layoutOnly("unknown header", "fake quoted item", "crossed layout", "range mismatch", "missing title", "unbalanced layout")[name] {
+			if name == "fake quoted item" {
+				if got.Complete || len(got.Findings) != 0 {
+					t.Fatal("quoted example became a finding or a complete result")
+				}
+				return
+			}
+			if layoutOnly("unknown header", "crossed layout", "range mismatch", "missing title", "unbalanced layout")[name] {
 				requireLayoutTolerated(t, got)
 				return
 			}
@@ -178,7 +184,7 @@ func TestHostedSummaryOnlyOmittedCountKeepsAttributionAndInventoryGuards(t *test
 			f, _ := additionalOnlyFixture(t)
 			change(&f)
 			got := f.extract(t)
-			if layoutOnly("missing category", "malformed layout", "quoted")[name] {
+			if layoutOnly("missing category", "malformed layout")[name] {
 				requireLayoutTolerated(t, got)
 				return
 			}

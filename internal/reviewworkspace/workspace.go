@@ -393,7 +393,7 @@ func (m *Manager) patchWithOutputReceipt(ctx context.Context, w Workspace, inclu
 	args = append(args, w.MergeBaseSHA, w.CandidateSHA, "--")
 	var err error
 	if observeBound {
-		err = m.runWithReceipts(ctx, w.Directory, hash, patchLimit, &process, &receipt, args...)
+		err = m.runWithReceipts(ctx, w.Directory, hash, patchLimit, &process, &receipt, false, args...)
 	} else {
 		err = m.run(ctx, w.Directory, hash, patchLimit, args...)
 	}
@@ -419,16 +419,46 @@ func (m *Manager) output(ctx context.Context, directory string, args ...string) 
 // A zero receipt is intentionally unknown. Only the existing owned process
 // group confirmation can establish absence.
 type fetchProcessReceipt struct {
-	absent bool
+	absent           bool
+	writerCompletion cacheWriterCompletion
 }
 
 func finishFetchProcess(cleanup func(), confirm func() bool, receipt *fetchProcessReceipt, failed bool) {
 	cleanup()
 	if receipt != nil {
-		receipt.absent = false
+		*receipt = fetchProcessReceipt{}
 		if failed {
 			receipt.absent = confirm()
 		}
+	}
+}
+
+// A returned Run with no Process is an explicit no-start observation. A
+// successful direct-child wait alone does not establish group absence.
+func recordCacheWriterCompletion(receipt *fetchProcessReceipt, runReturned, processStarted bool) {
+	if receipt == nil {
+		return
+	}
+	receipt.writerCompletion = cacheWriterUnknown
+	if !runReturned {
+		return
+	}
+	switch {
+	case !processStarted:
+		receipt.writerCompletion = cacheWriterConfirmedNotStarted
+	case receipt.absent:
+		receipt.writerCompletion = cacheWriterConfirmedAbsent
+	}
+}
+
+// Only writer receipt callers request a bounded successful-command group
+// observation. Preserve the original failure-only cleanup receipt separately.
+func qualifySuccessfulCacheWriter(receipt *fetchProcessReceipt, runReturned, processStarted, failed bool, confirm func() bool) {
+	if receipt == nil || !runReturned || !processStarted || failed {
+		return
+	}
+	if confirm() {
+		receipt.writerCompletion = cacheWriterConfirmedAbsent
 	}
 }
 
@@ -446,10 +476,10 @@ func (m *Manager) run(ctx context.Context, directory string, stdout io.Writer, l
 }
 
 func (m *Manager) runWithReceipt(ctx context.Context, directory string, stdout io.Writer, limit int64, receipt *fetchProcessReceipt, args ...string) error {
-	return m.runWithReceipts(ctx, directory, stdout, limit, receipt, nil, args...)
+	return m.runWithReceipts(ctx, directory, stdout, limit, receipt, nil, receipt != nil, args...)
 }
 
-func (m *Manager) runWithReceipts(ctx context.Context, directory string, stdout io.Writer, limit int64, receipt *fetchProcessReceipt, patchReceipt *patchOutputReceipt, args ...string) (result error) {
+func (m *Manager) runWithReceipts(ctx context.Context, directory string, stdout io.Writer, limit int64, receipt *fetchProcessReceipt, patchReceipt *patchOutputReceipt, writerReceipt bool, args ...string) (result error) {
 	if receipt != nil {
 		*receipt = fetchProcessReceipt{}
 	}
@@ -464,13 +494,20 @@ func (m *Manager) runWithReceipts(ctx context.Context, directory string, stdout 
 	// Local Git commands such as repack also start children (pack-objects).
 	// Finish with the whole group before a caller releases the cache gate.
 	cleanup := configureFetchProcess(command)
+	runReturned := false
 	defer func() {
-		finishFetchProcess(cleanup, func() bool { return confirmFetchProcessAbsent(command) }, receipt, result != nil)
+		confirm := func() bool { return confirmFetchProcessAbsent(command) }
+		finishFetchProcess(cleanup, confirm, receipt, result != nil)
+		if writerReceipt {
+			recordCacheWriterCompletion(receipt, runReturned, command.Process != nil)
+			qualifySuccessfulCacheWriter(receipt, runReturned, command.Process != nil, result != nil, confirm)
+		}
 	}()
 	stdoutBound := &boundedWriter{writer: stdout, remaining: limit, cancel: cancel}
 	stderrBound := &boundedWriter{writer: io.Discard, remaining: 64 << 10, cancel: cancel}
 	command.Stdout, command.Stderr = stdoutBound, stderrBound
 	err := command.Run()
+	runReturned = true
 	if ctx.Err() != nil {
 		return &operationalError{ctx.Err()}
 	}

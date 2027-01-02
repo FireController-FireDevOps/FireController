@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -39,7 +40,7 @@ func (m *Manager) MaintainCaches(ctx context.Context, now time.Time) (int, error
 	if err != nil {
 		return 0, err
 	}
-	repacked, waiting := 0, false
+	repacked, waiting, held := 0, false, false
 	for _, entry := range entries {
 		if ctx.Err() != nil {
 			return repacked, ctx.Err()
@@ -52,7 +53,15 @@ func (m *Manager) MaintainCaches(ctx context.Context, now time.Time) (int, error
 		if privateDirectory(cache, false) != nil {
 			continue
 		}
-		done, err := m.maintainCache(ctx, cache, now)
+		repositoryID, parseErr := strconv.ParseInt(strings.TrimSuffix(name, ".git"), 10, 64)
+		if parseErr != nil || repositoryID <= 0 || name != strconv.FormatInt(repositoryID, 10)+".git" {
+			continue
+		}
+		done, err := m.maintainCache(ctx, repositoryID, cache, now)
+		if errors.Is(err, errCacheWriterUnproven) {
+			held = true
+			continue
+		}
 		if errors.Is(err, errCachesBusy) {
 			waiting = true
 			continue
@@ -64,6 +73,9 @@ func (m *Manager) MaintainCaches(ctx context.Context, now time.Time) (int, error
 			repacked++
 		}
 	}
+	if held {
+		return repacked, errCacheWriterUnproven
+	}
 	if waiting {
 		return repacked, errCachesBusy
 	}
@@ -72,7 +84,7 @@ func (m *Manager) MaintainCaches(ctx context.Context, now time.Time) (int, error
 
 // A fetch can interrupt a long repack. Keep the gate until Git and its
 // children have stopped, then let the scheduler retry at the next idle pass.
-func (m *Manager) maintainCache(ctx context.Context, cache string, now time.Time) (done bool, err error) {
+func (m *Manager) maintainCache(ctx context.Context, repositoryID int64, cache string, now time.Time) (done bool, err error) {
 	m.cacheMu.Lock()
 	if m.fetchers != 0 {
 		m.cacheMu.Unlock()
@@ -93,10 +105,17 @@ func (m *Manager) maintainCache(ctx context.Context, cache string, now time.Time
 		<-m.fetchGate
 		m.cacheMu.Unlock()
 		cancel(nil)
-		if errors.Is(context.Cause(ctx), errCachesBusy) && errors.Is(err, context.Canceled) {
+		if !errors.Is(err, errCacheWriterUnproven) && errors.Is(context.Cause(ctx), errCachesBusy) && errors.Is(err, context.Canceled) {
 			err = errCachesBusy
 		}
 	}()
+	if err := m.requireCacheWriterAvailable(repositoryID); err != nil {
+		return false, err
+	}
+	qualified, err := m.readCacheWriterBaseline(repositoryID)
+	if err != nil || !qualified {
+		return false, errCacheWriterUnproven
+	}
 	due, err := cacheMaintenanceDue(cache, now)
 	if err != nil || !due {
 		return false, err
@@ -117,12 +136,16 @@ func (m *Manager) maintainCache(ctx context.Context, cache string, now time.Time
 		unreachable = []string{"-a", "-k"}
 	}
 	before := snapshotPackArtifacts(cache)
-	if _, err, receipt := m.outputWithReceipt(ctx, cache, append([]string{"--git-dir=" + cache, "-c", "pack.threads=1", "repack", "-d", "-q"}, unreachable...)...); err != nil {
+	if _, err, receipt := m.withCacheWriterHold(repositoryID, func() (string, error, fetchProcessReceipt) {
+		return m.outputWithReceipt(ctx, cache, append([]string{"--git-dir=" + cache, "-c", "pack.threads=1", "repack", "-d", "-q"}, unreachable...)...)
+	}); err != nil {
 		removeNewPackArtifacts(before, receipt, isRepackTemporary)
 		return false, err
 	}
 	if !borrowed {
-		if _, err := m.output(ctx, cache, "--git-dir="+cache, "prune", "--expire="+cacheUnreachableExpiry); err != nil {
+		if _, err, _ := m.withCacheWriterHold(repositoryID, func() (string, error, fetchProcessReceipt) {
+			return m.outputWithReceipt(ctx, cache, "--git-dir="+cache, "prune", "--expire="+cacheUnreachableExpiry)
+		}); err != nil {
 			return false, err
 		}
 	}

@@ -171,6 +171,8 @@ func TestHostedChatRefusalAttribution(t *testing.T) {
 	between := reply.CreatedAt.Add(time.Second)
 	later := question
 	later.CreatedAt, later.UpdatedAt = reply.UpdatedAt.Add(time.Nanosecond), reply.UpdatedAt.Add(time.Nanosecond)
+	laterEditedReply := reply
+	laterEditedReply.UpdatedAt = later.UpdatedAt.Add(time.Second)
 	for _, tc := range []struct {
 		name     string
 		comments []IssueComment
@@ -183,6 +185,7 @@ func TestHostedChatRefusalAttribution(t *testing.T) {
 		{"earlier own question", []IssueComment{prior, reply}, time.Time{}, false, false},
 		{"earlier other question", []IssueComment{priorOther, unnamed}, time.Time{}, false, false},
 		{"question after refusal", []IssueComment{later, reply}, time.Time{}, false, true},
+		{"question after original reply before edit", []IssueComment{later, laterEditedReply}, time.Time{}, false, true},
 		{"unnamed reply", []IssueComment{unnamed, other}, time.Time{}, false, false},
 		{"mixed replies", []IssueComment{reply, question, unnamed, other}, time.Time{}, false, false},
 		{"edit after close", []IssueComment{reply}, between, false, false},

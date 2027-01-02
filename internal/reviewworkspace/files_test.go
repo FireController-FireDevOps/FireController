@@ -379,16 +379,18 @@ func TestCoversChangedFilesStrictClaimsAndCompleteRawFastPath(t *testing.T) {
 	if err != nil || len(raw) != 2 {
 		t.Fatal(raw, err)
 	}
-	marker := filepath.Join(t.TempDir(), "unexpected-rename-read")
-	m := reviewCountGit(t, f, "printf entered > "+reviewCountShellQuote(marker)+"\nexit 1")
-	for _, claims := range [][]string{raw, {raw[1], raw[0]}} {
-		if covered, err := m.CoversChangedFiles(t.Context(), w, claims); err != nil || !covered {
-			t.Fatal("full raw coverage added a rename read", covered, err)
+	t.Run("complete raw fast path", func(t *testing.T) {
+		marker := filepath.Join(t.TempDir(), "unexpected-rename-read")
+		m := reviewCountGit(t, f, "printf entered > "+reviewCountShellQuote(marker)+"\nexit 1")
+		for _, claims := range [][]string{raw, {raw[1], raw[0]}} {
+			if covered, err := m.CoversChangedFiles(t.Context(), w, claims); err != nil || !covered {
+				t.Fatal("full raw coverage added a rename read", covered, err)
+			}
 		}
-	}
-	if _, err := os.Stat(marker); !os.IsNotExist(err) {
-		t.Fatal("full raw set invoked rename detection")
-	}
+		if _, err := os.Stat(marker); !os.IsNotExist(err) {
+			t.Fatal("full raw set invoked rename detection")
+		}
+	})
 	for _, tc := range []struct {
 		claims []string
 		want   reviewworkspace.ChangedFileCoverage
@@ -410,13 +412,13 @@ func TestCoversChangedFilesStrictClaimsAndCompleteRawFastPath(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if covered, err := m.CoversChangedFiles(ctx, w, raw); err == nil || covered {
+	if covered, err := f.manager.CoversChangedFiles(ctx, w, raw); err == nil || covered {
 		t.Fatal("cancelled coverage accepted")
 	}
-	if status, err := m.QualifyChangedFileCoverage(ctx, w, raw); err == nil || status != reviewworkspace.ChangedFileCoverageUnavailable || !reviewworkspace.IsOperationalError(err) || !errors.Is(err, context.Canceled) {
+	if status, err := f.manager.QualifyChangedFileCoverage(ctx, w, raw); err == nil || status != reviewworkspace.ChangedFileCoverageUnavailable || !reviewworkspace.IsOperationalError(err) || !errors.Is(err, context.Canceled) {
 		t.Fatal("cancelled comparison did not report unavailable proof", status, err)
 	}
-	if covered, err := m.CoversChangedFiles(nil, w, raw); err == nil || covered {
+	if covered, err := f.manager.CoversChangedFiles(nil, w, raw); err == nil || covered {
 		t.Fatal("nil coverage context accepted")
 	}
 	var absent *reviewworkspace.Manager

@@ -69,7 +69,8 @@ func publicationChatLimited(snapshot HostedPublicationSnapshot, result HostedPub
 	// explain an earlier refusal. The first unmatched reply is the first
 	// point at which we can attribute a refusal to the review command.
 	type refusal struct {
-		at        time.Time
+		createdAt time.Time
+		updatedAt time.Time
 		addressed bool
 	}
 	var refusals []refusal
@@ -80,7 +81,7 @@ func publicationChatLimited(snapshot HostedPublicationSnapshot, result HostedPub
 				continue
 			}
 			if chat, login, _ := hostedChatLimit(comment.Body, comment.CreatedAt); chat && (login == "" || strings.EqualFold(login, posting.Login)) {
-				refusals = append(refusals, refusal{comment.UpdatedAt, login != ""})
+				refusals = append(refusals, refusal{comment.CreatedAt, comment.UpdatedAt, login != ""})
 			}
 		} else if publicationChatRequest(comment.Body) {
 			at := comment.CreatedAt
@@ -101,19 +102,19 @@ func publicationChatLimited(snapshot HostedPublicationSnapshot, result HostedPub
 			}
 		}
 	}
-	slices.SortFunc(refusals, func(a, b refusal) int { return a.at.Compare(b.at) })
+	slices.SortFunc(refusals, func(a, b refusal) int { return a.createdAt.Compare(b.createdAt) })
 	slices.SortFunc(own, time.Time.Compare)
 	slices.SortFunc(other, time.Time.Compare)
 	var refusedAt time.Time
 	for _, reply := range refusals {
 		// Preserve the poster's questions for replies naming that account
 		// whenever another question could explain an unnamed refusal.
-		if !reply.addressed && len(other) > 0 && !other[0].After(reply.at) {
+		if !reply.addressed && len(other) > 0 && !other[0].After(reply.createdAt) {
 			other = other[1:]
-		} else if len(own) > 0 && !own[0].After(reply.at) {
+		} else if len(own) > 0 && !own[0].After(reply.createdAt) {
 			own = own[1:]
 		} else {
-			refusedAt = reply.at
+			refusedAt = reply.updatedAt
 			break
 		}
 	}

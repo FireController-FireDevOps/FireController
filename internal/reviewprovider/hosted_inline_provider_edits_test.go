@@ -125,3 +125,12 @@ func TestHostedInlineProviderFooterBoundsGeneratedSource(t *testing.T) {
 		}
 	}
 }
+
+func TestHostedInlineProviderFooterKeepsClosedSourceBlock(t *testing.T) {
+	source := strings.Replace(hfInline(1), hfMarker(1), "<pre>\nAn example.\n</pre>\n\n"+hfMarker(1), 1)
+	edit := findingCommentFooter + "\n\nLater explanation.\n\n```text\nunfinished example"
+	got := hfWant(t, hfNew(t, []string{source + "\n\n" + edit}, ""), true, 1)
+	if got.Findings[0].Detail != source || got.Findings[0].Title != "Retain the envelope." {
+		t.Fatal("provider edit changed the retained source")
+	}
+}
