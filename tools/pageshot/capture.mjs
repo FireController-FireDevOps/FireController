@@ -78,8 +78,9 @@ export function captureLoadingState({ full, maxFullHeight, maxFullWidth, frame =
   ].some(visible);
   const signedIn = Boolean(document.querySelector('nav.navigation'));
   const signInForm = Boolean(document.querySelector('#project-credential'));
+  const readError = Boolean(document.querySelector('[data-fc-read-error="true"]'));
   return frame
-    ? { waiting, signedIn, signInForm, height: root.scrollHeight, scrolled: scrollY, scrolledX: scrollX }
+    ? { waiting, signedIn, signInForm, readError, height: root.scrollHeight, scrolled: scrollY, scrolledX: scrollX }
     : { waiting, signedIn, signInForm, shape: `${root.scrollHeight}:${document.body.innerText.length}` };
 }
 
@@ -243,7 +244,7 @@ function evaluateBefore(page, deadline, fn, arg, message) {
 // Each picture gets its own browser context, so no cookie, storage or cache
 // carries over. Browser routing blocks direct foreign requests; redirects may
 // bypass that routing. The installed service also requires network isolation.
-export async function capture(browser, { origin, target, size, full = false, cookie, scale, scrollTo = '', settleBudget = 25000, captureDeadline: requestDeadline }) {
+export async function capture(browser, { origin, target, size, full = false, cookie, scale, rejectReadErrors = false, scrollTo = '', settleBudget = 25000, captureDeadline: requestDeadline }) {
   const captureDeadline = requestDeadline ?? Date.now() + settleBudget + 5000;
   let context;
   try {
@@ -319,6 +320,7 @@ export async function capture(browser, { origin, target, size, full = false, coo
       requireFrameIdentity();
       if (frame.signInForm || (Boolean(cookie) && !frame.signedIn))
         stop('The page asked for a sign-in. The view-only key may not cover this project.');
+      if (rejectReadErrors && frame.readError) stop('The page reported a read error.');
       return frame;
     };
     const readText = async () => {

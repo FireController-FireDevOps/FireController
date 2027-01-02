@@ -16,7 +16,7 @@ import tempfile
 
 HERE = Path(__file__).resolve().parent
 GO_INVENTORY = HERE.parent / "ci/go-test-inventory.go"
-TEST_FILE = re.compile(r"_test\.go$|(^|/)test_[^/]*\.py$|\.test\.[cm]?[jt]sx?$")
+TEST_FILE = re.compile(r"_test\.go$|(^|/)test_[^/]*\.py$|\.test\.[cm]?[jt]sx?$|\.browser\.mjs$")
 # Imports each test module without running a test. A module that cannot be
 # imported lists nothing under its own path, which reports it as unread.
 PYTHON_INVENTORY = """
@@ -53,10 +53,15 @@ def inventory(commit):
         go = sorted(path for path in expected if path.endswith(".go"))
         found = json.loads(run("go", "run", GO_INVENTORY, cwd=root, input=json.dumps(go).encode())) if go else {}
 
+        failed_collections = []
+
         def collect(*command):
             output.unlink(missing_ok=True)
-            # Listers print import noise; only the file they write is evidence.
-            subprocess.run([*command, output], cwd=root, stdout=subprocess.DEVNULL)
+            # Listers print import noise. Retain discovered names, but a failed
+            # lister cannot establish a complete inventory even with an output file.
+            result = subprocess.run([*command, output], cwd=root, stdout=subprocess.DEVNULL, check=False)
+            if result.returncode:
+                failed_collections.append(f"{Path(command[0]).name} test lister exited {result.returncode}")
             if output.exists():
                 found.update({path: names for path, names in json.loads(output.read_text()).items() if path in expected})
 
@@ -67,7 +72,7 @@ def inventory(commit):
                 if (package / "package-lock.json").exists():
                     run("npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund", "--prefer-offline", cwd=package)
             collect("node", HERE / "list-js-tests.mjs", root)
-        return found, sorted(expected - found.keys())
+        return found, sorted(expected - found.keys()) + sorted(set(failed_collections))
 
 
 def main(refs):
@@ -98,7 +103,7 @@ def main(refs):
             paths = [path for path, listed in sorted(files.items()) if listed.count(name) > develop.get(path, []).count(name)]
             print(f"  {name}" + (f" (x{count})" if count > 1 else "") + f"  [{', '.join(paths)}]")
     if unread:
-        sys.exit("INCOMPLETE: these test files could not be listed, so lost tests in them would not show:\n  "
+        sys.exit("INCOMPLETE: test discovery failed or some files could not be listed; lost tests may not show:\n  "
                  + "\n  ".join(unread))
 
 

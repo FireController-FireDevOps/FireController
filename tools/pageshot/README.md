@@ -7,7 +7,7 @@ npm --prefix webapp ci   # once per checkout
 (cd webapp && npx --no-install playwright install chromium)
 node tools/pageshot/pageshot.mjs reviews --size phone
 node tools/pageshot/pageshot.mjs jobs/JOB_ID --full
-node tools/pageshot/pageshot.mjs 'settings?section=reviews' --scroll-to 'Git fetch budget'
+node tools/pageshot/pageshot.mjs settings --scroll-to 'Appearance'
 node tools/pageshot/pageshot.mjs delivery --project other-project
 ```
 
@@ -35,7 +35,7 @@ The key stays in its own file. It is sent only to the profile's server, is never
 
 ## Setting up the key
 
-A project manager does this once per computer. Put a new random secret in an owner-only file, register it with `fc credentials grant --credential-file FILE --permission read --key KEY`, and give it other projects with `fc credentials add CREDENTIAL_ID --permission read --project PROJECT_ID --key KEY`. Never use a person's own login.
+A project manager does this once per computer. Put a new random secret in an owner-only file, register it with `fc credentials grant --credential-file FILE --permission read --key KEY`, and use the supported [adding an existing login or connector](../../docs/project-lifecycle.md#adding-an-existing-login-or-connector) procedure for additional project access. Never use a person's own login.
 
 Then write `~/.config/firecontroller/page-shot/profiles.json`, also owner-only:
 

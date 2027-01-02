@@ -91,7 +91,7 @@ export function ReadState({
   const terminal = error instanceof ApiError && terminalBrowserSession(error);
   if (error && (!retained || !isRecoverableRead(error)))
     return (
-      <div className="notice" role="alert">
+      <div className="notice" role="alert" data-fc-read-error="true">
         {errorText(error)}
         {!terminal && read?.refetch && (
           <>
