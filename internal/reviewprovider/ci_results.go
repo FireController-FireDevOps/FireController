@@ -275,13 +275,13 @@ func (g *GitHub) ciChecks(ctx context.Context, path, head string, budget *action
 }
 
 func (g *GitHub) ciStatuses(ctx context.Context, path string, budget *actionsBudget) ([]CICommitStatus, error) {
-	return g.collectCIStatuses(ctx, path, budget, false)
+	return g.collectCIStatuses(ctx, path, budget)
 }
 
 // Status history provides context and state, but a mutable creator login and
-// current App slug cannot establish the historical App identity. The optional
-// attribution flag is retained for callers until a trusted binding is available.
-func (g *GitHub) collectCIStatuses(ctx context.Context, path string, budget *actionsBudget, _ bool) ([]CICommitStatus, error) {
+// current App slug cannot establish the historical App identity. This reader
+// retains status facts without asserting App attribution.
+func (g *GitHub) collectCIStatuses(ctx context.Context, path string, budget *actionsBudget) ([]CICommitStatus, error) {
 	rows := make([]CICommitStatus, 0)
 	seen := map[int64]bool{}
 	for page := int64(1); ; page++ {

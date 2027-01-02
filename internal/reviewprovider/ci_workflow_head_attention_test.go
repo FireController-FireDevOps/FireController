@@ -174,11 +174,12 @@ func TestHeadWorkflowAttentionReportsInvalidLatestInventory(t *testing.T) {
 	f := ciHeadAttentionFixture(t, "duplicate suite")
 	got, rows, err := f.g.ObserveCIGateWithWorkflowAttention(t.Context(), ciObservationTarget(), "main", []int64{31}, []int64{31}, nil)
 	var warning *CIWorkflowAttentionError
-	if !errors.As(err, &warning) || warning.Cause == nil || len(rows) != 0 || got.State != "unproven" || got.Reason != "ci_merge_base_mismatch" || got.SelectedCommitSHA != "" || got.WorkflowHeadActions == nil {
+	var provider *Error
+	// Comparison collection now validates the complete inventory before
+	// retaining it. An invalid optional response must leave no carrier.
+	if !errors.As(err, &warning) || !errors.As(warning.Cause, &provider) || provider.Code != "provider_invalid_response" || provider.Status != http.StatusOK ||
+		len(rows) != 0 || got.State != "unproven" || got.Reason != "ci_merge_base_mismatch" || got.SelectedCommitSHA != "" || got.WorkflowHeadActions != nil || got.Actions != nil || got.Results != nil {
 		t.Fatal("invalid optional inventory was silently accepted or changed gate", got, rows, err)
-	}
-	if _, invalid := LatestActionsRuns(*got.WorkflowHeadActions); invalid == nil {
-		t.Fatal("fixture did not reach rejected latest-run inventory")
 	}
 	_, calls := f.snapshot()
 	if calls[actionsCurrentPath] != 0 || calls[actionsJobsPath] != 0 {
