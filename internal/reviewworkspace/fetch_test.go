@@ -128,6 +128,22 @@ type fetchFixture struct {
 	candidate, base   string
 }
 
+// fixtureShellQuote renders an ordinary fixture argument to the fake POSIX shell.
+func fixtureShellQuote(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'"
+}
+
+func TestFixtureShellQuote(t *testing.T) {
+	for value, want := range map[string]string{
+		"two words":   "'two words'",
+		"Ben's notes": "'Ben'\\''s notes'",
+	} {
+		if got := fixtureShellQuote(value); got != want {
+			t.Fatalf("fixture literal mismatch: %q != %q", got, want)
+		}
+	}
+}
+
 func newFetchFixture(t *testing.T, behavior string) fetchFixture {
 	t.Helper()
 	if runtime.GOOS == "windows" {
@@ -138,20 +154,20 @@ func newFetchFixture(t *testing.T, behavior string) fetchFixture {
 	log := filepath.Join(dir, "args.log")
 	envlog := filepath.Join(dir, "environment.log")
 	provisioned := filepath.Join(dir, "fetch-complete")
-	script := fmt.Sprintf(`printf 'CALL' >> %q
-for arg do printf '|%%s' "$arg" >> %q; done
-printf '\n' >> %q
-printf '%%s|%%s|%%s\n' "${GIT_CONFIG_COUNT-unset}" "${GIT_CONFIG_KEY_0-unset}" "${GIT_CONFIG_VALUE_0-unset}" >> %q
+	script := fmt.Sprintf(`printf 'CALL' >> %s
+for arg do printf '|%%s' "$arg" >> %s; done
+printf '\n' >> %s
+printf '%%s|%%s|%%s\n' "${GIT_CONFIG_COUNT-unset}" "${GIT_CONFIG_KEY_0-unset}" "${GIT_CONFIG_VALUE_0-unset}" >> %s
 case "$*" in
   *"init --bare"*) for cache do :; done; mkdir -p "$cache/objects" ;;
   *"rev-parse --is-bare-repository"*) printf 'true\n' ;;
   *"rev-parse --is-shallow-repository"*) printf 'false\n' ;;
   *"rev-parse --verify %s^{commit}"*) printf '%%s\n' %q ;;
   *"rev-parse --verify %s^{commit}"*) printf '%%s\n' %q ;;
-  *"rev-list --objects"*) test -f %q ;;
-  *"fetch --no-tags"*) %s; touch %q ;;
+  *"rev-list --objects"*) test -f %s ;;
+  *"fetch --no-tags"*) %s; touch %s ;;
 esac
-`, log, log, log, envlog, fetchCandidate, fetchCandidate, fetchBase, fetchBase, provisioned, behavior, provisioned)
+`, fixtureShellQuote(log), fixtureShellQuote(log), fixtureShellQuote(log), fixtureShellQuote(envlog), fetchCandidate, fetchCandidate, fetchBase, fetchBase, fixtureShellQuote(provisioned), behavior, fixtureShellQuote(provisioned))
 	if err := os.WriteFile(gitPath, []byte("#!/bin/sh\nset -eu\n"+script+"\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -415,9 +431,9 @@ func TestFetchVerifiesExactFetchedCommitsWithoutFallback(t *testing.T) {
 	f := newFetchFixture(t, ":")
 	// The fake Git reports the right cache state but an unexpected object for the
 	// candidate verification. Fetch must fail instead of looking up mutable refs.
-	badScript := fmt.Sprintf(`printf 'CALL' >> %q
-for arg do printf '|%%s' "$arg" >> %q; done; printf '\n' >> %q
-case "$*" in *"rev-parse --is-bare-repository"*) echo true;; *"rev-parse --is-shallow-repository"*) echo false;; *"rev-parse --verify %s^{commit}"*) echo %s;; *"rev-parse --verify %s^{commit}"*) echo %s;; esac`, f.log, f.log, f.log, f.candidate, f.base, f.base, f.base)
+	badScript := fmt.Sprintf(`printf 'CALL' >> %s
+for arg do printf '|%%s' "$arg" >> %s; done; printf '\n' >> %s
+case "$*" in *"rev-parse --is-bare-repository"*) echo true;; *"rev-parse --is-shallow-repository"*) echo false;; *"rev-parse --verify %s^{commit}"*) echo %s;; *"rev-parse --verify %s^{commit}"*) echo %s;; esac`, fixtureShellQuote(f.log), fixtureShellQuote(f.log), fixtureShellQuote(f.log), f.candidate, f.base, f.base, f.base)
 	path := filepath.Join(f.root, "fake-replacement")
 	if err := os.WriteFile(path, []byte("#!/bin/sh\nset -eu\n"+badScript+"\n"), 0o700); err != nil {
 		t.Fatal(err)
@@ -457,9 +473,9 @@ func TestFetchRejectsMissingExactBaseCommitBeforeClosureOrPins(t *testing.T) {
 	f := newFetchFixture(t, ":")
 	// Both cache lookups resolve the exact candidate but cannot resolve the base.
 	// The fake fetch reports success without supplying the missing object.
-	script := fmt.Sprintf(`printf 'CALL' >> %q
-for arg do printf '|%%s' "$arg" >> %q; done
-printf '\n' >> %q
+	script := fmt.Sprintf(`printf 'CALL' >> %s
+for arg do printf '|%%s' "$arg" >> %s; done
+printf '\n' >> %s
 case "$*" in
   *"init --bare"*) for cache do :; done; mkdir -p "$cache/objects" ;;
   *"rev-parse --is-bare-repository"*) printf 'true\n' ;;
@@ -469,7 +485,7 @@ case "$*" in
   *"fetch --no-tags"*) exit 0 ;;
   *) exit 97 ;;
 esac
-`, f.log, f.log, f.log, f.candidate, f.candidate, f.base)
+`, fixtureShellQuote(f.log), fixtureShellQuote(f.log), fixtureShellQuote(f.log), f.candidate, f.candidate, f.base)
 	path := filepath.Join(filepath.Dir(f.root), "fake-git")
 	if err := os.WriteFile(path, []byte("#!/bin/sh\nset -eu\n"+script), 0o700); err != nil {
 		t.Fatal(err)
