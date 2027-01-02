@@ -4,7 +4,7 @@ import type { BrowserSessionBinding } from './browser-session';
 // Unsent text survives losing the connection in this tab. It never enters
 // browser storage, a different login, or the automatic action retry path.
 const drafts = new Map<string, { text: string }>();
-export type DraftOwner = Pick<BrowserSessionBinding, 'instanceID' | 'projectID' | 'login'>;
+export type DraftOwner = Pick<BrowserSessionBinding, 'instanceID' | 'projectID'> & { login?: string };
 
 function key(owner: DraftOwner, slot: string) {
   return JSON.stringify([owner.instanceID, owner.projectID, owner.login, slot]);

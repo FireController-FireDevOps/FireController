@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { Api, responseGuardBytes } from './api';
+import { Api } from './api';
 import type { ChecklistHistoryEntry, JobChecklist, JobUpdate, Page } from './types';
 
 const project = {
@@ -187,9 +187,9 @@ describe('job progress read-only API', () => {
     );
     expect((await client.jobChecklist('job_one')).items).toEqual(items);
     for (const [route, size] of [
-      ['checklist', responseGuardBytes],
-      ['updates', responseGuardBytes],
-      ['history', responseGuardBytes],
+      ['checklist', 128 << 10],
+      ['updates', 4 << 20],
+      ['history', 4 << 20],
     ] as const) {
       vi.stubGlobal(
         'fetch',

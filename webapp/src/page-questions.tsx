@@ -1,4 +1,4 @@
-import { readDraft, useBrowserDraft } from './browser-drafts';
+import { readDraft, useBrowserDraft, type DraftOwner } from './browser-drafts';
 import { CodexWait } from './codex-wait';
 import { useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
@@ -93,15 +93,17 @@ function Compose({
   const { session } = useWorkspace();
   const refresh = useRefresh(target);
   const slot = askSlot(target, conversationId);
-  const [text, write] = useBrowserDraft(session.binding, slot);
+  const draftOwner: DraftOwner = session.binding;
+  const [text, write] = useBrowserDraft(draftOwner, slot);
   const action = useBrowserAction<AskInput, BrowserMessageReceipt>(
     slot,
     (input, actionKey, signal) => session.api.askPageQuestion(input, actionKey, signal),
     async (receipt) => {
       onSent(receipt.worker_notice?.message ?? '');
-      write('');
+      if (!draftOwner?.login) write('');
       await refresh();
     },
+    draftOwner,
   );
   const retained = action.retained?.input;
   const submit = (event: FormEvent) => {

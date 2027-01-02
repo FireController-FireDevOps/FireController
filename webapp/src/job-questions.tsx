@@ -1,4 +1,4 @@
-import { useBrowserDraft } from './browser-drafts';
+import { useBrowserDraft, type DraftOwner } from './browser-drafts';
 import { CodexWait, CodexWaitText } from './codex-wait';
 import { records } from './project-reads';
 import { useEffect, useRef, useState } from 'react';
@@ -158,7 +158,8 @@ function AnswerForm({
 }) {
   const { session, key } = useWorkspace();
   const queryClient = useQueryClient();
-  const [reply, setReply] = useBrowserDraft(session.binding, answerSlot(question));
+  const draftOwner: DraftOwner = session.binding;
+  const [reply, setReply] = useBrowserDraft(draftOwner, answerSlot(question));
   const refresh = () =>
     Promise.all([
       queryClient.invalidateQueries({ queryKey: [...key, 'my-questions'] }),
@@ -177,10 +178,11 @@ function AnswerForm({
       }
     },
     async (receipt) => {
-      setReply('');
+      if (!draftOwner?.login) setReply('');
       answered(receipt, answer.current);
       await refresh();
     },
+    draftOwner,
   );
   const target = { projectId, questionId: question.id, expectedRevision: question.revision };
   const submit = (event: FormEvent) => {
