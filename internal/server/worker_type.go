@@ -10,6 +10,20 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/workermodel"
 )
 
+// Earlier CLI and MCP clients reject fields they do not know.
+func readsWorkerLifecycle(r *http.Request) bool {
+	return r.Header.Get("X-FC-Worker-Lifecycle") == "1"
+}
+
+func workerListForClient(r *http.Request, values []workerValue) []workerValue {
+	if !readsWorkerLifecycle(r) {
+		for i := range values {
+			values[i].WorkerType = ""
+		}
+	}
+	return values
+}
+
 const workerTypeSQL = `coalesce((SELECT worker_type FROM worker_lifecycles WHERE project_id=w.project_id AND worker_id=w.id),'')`
 
 func (a *api) setWorkerType(w http.ResponseWriter, r *http.Request) {

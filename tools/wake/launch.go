@@ -232,7 +232,7 @@ func runLegacyLaunch(config *Config, project, kind, permission, model, effort, n
 }
 
 func startWorkerChat(ctx context.Context, req launchRequest) (launchedChat, error) {
-	if _, missing := (workerspawn.Request{Model: req.Model, Effort: req.Effort}).MissingSettings(); missing != "" {
+	if _, missing := workerspawn.MissingRuntimeSettings(req.Model, req.Effort); missing != "" {
 		return launchedChat{}, errors.New(missing)
 	}
 	switch req.Kind {

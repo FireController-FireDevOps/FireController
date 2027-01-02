@@ -19,7 +19,7 @@ FC="$PWD/bin/fc"
 admin() { "$FC" --profiles-file "$SETUP/admin/profiles.json" --profile admin "$@"; }
 mkdir -p "$SETUP/admin" "$SETUP/bin"
 admin profile create --server "$URL" --instance "$INSTANCE" --project none --worker none --credential-file "$DATA/bootstrap-admin.token"
-admin projects create --name "My project" --handle my-project --repository "$REPOSITORY" --worker agent-a --key create-my-project
+admin projects create --name "My project" --handle my-project --repository "$REPOSITORY" --worker agent-a --worker-type permanent --key create-my-project
 ```
 
 The profile says `none` because no project exists yet. The last command prints the project's `id` and the first agent's `worker_id`. Use that `id` to add a second agent, which prints its own `id`:

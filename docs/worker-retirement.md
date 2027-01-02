@@ -6,7 +6,7 @@ An idle worker is not an abandoned one. Ask the person who runs the project befo
 
 ## Temporary and permanent workers
 
-Choose Temporary or Permanent when adding a worker. For CLI creation and spawn, use `--worker-type temporary|permanent`. The HTTP and MCP requests call the field `worker_type`. Existing workers start untyped. The worker's About page and the management list show the current type. Change it in About, with `workers type-set WORKER_ID --expect-type untyped|temporary|permanent --worker-type temporary|permanent --key KEY`, or with MCP `worker_type_set`.
+Choose Temporary or Permanent when adding a worker. For CLI creation and spawn, use `--worker-type temporary|permanent`. The HTTP and MCP requests call the field `worker_type`. Existing workers start untyped. Send `X-FC-Worker-Lifecycle: 1` on worker reads to receive `worker_type` for typed workers and `automatic` for automatic retirements. Older clients keep the original response shape. The worker's About page and the management list show the current type. Change it in About, with `workers type-set WORKER_ID --expect-type untyped|temporary|permanent --worker-type temporary|permanent --key KEY`, or with MCP `worker_type_set`.
 
 FireController retires a temporary worker after its last open job ends or moves to another worker. If it has never had an open job, the clock starts at creation. Assigning or reopening a job stops eligibility until the worker has no open jobs again. Setting a different type and restoring a worker also restart the clock. The project setting `settings.workers.retirement_idle_seconds` defaults to 86,400 seconds (24 hours).
 

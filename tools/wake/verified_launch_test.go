@@ -387,6 +387,12 @@ func TestClaudeBackgroundConfirmationWithFailedExit(t *testing.T) {
 	if !errors.Is(err, errLaunchUnknown) || launchStarted(err) != nil {
 		t.Fatalf("contradictory result: %v", err)
 	}
+	// The host receives a runtime request after the worker has been created.
+	// It must reach the same fixture without a second worker type.
+	_, err = startWorkerChat(t.Context(), launchRequest{Kind: "claude", Model: "fixture-model", Effort: "high", Directory: dir, Name: "test", Permission: "default", Message: "test"})
+	if !errors.Is(err, errLaunchUnknown) || launchStarted(err) != nil {
+		t.Fatalf("host did not reach the runtime: %v", err)
+	}
 }
 
 func TestUnconfirmedRegistrationReportsValidFinish(t *testing.T) {

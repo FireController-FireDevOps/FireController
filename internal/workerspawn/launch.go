@@ -62,13 +62,22 @@ func (r Request) Valid() bool {
 // MissingSettings names the first launch setting a request left out, with the
 // message that asks for it.
 func (r Request) MissingSettings() (field, message string) {
-	switch {
-	case r.Model == "":
-		return "model", ModelRequired
-	case r.Effort == "":
-		return "effort", EffortRequired
-	case !workermodel.ValidType(r.WorkerType):
+	if field, missing := MissingRuntimeSettings(r.Model, r.Effort); missing != "" {
+		return field, missing
+	}
+	if !workermodel.ValidType(r.WorkerType) {
 		return "worker_type", workermodel.TypeRequired
+	}
+	return "", ""
+}
+
+// MissingRuntimeSettings also applies to a host opening a chat for an existing worker.
+func MissingRuntimeSettings(model, effort string) (field, message string) {
+	switch {
+	case model == "":
+		return "model", ModelRequired
+	case effort == "":
+		return "effort", EffortRequired
 	}
 	return "", ""
 }

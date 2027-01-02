@@ -102,6 +102,9 @@ func (a *api) workerRetirement(w http.ResponseWriter, r *http.Request) {
 		status.MessagesToForward, err = retirementItems(inbox.RetirementPendingMessages(ctx, tx, scope.ProjectID, status.WorkerID))
 		return err
 	})
+	if !readsWorkerLifecycle(r) {
+		status.Automatic = false
+	}
 	complete(w, status, err)
 }
 

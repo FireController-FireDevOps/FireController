@@ -97,7 +97,7 @@ A new project has no review execution configuration. Usually the answer to ["How
 With a manager's own `fc` profile, create the project:
 
 ```sh
-fc projects create --name NAME --repository OWNER/REPO --worker WORKER_NAME --watch-branch main --watch-branch develop --key KEY
+fc projects create --name NAME --repository OWNER/REPO --worker WORKER_NAME --worker-type permanent --watch-branch main --watch-branch develop --key KEY
 ```
 
 Then choose one credential path:

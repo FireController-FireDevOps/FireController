@@ -156,7 +156,7 @@ func (a *api) listManagedWorkers(w http.ResponseWriter, r *http.Request, scope c
 		values = values[:limit]
 		page["cursor"] = a.store.Cursor(scope, filter, values[limit-1].ID)
 	}
-	page["items"] = values
+	page["items"] = workerListForClient(r, values)
 	core.WriteJSON(w, 200, page)
 }
 

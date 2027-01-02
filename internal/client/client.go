@@ -492,6 +492,9 @@ func (c *Client) requestWithResponseBudgets(ctx context.Context, method string, 
 	if err != nil {
 		return validation()
 	}
+	if method == http.MethodGet && len(segments) >= 5 && segments[4] == "workers" {
+		r.Header.Set("X-FC-Worker-Lifecycle", "1")
+	}
 	if method == http.MethodGet && inboxOriginPath(segments) {
 		r.Header.Set("X-FC-Inbox-Origin", "controller-v1")
 	}

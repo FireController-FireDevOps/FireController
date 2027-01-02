@@ -512,7 +512,7 @@ func (a *api) listWorkers(w http.ResponseWriter, r *http.Request) {
 		Items   []workerValue `json:"items"`
 		Cursor  string        `json:"cursor,omitempty"`
 		HasMore bool          `json:"has_more"`
-	}{values, cursor, more})
+	}{workerListForClient(r, values), cursor, more})
 }
 
 func (a *api) worker(w http.ResponseWriter, r *http.Request) {
@@ -531,6 +531,9 @@ func (a *api) worker(w http.ResponseWriter, r *http.Request) {
 	})
 	if errors.Is(err, sql.ErrNoRows) {
 		err = core.Fail("not_found", "The worker is unavailable in this project.", 404)
+	}
+	if !readsWorkerLifecycle(r) {
+		value.WorkerType = ""
 	}
 	complete(w, value, err)
 }

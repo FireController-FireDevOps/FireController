@@ -39,7 +39,7 @@ Use `jobs status JOB_ID` / `job_status_read` for a routine compact progress chec
 
 ## Choosing a worker
 
-Before `worker_spawn`, choose a model and effort that suit the difficulty of the job. Read `health_computers_list` for the target host. Check each account’s percentage left, the age of the reading (`sampled`) and the reset times. Between equally suitable accounts, prefer more remaining usage or an earlier reset. The coordinator decides. Expected resets are estimates and never prove capacity. [Setting reset times](../../docs/computer-health.md#expected-resets).
+Set `worker_type` to `temporary` for a one-off worker or `permanent` for a standing worker when calling `worker_create` or `worker_spawn`. Before `worker_spawn`, choose a model and effort that suit the difficulty of the job. Read `health_computers_list` for the target host. Check each account’s percentage left, the age of the reading (`sampled`) and the reset times. Between equally suitable accounts, prefer more remaining usage or an earlier reset. The coordinator decides. Expected resets are estimates and never prove capacity. [Setting reset times](../../docs/computer-health.md#expected-resets).
 
 ## Keep one useful working record
 

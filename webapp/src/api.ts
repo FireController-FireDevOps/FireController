@@ -4639,6 +4639,7 @@ export class Api {
   protected readHeaders(path: string, instanceId?: string, worker?: string): Headers {
     const headers = this.headers(instanceId, worker);
     if (path === this.projectRoute('')) headers.set('X-FC-Project-Published', '1');
+    if (path.startsWith(this.projectRoute('workers'))) headers.set('X-FC-Worker-Lifecycle', '1');
     if (inboxOriginReadPath(path, this.projectRoute(''))) headers.set('X-FC-Inbox-Origin', 'controller-v1');
     if (path.startsWith(this.projectRoute('jobs/'))) {
       headers.set('X-FC-Job-Writers', '2');

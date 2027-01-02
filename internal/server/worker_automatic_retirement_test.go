@@ -37,7 +37,11 @@ func automaticFixture(t *testing.T, claim bool) autoRetirementFixture {
 
 func (a autoRetirementFixture) call(method, path, body string, want int) map[string]any {
 	a.t.Helper()
-	return require(a.t, request(a.handler, method, a.base+path, a.admin, core.NewID("test"), a.starter, body), want)
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Header.Set("X-FC-Worker-Lifecycle", "1")
+		a.handler.ServeHTTP(w, r)
+	})
+	return require(a.t, request(handler, method, a.base+path, a.admin, core.NewID("test"), a.starter, body), want)
 }
 
 func (a autoRetirementFixture) exec(query string, args ...any) {
@@ -222,5 +226,48 @@ func TestAutomaticRetirementFallsBackToCoordinator(t *testing.T) {
 	}
 	if moved := a.call("GET", "/notes/"+note, "", 200); moved["worker_id"] != a.starter {
 		t.Fatal("pending note did not move to coordinator", moved)
+	}
+}
+
+// Clients from the previous release reject unknown JSON fields.
+func TestWorkerLifecycleReadNegotiation(t *testing.T) {
+	a := automaticFixture(t, true)
+	legacy := func(path string) map[string]any {
+		return require(t, request(a.handler, "GET", a.base+path, a.admin, "", a.starter, ""), 200)
+	}
+	detail := "/workers/" + a.worker
+	if _, exists := legacy(detail)["worker_type"]; exists {
+		t.Error("unexpected worker_type in legacy detail")
+	}
+	if a.call("GET", detail, "", 200)["worker_type"] != "temporary" {
+		t.Error("worker type missing from current detail")
+	}
+	for _, path := range []string{"/workers", "/workers?view=management"} {
+		for _, item := range legacy(path)["items"].([]any) {
+			if _, exists := item.(map[string]any)["worker_type"]; exists {
+				t.Errorf("unexpected worker_type in legacy %s", path)
+			}
+		}
+		found := false
+		for _, item := range a.call("GET", path, "", 200)["items"].([]any) {
+			row := item.(map[string]any)
+			if row["id"] == a.worker && row["worker_type"] == "temporary" {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("worker type missing from %s", path)
+		}
+	}
+	if !a.retire() {
+		t.Fatal("fixture worker still active")
+	}
+	path := detail + "/retirement"
+	old := legacy(path)
+	if _, exists := old["automatic"]; exists || old["retired"] != true {
+		t.Error("legacy retirement shape changed")
+	}
+	if a.call("GET", path, "", 200)["automatic"] != true {
+		t.Error("automatic retirement missing from current response")
 	}
 }
