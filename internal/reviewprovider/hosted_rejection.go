@@ -91,6 +91,16 @@ func publicationChatLimitedWithHistory(snapshot HostedPublicationSnapshot, resul
 			if previous, ok := settled[comment.ID]; ok && exactPriorHostedRequest(comment, result.Trigger, posting, previous) {
 				continue
 			}
+			// Only the exact recovered trigger is excluded. Equal timestamps
+			// and older requests edited during or after the trigger window
+			// do not establish an unambiguous refusal of this trigger.
+			if comment.ID == result.Trigger.CommentID {
+				continue
+			}
+			if comment.CreatedAt.Equal(result.Trigger.CreatedAt) ||
+				comment.CreatedAt.Before(result.Trigger.CreatedAt) && !comment.UpdatedAt.Before(result.Trigger.CreatedAt) {
+				return false
+			}
 			at := comment.CreatedAt
 			if comment.CreatedAt.Before(result.Trigger.CreatedAt) {
 				// An earlier question may still explain a current refusal. Its
