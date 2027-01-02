@@ -1216,7 +1216,7 @@ func normalizePull(raw githubPull, expectedNumber int64) (Pull, error) {
 	closedAt := ""
 	if raw.ClosedAt != nil && raw.State == "closed" && !raw.Merged {
 		// Optional display and notice evidence: an unusable time is dropped.
-		if at, err := time.Parse(time.RFC3339Nano, *raw.ClosedAt); err == nil && !at.IsZero() && len(*raw.ClosedAt) <= 64 {
+		if at, err := time.Parse(time.RFC3339Nano, *raw.ClosedAt); err == nil && !at.IsZero() && len(*raw.ClosedAt) <= 64 && validProviderClosureOffset(*raw.ClosedAt) {
 			closedAt = *raw.ClosedAt
 		}
 	}
@@ -1400,6 +1400,20 @@ func validRepoPath(value string) bool {
 		}
 	}
 	return validPlainText(value, 1024)
+}
+
+// validProviderClosureOffset applies the RFC3339 numeric offset bounds to
+// fresh optional closure times after time.Parse has validated their syntax.
+// Retained historical timestamp parsing is intentionally unchanged.
+func validProviderClosureOffset(value string) bool {
+	if strings.HasSuffix(value, "Z") {
+		return true
+	}
+	if len(value) < 6 {
+		return false
+	}
+	zone := value[len(value)-6:]
+	return zone[1:3] <= "23" && zone[4:6] <= "59"
 }
 
 func parseTimestamp(value string) (time.Time, error) {
