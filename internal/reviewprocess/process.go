@@ -89,6 +89,12 @@ type Capture struct {
 	Interrupted bool
 }
 
+// interrupted preserves the raw evidence when a review cannot establish a clean completion.
+func (c Capture) interrupted() Capture {
+	c.Interrupted = c.Started
+	return c
+}
+
 type Runner struct {
 	manager         *reviewworkspace.Manager
 	executable      string
@@ -396,12 +402,14 @@ func (r *Runner) ReviewWithStart(ctx context.Context, workspace reviewworkspace.
 		return result.capture, processError("source_changed", false)
 	}
 	if err := r.manager.Verify(ctx, workspace); err != nil {
+		result.capture = result.capture.interrupted()
 		if ctx.Err() != nil {
 			return result.capture, processError("process_failed", result.capture.Started)
 		}
 		return result.capture, processError("source_changed", result.capture.Started)
 	}
 	if result.err != nil {
+		result.capture = result.capture.interrupted()
 		return result.capture, processError("process_failed", result.capture.Started)
 	}
 	return result.capture, nil
