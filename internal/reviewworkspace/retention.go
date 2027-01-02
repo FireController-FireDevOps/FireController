@@ -60,11 +60,14 @@ func (m *Manager) pruneSweepWithRename(ctx context.Context, disposable func(cont
 // A scan session is private to one pruning owner. Direct passes discard it;
 // the scheduled loop may continue a bounded page on its next pass.
 func (m *Manager) pruneSweepWithScan(ctx context.Context, disposable func(context.Context, string) (bool, error), rename func(*os.Root, string, string) error, scan *pruneScanSession) (removed int, localRefusal *checkoutRefusal, fatal error) {
-	defer func() { scan.finishPass(ctx, fatal) }()
-	if m.layout() != nil {
-		return 0, nil, errConfiguration
-	}
-	root, err := os.OpenRoot(filepath.Join(m.root, "workspaces"))
+	// A record-local eligibility error does not authorize cleanup of that
+	// record or maintenance of its cache. Retain a representative error
+	// across bounded pages, without resetting the independent scan position.
+	recordErr := scan.eligibilityRecordErr
+	defer func() {
+		fatal = scan.finishPassReport(ctx, fatal, recordErr)
+	}()
+	root, err := m.openOwnedCheckoutRoot()
 	if err != nil {
 		return 0, nil, err
 	}
@@ -72,7 +75,7 @@ func (m *Manager) pruneSweepWithScan(ctx context.Context, disposable func(contex
 	if err := scan.verifyRoot(root); err != nil {
 		return 0, nil, err
 	}
-	refusals := 0
+	refusals, recordErrors := 0, 0
 	earlier := maps.Clone(m.refused)
 	// refuse reports whether this sweep met its limit of refused checkouts.
 	refuse := func(id string, err error) bool {
@@ -120,7 +123,15 @@ func (m *Manager) pruneSweepWithScan(ctx context.Context, disposable func(contex
 			}
 			allowed, err := disposable(ctx, id)
 			if err != nil {
-				return removed, nil, err
+				if !scan.advanceRecordError(ctx, err) {
+					return removed, nil, err
+				}
+				recordErr = scan.eligibilityRecordErr
+				recordErrors++
+				if recordErrors == 16 {
+					return removed, localRefusal, nil
+				}
+				continue
 			}
 			scan.cursor.advanceCompletedNegative(allowed)
 			if err := ctx.Err(); err != nil {
