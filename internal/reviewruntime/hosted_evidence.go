@@ -145,17 +145,29 @@ func RetainHosted(ctx context.Context, captures *HostedCaptureStore, engine *rev
 	for _, batch := range publication.Batches {
 		metadata.ReviewIDs = append(metadata.ReviewIDs, batch.ID)
 	}
-	finishedAt := publication.FinishedAt
 	findings := inventory.Findings
-	// Architecture findings from CodeRabbit's other reviews of this same
-	// comparison are a bonus: they can never make the primary result fail.
+	primarySupplemental, proven := reviewprovider.ProveHostedSupplementalReviewSources(inventory, anchor.CandidateSHA, base, findings)
+	if !proven {
+		// A decoded non-batch item cannot silently disappear or supply authority
+		// from a review whose exact comparison remains unproven.
+		result.publicationFinished = !publication.FinishedAt.IsZero()
+		result.Reason = "comparison_unproven"
+		return result, nil
+	}
+	primarySupplementalMetadata, primaryFinishedAt := supplementalHostedMetadata(primarySupplemental, publication.FinishedAt)
+	metadata.SupplementalReviews = primarySupplementalMetadata
+	finishedAt := primaryFinishedAt
+	// Optional architecture rows must preserve the independently proven
+	// primary inventory and may never add unsupported source identities.
 	if attempt.State == "active" {
 		extra := reviewprovider.SameComparisonHostedArchitecture(inventory, anchor.CandidateSHA, base)
 		if len(extra.Findings) > 0 {
-			findings = append(append([]reviewprovider.HostedFinding{}, findings...), extra.Findings...)
-			metadata.ReviewIDs = append(metadata.ReviewIDs, extra.ReviewIDs...)
-			review.ReportedFindings = int64(len(findings))
-			finishedAt = extra.FinishedAt
+			combined := append(append([]reviewprovider.HostedFinding{}, findings...), extra.Findings...)
+			if proofs, ok := reviewprovider.ProveHostedSupplementalReviewSources(inventory, anchor.CandidateSHA, base, combined); ok {
+				findings = combined
+				metadata.SupplementalReviews, finishedAt = supplementalHostedMetadata(proofs, primaryFinishedAt)
+				review.ReportedFindings = int64(len(findings))
+			}
 		}
 	}
 	for _, finding := range findings {
@@ -184,8 +196,8 @@ func RetainHosted(ctx context.Context, captures *HostedCaptureStore, engine *rev
 		input.Review.Findings = input.Review.Findings[:len(inventory.Findings)]
 		input.Review.ReportedFindings = int64(len(inventory.Findings))
 		input.Hosted.Sources = input.Hosted.Sources[:len(inventory.Findings)]
-		input.Hosted.ReviewIDs = input.Hosted.ReviewIDs[:len(publication.Batches)]
-		input.FinishedAt = publication.FinishedAt.Format(time.RFC3339Nano)
+		input.Hosted.SupplementalReviews = primarySupplementalMetadata
+		input.FinishedAt = primaryFinishedAt.Format(time.RFC3339Nano)
 		canonical, err = json.Marshal(input)
 		if err != nil {
 			result.Reason = "evidence_unavailable"
@@ -343,4 +355,19 @@ func hostedProcessingCandidate(snapshot reviewprovider.HostedPublicationSnapshot
 		}
 	}
 	return false
+}
+
+func supplementalHostedMetadata(proofs []reviewprovider.HostedSupplementalReviewProof, finishedAt time.Time) ([]reviewexec.HostedSupplementalReviewMetadata, time.Time) {
+	var sources []reviewexec.HostedSupplementalReviewMetadata
+	for _, proof := range proofs {
+		sources = append(sources, reviewexec.HostedSupplementalReviewMetadata{
+			ReviewID: proof.ReviewID, HeadSHA: proof.HeadSHA, BaseSHA: proof.BaseSHA,
+			SubmittedAt: proof.SubmittedAt.UTC().Format(time.RFC3339Nano),
+			ActorID:     proof.ActorID, ActorKind: proof.ActorKind,
+		})
+		if proof.SubmittedAt.After(finishedAt) {
+			finishedAt = proof.SubmittedAt
+		}
+	}
+	return sources, finishedAt
 }
