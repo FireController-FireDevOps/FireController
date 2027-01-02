@@ -24,13 +24,16 @@ import json, os, sys, unittest
 def cases(suite):
     for test in suite:
         yield from cases(test) if isinstance(test, unittest.TestSuite) else [test]
-files = {}
+files, failed = {}, []
 loader = unittest.TestLoader()
 for test in cases(loader.discover(sys.argv[1], pattern='test_*.py')):
+    if isinstance(test, unittest.loader._FailedTest):
+        failed.append(test._testMethodName)
+        continue
     source = getattr(sys.modules[type(test).__module__], '__file__', '')
     files.setdefault(os.path.relpath(source), []).append(test.id().rpartition('.')[2])
 sys.stderr.writelines(loader.errors)
-json.dump(files, open(sys.argv[2], 'w'))
+json.dump({'files': files, 'failed': failed, 'unmatched': max(0, len(loader.errors) - len(failed))}, open(sys.argv[2], 'w'))
 """
 
 
@@ -54,8 +57,9 @@ def inventory(commit):
         found = json.loads(run("go", "run", GO_INVENTORY, cwd=root, input=json.dumps(go).encode())) if go else {}
 
         failed_collections = []
+        python_failures, python_successes = set(), set()
 
-        def collect(*command):
+        def collect(*command, python_folder=None):
             output.unlink(missing_ok=True)
             # Listers print import noise. Retain discovered names, but a failed
             # lister cannot establish a complete inventory even with an output file.
@@ -63,10 +67,31 @@ def inventory(commit):
             if result.returncode:
                 failed_collections.append(f"{Path(command[0]).name} test lister exited {result.returncode}")
             if output.exists():
-                found.update({path: names for path, names in json.loads(output.read_text()).items() if path in expected})
+                payload = json.loads(output.read_text())
+                if python_folder is not None:
+                    files = {path: names for path, names in payload["files"].items() if path in expected}
+                    failures = set()
+                    for name in payload["failed"]:
+                        path = os.path.normpath(os.path.join(python_folder, name.replace(".", os.sep) + ".py"))
+                        if path in expected:
+                            failures.add(path)
+                        else:
+                            failed_collections.append(f"Python discovery error in {python_folder}")
+                    if payload["unmatched"]:
+                        failed_collections.append(f"Python discovery error in {python_folder}")
+                    # An alternate package-root invocation can account for a
+                    # failed module import, but not an unexplained discovery
+                    # error or names from the failing invocation itself.
+                    python_failures.update(failures)
+                    if not result.returncode:
+                        python_successes.update(files.keys() - failures)
+                    found.update(files)
+                else:
+                    found.update({path: names for path, names in payload.items() if path in expected})
 
         for folder in sorted({os.path.dirname(path) or "." for path in expected if path.endswith(".py")}):
-            collect(sys.executable, "-c", PYTHON_INVENTORY, folder)
+            collect(sys.executable, "-c", PYTHON_INVENTORY, folder, python_folder=folder)
+        failed_collections.extend(f"Python discovery error for {path}" for path in python_failures - python_successes)
         if any(not path.endswith((".go", ".py")) for path in expected):
             for package in (root, root / "webapp"):
                 if (package / "package-lock.json").exists():

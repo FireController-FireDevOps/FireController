@@ -510,36 +510,61 @@ class ServerBundleTests(unittest.TestCase):
                           f'-profile-file "{root}/manager profiles.json" -profile "manager %%h"', unit)
 
     def test_manifest_describes_every_archive_and_leaves_nothing_else(self):
-        revision = "a" * 40
+        root = Path(__file__).resolve().parents[2]
+        revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True,
+                                           env=clients.git_repository_env()).strip()
+        real_run, real_check_output = subprocess.run, subprocess.check_output
         built = []
 
-        def package(binaries, platform, output, source, names, extra):
-            built.append((platform, source, names))
-            (Path(output) / f"firecontroller-{platform}.tar.gz").write_bytes(platform.encode())
-            (Path(output) / f"firecontroller-{platform}.tar.gz.sha256").touch()
-            return hashlib.sha256(platform.encode()).hexdigest()
+        def compile_client(command, **kwargs):
+            if command[:2] != ["/sdk/bin/go1.27.5", "build"]:
+                return real_run(command, **kwargs)
+            self.assertFalse(output.exists(), "published before all platforms were built")
+            binary = Path(command[command.index("-o") + 1])
+            target = kwargs["env"]["GOOS"] + "-" + kwargs["env"]["GOARCH"]
+            built.append((target, binary.name))
+            binary.write_text(f"{target}/{binary.name}", encoding="ascii")
+            return subprocess.CompletedProcess(command, 0)
 
-        with tempfile.TemporaryDirectory() as temp, patch.object(clients, "package", side_effect=package), \
-                patch.object(clients.subprocess, "run") as build:
+        def build_metadata(command, **kwargs):
+            if command[:3] != ["/sdk/bin/go1.27.5", "version", "-m"]:
+                return real_check_output(command, **kwargs)
+            target, _ = Path(command[3]).read_text(encoding="ascii").split("/")
+            system, machine = target.split("-")
+            return (f"\tbuild\tGOOS={system}\n\tbuild\tGOARCH={machine}\n"
+                    f"\tbuild\tvcs.revision={revision}\n\tbuild\tvcs.modified=false\n")
+
+        platforms = ("linux-arm64", "darwin-arm64")
+        names = ("fc", "fcmcp", "fc-wake")
+        with tempfile.TemporaryDirectory() as temp, \
+                patch.object(clients.subprocess, "run", side_effect=compile_client), \
+                patch.object(clients.subprocess, "check_output", side_effect=build_metadata), \
+                contextlib.redirect_stdout(io.StringIO()):
             output = Path(temp) / "out"
-            def compile_client(command, **kwargs):
-                self.assertEqual(command[0], "/sdk/bin/go1.27.5")
-                self.assertFalse(output.exists(), "published before all platforms were built")
-
-            build.side_effect = compile_client
             with patch.dict(os.environ, FC_BUNDLE_GO="/sdk/bin/go1.27.5"):
-                clients.build_server_bundles(revision, output, ["linux-arm64", "darwin-arm64"])
+                clients.build_server_bundles(revision, output, platforms)
             manifest = json.loads((output / "manifest.json").read_text())
             self.assertEqual({path.name for path in output.iterdir()}, {
                 "manifest.json", "firecontroller-linux-arm64.tar.gz", "firecontroller-darwin-arm64.tar.gz"})
+            expected_bundles = []
+            for platform in platforms:
+                artifact = output / f"firecontroller-{platform}.tar.gz"
+                body = artifact.read_bytes()
+                expected_bundles.append({"platform": platform, "sha256": hashlib.sha256(body).hexdigest(),
+                                         "bytes": len(body)})
+                with tarfile.open(artifact) as archive:
+                    self.assertTrue(archive.getmember("tools/wake/install.sh").isfile())
+                    self.assertEqual(archive.extractfile("tools/wake/install.sh").read(),
+                                     (root / "tools/wake/install.sh").read_bytes())
+                    for name in names:
+                        self.assertTrue(archive.getmember("bin/" + name).isfile())
+                        self.assertEqual(archive.extractfile("bin/" + name).read(),
+                                         f"{platform}/{name}".encode("ascii"))
+            self.assertEqual(manifest["source_revision"], revision)
+            self.assertEqual(manifest["bundles"], expected_bundles)
             with self.assertRaisesRegex(ValueError, "windows-amd64"):
                 clients.build_server_bundles(revision, Path(temp) / "windows", ["windows-amd64"])
-        self.assertEqual(manifest["source_revision"], revision)
-        self.assertEqual(manifest["bundles"], [
-            {"platform": name, "sha256": hashlib.sha256(name.encode()).hexdigest(), "bytes": len(name)}
-            for name in ("linux-arm64", "darwin-arm64")])
-        self.assertEqual(built, [(name, revision, ("fc", "fcmcp", "fc-wake")) for name in ("linux-arm64", "darwin-arm64")])
-        self.assertEqual([call.kwargs["env"]["GOOS"] for call in build.call_args_list], ["linux"] * 3 + ["darwin"] * 3)
+        self.assertEqual(built, [(platform, name) for platform in platforms for name in names])
 
 
 class AccountArchivePublicationTests(unittest.TestCase):

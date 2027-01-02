@@ -117,9 +117,44 @@ export function transferredBody(status, transfer, encoded, decoded) {
   return !transfer || transfer === 300 || status === 304 ? [0, 0] : [encoded, decoded];
 }
 
+// Report only a category count for failed API reads. Cancellation is
+// ambiguous in Chromium; it cannot be classified as a transport failure.
+function isTrafficTransportFailure(request, origin) {
+  try {
+    const url = new URL(request.url());
+    const error = request.failure()?.errorText;
+    return (
+      ['http:', 'https:'].includes(url.protocol) &&
+      url.origin === origin &&
+      !url.username &&
+      !url.password &&
+      url.pathname.startsWith('/api/') &&
+      !url.pathname.endsWith('/stream') &&
+      request.method() === 'GET' &&
+      typeof error === 'string' &&
+      error.length > 0 &&
+      error !== 'net::ERR_ABORTED'
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function trafficTransportFailures(page, origin) {
+  let count = 0;
+  page.on('requestfailed', (request) => {
+    if (isTrafficTransportFailure(request, origin)) count++;
+  });
+  return () => {
+    const failures = count;
+    count = 0;
+    return failures;
+  };
+}
+
 // Navigation/resource timing gives compressed body bytes, independent of
 // HTTP version. A cache hit has a decoded size but transfers no response body.
-async function meter(page, pageName) {
+async function meter(page, pageName, origin) {
   const cdp = await page.context().newCDPSession(page);
   await cdp.send('Network.enable');
   if (phone) await slowPhone(page, cdp, pageName);
@@ -177,6 +212,7 @@ async function meter(page, pageName) {
   });
   page.on('requestfinished', (request) => pending.delete(request));
   page.on('requestfailed', (request) => pending.delete(request));
+  const takeTransportFailures = trafficTransportFailures(page, origin);
   return async (name, visit) => {
     for (let i = 0; pending.size && i < 100; ++i) await page.waitForTimeout(50);
     need(!pending.size);
@@ -269,7 +305,7 @@ async function meter(page, pageName) {
       timing = { usefulMS, timeline };
     }
     await Promise.all(analyses.splice(0));
-    console.log(JSON.stringify({ name, visit, groups, routes, fields, errors, timing }));
+    console.log(JSON.stringify({ name, visit, groups, routes, fields, errors, transportFailures: takeTransportFailures(), timing }));
     for (const field of Object.keys(fields)) delete fields[field];
     if (local && process.env.FC_TRAFFIC_PICTURES && (visit === 'first' || visit === 'open')) {
       await page.screenshot({ path: process.env.FC_TRAFFIC_PICTURES + '/' + name + '.png' });
@@ -388,7 +424,7 @@ async function measure(browser, { origin, project, cookie, binding, observe }, a
     if (afterDeploy) await warmPreviousBuild(context, url);
     const page = await context.newPage();
     page.setDefaultTimeout(15000);
-    return { page, record: await meter(page, name) };
+    return { page, record: await meter(page, name, origin) };
   };
   const rounds = async (page, record, visit) => {
     // A read-only fixture cannot open an editor. Older builds omit it altogether.

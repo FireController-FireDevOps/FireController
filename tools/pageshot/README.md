@@ -99,6 +99,10 @@ counts are connections opened and payload bytes seen by Chromium, measured
 separately from completed reads. Missing categories mean zero. Fields are
 sums of serialized values for selected keys across the page, excluding key
 names. These overlap the totals. Check the errors array before using a row.
+The separate `transportFailures` count reports same-origin API reads that
+failed before a usable response. It excludes streams and ambiguous browser
+cancellations, and emits no request paths or browser error strings. This is
+additional measurement information, not a readiness or trial decision.
 
 First visits use fresh contexts with a session cookie, return visits reload
 in place and navigation uses one running tab. To resume cold and return reads
