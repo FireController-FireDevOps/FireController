@@ -810,6 +810,7 @@ g.launch("batch", pathlib.Path(sys.argv[2]), pathlib.Path(sys.argv[3]), sys.argv
         live = {"spec": {"template": {"metadata": {"annotations": {"firecontroller.dev/source-commit": NEW}},
                                       "spec": {"containers": [{"name": "controller", "image": new_image}]}}}}
         with patch.object(h, "fence_deployment", return_value=live), patch.object(h, "verify"), \
+                patch.object(h, "verify_pending_assets"), \
                 patch.object(h, "resume_admission"), patch.object(h, "log"):
             self.assertEqual(h._settle_pending_rollout_locked(self.selector, self.releases), "candidate")
         self.assertEqual(self._record(), g.make_record(new, old))
