@@ -200,13 +200,18 @@ func (m *Manager) keepRecentPins(ctx context.Context, cache, gitDir string, pins
 	directory := filepath.Join(cache, filepath.FromSlash(recentPinRefs))
 	now := time.Now()
 	for _, sha := range pins {
-		if _, err := m.fetchOutput(ctx, cache, "", gitDir, "update-ref", recentPinRefs+sha, sha); err != nil {
+		if ctx.Err() != nil {
 			return
+		}
+		if _, err := m.fetchOutput(ctx, cache, "", gitDir, "update-ref", recentPinRefs+sha, sha); err != nil {
+			continue
 		}
 		// An unchanged ref is not rewritten, so mark this use explicitly.
-		if err := os.Chtimes(filepath.Join(directory, sha), now, now); err != nil {
-			return
-		}
+		// A failed refresh must not prevent pruning other older pins.
+		_ = os.Chtimes(filepath.Join(directory, sha), now, now)
+	}
+	if ctx.Err() != nil {
+		return
 	}
 	entries, err := os.ReadDir(directory)
 	if err != nil {
@@ -226,7 +231,14 @@ func (m *Manager) keepRecentPins(ctx context.Context, cache, gitDir string, pins
 			kept = append(kept, pin{entry.Name(), info.ModTime()})
 		}
 	}
-	sort.Slice(kept, func(i, j int) bool { return kept[i].used.After(kept[j].used) })
+	sort.Slice(kept, func(i, j int) bool {
+		// Preserve the current comparison even if updating its ref or timestamp failed.
+		left, right := slices.Contains(pins, kept[i].name), slices.Contains(pins, kept[j].name)
+		if left != right {
+			return left
+		}
+		return kept[i].used.After(kept[j].used)
+	})
 	for i := recentPinLimit; i < len(kept); i++ {
 		if _, err := m.fetchOutput(ctx, cache, "", gitDir, "update-ref", "-d", recentPinRefs+kept[i].name); err != nil {
 			return
