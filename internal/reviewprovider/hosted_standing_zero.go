@@ -58,8 +58,12 @@ func standingZeroClaim(line string) bool {
 
 var standingRootRiskLabel = regexp.MustCompile("^\\*\\*Merge Risk:\\*\\* \\*\\*(?:🔵 Low|⚪ Minimal|🟡 Moderate|Low|Minimal|Moderate)\\*\\* · up to `([a-f0-9]{5}|[a-f0-9]{40})`$")
 
+var standingAssessedCommit = regexp.MustCompile("^Assessed commit \x60([a-f0-9]{12})\x60[.]$")
+
 type standingRiskParser struct {
 	root             bool
+	detailedLabel    bool
+	assessedCommit   string
 	phase            int
 	prefix, coverage string
 	complete         bool
@@ -91,7 +95,7 @@ func (p *standingRiskParser) line(line string, stack []string) (handled, ok bool
 		return true, true
 	}
 	if line == "<!-- final_review_risk_start -->" {
-		if p.phase != 4 || ancestry != "details/dl/dd" || p.complete {
+		if p.detailedLabel || p.phase != 4 || ancestry != "details/dl/dd" || p.complete {
 			return false, false
 		}
 		p.phase = 5
@@ -116,6 +120,8 @@ func (p *standingRiskParser) line(line string, stack []string) (handled, ok bool
 		label := standingRiskLabel.FindStringSubmatch(line)
 		if ancestry == "details" && label != nil {
 			p.prefix, p.phase, p.assessedOnly = label[1], 2, label[2] != ""
+		} else if ancestry == "details" && line == "<summary><strong>Risk details</strong></summary>" {
+			p.detailedLabel, p.phase = true, 2
 		} else {
 			p.phase = 0
 		}
@@ -135,6 +141,12 @@ func (p *standingRiskParser) line(line string, stack []string) (handled, ok bool
 		if ancestry == "details/dl/dd" && line == "<br>" && !p.bodyBreak {
 			p.bodyBreak = true
 			return true, true
+		}
+		if p.detailedLabel && ancestry == "details/dl/dd" && p.bodyBreak && p.assessedCommit == "" {
+			if assessed := standingAssessedCommit.FindStringSubmatch(line); assessed != nil {
+				p.assessedCommit = assessed[1]
+				return true, true
+			}
 		}
 		p.phase = 0
 	case 5, 6:
@@ -159,6 +171,7 @@ func (p *standingRiskParser) line(line string, stack []string) (handled, ok bool
 	}
 	if !p.root && ancestry == "" && line == "<details>" {
 		p.phase, p.prefix, p.bodyBreak, p.assessedOnly = 1, "", false, false
+		p.detailedLabel, p.assessedCommit = false, ""
 	}
 	return false, true
 }
@@ -424,6 +437,26 @@ func standingSections(body string, historical *standingHistoricalParser, want st
 			}
 		}
 		if !comment && !pre && !inRecent {
+			// A newer observed presentation puts the existing complete label
+			// inside one explicit root Risk details panel. Require the panel,
+			// its assessed-commit line, the full label and contiguous coverage
+			// to agree; this adds no alternative evidence or hidden grammar.
+			if line == "<!-- final_review_risk_start -->" && risk.detailedLabel {
+				if risk.complete || risk.phase != 4 || !risk.bodyBreak || risk.assessedCommit == "" ||
+					strings.Join(stack, "/") != "details/dl/dd" || index+4 >= len(lines) ||
+					lines[index+1] != "<!-- final_review_risk_label" || lines[index+3] != "-->" {
+					return nil, "", false, false
+				}
+				label := standingRootRiskLabel.FindStringSubmatch(lines[index+2])
+				proof := standingCoverage.FindStringSubmatch(lines[index+4])
+				if label == nil || len(label[1]) != 40 || !strings.HasPrefix(label[1], risk.assessedCommit) ||
+					proof == nil || proof[1] != label[1] || proof[2] != label[1] || proof[3] != "" {
+					return nil, "", false, false
+				}
+				risk.prefix, risk.phase = label[1], 5
+				index += 3
+				continue
+			}
 			handled, valid := risk.line(line, stack)
 			if !valid {
 				return nil, "", false, false

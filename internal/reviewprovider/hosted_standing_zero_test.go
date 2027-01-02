@@ -1183,6 +1183,23 @@ func TestHostedStandingRootRiskCoverage(t *testing.T) {
 	}
 }
 
+// The observed provider presentation places the same full label and coverage
+// in a single explicitly named root panel. Use the ordinary synthetic parser
+// fixture, not a retained publication or provider receipt.
+func TestHostedStandingRiskDetailsCoverage(t *testing.T) {
+	head, base := strings.Repeat("c", 40), strings.Repeat("b", 40)
+	before, root := standingTestRootBody(head, base)
+	root = strings.Replace(root, "up to `"+head[:5]+"`", "up to `"+head+"`", 1)
+	details := before + "<details>\n<summary><strong>Risk details</strong></summary>\n<dl>\n<dd>\n<br>\n\nAssessed commit `" + head[:12] + "`.\n\n" + root + "\n\n</dd>\n</dl>\n</details>"
+	if got, ok := parseStandingZero(details); !ok || got.HeadSHA != head || got.BaseSHA != base || got.ProviderRunID != standingTestRun {
+		t.Fatal("explicit risk details presentation not read")
+	}
+	// An inconsistent visible assessed commit must not be retained.
+	if _, ok := parseStandingZero(strings.Replace(details, "Assessed commit `"+head[:12]+"`", "Assessed commit `"+base[:12]+"`", 1)); ok {
+		t.Fatal("inconsistent assessed commit retained")
+	}
+}
+
 func TestHostedStandingZeroRequiresPromisedArchitectureFindings(t *testing.T) {
 	body := standingTestBody(strings.Repeat("a", 40), strings.Repeat("b", 40))
 	body = strings.Replace(body, "No actionable comments were generated in the recent review. 🎉", "", 1)
