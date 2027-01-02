@@ -164,7 +164,8 @@ func assessRequiredCIWithPolicy(authority RequiredCheckAuthority, inventory CIRe
 		result.Reason = "ci_inventory_unproven"
 		return result, nil
 	}
-	if !strings.EqualFold(actions.Repository, inventory.Repository) || actions.HeadSHA != inventory.HeadSHA {
+	if !strings.EqualFold(actions.Repository, inventory.Repository) || actions.HeadSHA != inventory.HeadSHA ||
+		!actions.validComparisonUncertainty() {
 		return bad()
 	}
 	latest, err := LatestActionsRuns(actions)
@@ -197,6 +198,36 @@ func assessRequiredCIWithPolicy(authority RequiredCheckAuthority, inventory CIRe
 		result.Checks = append(result.Checks, entry)
 		if ciAssessmentRank(entry.State) > ciAssessmentRank(result.State) {
 			result.State, result.Reason = entry.State, "ci_required_checks_"+entry.State
+		}
+	}
+	// An affected comparison cannot supply a positive required entry.
+	// Bind the hold to native workflow evidence for this exact context/App;
+	// unrelated checks and definite non-passing outcomes remain unchanged.
+	for i := range result.Checks {
+		entry := &result.Checks[i]
+		if entry.State != "satisfied" {
+			continue
+		}
+		for _, check := range facts.checks[entry.Context] {
+			if entry.AppID != 0 && check.AppID != entry.AppID {
+				continue
+			}
+			run, known := facts.suites[check.SuiteID]
+			if !known {
+				continue
+			}
+			for _, hold := range actions.ComparisonUncertainty {
+				if hold.affectsWorkflow(actions.RepositoryID, actions.Repository, actions.HeadSHA, run.WorkflowID) {
+					entry.State, entry.Reason = "unproven", "ci_comparison_origin_unproven"
+					if ciAssessmentRank(entry.State) > ciAssessmentRank(result.State) {
+						result.State, result.Reason = "unproven", "ci_required_checks_unproven"
+					}
+					break
+				}
+			}
+			if entry.State != "satisfied" {
+				break
+			}
 		}
 	}
 	if !retainedCrossRun && (result.State == "satisfied" || result.State == "unproven") {

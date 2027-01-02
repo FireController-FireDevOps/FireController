@@ -2,14 +2,13 @@ package reviewprovider
 
 import (
 	"context"
-	"slices"
+	"net/http"
 	"strconv"
 	"strings"
 )
 
-// GitHub can rewrite pull_requests[].base.sha on old runs when the PR moves.
-// The workflow's event title stays fixed. Keep only a complete comparison
-// suffix for this head, never the title or an inferred PR association.
+// A display comparison stamp is diagnostic only; it is not trusted
+// run-owned comparison evidence.
 type runComparison struct {
 	pull int64
 	base string
@@ -32,9 +31,8 @@ func eventComparison(raw githubActionsRun) runComparison {
 	return runComparison{n, base}
 }
 
-// ActionsRunsForComparison scopes only competing PR runs. An old run alone
-// still follows the branch policy. Untagged runs and other events continue
-// to compete normally, including newer skipped and pending suites.
+// ActionsRunsForComparison retains native run evidence and records scoped
+// comparison uncertainty instead of discarding competing runs.
 func (g *GitHub) ActionsRunsForComparison(ctx context.Context, target CITarget, sha string) (ActionsHeadInventory, error) {
 	in, err := g.ActionsRunsForHead(ctx, target.Repository, target.RepositoryID, sha)
 	if err != nil || sha != target.HeadSHA {
@@ -43,57 +41,21 @@ func (g *GitHub) ActionsRunsForComparison(ctx context.Context, target CITarget, 
 	return in.forComparison(target)
 }
 
-func (in ActionsHeadInventory) forComparison(target CITarget) (ActionsHeadInventory, error) {
-	matching := map[int64]bool{}
-	for _, r := range in.Runs {
-		if r.comparison.pull != 0 && r.comparison == (runComparison{target.PullNumber, target.BaseSHA}) {
-			matching[r.WorkflowID] = true
-		}
-	}
-	if len(matching) == 0 {
-		return in, nil
-	}
-	excluded := map[int64]int64{}
-	for _, r := range in.Runs {
-		if matching[r.WorkflowID] && r.comparison.pull == target.PullNumber && r.comparison.base != target.BaseSHA {
-			excluded[r.CheckSuiteID] = r.WorkflowID
-		}
-	}
-	if len(excluded) == 0 {
-		return in, nil
-	}
-	// Validate the full inventory before excluding any suite, notably duplicate IDs.
+func (in ActionsHeadInventory) forComparison(_ CITarget) (ActionsHeadInventory, error) {
+	// Retain all native runs. Display metadata cannot prove that another
+	// run belongs to a different comparison and therefore may be discarded.
 	if _, err := LatestActionsRuns(in); err != nil {
 		return ActionsHeadInventory{}, err
 	}
-	in.otherBaseSuites = excluded
-	in.Runs = slices.DeleteFunc(slices.Clone(in.Runs), func(r ActionsHeadRun) bool { return excluded[r.CheckSuiteID] != 0 })
+	uncertainty, ok := comparisonUncertaintyForInventory(in)
+	if !ok {
+		return ActionsHeadInventory{}, invalidResponse(false, http.StatusOK)
+	}
+	in.ComparisonUncertainty = uncertainty
 	return in, nil
 }
 
-// Remove a superseded check only if the same workflow, App and context are
-// still represented. Otherwise keep the orphan check unproven, so a commit
-// status alone cannot fill a missing gate. Never edit a shared cohort read.
 func (in ActionsHeadInventory) comparisonResults(results CIResultInventory) CIResultInventory {
-	if len(in.otherBaseSuites) == 0 {
-		return results
-	}
-	type key struct {
-		workflow, app int64
-		name          string
-	}
-	workflows := map[int64]int64{}
-	for _, r := range in.Runs {
-		workflows[r.CheckSuiteID] = r.WorkflowID
-	}
-	kept := map[key]bool{}
-	for _, c := range results.Checks {
-		if w := workflows[c.SuiteID]; w != 0 && !c.NameDisplayOnly {
-			kept[key{w, c.AppID, c.Name}] = true
-		}
-	}
-	results.Checks = slices.DeleteFunc(slices.Clone(results.Checks), func(c CICheckRun) bool {
-		return !c.NameDisplayOnly && kept[key{in.otherBaseSuites[c.SuiteID], c.AppID, c.Name}]
-	})
+	// Comparison ambiguity is a scoped hold, never evidence removal.
 	return results
 }
