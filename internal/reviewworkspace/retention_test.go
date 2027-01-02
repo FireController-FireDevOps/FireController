@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-func TestPruneRetiresOnlyAuthorizedCheckoutsAndResumesInterruptedDeletion(t *testing.T) {
+func TestPruneKeepsAuthorizedCheckoutUntilCancellationClears(t *testing.T) {
 	t.Run("ordinary checkout", func(t *testing.T) { testPruneRetiresOnlyAuthorizedCheckouts(t, false) })
 	t.Run("preserves symlink target", func(t *testing.T) { testPruneRetiresOnlyAuthorizedCheckouts(t, true) })
 }
@@ -47,8 +47,11 @@ func testPruneRetiresOnlyAuthorizedCheckouts(t *testing.T, withSymlink bool) {
 	if err == nil || n != 0 {
 		t.Fatal("interruption not observed", n, err)
 	}
-	if _, err = os.Stat(filepath.Join(f.root, "workspaces", ".retired-"+id)); err != nil {
-		t.Fatal("cleanup not recoverable", err)
+	if _, err = os.Stat(filepath.Join(f.root, "workspaces", id)); err != nil {
+		t.Fatal("checkout must remain after cancellation before retirement", err)
+	}
+	if _, err = os.Lstat(filepath.Join(f.root, "workspaces", ".retired-"+id)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("checkout retired despite cancellation", err)
 	}
 	n, err = f.manager.Prune(t.Context(), func(_ context.Context, got string) (bool, error) { return got == id, nil })
 	if err != nil || n != 1 {
