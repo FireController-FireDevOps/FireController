@@ -119,6 +119,7 @@ describe('Deferred findings continuation error', () => {
     fixture.query.error = new ApiError('store_unavailable', 'later', 503);
     const html = renderToStaticMarkup(<ReviewDeferredFindings />);
     expect(html).toContain('Deferred findings could not be loaded');
+    expect(html).toContain('data-fc-read-error="true"');
     expect(html).not.toContain('Retry loading deferred findings');
   });
 

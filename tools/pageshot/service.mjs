@@ -108,6 +108,7 @@ async function take(request, response) {
   cancelIdleClose();
   if (response.destroyed) return;
   if (starting || retiring) return answer(response, 502, { error: 'capture_failed' });
+  const scrollTo = request.scroll_to?.trim() ?? '';
   let timer;
   let over = false;
   // This clock starts before browser startup, not after it. Leave a small
@@ -144,7 +145,7 @@ async function take(request, response) {
       target: request.path,
       requireRequestedRoute: true,
       size: request.size,
-      scrollTo: request.scroll_to,
+      scrollTo,
       scale: request.size === 'phone' ? 2 : 1,
       cookie: { name: request.cookie_name, value: request.cookie_value },
       binding: {version:1, projectID:request.project_id, instanceID:request.instance_id, sessionID:request.session_id, expiresAt:request.expires_at, selectedworkerID:request.worker_id},
@@ -162,7 +163,7 @@ async function take(request, response) {
     answer(response, 200, {
       state: state === 'ready' ? 'ready' : 'still_loading',
       page_height,
-      ...(request.scroll_to ? { scrolled_to, section_found } : {}),
+      ...(scrollTo ? { scrolled_to, section_found } : {}),
       cut_off,
       failed_requests,
       text: words,
