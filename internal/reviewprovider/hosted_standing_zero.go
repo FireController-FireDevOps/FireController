@@ -468,6 +468,16 @@ func standingSections(body string, historical *standingHistoricalParser, want st
 				index += 3
 				continue
 			}
+			// Use the scanner's visible line to reject competing declarations;
+			// only the original, exact line can establish a supported proof.
+			if risk.detailedLabel && risk.phase >= 4 && risk.phase <= 6 && trimmed != line {
+				if strings.HasPrefix(trimmed, "Assessed commit ") ||
+					strings.HasPrefix(trimmed, "**Merge Risk:**") ||
+					strings.HasPrefix(trimmed, "<summary><strong>Merge Risk:") ||
+					strings.HasPrefix(trimmed, "<!-- final_review_risk_coverage:") {
+					return nil, "", false, false
+				}
+			}
 			handled, valid := risk.line(line, stack)
 			if !valid {
 				return nil, "", false, false
