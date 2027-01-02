@@ -258,22 +258,26 @@ func removeRetiredChildren(ctx context.Context, root *os.Root, path string) erro
 	}
 }
 
-func (m *Manager) runPrunePass(pass context.Context, disposable func(context.Context, string) (bool, error), maintenance func(context.Context) error, rename func(*os.Root, string, string) error) error {
+// runPrunePass returns the error to report and whether independent cache
+// maintenance may proceed. The explicit outcome preserves sweep provenance;
+// an error returned by the eligibility callback is never a local refusal.
+func (m *Manager) runPrunePass(pass context.Context, disposable func(context.Context, string) (bool, error), maintenance func(context.Context) error, rename func(*os.Root, string, string) error) (error, bool) {
 	_, local, fatal := m.pruneSweepWithRename(pass, disposable, rename)
 	if fatal != nil {
-		return fatal
+		return fatal, false
 	}
 	var maintenanceErr error
 	if pass.Err() == nil && maintenance != nil {
 		maintenanceErr = maintenance(pass)
 	}
+	cacheAllowed := pass.Err() == nil && maintenanceErr == nil
 	if local == nil {
-		return maintenanceErr
+		return maintenanceErr, cacheAllowed
 	}
 	if maintenanceErr == nil {
-		return local
+		return local, cacheAllowed
 	}
-	return errors.Join(local, maintenanceErr)
+	return errors.Join(local, maintenanceErr), false
 }
 
 // StartPruning owns one maintenance loop independent of review result polling.
@@ -298,14 +302,13 @@ func (m *Manager) StartPruningWithMaintenance(ctx context.Context, disposable fu
 		var cachesChecked time.Time
 		for ctx.Err() == nil {
 			pass, cancel := context.WithTimeout(ctx, 20*time.Second)
-			err := m.runPrunePass(pass, disposable, maintenance, (*os.Root).Rename)
+			err, cacheAllowed := m.runPrunePass(pass, disposable, maintenance, (*os.Root).Rename)
 			cancel()
 			// Cache repacks get their own budget and run at most hourly. A check
 			// that met live work is repeated on the next pass, so a busy day
 			// cannot keep missing the quiet minutes.
 			// A checkout that cannot be removed says nothing about the caches.
-			_, refusedOnly := err.(*checkoutRefusal)
-			if now := time.Now(); (err == nil || refusedOnly) && ctx.Err() == nil && now.Sub(cachesChecked) >= cacheCheckInterval {
+			if now := time.Now(); cacheAllowed && ctx.Err() == nil && now.Sub(cachesChecked) >= cacheCheckInterval {
 				span, cancelSpan := context.WithTimeout(ctx, cacheMaintenanceSpan)
 				_, cacheErr := m.MaintainCaches(span, now)
 				cancelSpan()
