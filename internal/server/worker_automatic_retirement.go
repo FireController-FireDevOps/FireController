@@ -48,8 +48,19 @@ type temporaryCandidate struct {
 	retirementClaim
 }
 
+// A host registers a chat before sending its first prompt. Until both
+// launch and startup are confirmed, even an empty turn list is ambiguous.
 const retirementClaimJoin = ` JOIN worker_wake_locations l ON l.project_id=p.project_id AND l.worker_id=p.worker_id
- JOIN worker_host_wake_claims h ON h.project_id=p.project_id AND h.worker_id=p.worker_id `
+ JOIN worker_host_wake_claims h ON h.project_id=p.project_id AND h.worker_id=p.worker_id
+ LEFT JOIN worker_launches launch ON launch.project_id=p.project_id AND launch.worker_id=p.worker_id `
+
+const confirmedRetirementChat = `l.kind='codex' AND l.host=? COLLATE NOCASE
+ AND ((launch.id IS NULL AND l.actor_worker_id=p.worker_id)
+ OR (launch.state='started' AND (l.actor_worker_id=p.worker_id OR
+ (launch.kind=l.kind AND launch.host=lower(l.host) AND launch.chat_id=l.target
+ AND launch.instance_id=(SELECT value FROM metadata WHERE key='instance_id')))
+ AND EXISTS(SELECT 1 FROM worker_startup_receipts s WHERE s.project_id=p.project_id
+ AND s.launch_id=launch.id AND s.received_unix>0)))`
 
 func retirementCutoff(ctx context.Context, tx *sql.Tx, project string, now time.Time) (int64, error) {
 	setting, err := opvars.ReadSetting(ctx, tx, project, settingsmodel.WorkerRetirementIdle)
@@ -90,7 +101,7 @@ func (a *api) temporaryWorkerCandidates(w http.ResponseWriter, r *http.Request) 
 			return err
 		}
 		rows, err := tx.QueryContext(ctx, `SELECT p.worker_id,l.host,l.target,h.generation FROM worker_lifecycles p`+retirementClaimJoin+
-			`WHERE p.project_id=? AND p.worker_id>? AND p.idle_since<=? AND l.kind='codex' AND l.host=? COLLATE NOCASE AND `+eligibleTemporaryWorker+
+			`WHERE p.project_id=? AND p.worker_id>? AND p.idle_since<=? AND `+confirmedRetirementChat+` AND `+eligibleTemporaryWorker+
 			` ORDER BY p.worker_id LIMIT ?`, scope.ProjectID, after, cutoff, host, limit+1)
 		if err != nil {
 			return err
@@ -157,7 +168,7 @@ func tryAutomaticRetirement(ctx context.Context, tx *sql.Tx, project, worker str
 	join, condition := "", noWorkerChat
 	args := []any{project, worker, cutoff}
 	if claim != nil {
-		join, condition = retirementClaimJoin, `l.kind='codex' AND l.host=? COLLATE NOCASE AND l.target=? AND h.generation=?`
+		join, condition = retirementClaimJoin, confirmedRetirementChat+` AND l.target=? AND h.generation=?`
 		args = append(args, claim.Host, claim.Target, claim.Generation)
 	}
 	var starter string

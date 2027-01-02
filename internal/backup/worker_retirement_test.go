@@ -22,6 +22,10 @@ func retirementBackupFixture(t *testing.T) (*restoreFixture, string) {
 
 func TestWorkerRetirementBackupPreservesIdentityAndRetirement(t *testing.T) {
 	f, worker := retirementBackupFixture(t)
+	if _, err := f.store.DB().Exec(`INSERT INTO worker_lifecycles(project_id,worker_id,worker_type,idle_since,started_by,had_chat)
+		VALUES(?,?,'temporary',123,?,1)`, f.project, worker, f.worker); err != nil {
+		t.Fatal(err)
+	}
 	bundle := restoreBundle(t, f)
 	if _, err := Inspect(t.Context(), bundle.Path); err != nil {
 		t.Fatal(err)
@@ -41,6 +45,13 @@ func TestWorkerRetirementBackupPreservesIdentityAndRetirement(t *testing.T) {
 	}
 	if err := db.QueryRow(`SELECT value FROM metadata WHERE key='schema:worker_retirements'`).Scan(&version); err != nil || version != "1" || name != "Retired worker" || at != "2026-11-01T00:00:00Z" || actor != "principal-backup-proof" {
 		t.Fatal(name, at, actor, version, err)
+	}
+	var workerType, starter string
+	var idleSince int64
+	var hadChat bool
+	if err := db.QueryRow(`SELECT worker_type,idle_since,started_by,had_chat FROM worker_lifecycles
+		WHERE project_id=? AND worker_id=?`, f.project, worker).Scan(&workerType, &idleSince, &starter, &hadChat); err != nil || workerType != "temporary" || idleSince != 123 || starter != f.worker || !hadChat {
+		t.Fatal("restored worker lifecycle", workerType, idleSince, starter, hadChat, err)
 	}
 }
 

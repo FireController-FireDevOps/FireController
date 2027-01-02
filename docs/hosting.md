@@ -202,7 +202,7 @@ A valid large retained history can exceed the default. After diagnosing the fail
 
 A step must stay small enough for that budget on the largest supported history: schema changes and small fixed-size updates only. Filling derived data for existing rows belongs in an [online backfill](#online-backfills), never in the step.
 
-Temporary worker retirement adds an empty lifecycle table and triggers at startup. The SQLite baseline remains version 7 and existing workers keep their untyped state. If reverting to a binary that predates the new table, use the validated pre-upgrade database copy for backup-source compatibility.
+Temporary worker retirement adds an empty lifecycle table and triggers at startup. The SQLite baseline remains version 7 and existing workers keep their untyped state. Keep the verified pre-upgrade copy as a recovery point. It cannot recover later writes. Preserve the latest database and use a matching daemon and backup reader for recovery or a forward fix. Older backup readers reject the new table even at version 7. Upgrade the CLI, reconnect persistent MCP clients and reload open browser tabs before creating or spawning workers.
 
 ### Online backfills
 

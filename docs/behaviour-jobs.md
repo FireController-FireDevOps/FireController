@@ -114,7 +114,7 @@
 
 - **Rule.** Creating or spawning a worker requires an explicit temporary or permanent type. Temporary workers retire and their eligible local Codex chats archive after the project's idle period without an open job. The [retirement policy](worker-retirement.md#temporary-and-permanent-workers) defines the guards, forwarding and restore clock.
 - **Origin.** The user, 2 Jan 2027.
-- **Pinned by.** `TestWorkerTypeRequiredAndManaged`, `TestAutomaticRetirementGuards`, `TestTemporaryWorkerClockFollowsJobAssignmentAndCompletion`, `TestAutomaticRetirementForwardsWorkAndRestartsClockOnRestore` and `TestAutomaticRetirementRequiresIdleCodexTurn`.
+- **Pinned by.** `TestWorkerTypeRequiredAndManaged`, `TestWorkerLifecycleReadNegotiation`, `TestAutomaticRetirementWaitsForLaunchConfirmation`, `TestAutomaticRetirementGuards`, `TestTemporaryWorkerClockFollowsJobAssignmentAndCompletion`, `TestAutomaticRetirementForwardsWorkAndRestartsClockOnRestore` and `TestAutomaticRetirementRequiresIdleCodexTurn`.
 
 ## B65 Spawning a worker always names its model and effort
 

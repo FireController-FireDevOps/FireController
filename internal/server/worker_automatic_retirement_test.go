@@ -271,3 +271,27 @@ func TestWorkerLifecycleReadNegotiation(t *testing.T) {
 		t.Error("automatic retirement missing from current response")
 	}
 }
+
+func TestAutomaticRetirementWaitsForLaunchConfirmation(t *testing.T) {
+	a := automaticFixture(t, true)
+	a.exec(`INSERT INTO jobs(project_id,id,title,brief,worker_id,status,revision,created_at,updated_at)
+ VALUES(?,'job_fixture','Synthetic work','',?,'completed',1,'2026-01-02T00:00:00Z','2026-01-02T00:00:00Z')`, a.project, a.worker)
+	a.exec(`UPDATE worker_wake_locations SET actor_worker_id=? WHERE project_id=? AND worker_id=?`, a.starter, a.project, a.worker)
+	a.exec(`INSERT INTO worker_launches(project_id,id,instance_id,worker_id,job_id,host,kind,state,launch_json,created_unix,chat_id)
+ VALUES(?,'launch_fixture',?,?,'job_fixture','desk','codex','claimed','',1,?)`, a.project, a.store.InstanceID(), a.worker, retirementChat)
+	a.exec(`INSERT INTO worker_startup_receipts(project_id,launch_id,deadline_unix) VALUES(?,'launch_fixture',1)`, a.project)
+	check := func(want bool) {
+		t.Helper()
+		page := a.call("GET", "/wake/temporary-workers?host=desk", "", 200)
+		listed := len(page["items"].([]any)) != 0
+		retired := a.retire()
+		if listed != want || retired != want {
+			t.Fatalf("discovery and admission must both report %t with this launch", want)
+		}
+	}
+	check(false)
+	a.exec(`UPDATE worker_launches SET state='started' WHERE project_id=?`, a.project)
+	check(false)
+	a.exec(`UPDATE worker_startup_receipts SET received_unix=unixepoch() WHERE project_id=?`, a.project)
+	check(true)
+}
