@@ -670,7 +670,7 @@ func publicationSplitActionableCount(snapshot HostedPublicationSnapshot, result 
 	layout, listed, linkCount := false, 0, 0
 	linked := make(map[string]bool)
 	for _, line := range lines {
-		if line.code || line.quote != 0 {
+		if line.code || line.quote != 0 || line.inComment {
 			continue
 		}
 		if line.text == hostedActionableLayoutMarker {
