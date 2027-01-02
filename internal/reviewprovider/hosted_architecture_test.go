@@ -625,6 +625,22 @@ func TestStandingArchitectureRecognisesOrdinaryListWithNarrative(t *testing.T) {
 	}
 }
 
+func TestStandingArchitectureRetainsContinuationParagraphs(t *testing.T) {
+	body := "<!-- architecture_review_start -->\n**Architecture findings**\n" +
+		"- **Minor · design · observed:** First paragraph.\n\n" +
+		"  Continuation paragraph.\n  Another line.\n\n" +
+		"- **Minor · design · observed:** Second item.\n\n" +
+		"Closing narrative.\n<!-- architecture_review_end -->"
+	items, present, ok := standingArchitecture(body)
+	if !present || !ok || len(items) != 2 {
+		t.Fatal("ordinary architecture list was not retained", present, ok, items)
+	}
+	if items[0].Text != "design · observed: First paragraph.\n\nContinuation paragraph.\nAnother line." ||
+		items[1].Text != "design · observed: Second item." {
+		t.Fatal("paragraph boundaries or item ownership changed", items)
+	}
+}
+
 func TestStandingArchitectureRetainsExampleTextInActualFinding(t *testing.T) {
 	body := "<!-- architecture_review_start -->\n**Architecture findings**\n" +
 		"- **Minor · design · observed:** Preserve the documented example.\n" +
