@@ -234,9 +234,12 @@ func TestCurrentActionsAttemptMalformedIdentityAndJobURLsFailClosed(t *testing.T
 		"job alias":                 {"job", func(v map[string]any) { v["Run_id"] = v["run_id"]; delete(v, "run_id") }},
 		"job badtime":               {"job", func(v map[string]any) { v["started_at"] = "not-a-time" }},
 		"job reversedtime":          {"job", func(v map[string]any) { v["completed_at"] = "2025-01-01T00:00:00Z" }},
-		"job nullcompletion":        {"job", func(v map[string]any) { v["completed_at"] = nil }},
-		"job unknownstatus":         {"job", func(v map[string]any) { v["status"] = "future" }},
-		"job controls":              {"job", func(v map[string]any) { v["name"] = "private\x00" }},
+		"job failure reversedtime": {"job", func(v map[string]any) {
+			v["conclusion"], v["completed_at"] = "failure", "2026-01-01T00:00:00Z"
+		}},
+		"job nullcompletion": {"job", func(v map[string]any) { v["completed_at"] = nil }},
+		"job unknownstatus":  {"job", func(v map[string]any) { v["status"] = "future" }},
+		"job controls":       {"job", func(v map[string]any) { v["name"] = "private\x00" }},
 	}
 	for _, raw := range []string{"http://api.github.com/repos/owner/repo/check-runs/1070", "https://api.github.com@evil.invalid/repos/owner/repo/check-runs/1070", "https://api.github.com/repos/foreign/repo/check-runs/1070", "https://api.github.com/repos/owner/repo/check-runs/0", "https://api.github.com/repos/owner/repo/check-runs/01070", "https://api.github.com/repos/owner/repo/check-runs/1070?x=1", "https://api.github.com/repos/owner/repo/check-runs/%31", "https://api.github.com/repos/owner/repo/check-runs/9223372036854775808", "https://api.github.com/repos/owner/repo/check-runs/1070#x"} {
 		cases[raw] = struct {
@@ -740,7 +743,7 @@ func TestActionsJobsReadGitHubReplyShapes(t *testing.T) {
 		if raw.RunAttempt != nil {
 			run.RunAttempt = *raw.RunAttempt
 		}
-		job, ok := normalizeActionsJob(raw, "owner/repo", run, false)
+		job, ok := normalizeActionsJob(raw, "owner/repo", run, actionsJobMode{})
 		if !ok {
 			t.Fatalf("job %d (%s) refused", raw.ID, *raw.Conclusion)
 		}
@@ -772,7 +775,7 @@ func TestActionsJobLongNameRemainsDisplayOnly(t *testing.T) {
 	}
 	for _, name := range []string{"Build documentation", strings.Repeat("Documentation build report ", 14)} {
 		raw.Name = name
-		job, ok := normalizeActionsJob(raw, "owner/repo", run, false)
+		job, ok := normalizeActionsJob(raw, "owner/repo", run, actionsJobMode{})
 		if !ok || job.Name != boundedCheckName(name) || job.NameDisplayOnly != (job.Name != name) {
 			t.Fatalf("job label not preserved with its origin: %+v", job)
 		}

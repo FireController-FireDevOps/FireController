@@ -34,6 +34,12 @@ var savedReplyPath = regexp.MustCompile(`^/repos/([^/]+/[^/]+)/(?:actions/(runs)
 
 var errReplyNotSaved = errors.New("reply not saved")
 
+// GitHub sometimes records a failed Actions job and its check ending
+// before they start. Replay can read both without granting any CI credit.
+func replayableFailure(status, conclusion string) bool {
+	return status == "completed" && conclusion == "failure"
+}
+
 type savedReplyTransport struct {
 	replies       map[string]conditionalEntry
 	missing       bool
@@ -154,9 +160,9 @@ func (g *GitHub) readSavedReply(ctx context.Context, path string, query url.Valu
 		if len(identity.Jobs) > 0 {
 			run.HeadSHA = identity.Jobs[0].HeadSHA
 		}
-		_, err := g.actionsJobPages(ctx, path, repository, run, budget, githubMaxPages, githubMaxItems, false, time.Time{})
+		_, err := g.actionsJobPages(ctx, path, repository, run, budget, githubMaxPages, githubMaxItems, actionsJobMode{replay: true}, time.Time{})
 		if err == nil { // the CI run page reads the same jobs with its own label rules
-			_, err = g.actionsJobPages(ctx, path, repository, run, &actionsBudget{}, githubMaxPages, githubMaxItems, true, time.Time{})
+			_, err = g.actionsJobPages(ctx, path, repository, run, &actionsBudget{}, githubMaxPages, githubMaxItems, actionsJobMode{replay: true, diagnostic: true}, time.Time{})
 		}
 		return "actions_jobs", err
 	case match[3] != "":
@@ -183,10 +189,8 @@ func (g *GitHub) readSavedReply(ctx context.Context, path string, query url.Valu
 		if query.Get("filter") != "all" {
 			return "", nil
 		}
-		// GitHub sometimes records a failed job ending before it starts.
-		// Replay can read this failure without granting any CI credit.
 		_, err := g.readCheckPages(ctx, path, match[6], budget, func(row CICheckRun) bool {
-			return row.Status == "completed" && row.Conclusion == "failure"
+			return replayableFailure(row.Status, row.Conclusion)
 		})
 		return "check_runs", err
 	case match[7] == "check-suites":

@@ -389,17 +389,22 @@ const actionsSettledAttemptMargin = time.Minute
 func (g *GitHub) actionsJobsBounded(ctx context.Context, path, repository string, run githubActionsRun, budget *actionsBudget, maxPages, maxItems int, diagnostic bool) ([]ActionsJob, error) {
 	if updated, ok := actionsTime(run.UpdatedAt); ok && run.Status == "completed" {
 		retained := *budget
-		if rows, err := g.actionsJobPages(ctx, path, repository, run, &retained, maxPages, maxItems, diagnostic, updated.Add(actionsSettledAttemptMargin)); err == nil {
+		if rows, err := g.actionsJobPages(ctx, path, repository, run, &retained, maxPages, maxItems, actionsJobMode{diagnostic: diagnostic}, updated.Add(actionsSettledAttemptMargin)); err == nil {
 			*budget = retained
 			return rows, nil
 		}
 	}
-	return g.actionsJobPages(ctx, path, repository, run, budget, maxPages, maxItems, diagnostic, time.Time{})
+	return g.actionsJobPages(ctx, path, repository, run, budget, maxPages, maxItems, actionsJobMode{diagnostic: diagnostic}, time.Time{})
+}
+
+type actionsJobMode struct {
+	diagnostic bool
+	replay     bool // only when reading saved replies, never for a live decision
 }
 
 // A non-zero settledAfter reads only retained pages and fails unless every
 // page is retained and every job is completed.
-func (g *GitHub) actionsJobPages(ctx context.Context, path, repository string, run githubActionsRun, budget *actionsBudget, maxPages, maxItems int, diagnostic bool, settledAfter time.Time) ([]ActionsJob, error) {
+func (g *GitHub) actionsJobPages(ctx context.Context, path, repository string, run githubActionsRun, budget *actionsBudget, maxPages, maxItems int, mode actionsJobMode, settledAfter time.Time) ([]ActionsJob, error) {
 	// GitHub's attempt jobs endpoint can take longer for large partial reruns.
 	// Keep the caller's aggregate attempt deadline and all inventory bounds.
 	client := *g.httpClient
@@ -435,7 +440,7 @@ func (g *GitHub) actionsJobPages(ctx context.Context, path, repository string, r
 		}
 		total = envelope.TotalCount
 		for _, raw := range envelope.Jobs {
-			job, valid := normalizeActionsJob(raw, repository, run, diagnostic)
+			job, valid := normalizeActionsJob(raw, repository, run, mode)
 			if !valid || seen[job.ID] || checks[job.CheckRunID] || !settledAfter.IsZero() && job.Status != "completed" {
 				return nil, invalidResponse(false, http.StatusOK)
 			}
@@ -462,7 +467,7 @@ func emptySteps(data json.RawMessage) bool {
 	return json.Unmarshal(data, &steps) == nil && steps != nil && len(steps) == 0
 }
 
-func normalizeActionsJob(raw githubActionsJob, repository string, run githubActionsRun, diagnostic bool) (ActionsJob, bool) {
+func normalizeActionsJob(raw githubActionsJob, repository string, run githubActionsRun, mode actionsJobMode) (ActionsJob, bool) {
 	label := boundedCheckName(raw.Name)
 	job := ActionsJob{ID: raw.ID, Name: label, NameDisplayOnly: label != raw.Name, HeadSHA: raw.HeadSHA, Status: raw.Status}
 	raw.Name = label
@@ -472,7 +477,7 @@ func normalizeActionsJob(raw githubActionsJob, repository string, run githubActi
 	}
 	job.Conclusion = conclusion
 	job.NoRunner = conclusion == "cancelled" && (raw.RunnerID == nil || *raw.RunnerID == 0) && emptySteps(raw.Steps)
-	if diagnostic {
+	if mode.diagnostic {
 		if job.Name, valid = NormalizeActionsDiagnosticJobLabel(job.Name); !valid {
 			return ActionsJob{}, false
 		}
@@ -498,7 +503,11 @@ func normalizeActionsJob(raw githubActionsJob, repository string, run githubActi
 	if raw.CompletedAt != nil {
 		var ok bool
 		job.CompletedAt, ok = actionsTime(*raw.CompletedAt)
-		if !ok || !validCIInterval(raw.Status, conclusion, job.StartedAt, job.CompletedAt) {
+		if !ok {
+			return ActionsJob{}, false
+		}
+		if !validCIInterval(raw.Status, conclusion, job.StartedAt, job.CompletedAt) &&
+			!(mode.replay && replayableFailure(raw.Status, conclusion)) {
 			return ActionsJob{}, false
 		}
 	}
