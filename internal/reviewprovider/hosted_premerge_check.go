@@ -38,6 +38,15 @@ func completePreMergeCheckOnly(snapshot HostedPublicationSnapshot, result Hosted
 			return false
 		}
 	}
+	lines, sound := findingLines(review.Body)
+	if !sound {
+		return false
+	}
+	for _, l := range lines {
+		if !l.code && l.quote == 0 && hasFindingMarker(l.text) {
+			return false // A marked finding is not a check-only result.
+		}
+	}
 	header, run, charged := 0, 0, 0
 	rich := false
 	for _, line := range publicationVisibleLines(review.Body) {
@@ -93,6 +102,7 @@ func preMergeReviewedFiles(body string) bool {
 	if !sound {
 		return false
 	}
+	lines = metadataQuotedLines(lines)
 	for i := 0; i < len(lines); i++ {
 		line := lines[i]
 		if line.hidden || line.quote != 0 {
