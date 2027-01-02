@@ -52,6 +52,15 @@ func (e *checkoutRefusal) Error() string { return "terminal checkout cleanup ref
 func (e *checkoutRefusal) Unwrap() error { return e.cause }
 
 func (m *Manager) pruneSweepWithRename(ctx context.Context, disposable func(context.Context, string) (bool, error), rename func(*os.Root, string, string) error) (int, *checkoutRefusal, error) {
+	var scan pruneScanSession
+	defer scan.close()
+	return m.pruneSweepWithScan(ctx, disposable, rename, &scan)
+}
+
+// A scan session is private to one pruning owner. Direct passes discard it;
+// the scheduled loop may continue a bounded page on its next pass.
+func (m *Manager) pruneSweepWithScan(ctx context.Context, disposable func(context.Context, string) (bool, error), rename func(*os.Root, string, string) error, scan *pruneScanSession) (removed int, localRefusal *checkoutRefusal, fatal error) {
+	defer func() { scan.finishPass(ctx, fatal) }()
 	if m.layout() != nil {
 		return 0, nil, errConfiguration
 	}
@@ -60,8 +69,9 @@ func (m *Manager) pruneSweepWithRename(ctx context.Context, disposable func(cont
 		return 0, nil, err
 	}
 	defer root.Close()
-	removed := 0
-	var localRefusal *checkoutRefusal
+	if err := scan.verifyRoot(root); err != nil {
+		return 0, nil, err
+	}
 	refusals := 0
 	earlier := maps.Clone(m.refused)
 	// refuse reports whether this sweep met its limit of refused checkouts.
@@ -76,93 +86,105 @@ func (m *Manager) pruneSweepWithRename(ctx context.Context, disposable func(cont
 		refusals++
 		return refusals == 16
 	}
-	// Resume a partially removed tree before admitting more cleanup work.
-	for _, resuming := range []bool{true, false} {
-		dir, err := root.Open(".")
-		if err != nil {
+	// Resume partially removed trees before admitting new cleanup. The
+	// same logical sweep can span bounded scheduled passes; a newly retired
+	// tree with incomplete removal forces the next pass back to this phase.
+	for scan.phase < 2 {
+		if err := scan.openPhase(root); err != nil {
 			return removed, nil, err
 		}
-		defer dir.Close()
+		resuming := scan.phase == 0
 		for {
-			if ctx.Err() != nil {
-				return removed, nil, ctx.Err()
-			}
-			entries, readErr := dir.ReadDir(64)
-			for _, entry := range entries {
-				if err := ctx.Err(); err != nil {
-					return removed, nil, err
-				}
-				name := entry.Name()
-				if strings.HasPrefix(name, ".retired-") != resuming {
-					continue
-				}
-				id := strings.TrimPrefix(name, ".retired-")
-				if !strings.HasPrefix(id, "review_attempt_") || !lowerHex(strings.TrimPrefix(id, "review_attempt_"), 32) || !entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
-					continue
-				}
-				// Refused before a sweep that stopped early: let the others go first.
-				if earlier[id] {
-					continue
-				}
-				allowed, err := disposable(ctx, id)
-				if err != nil {
-					return removed, nil, err
-				}
-				if !allowed {
-					continue
-				}
-				before, err := root.Lstat(name)
-				if err != nil || !before.IsDir() || before.Mode()&os.ModeSymlink != 0 {
-					return removed, nil, errVerification
-				}
-				retired := ".retired-" + id
-				if name != retired {
-					if _, err := root.Lstat(retired); !errors.Is(err, os.ErrNotExist) {
-						return removed, nil, errConflict
-					}
-					if err := rename(root, name, retired); err != nil {
-						if ctx.Err() != nil {
-							return removed, nil, ctx.Err()
-						}
-						if !unchangedRenameRefusal(root, name, retired, before, err) {
-							return removed, nil, err
-						}
-						if refuse(id, err) {
-							return removed, localRefusal, nil
-						}
-						continue
-					}
-				}
-				after, err := root.Lstat(retired)
-				if err != nil || !os.SameFile(before, after) {
-					return removed, nil, errVerification
-				}
-				if err := removeRetiredTree(ctx, root, retired, after); err != nil {
-					// Retired trees come first in every sweep, so one that cannot
-					// be removed must not keep all the others on the disk.
-					if ctx.Err() != nil || !errors.Is(err, os.ErrPermission) {
-						return removed, nil, err
-					}
-					if refuse(id, err) {
-						return removed, localRefusal, nil
-					}
-					continue
-				}
-				removed++
-				if removed == 16 {
-					return removed, localRefusal, nil
-				}
-			}
+			entry, readErr := scan.cursor.peek(ctx)
 			if errors.Is(readErr, io.EOF) {
+				scan.nextPhase()
 				break
 			}
 			if readErr != nil {
 				return removed, nil, readErr
 			}
+			name := entry.Name()
+			if strings.HasPrefix(name, ".retired-") != resuming {
+				scan.cursor.advance()
+				continue
+			}
+			id := strings.TrimPrefix(name, ".retired-")
+			if !strings.HasPrefix(id, "review_attempt_") || !lowerHex(strings.TrimPrefix(id, "review_attempt_"), 32) || !entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
+				scan.cursor.advance()
+				continue
+			}
+			// Refused before a sweep that stopped early: let the others go first.
+			if earlier[id] {
+				scan.cursor.advance()
+				continue
+			}
+			allowed, err := disposable(ctx, id)
+			if err != nil {
+				return removed, nil, err
+			}
+			if err := ctx.Err(); err != nil {
+				return removed, nil, err
+			}
+			if !allowed {
+				scan.cursor.advance()
+				continue
+			}
+			before, err := root.Lstat(name)
+			if err != nil || !before.IsDir() || before.Mode()&os.ModeSymlink != 0 {
+				return removed, nil, errVerification
+			}
+			retired := ".retired-" + id
+			renamed := name != retired
+			if renamed {
+				if _, err := root.Lstat(retired); !errors.Is(err, os.ErrNotExist) {
+					return removed, nil, errConflict
+				}
+				if err := rename(root, name, retired); err != nil {
+					if ctx.Err() != nil {
+						scan.restartRetired = true
+						return removed, nil, ctx.Err()
+					}
+					if !unchangedRenameRefusal(root, name, retired, before, err) {
+						return removed, nil, err
+					}
+					scan.cursor.advance()
+					if refuse(id, err) {
+						return removed, localRefusal, nil
+					}
+					continue
+				}
+			}
+			after, err := root.Lstat(retired)
+			if err != nil || !os.SameFile(before, after) {
+				return removed, nil, errVerification
+			}
+			if err := removeRetiredTree(ctx, root, retired, after); err != nil {
+				// Re-enter the retired phase before resuming new work if
+				// this pass left a newly retired checkout behind.
+				if renamed {
+					scan.restartRetired = true
+				}
+				// Retired trees come first in every sweep, so one that cannot
+				// be removed must not keep all the others on the disk.
+				if ctx.Err() != nil || !errors.Is(err, os.ErrPermission) {
+					return removed, nil, err
+				}
+				scan.cursor.advance()
+				if refuse(id, err) {
+					return removed, localRefusal, nil
+				}
+				continue
+			}
+			scan.cursor.advance()
+			removed++
+			if removed == 16 {
+				return removed, localRefusal, nil
+			}
 		}
 	}
 	// Everything had its turn, so the next sweep tries the refused ones again.
 	clear(m.refused)
+	scan.close()
 	return removed, localRefusal, nil
 }
 
@@ -262,7 +284,13 @@ func removeRetiredChildren(ctx context.Context, root *os.Root, path string) erro
 // maintenance may proceed. The explicit outcome preserves sweep provenance;
 // an error returned by the eligibility callback is never a local refusal.
 func (m *Manager) runPrunePass(pass context.Context, disposable func(context.Context, string) (bool, error), maintenance func(context.Context) error, rename func(*os.Root, string, string) error) (error, bool) {
-	_, local, fatal := m.pruneSweepWithRename(pass, disposable, rename)
+	var scan pruneScanSession
+	defer scan.close()
+	return m.runPrunePassWithScan(pass, disposable, maintenance, rename, &scan)
+}
+
+func (m *Manager) runPrunePassWithScan(pass context.Context, disposable func(context.Context, string) (bool, error), maintenance func(context.Context) error, rename func(*os.Root, string, string) error, scan *pruneScanSession) (error, bool) {
+	_, local, fatal := m.pruneSweepWithScan(pass, disposable, rename, scan)
 	if fatal != nil {
 		return fatal, false
 	}
@@ -300,9 +328,11 @@ func (m *Manager) StartPruningWithMaintenance(ctx context.Context, disposable fu
 		defer close(done)
 		defer m.pruning.Store(false)
 		var cachesChecked time.Time
+		var scan pruneScanSession
+		defer scan.close()
 		for ctx.Err() == nil {
 			pass, cancel := context.WithTimeout(ctx, 20*time.Second)
-			err, cacheAllowed := m.runPrunePass(pass, disposable, maintenance, (*os.Root).Rename)
+			err, cacheAllowed := m.runPrunePassWithScan(pass, disposable, maintenance, (*os.Root).Rename, &scan)
 			cancel()
 			// Cache repacks get their own budget and run at most hourly. A check
 			// that met live work is repeated on the next pass, so a busy day
