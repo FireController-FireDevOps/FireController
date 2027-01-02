@@ -354,3 +354,31 @@ func TestAutomaticGitHubReadPreservesCancellation(t *testing.T) {
 		})
 	}
 }
+
+func TestGitHubWriteRetainsCallerDeadlineWithReadBudget(t *testing.T) {
+	lifetime, stop := context.WithCancel(t.Context())
+	defer stop()
+	collection, cancel := context.WithTimeout(lifetime, 5*time.Second)
+	defer cancel()
+	collection = WithGitHubDispatchBudget(collection, lifetime)
+	want, _ := collection.Deadline()
+	server := httptest.NewServer(http.NotFoundHandler())
+	defer server.Close()
+	g := testGitHub(server, "")
+	var calls atomic.Int64
+	g.httpClient.Transport = ciRoundTripper(func(r *http.Request) (*http.Response, error) {
+		calls.Add(1)
+		got, ok := r.Context().Deadline()
+		if !ok || !got.Equal(want) {
+			t.Errorf("write deadline = %v, want caller deadline %v", got, want)
+		}
+		return &http.Response{StatusCode: http.StatusNoContent, Header: http.Header{}, Body: http.NoBody, Request: r}, nil
+	})
+	// A write may use its normal longer request limit, never a collector lifetime.
+	if err := g.requestJSON(collection, http.MethodPost, "/fixture", nil, nil, http.StatusNoContent, nil); err != nil {
+		t.Fatal(err)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("expected one request, got %d", calls.Load())
+	}
+}
