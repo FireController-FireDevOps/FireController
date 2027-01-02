@@ -276,13 +276,13 @@ def make_record(current, previous=None, pending=None):
     if pending is not None:
         required = {"candidate", "image", "old_image"}
         if (not isinstance(pending, dict) or not required <= set(pending)
-                or set(pending) - required - {"prior_controller", "catalog", "rollout_id", "replay_sha256"}):
+                or set(pending) - required - {"prior_controller", "catalog", "rollout_id", "replay_sha256", "assets_sha256"}):
             raise GenerationError("pending helper rollout has an unsupported shape")
         if not all(isinstance(pending[key], str) and IMAGE_REFERENCE.fullmatch(pending[key])
                    for key in ("image", "old_image")):
             raise GenerationError("pending helper rollout must bind both exact images")
         pending = {**pending, "candidate": _generation(pending["candidate"], "candidate")}
-        for field, pattern in (("rollout_id", r"[0-9a-f]{32}"), ("replay_sha256", SHA256)):
+        for field, pattern in (("rollout_id", r"[0-9a-f]{32}"), ("replay_sha256", SHA256), ("assets_sha256", SHA256)):
             if field in pending and (not isinstance(pending[field], str) or not re.fullmatch(pattern, pending[field])):
                 raise GenerationError("invalid pending " + field)
         if "prior_controller" in pending:

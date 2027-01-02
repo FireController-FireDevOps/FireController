@@ -668,9 +668,20 @@ PLUGIN_STEP = ".plugin"
 
 
 def machine_step(a, source, step=""):
-    """What a finished step records; the client step also names the root it updated."""
-    clients = {} if step else {"client_root": str(client_root(a.settings_values))}
-    return {"host": a.host, "source": source, **clients}
+    """What a finished step records, including the configured destination it updated."""
+    receipt = {"host": a.host, "source": source}
+    if step == PLUGIN_STEP:
+        plugin = a.settings_values.get("plugin")
+        target = None
+        if plugin:
+            identity = (plugin.get("branch", "plugin"), plugin.get("remote", "origin"),
+                        plugin.get("codex_account_plugin") or None)
+            # Retain an exact target fingerprint, not raw remote or account settings.
+            target = hashlib.sha256(json.dumps(identity, separators=(",", ":")).encode()).hexdigest()
+        receipt["plugin_target"] = target
+    elif not step:
+        receipt["client_root"] = str(client_root(a.settings_values))
+    return receipt
 
 
 def local_clients_selected(source, settings):
