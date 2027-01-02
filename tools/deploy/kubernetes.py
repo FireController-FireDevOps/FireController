@@ -215,6 +215,40 @@ MERGE_GATE_FLAGS = {"--merge-gate-config": "/operator/merge-gate.json"}
 MANAGED_BACKUP_LIMITS = {"--backup-max-bytes": 1 << 40, "--backup-keep": 1000}
 
 
+CONTROLLER_VALUE_OPTIONS = {
+    "--data-dir", "--listen", "--proxy-listen", "--page-picture-service",
+    "--page-picture-origin", "--remote-mcp-origin", "--remote-mcp-allowed-origin",
+    "--github-token-file", "--github-webhook-secret-file", "--merge-gate-config",
+    "--review-cli-parallel", "--review-catalog", "--backup-destination",
+    "--backup-interval", "--backup-phase-lease", "--backup-max-bytes", "--backup-keep",
+    "--backup-offsite-health-file", "--restore-proof-health-file", "--health-push-url-file",
+    "--client-bundles", "--retention-interval", "--retention-review-history",
+    "--retention-job-history", "--retention-receipts", "--retention-diagnostics",
+    "--retention-review-internals", "--backup-timeout", "--schema-migration-timeout",
+}
+CONTROLLER_VALUE_NAMES = CONTROLLER_VALUE_OPTIONS | {flag[1:] for flag in CONTROLLER_VALUE_OPTIONS}
+
+
+def require_existing_backup_schedule(current):
+    """A retention edit must not create a new or incomplete backup schedule."""
+    required = {"--backup-destination", "--backup-interval", "--backup-keep"}
+    values = {}
+    tokens = iter(current)
+    for token in tokens:
+        flag, equals, value = token.partition("=")
+        if flag not in CONTROLLER_VALUE_NAMES:
+            continue
+        if not equals:
+            value = next(tokens, None)
+            if value is None:
+                raise ValueError("missing value of an existing Controller option")
+        canonical = "--" + flag.lstrip("-")
+        if canonical in required:
+            values[canonical] = value
+    if not all(values.get(flag) for flag in required):
+        raise ValueError("cannot change backup retention without an existing complete backup schedule")
+
+
 def managed_backup_args(current, option, value):
     """Set only one managed local backup limit, preserving all other arguments."""
     if value is None:
@@ -225,6 +259,8 @@ def managed_backup_args(current, option, value):
         raise ValueError("invalid managed backup limit")
     if "--" in current:
         raise ValueError("cannot set a backup limit after an argument terminator")
+    if option == "--backup-keep":
+        require_existing_backup_schedule(current)
     # Use the same option/value handling as other fixed argument edits.
     return fixed_flag_args(current, "enable", {option: str(value)})
 
@@ -287,18 +323,7 @@ def fixed_flag_args(current, mode, flags):
     names = set(flags) | {flag[1:] for flag in flags}
     # Keep the daemon's non-boolean options in sync with cmd/fcd/main.go:
     # Go's flag parser consumes their next token even if it looks like a flag.
-    value_options = {
-        "--data-dir", "--listen", "--proxy-listen", "--page-picture-service",
-        "--page-picture-origin", "--remote-mcp-origin", "--remote-mcp-allowed-origin",
-        "--github-token-file", "--github-webhook-secret-file", "--merge-gate-config",
-        "--review-cli-parallel", "--review-catalog", "--backup-destination",
-        "--backup-interval", "--backup-phase-lease", "--backup-max-bytes", "--backup-keep",
-        "--backup-offsite-health-file", "--restore-proof-health-file", "--health-push-url-file",
-        "--client-bundles", "--retention-interval", "--retention-review-history",
-        "--retention-job-history", "--retention-receipts", "--retention-diagnostics",
-        "--retention-review-internals", "--backup-timeout", "--schema-migration-timeout",
-    }
-    value_names = value_options | {flag[1:] for flag in value_options}
+    value_names = CONTROLLER_VALUE_NAMES
     result, index = [], 0
     while index < len(current):
         flag, equals, _ = current[index].partition("=")
