@@ -665,8 +665,13 @@ func readJobLogExcerptWithRangeWithin(ctx context.Context, location *url.URL, re
 	// two-request aggregate maximum has not grown.
 	headLimit := streamLimit - lookbehind
 	if ctx.Err() == nil && tail.scanFrom > 0 {
-		response, _, _, rangeErr := readRange(ctx, location, "bytes=0-"+strconv.FormatInt(tail.scanFrom-1, 10))
+		response, _, headTotal, rangeErr := readRange(ctx, location, "bytes=0-"+strconv.FormatInt(tail.scanFrom-1, 10))
 		if rangeErr == nil {
+			// Known, conflicting sizes cannot describe one combined diagnostic.
+			if headTotal >= 0 && total >= 0 && headTotal != total {
+				response.Body.Close()
+				return ActionsJobLog{}, invalidResponse(false, response.StatusCode)
+			}
 			// Storage can ignore the Range header and send the entire log.
 			// Keep the head and already-counted tail on disjoint intervals.
 			headUnranged = response.StatusCode == http.StatusOK
