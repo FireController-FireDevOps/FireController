@@ -82,7 +82,7 @@ type Capture struct {
 	Stderr   []byte
 	ExitCode int
 	Started  bool
-	// Exited proves Wait returned and cleanup of the owned process group succeeded.
+	// Exited proves Wait returned and the owned process group was confirmed absent.
 	Exited bool
 	// Interrupted records that a started review did not end cleanly, even if
 	// its process later exited. It is kept with the capture across a restart.
@@ -519,7 +519,7 @@ func (r *Runner) runWithPermit(ctx context.Context, directory string, args []str
 			cancel()
 			_ = command.Wait()
 			cleanupErr := cleanup()
-			removable = command.ProcessState != nil && (cleanupErr == nil || errors.Is(cleanupErr, os.ErrProcessDone))
+			removable = ownedExitConfirmed(command.ProcessState != nil, cleanupErr)
 		}
 	}()
 	started := true
@@ -541,13 +541,20 @@ func (r *Runner) runWithPermit(ctx context.Context, directory string, args []str
 			code = -1
 		}
 	}
-	capture := Capture{Stdout: out.Bytes(), Stderr: stderr.Bytes(), ExitCode: code, Started: started, Exited: command.ProcessState != nil && (cleanupErr == nil || errors.Is(cleanupErr, os.ErrProcessDone))}
+	capture := Capture{Stdout: out.Bytes(), Stderr: stderr.Bytes(), ExitCode: code, Started: started, Exited: ownedExitConfirmed(command.ProcessState != nil, cleanupErr)}
 	removable = capture.Exited
-	if cleanupErr != nil && !errors.Is(cleanupErr, os.ErrProcessDone) || !outputComplete || out.overflow || stderr.overflow || commandCtx.Err() != nil || errors.Is(err, exec.ErrWaitDelay) || err != nil && code < 0 {
+	if !capture.Exited || !outputComplete || out.overflow || stderr.overflow || commandCtx.Err() != nil || errors.Is(err, exec.ErrWaitDelay) || err != nil && code < 0 {
 		return runResult{capture: capture, err: errOutputOrProcess}
 	}
 	clean = capture.Exited
 	return runResult{capture: capture, check: check, capturedAt: capturedAt}
+}
+
+// A reaped leader and a receipt that the owned group is already absent are
+// both necessary before declaring cleanup complete. A nil cleanup error
+// only confirms signal delivery; retain the HOME and uncertain outcome.
+func ownedExitConfirmed(waited bool, cleanupErr error) bool {
+	return waited && errors.Is(cleanupErr, os.ErrProcessDone)
 }
 
 // Closing our read handles on timeout or cancellation unblocks the copies;

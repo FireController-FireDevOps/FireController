@@ -448,7 +448,7 @@ func assessRequiredEntry(required RequiredCheck, facts ciAssessmentFacts, retain
 	if hasStatus {
 		out.StatusID = status.ID
 		statusState, reason := "unproven", "ci_status_origin_unproven"
-		if !retainedStatusOrigin || required.AppID == 0 || appStatus {
+		if !retainedStatusOrigin || required.AppID == 0 {
 			// A same-name status is a separate barrier, never App identity.
 			switch status.State {
 			case "success":
