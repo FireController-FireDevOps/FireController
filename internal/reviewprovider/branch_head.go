@@ -46,7 +46,7 @@ func (g *GitHub) CIStatuses(ctx context.Context, repository, head string) (CIRes
 	defer cancel()
 	// Branch-health callers need only status facts, not required-check
 	// App attribution. Preserve the existing endpoint and permission scope.
-	statuses, err := g.collectCIStatuses(ctx, "/repos/"+repository+"/commits/"+head+"/statuses", &actionsBudget{}, false)
+	statuses, err := g.collectCIStatuses(ctx, "/repos/"+repository+"/commits/"+head+"/statuses", &actionsBudget{})
 	if err != nil {
 		return CIResultInventory{}, err
 	}
