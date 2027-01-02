@@ -257,13 +257,12 @@ func resolveReviewSource(ctx context.Context, engine *reviewexec.Engine, reads *
 // reading provider metadata or obtaining any channel's allowance.
 func prepareReviewWorkspace(ctx context.Context, fetch func(context.Context, int64, string, string, string, string) error, verify func(context.Context, reviewworkspace.Workspace) error, manager *reviewworkspace.Manager, credential string, current reviewexec.ExecutionContext, plan reviewexec.SourcePlan, attemptID string) (reviewworkspace.Workspace, int64, error) {
 	if err := fetch(ctx, current.RepositoryID, plan.Repository.FullName, plan.Pull.HeadSHA, plan.Pull.BaseSHA, credential); err != nil {
-		reason := "source_unavailable"
-		if reviewworkspace.IsRetainedUnindexedPackLimit(err) {
-			reason = "source_cache_pack_limit"
+		if reviewworkspace.IsCacheWriterUnproven(err) {
+			return reviewworkspace.Workspace{}, 0, reviewHold("cache_writer_unproven")
 		}
-		return reviewworkspace.Workspace{}, 0, reviewHold(reason)
+		return reviewworkspace.Workspace{}, 0, reviewHold("source_unavailable")
 	}
-	workspace, err := manager.PrepareJournalAttempt(ctx, current.RepositoryID, attemptID, plan.Pull.HeadSHA, plan.Pull.BaseSHA)
+	workspace, err := manager.Prepare(ctx, current.RepositoryID, attemptID, plan.Pull.HeadSHA, plan.Pull.BaseSHA)
 	if err != nil {
 		return reviewworkspace.Workspace{}, 0, reviewHold("workspace_unavailable")
 	}

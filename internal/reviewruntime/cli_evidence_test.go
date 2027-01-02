@@ -894,3 +894,26 @@ func TestInterruptedCLIWithProvenExitStaysIncompleteOnReplay(t *testing.T) {
 		t.Fatal("replay changed interrupted capture", replayed, err)
 	}
 }
+
+// The service can stop after saving an interrupted run's output but before
+// recording its evidence. Recovery must still give it no credit.
+func TestRecoveryKeepsAnInterruptedCaptureIncomplete(t *testing.T) {
+	f := newCLIEvidenceFixture(t)
+	attempt, workspace := f.startAdmitted(t, 2)
+	capture := makeCompleteCLICapture(t, workspace, mustChangedFiles(t, f.manager, workspace))
+	capture.Exited, capture.Interrupted = true, true
+	finished := time.Now().UTC()
+	if _, err := f.captures.Save(t.Context(), attempt.ID, CaptureRecord{Capture: capture, StartedAt: finished.Add(-time.Second), FinishedAt: finished}); err != nil {
+		t.Fatal(err)
+	}
+	d := &CLIDriver{engine: f.engine, captures: f.captures, manager: f.manager}
+	if err := d.recoverOneRawCLI(t.Context(), attempt); err != nil {
+		t.Fatal(err)
+	}
+	if n := cliCount(t, f.store, `SELECT count(*) FROM review_execution_evidence WHERE attempt_id=?`, attempt.ID); n != 1 {
+		t.Fatalf("recovery recorded %d evidence rows, want 1", n)
+	}
+	if n := cliCount(t, f.store, `SELECT count(*) FROM review_execution_evidence WHERE attempt_id=? AND json_type(body_json,'$.capture.review.Complete')='false'`, attempt.ID); n != 1 {
+		t.Fatal("recovery did not retain exactly one incomplete interrupted capture")
+	}
+}

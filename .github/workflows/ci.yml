@@ -418,20 +418,10 @@ jobs:
         env:
           FC_SMOKE_BIN_DIR: ${{ runner.temp }}/firecontroller-native-bin
         run: go test -v -tags=packaged_smoke -run '^TestPackagedSmoke$' -count=1 -timeout=60s ./tools/packagedsmoke
-      - name: Verify native sealed Git fetch
-        timeout-minutes: 2
-        run: |
-          git --version
-          go test -v -run '^TestVerifiedFetchScratchPublishesOnlyExactSealedClosure$/^closed$' -count=1 -timeout=60s ./internal/reviewworkspace
-          go test -v -run '^TestFetchScratchLeaseExcludesOtherManagersAndRetainsIdentity$' -count=1 -timeout=30s ./internal/reviewworkspace
       - name: Verify Windows publication file privacy
         if: runner.os == 'Windows'
         timeout-minutes: 2
         run: go test -v -run '^TestWindows(EmptyPublicationTempHasProtectedOwnerACL|PreparedPublicationKeepsProtectedOwnerACL)$' -count=1 -timeout=30s ./internal/cli
-      - name: Verify native shared login lease
-        if: runner.os == 'macOS'
-        timeout-minutes: 2
-        run: go test -v -run '^TestSharedLoginLeaseReusableUnderRestrictiveUmask$' -count=1 -timeout=30s ./internal/reviewprocess
       - name: Smoke native retained-state restart
         timeout-minutes: 2
         env:

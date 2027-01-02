@@ -37,24 +37,18 @@ func (m *Manager) ChangedFiles(ctx context.Context, w Workspace) ([]string, erro
 	if err := m.verify(ctx, w); err != nil {
 		return nil, err
 	}
-	paths, err := m.collectChangedPaths(ctx, w)
-	if err != nil {
-		return nil, err
-	}
-	if err := m.verify(ctx, w); err != nil {
-		return nil, err
-	}
-	return paths, nil
-}
-
-// collectChangedPaths reads only the pinned comparison. The caller must
-// verify the workspace before collecting and after its last comparison read.
-func (m *Manager) collectChangedPaths(ctx context.Context, w Workspace) ([]string, error) {
 	var output bytes.Buffer
 	if err := m.run(ctx, w.Directory, &output, changedFilesOutputLimit, "diff", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none", "--no-renames", "--name-only", "-z", w.MergeBaseSHA, w.CandidateSHA, "--"); err != nil {
 		return nil, err
 	}
-	return parseChangedPaths(output.Bytes())
+	paths, err := parseChangedPaths(output.Bytes())
+	if err != nil {
+		return nil, err
+	}
+	if err = m.verify(ctx, w); err != nil {
+		return nil, err
+	}
+	return paths, nil
 }
 
 // ReviewFileCount counts a Git-detected rename once for the review budget,
@@ -67,32 +61,12 @@ func (m *Manager) ReviewFileCount(ctx context.Context, w Workspace) (int64, erro
 	}
 	ctx, cancel := context.WithTimeout(ctx, materializationBudget)
 	defer cancel()
-	if err := m.verify(ctx, w); err != nil {
-		return 0, err
-	}
-	raw, err := m.collectChangedPaths(ctx, w)
+	raw, err := m.ChangedFiles(ctx, w)
 	if err != nil {
 		return 0, err
-	}
-	// With fewer than two distinct paths the raw read is the last one.
-	// Otherwise reviewPaths verifies after the rename-aware read.
-	if len(raw) < 2 {
-		if err := m.verify(ctx, w); err != nil {
-			return 0, err
-		}
-		if err := ctx.Err(); err != nil {
-			return 0, &operationalError{err}
-		}
-		return int64(len(raw)), nil
 	}
 	logical, err := m.reviewPaths(ctx, w, raw)
-	if err != nil {
-		return 0, err
-	}
-	if err := ctx.Err(); err != nil {
-		return 0, &operationalError{err}
-	}
-	return int64(len(logical)), nil
+	return int64(len(logical)), err
 }
 
 // CoversChangedFiles checks complete raw coverage, allowing only the old side
@@ -104,7 +78,8 @@ func (m *Manager) CoversChangedFiles(ctx context.Context, w Workspace, claims []
 }
 
 // QualifyChangedFileCoverage distinguishes complete raw/logical comparison
-// coverage from a positive proper subset of the verified raw path set. It
+// coverage from a positive proper subset of the verified raw path set.
+// Unclaimed, independently proven binary paths do not count against coverage. It
 // never accepts duplicate or foreign claims. Source/workspace failures are
 // returned as unavailable with an error; invalid claims return invalid without
 // an error so callers can retain them as an ordinary failed capture.
@@ -114,21 +89,12 @@ func (m *Manager) QualifyChangedFileCoverage(ctx context.Context, w Workspace, c
 	}
 	ctx, cancel := context.WithTimeout(ctx, materializationBudget)
 	defer cancel()
-	if err := m.verify(ctx, w); err != nil {
-		return ChangedFileCoverageUnavailable, err
-	}
-	afterRawRead := func(result ChangedFileCoverage) (ChangedFileCoverage, error) {
-		if err := m.verify(ctx, w); err != nil {
-			return ChangedFileCoverageUnavailable, err
-		}
-		return changedFileCoverageResult(ctx, result)
-	}
-	raw, err := m.collectChangedPaths(ctx, w)
+	raw, err := m.ChangedFiles(ctx, w)
 	if err != nil {
 		return ChangedFileCoverageUnavailable, err
 	}
 	if len(raw) == 0 || len(claims) == 0 || len(claims) > len(raw) {
-		return afterRawRead(ChangedFileCoverageInvalid)
+		return ChangedFileCoverageInvalid, nil
 	}
 	allowed := make(map[string]struct{}, len(raw))
 	for _, path := range raw {
@@ -137,42 +103,166 @@ func (m *Manager) QualifyChangedFileCoverage(ctx context.Context, w Workspace, c
 	seen := make(map[string]struct{}, len(claims))
 	for _, path := range claims {
 		if _, ok := allowed[path]; !ok {
-			return afterRawRead(ChangedFileCoverageInvalid)
+			return ChangedFileCoverageInvalid, nil
 		}
 		if _, ok := seen[path]; ok {
-			return afterRawRead(ChangedFileCoverageInvalid)
+			return ChangedFileCoverageInvalid, nil
 		}
 		seen[path] = struct{}{}
 	}
-	// Exact coverage needs no rename read. For a subset, reviewPaths verifies
-	// after its read, so there is no intermediate full workspace check.
+	// ChangedFiles has already verified the complete original path set and final
+	// workspace. An exact set needs no additional Git collection.
 	if len(seen) == len(raw) {
-		return afterRawRead(ChangedFileCoverageComplete)
+		if err := ctx.Err(); err != nil {
+			return ChangedFileCoverageUnavailable, &operationalError{err}
+		}
+		return ChangedFileCoverageComplete, nil
 	}
-	logical, err := m.reviewPaths(ctx, w, raw)
+	renames := make(map[string]string)
+	logical, err := m.reviewPathsWithRenames(ctx, w, raw, renames)
 	if err != nil {
 		return ChangedFileCoverageUnavailable, err
 	}
-	if err := ctx.Err(); err != nil {
-		return ChangedFileCoverageUnavailable, &operationalError{err}
-	}
+	var missing []string
 	for _, path := range logical {
 		if _, ok := seen[path]; !ok {
-			return changedFileCoverageResult(ctx, ChangedFileCoveragePartial)
+			missing = append(missing, path)
 		}
 	}
-	return changedFileCoverageResult(ctx, ChangedFileCoverageComplete)
+	if len(missing) == 0 {
+		return ChangedFileCoverageComplete, nil
+	}
+	// Review providers skip binary content such as images, so an unclaimed
+	// binary path does not make coverage partial only when pinned object
+	// content also proves it. Every uncertain or text path must be claimed.
+	binary, err := m.binaryPaths(ctx, w, raw, missing, renames)
+	if err != nil {
+		return ChangedFileCoverageUnavailable, err
+	}
+	for _, path := range missing {
+		if !binary[path] {
+			return ChangedFileCoveragePartial, nil
+		}
+	}
+	return ChangedFileCoverageComplete, nil
 }
 
-func changedFileCoverageResult(ctx context.Context, result ChangedFileCoverage) (ChangedFileCoverage, error) {
-	if err := ctx.Err(); err != nil {
-		return ChangedFileCoverageUnavailable, &operationalError{err}
+// binaryPaths uses Git's binary report as a necessary filter, not proof:
+// the comparison's attributes may influence numstat. Require independent
+// content evidence from every present side of an ordinary regular file.
+func (m *Manager) binaryPaths(ctx context.Context, w Workspace, raw, missing []string, renames map[string]string) (map[string]bool, error) {
+	var output bytes.Buffer
+	if err := m.run(ctx, w.Directory, &output, changedFilesOutputLimit, "diff", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none", "--no-renames", "--numstat", "-z", w.MergeBaseSHA, w.CandidateSHA, "--"); err != nil {
+		return nil, err
 	}
-	return result, nil
+	data := output.Bytes()
+	if len(data) != 0 && data[len(data)-1] != 0 || bytes.Count(data, []byte{0}) > changedFilesCountLimit {
+		return nil, errVerification
+	}
+	allowed := make(map[string]bool, len(raw))
+	for _, path := range raw {
+		allowed[path] = true
+	}
+	binary := make(map[string]bool)
+	if len(data) == 0 {
+		return binary, nil
+	}
+	for _, entry := range bytes.Split(data[:len(data)-1], []byte{0}) {
+		fields := bytes.SplitN(entry, []byte{'\t'}, 3)
+		if len(fields) != 3 || !allowed[string(fields[2])] {
+			return nil, errVerification
+		}
+		if string(fields[0]) == "-" && string(fields[1]) == "-" {
+			binary[string(fields[2])] = true
+		}
+	}
+	if len(binary) != 0 {
+		output.Reset()
+		if err := m.run(ctx, w.Directory, &output, changedFilesOutputLimit, "diff", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none", "--no-renames", "--diff-filter=T", "--name-only", "-z", w.MergeBaseSHA, w.CandidateSHA, "--"); err != nil {
+			return nil, err
+		}
+		for _, path := range bytes.Split(output.Bytes(), []byte{0}) {
+			delete(binary, string(path))
+		}
+	}
+	// Bound the combined optional object reads to the existing output budget.
+	// A blob too large to prove, an unavailable read or a nonregular side
+	// remains claim-required rather than expanding positive coverage.
+	remaining := int64(changedFilesOutputLimit)
+	proved := make(map[string]bool)
+	for _, path := range missing {
+		if err := ctx.Err(); err != nil {
+			return nil, &operationalError{err}
+		}
+		if !binary[path] {
+			continue
+		}
+		oldPresent, oldBinary := m.binaryBlobSide(ctx, w.Directory, w.MergeBaseSHA, path, &remaining)
+		newPresent, newBinary := m.binaryBlobSide(ctx, w.Directory, w.CandidateSHA, path, &remaining)
+		if (oldPresent || newPresent) && (!oldPresent || oldBinary) && (!newPresent || newBinary) {
+			// A rename additionally requires proof of its original pinned path.
+			if source, renamed := renames[path]; renamed {
+				present, binary := m.binaryBlobSide(ctx, w.Directory, w.MergeBaseSHA, source, &remaining)
+				if !present || !binary {
+					continue
+				}
+			}
+			proved[path] = true
+		}
+	}
+	if err := m.verify(ctx, w); err != nil {
+		return nil, err
+	}
+	return proved, nil
+}
+
+// Absence is proved only by a successful exact tree read. An unknown side
+// returns present but unproved, so it cannot supply a binary exemption.
+func (m *Manager) binaryBlobSide(ctx context.Context, directory, commit, path string, remaining *int64) (present, binary bool) {
+	var tree bytes.Buffer
+	if err := m.run(ctx, directory, &tree, 64<<10, "--literal-pathspecs", "ls-tree", "--full-tree", "-z", commit, "--", path); err != nil {
+		return true, false
+	}
+	data := tree.Bytes()
+	if len(data) == 0 {
+		return false, false
+	}
+	if data[len(data)-1] != 0 || bytes.Count(data, []byte{0}) != 1 {
+		return true, false
+	}
+	header, name, found := bytes.Cut(data[:len(data)-1], []byte{'\t'})
+	fields := strings.Fields(string(header))
+	if !found || string(name) != path || len(fields) != 3 || (fields[0] != "100644" && fields[0] != "100755") || fields[1] != "blob" || !validSHA(fields[2]) {
+		return true, false
+	}
+	sizeText, err := m.output(ctx, directory, "cat-file", "-s", fields[2])
+	if err != nil {
+		return true, false
+	}
+	size, err := strconv.ParseInt(sizeText, 10, 64)
+	if err != nil || size <= 0 || size > *remaining {
+		return true, false
+	}
+	*remaining -= size
+	var content bytes.Buffer
+	if err := m.run(ctx, directory, &content, size, "cat-file", "blob", fields[2]); err != nil || int64(content.Len()) != size {
+		return true, false
+	}
+	return true, binaryContentEvidence(content.Bytes())
+}
+
+// Git's content-only binary detection checks the first 8000 bytes for NUL.
+// Exact bytes, not the comparison's attributes, establish this evidence.
+func binaryContentEvidence(data []byte) bool {
+	return bytes.IndexByte(data[:min(len(data), 8000)], 0) >= 0
 }
 
 // The caller first validates every raw path under this same total deadline.
 func (m *Manager) reviewPaths(ctx context.Context, w Workspace, raw []string) ([]string, error) {
+	return m.reviewPathsWithRenames(ctx, w, raw, nil)
+}
+
+func (m *Manager) reviewPathsWithRenames(ctx context.Context, w Workspace, raw []string, renames map[string]string) ([]string, error) {
 	var output bytes.Buffer
 	// Raw bytes already include every path and its NUL. Name-status adds
 	// two bytes for a one-path status or five bytes for each two-path rename.
@@ -181,7 +271,7 @@ func (m *Manager) reviewPaths(ctx context.Context, w Workspace, raw []string) ([
 	if err := m.run(ctx, w.Directory, &output, changedFilesOutputLimit+statusAllowance, "diff", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none", "--find-renames=50%", "-l1000", "--name-status", "-z", w.MergeBaseSHA, w.CandidateSHA, "--"); err != nil {
 		return nil, err
 	}
-	logical, err := reconcileRenamePaths(output.Bytes(), raw)
+	logical, err := reconcileRenamePathsWithSources(output.Bytes(), raw, renames)
 	if err != nil {
 		return nil, err
 	}
@@ -194,6 +284,14 @@ func (m *Manager) reviewPaths(ctx context.Context, w Workspace, raw []string) ([
 // A logical record must account for every independently collected raw path.
 // Only the old side of an explicit rename may be absent from the result.
 func reconcileRenamePaths(data []byte, raw []string) ([]string, error) {
+	return reconcileRenamePathsWithSources(data, raw, nil)
+}
+
+func reconcileRenamePathsWithSources(data []byte, raw []string, renames map[string]string) ([]string, error) {
+	return reconcileRenamePathsWithinTokenLimit(data, raw, renames, 2*changedFilesCountLimit)
+}
+
+func reconcileRenamePathsWithinTokenLimit(data []byte, raw []string, renames map[string]string, tokenLimit int) ([]string, error) {
 	logical := make([]string, 0, len(raw))
 	if len(data) == 0 {
 		if len(raw) != 0 {
@@ -201,7 +299,7 @@ func reconcileRenamePaths(data []byte, raw []string) ([]string, error) {
 		}
 		return logical, nil
 	}
-	if data[len(data)-1] != 0 || bytes.Count(data, []byte{0}) > 2*changedFilesCountLimit {
+	if data[len(data)-1] != 0 || bytes.Count(data, []byte{0}) > tokenLimit {
 		return nil, errVerification
 	}
 	remaining := make(map[string]struct{}, len(raw))
@@ -241,6 +339,9 @@ func reconcileRenamePaths(data []byte, raw []string) ([]string, error) {
 			score, err := strconv.Atoi(status[1:])
 			if err != nil || score < 50 || score > 100 || !consume(first) || !consume(records[0]) {
 				return nil, errVerification
+			}
+			if renames != nil {
+				renames[string(records[0])] = string(first)
 			}
 			logical, records = append(logical, string(records[0])), records[1:]
 		}

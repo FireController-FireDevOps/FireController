@@ -14,7 +14,7 @@ const processGroupsSupported = true
 
 // The started child is its own process group leader. Cancellation and final
 // cleanup target only that owned group, including inherited-pipe descendants.
-func configureOwnedProcess(command *exec.Cmd) (func() (bool, error), error) {
+func configureOwnedProcess(command *exec.Cmd) (func() error, error) {
 	if command == nil || command.Process != nil {
 		return nil, processError("configuration_invalid", false)
 	}
@@ -32,16 +32,23 @@ func configureOwnedProcess(command *exec.Cmd) (func() (bool, error), error) {
 		return err
 	}
 	command.Cancel = kill
-	return func() (bool, error) {
-		err := kill()
-		if errors.Is(err, os.ErrProcessDone) {
-			return true, err
+	return func() error {
+		if err := kill(); err != nil {
+			return err
 		}
-		if err != nil {
-			return false, err
-		}
-		return waitOwnedGroupAbsent(command.Process.Pid, syscall.Kill, time.Now, time.Sleep)
+		return ownedGroupCleanupReceipt(waitOwnedGroupAbsent(command.Process.Pid, syscall.Kill, time.Now, time.Sleep))
 	}, nil
+}
+
+// Only an observed absence authorizes cleanup. A timeout is not a receipt.
+func ownedGroupCleanupReceipt(absent bool, err error) error {
+	if err != nil {
+		return err
+	}
+	if absent {
+		return os.ErrProcessDone
+	}
+	return nil
 }
 
 // A successful kill acknowledges delivery, not exit. Signal zero is a

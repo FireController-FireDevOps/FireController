@@ -3,7 +3,6 @@
 package reviewprocess
 
 import (
-	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -15,25 +14,76 @@ import (
 
 const sharedLoginLeaseName = ".firecontroller-review-login.lock"
 
+func ownedHomeDirectory(info os.FileInfo) bool {
+	if !info.IsDir() {
+		return false
+	}
+	owner, ok := info.Sys().(*syscall.Stat_t)
+	return ok && owner.Uid == uint32(os.Geteuid())
+}
+
+// Check ownership before changing a directory, and change only the verified
+// directory descriptor. The requested mode never grants group or other access.
+func makeOwnedHomeDirectoryPrivate(path string) error {
+	before, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if !ownedHomeDirectory(before) {
+		return os.ErrInvalid
+	}
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
+	if err != nil {
+		return err
+	}
+	f := os.NewFile(uintptr(fd), path)
+	if f == nil {
+		_ = unix.Close(fd)
+		return os.ErrInvalid
+	}
+	defer f.Close()
+	opened, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if !ownedHomeDirectory(opened) || !os.SameFile(before, opened) {
+		return os.ErrInvalid
+	}
+	if err := f.Chmod(0o700); err != nil {
+		return err
+	}
+	current, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if !ownedHomeDirectory(current) || !os.SameFile(opened, current) || current.Mode().Perm() != 0o700 {
+		return os.ErrInvalid
+	}
+	return nil
+}
+
 // The configured HOME is trusted. Cooperating runners retain the same empty
 // lease file in that HOME; never unlink it, even on exit or cancellation.
-// Each caller opens its own file description. The lease serializes both
-// snapshots and writeback, not child execution or operator changes.
-func acquireSharedLoginLease(parent context.Context, home string) (func(), error) {
-	ctx, cancel := context.WithTimeout(parent, 400*time.Millisecond)
-	defer cancel()
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if err := ensurePrivateHomePath(home); err != nil {
+// The lock serializes writeback, not child execution or operator file changes.
+func acquireSharedLoginLease(home string) (func(), error) {
+	if err := ensureHomeDirectories(home); err != nil {
 		return nil, err
 	}
 	path := filepath.Join(home, sharedLoginLeaseName)
-	f, err := openSharedLoginLease(path)
+	flags := unix.O_RDWR | unix.O_CLOEXEC | unix.O_NOFOLLOW | unix.O_NONBLOCK
+	fd, err := unix.Open(path, flags|unix.O_CREAT|unix.O_EXCL, 0600)
+	created := err == nil
+	if errors.Is(err, unix.EEXIST) {
+		fd, err = unix.Open(path, flags, 0)
+	}
 	if err != nil {
 		return nil, err
 	}
-	fd := int(f.Fd())
+	f := os.NewFile(uintptr(fd), path)
+	if f == nil {
+		_ = unix.Close(fd)
+		return nil, os.ErrInvalid
+	}
 	valid := func() bool {
 		opened, err := f.Stat()
 		if err != nil || !opened.Mode().IsRegular() || opened.Mode().Perm()&0077 != 0 {
@@ -50,104 +100,31 @@ func acquireSharedLoginLease(parent context.Context, home string) (func(), error
 		_ = f.Close()
 		return nil, os.ErrInvalid
 	}
-	ticker := time.NewTicker(10 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		if err = ctx.Err(); err != nil {
-			break
+	if created {
+		if err := f.Chmod(0600); err != nil {
+			_ = f.Close()
+			return nil, err
 		}
+		if !valid() {
+			_ = f.Close()
+			return nil, os.ErrInvalid
+		}
+	}
+	until := time.Now().Add(400 * time.Millisecond)
+	for {
 		err = unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB)
 		if err == nil {
-			if !valid() {
-				err = os.ErrInvalid
-				break
-			}
-			if err = ctx.Err(); err == nil {
+			if valid() {
 				return func() { _ = f.Close() }, nil
 			}
+			err = os.ErrInvalid
 			break
 		}
-		if !errors.Is(err, unix.EWOULDBLOCK) && !errors.Is(err, unix.EINTR) {
+		if !errors.Is(err, unix.EWOULDBLOCK) && !errors.Is(err, unix.EINTR) || !time.Now().Before(until) {
 			break
 		}
-		select {
-		case <-ticker.C:
-		case <-ctx.Done():
-		}
+		time.Sleep(10 * time.Millisecond)
 	}
 	_ = f.Close()
 	return nil, err
-}
-
-// Publish only a fully initialized inode. A failed or interrupted publisher
-// can leave a private temporary file, but cannot leave an unusable lock name.
-func openSharedLoginLease(path string) (*os.File, error) {
-	const openFlags = unix.O_RDWR | unix.O_CLOEXEC | unix.O_NOFOLLOW | unix.O_NONBLOCK
-	openExisting := func() (*os.File, error) {
-		fd, err := unix.Open(path, openFlags, 0)
-		if err != nil {
-			return nil, err
-		}
-		f := os.NewFile(uintptr(fd), path)
-		if f == nil {
-			_ = unix.Close(fd)
-			return nil, os.ErrInvalid
-		}
-		return f, nil
-	}
-	if f, err := openExisting(); !errors.Is(err, unix.ENOENT) {
-		return f, err
-	}
-	pending, err := os.CreateTemp(filepath.Dir(path), sharedLoginLeaseName+".pending-")
-	if err != nil {
-		return nil, err
-	}
-	if err = publishSharedLoginLease(pending, path); err == nil {
-		return pending, nil
-	}
-	_ = pending.Close()
-	_ = os.Remove(pending.Name())
-	if errors.Is(err, unix.EEXIST) {
-		return openExisting()
-	}
-	return nil, err
-}
-
-func publishSharedLoginLease(pending *os.File, path string) error {
-	if err := pending.Chmod(0600); err != nil {
-		return err
-	}
-	return publishHomeLeaseNoReplace(pending.Name(), path)
-}
-
-const supportsIsolatedHomes = true
-
-func ownedRunHomeRoot(info os.FileInfo) bool {
-	owner, ok := info.Sys().(*syscall.Stat_t)
-	return ok && owner.Uid == uint32(os.Geteuid())
-}
-
-func openHomeFile(path string, followLinks bool) (*os.File, error) {
-	flags := unix.O_RDONLY | unix.O_CLOEXEC | unix.O_NONBLOCK
-	var fd int
-	var err error
-	if followLinks {
-		fd, err = unix.Open(path, flags, 0)
-	} else {
-		parent, openErr := unix.Open(filepath.Dir(path), homeParentAccessFlags|unix.O_CLOEXEC|unix.O_DIRECTORY|unix.O_NOFOLLOW, 0)
-		if openErr != nil {
-			return nil, openErr
-		}
-		defer unix.Close(parent)
-		fd, err = unix.Openat(parent, filepath.Base(path), flags|unix.O_NOFOLLOW, 0)
-	}
-	if err != nil {
-		return nil, err
-	}
-	file := os.NewFile(uintptr(fd), path)
-	if file == nil {
-		_ = unix.Close(fd)
-		return nil, os.ErrInvalid
-	}
-	return file, nil
 }

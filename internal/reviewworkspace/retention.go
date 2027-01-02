@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"io"
-	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -15,316 +17,214 @@ import (
 // batches. Renaming before deletion makes interrupted cleanup resumable without
 // a second persistence model. os.Root confines even nested symlinks to this root.
 // Shared Git caches and durable provider captures are outside this directory.
+// A direct pass cannot overlap the scheduled owner or another direct pass.
 func (m *Manager) Prune(ctx context.Context, disposable func(context.Context, string) (bool, error)) (int, error) {
-	if ctx == nil || disposable == nil || m == nil {
+	if m == nil || ctx == nil || disposable == nil || !m.pruning.CompareAndSwap(false, true) {
 		return 0, errConfiguration
 	}
+	defer m.pruning.Store(false)
+	return m.prune(ctx, disposable)
+}
+
+// prune is called only by the current pruning owner.
+func (m *Manager) prune(ctx context.Context, disposable func(context.Context, string) (bool, error)) (int, error) {
+	return m.pruneWithRename(ctx, disposable, (*os.Root).Rename)
+}
+
+func (m *Manager) pruneWithRename(ctx context.Context, disposable func(context.Context, string) (bool, error), rename func(*os.Root, string, string) error) (int, error) {
+	removed, local, fatal := m.pruneSweepWithRename(ctx, disposable, rename)
+	if fatal != nil {
+		return removed, fatal
+	}
+	if local != nil {
+		return removed, local
+	}
+	return removed, nil
+}
+
+// checkoutRefusal is produced only after a verified local refusal to rename or
+// remove one checkout. A
+// separate result slot keeps errors returned by callbacks fatal, even if they
+// return a previously reported local refusal.
+type checkoutRefusal struct{ cause error }
+
+func (e *checkoutRefusal) Error() string { return "terminal checkout cleanup refused" }
+func (e *checkoutRefusal) Unwrap() error { return e.cause }
+
+func (m *Manager) pruneSweepWithRename(ctx context.Context, disposable func(context.Context, string) (bool, error), rename func(*os.Root, string, string) error) (int, *checkoutRefusal, error) {
+	var scan pruneScanSession
+	defer scan.close()
+	return m.pruneSweepWithScan(ctx, disposable, rename, &scan)
+}
+
+// A scan session is private to one pruning owner. Direct passes discard it;
+// the scheduled loop may continue a bounded page on its next pass.
+func (m *Manager) pruneSweepWithScan(ctx context.Context, disposable func(context.Context, string) (bool, error), rename func(*os.Root, string, string) error, scan *pruneScanSession) (removed int, localRefusal *checkoutRefusal, fatal error) {
+	// A record-local eligibility error does not authorize cleanup of that
+	// record or maintenance of its cache. Retain a representative error
+	// across bounded pages, without resetting the independent scan position.
+	recordErr := scan.eligibilityRecordErr
+	defer func() {
+		fatal = scan.finishPassReport(ctx, fatal, recordErr)
+	}()
 	root, err := m.openOwnedCheckoutRoot()
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	defer root.Close()
-	var cursor pruneCursor
-	defer cursor.close()
-	return pruneCheckouts(ctx, root, &cursor, disposable)
-}
-
-// Only the maintenance loop retains traversal state across passes. A caller
-// of Prune still owns an independent bounded sweep with no retained handles.
-type pruneCursor struct {
-	identity os.FileInfo
-	scans    [2]pruneScan // retired first, then ordinary checkouts
-}
-
-type pruneScan struct {
-	dir     *os.File
-	page    []os.DirEntry
-	atEnd   bool
-	pending os.DirEntry // a candidate whose eligibility did not complete on this pass
-}
-
-func (s *pruneScan) close() {
-	if s.dir != nil {
-		_ = s.dir.Close()
+	if err := scan.verifyRoot(root); err != nil {
+		return 0, nil, err
 	}
-	*s = pruneScan{}
-}
-
-func (s *pruneScan) next(root *os.Root) (os.DirEntry, error) {
-	if s.pending != nil {
-		entry := s.pending
-		s.pending = nil
-		return entry, nil
-	}
-	for len(s.page) == 0 {
-		if s.atEnd {
-			if s.dir != nil {
-				_ = s.dir.Close()
-				s.dir = nil
-			}
-			return nil, io.EOF
+	refusals, recordErrors := 0, 0
+	earlier := maps.Clone(m.refused)
+	// refuse reports whether this sweep met its limit of refused checkouts.
+	refuse := func(id string, err error) bool {
+		if m.refused == nil {
+			m.refused = make(map[string]bool)
 		}
-		var err error
-		if s.dir == nil {
-			s.dir, err = root.Open(".")
-			if err != nil {
-				return nil, err
-			}
+		m.refused[id] = true
+		if localRefusal == nil {
+			localRefusal = &checkoutRefusal{cause: err}
 		}
-		s.page, err = s.dir.ReadDir(64)
-		if err != nil && !errors.Is(err, io.EOF) {
-			s.close()
-			return nil, err
+		refusals++
+		return refusals == 16
+	}
+	// Resume partially removed trees before admitting new cleanup. The
+	// same logical sweep can span bounded scheduled passes; a newly retired
+	// tree with incomplete removal forces the next pass back to this phase.
+	for scan.phase < 2 {
+		if err := scan.openPhase(root); err != nil {
+			return removed, nil, err
 		}
-		s.atEnd = errors.Is(err, io.EOF)
-	}
-	entry := s.page[0]
-	s.page = s.page[1:]
-	return entry, nil
-}
-
-func (c *pruneCursor) close() {
-	for i := range c.scans {
-		c.scans[i].close()
-	}
-	c.identity = nil
-}
-
-func (m *Manager) openOwnedCheckoutRoot() (*os.Root, error) {
-	if m.layout() != nil || m.checkoutRootIdentity == nil {
-		return nil, errConfiguration
-	}
-	root, err := os.OpenRoot(filepath.Join(m.root, "workspaces"))
-	if err != nil {
-		return nil, err
-	}
-	if err := verifyPruneRootIdentity(root, m.checkoutRootIdentity); err != nil {
-		return nil, errors.Join(err, root.Close())
-	}
-	return root, nil
-}
-
-func verifyPruneRootIdentity(root *os.Root, expected os.FileInfo) error {
-	opened, err := root.Stat(".")
-	if err != nil || !os.SameFile(expected, opened) {
-		return errors.Join(errVerification, err)
-	}
-	return nil
-}
-
-func (m *Manager) pruneWithCursor(ctx context.Context, c *pruneCursor, disposable func(context.Context, string) (bool, error)) (int, error) {
-	root, err := m.openOwnedCheckoutRoot()
-	if err != nil {
-		c.close()
-		return 0, err
-	}
-	defer root.Close()
-	return pruneCheckouts(ctx, root, c, disposable)
-}
-
-func pruneCheckouts(ctx context.Context, root *os.Root, c *pruneCursor, disposable func(context.Context, string) (bool, error)) (int, error) {
-	return pruneCheckoutsWithRemoval(ctx, root, c, disposable, removeRetiredTree)
-}
-
-// checkoutCleanupError is returned alone only when the completed checkout
-// work established custody and found an independent cleanup failure.
-type checkoutCleanupError struct{ cause error }
-
-func (e checkoutCleanupError) Error() string { return e.cause.Error() }
-func (e checkoutCleanupError) Unwrap() error { return e.cause }
-
-const checkoutPruneScanLimit = 64
-
-func pruneCheckoutsWithRemoval(ctx context.Context, root *os.Root, c *pruneCursor, disposable func(context.Context, string) (bool, error), remove func(context.Context, *os.Root, string, os.FileInfo) error) (int, error) {
-	return pruneCheckoutsWithOperations(ctx, root, c, disposable, root.Rename, remove)
-}
-
-func pruneCheckoutsWithOperations(ctx context.Context, root *os.Root, c *pruneCursor, disposable func(context.Context, string) (bool, error), rename func(string, string) error, remove func(context.Context, *os.Root, string, os.FileInfo) error) (int, error) {
-	identity, err := root.Stat(".")
-	if err != nil {
-		c.close()
-		return 0, err
-	}
-	if c.identity == nil || !os.SameFile(c.identity, identity) {
-		c.close()
-		c.identity = identity
-	}
-	removed, attempted, scanned := 0, 0, 0
-	// Keep only the first independent cleanup failure: report the pass as
-	// failed without retaining a diagnostic per candidate.
-	var cleanupErr error
-	withCleanupErr := func(err error) error {
-		if cleanupErr == nil {
-			return err
-		}
-		return errors.Join(cleanupErr, err)
-	}
-	cleanupOnly := func() error {
-		if cleanupErr == nil {
-			return nil
-		}
-		return checkoutCleanupError{cause: cleanupErr}
-	}
-	// Resume a partially removed tree before admitting more cleanup work.
-	for i := range c.scans {
-		resuming := i == 0
-		scan := &c.scans[i]
+		resuming := scan.phase == 0
 		for {
-			if ctx.Err() != nil {
-				return removed, withCleanupErr(ctx.Err())
-			}
-			// Cap names examined even when none are journal-disposable.
-			// Retain the existing cursor and never carry a decision forward.
-			if attempted == 16 || scanned == checkoutPruneScanLimit {
-				return removed, cleanupOnly()
-			}
-			retrying := scan.pending != nil
-			entry, err := scan.next(root)
-			if errors.Is(err, io.EOF) {
+			entry, readErr := scan.cursor.peek(ctx)
+			if errors.Is(readErr, io.EOF) {
+				scan.nextPhase()
 				break
 			}
-			if err != nil {
-				return removed, withCleanupErr(err)
+			if readErr != nil {
+				return removed, nil, readErr
 			}
-			scanned++
 			name := entry.Name()
 			if strings.HasPrefix(name, ".retired-") != resuming {
+				scan.cursor.advance()
 				continue
 			}
 			id := strings.TrimPrefix(name, ".retired-")
-			if !validJournalAttemptID(id) || !entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
+			if !strings.HasPrefix(id, "review_attempt_") || !lowerHex(strings.TrimPrefix(id, "review_attempt_"), 32) || !entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
+				scan.cursor.advance()
 				continue
 			}
-			if err := ctx.Err(); err != nil {
-				if !retrying {
-					scan.pending = entry
-				}
-				return removed, withCleanupErr(err)
+			// Refused before a sweep that stopped early: let the others go first.
+			if earlier[id] {
+				scan.cursor.advance()
+				continue
 			}
-			// Selection never carries forward journal authorization.
 			allowed, err := disposable(ctx, id)
 			if err != nil {
-				// Retry once near the front, then let the cursor finish its
-				// sweep. A still-present candidate gets a fresh eligibility
-				// read on the next sweep without starving later entries.
-				stopErr := ctx.Err()
-				if !retrying && (stopErr != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
-					scan.pending = entry
+				if stop := ctx.Err(); stop != nil && errors.Is(err, stop) {
+					scan.cursor.interruptEligibility()
+					return removed, nil, err
 				}
-				if stopErr != nil && !errors.Is(err, stopErr) {
-					err = errors.Join(err, stopErr)
+				if !scan.advanceRecordError(ctx, err) {
+					return removed, nil, err
 				}
-				var recordErr interface{ CheckoutEligibilityRecordError() }
-				if stopErr == nil && !errors.Is(err, context.Canceled) &&
-					!errors.Is(err, context.DeadlineExceeded) && errors.As(err, &recordErr) {
-					// Eligibility for this name was not established. Protect it,
-					// report the failure, and continue with independent names.
-					if cleanupErr == nil {
-						cleanupErr = err
-					}
-					continue
+				recordErr = scan.eligibilityRecordErr
+				recordErrors++
+				if recordErrors == 16 {
+					return removed, localRefusal, nil
 				}
-				return removed, withCleanupErr(err)
+				continue
+			}
+			scan.cursor.advanceCompletedNegative(allowed)
+			if err := ctx.Err(); err != nil {
+				if allowed {
+					scan.cursor.interruptEligibility()
+				}
+				return removed, nil, err
 			}
 			if !allowed {
 				continue
 			}
 			before, err := root.Lstat(name)
-			if errors.Is(err, os.ErrNotExist) {
-				continue // the bounded name page can span maintenance passes
-			}
 			if err != nil || !before.IsDir() || before.Mode()&os.ModeSymlink != 0 {
-				return removed, withCleanupErr(errors.Join(errVerification, err))
+				return removed, nil, errVerification
 			}
-			// A positively authorized collision consumes an attempt, just
-			// like a tree whose removal can proceed.
-			attempted++
 			retired := ".retired-" + id
-			if name != retired {
-				if _, err := root.Lstat(retired); err == nil {
-					// A destination collision names one checkout, not a failed
-					// root or journal. Leave both paths untouched.
-					if cleanupErr == nil {
-						cleanupErr = errConflict
-					}
-					continue
-				} else if !errors.Is(err, os.ErrNotExist) {
-					return removed, withCleanupErr(err)
+			renamed := name != retired
+			if renamed {
+				if _, err := root.Lstat(retired); !errors.Is(err, os.ErrNotExist) {
+					return removed, nil, errConflict
 				}
-				if err := ctx.Err(); err != nil {
-					if !retrying {
-						scan.pending = entry
+				if err := rename(root, name, retired); err != nil {
+					if ctx.Err() != nil {
+						scan.restartRetired = true
+						return removed, nil, ctx.Err()
 					}
-					return removed, withCleanupErr(err)
-				}
-				if err := rename(name, retired); err != nil {
-					if stop := ctx.Err(); stop != nil {
-						if !retrying {
-							scan.pending = entry
-						}
-						return removed, withCleanupErr(errors.Join(stop, err))
+					if !unchangedRenameRefusal(root, name, retired, before, err) {
+						return removed, nil, err
 					}
-					if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-						return removed, withCleanupErr(err)
-					}
-					current, sourceErr := root.Lstat(name)
-					_, retiredErr := root.Lstat(retired)
-					if sourceErr != nil || !current.IsDir() || !os.SameFile(before, current) || !errors.Is(retiredErr, os.ErrNotExist) {
-						return removed, withCleanupErr(errors.Join(errVerification, err))
-					}
-					// The failed rename left both names unchanged. Keep the
-					// failure visible, but don't starve independent checkouts.
-					if cleanupErr == nil {
-						cleanupErr = err
+					scan.cursor.advance()
+					if refuse(id, err) {
+						return removed, localRefusal, nil
 					}
 					continue
 				}
 			}
 			after, err := root.Lstat(retired)
-			if errors.Is(err, os.ErrNotExist) {
-				continue // another authorized sweep finished removal
-			}
 			if err != nil || !os.SameFile(before, after) {
-				return removed, withCleanupErr(errors.Join(errVerification, err))
+				return removed, nil, errVerification
 			}
-			if err := remove(ctx, root, retired, after); err != nil {
-				if stopErr := ctx.Err(); stopErr != nil {
-					// Retry the exact retired name once with fresh journal
-					// authorization, without rewinding either scan. Use the
-					// post-rename entry even if this pass began in ordinary
-					// workspaces. A second timeout yields to other entries.
-					if !resuming || !retrying {
-						c.scans[0].pending = fs.FileInfoToDirEntry(after)
-						if !resuming {
-							// The retired stream was exhausted before the
-							// ordinary rename. Don't reopen it this sweep
-							// and rediscover a twice-interrupted candidate.
-							c.scans[0].atEnd = true
-						}
-					}
-					if !errors.Is(err, stopErr) {
-						err = errors.Join(err, stopErr)
-					}
-					return removed, withCleanupErr(err)
+			if err := removeRetiredTree(ctx, root, retired, after); err != nil {
+				// Re-enter the retired phase before resuming new work if
+				// this pass left a newly retired checkout behind.
+				if renamed {
+					scan.restartRetired = true
 				}
-				if errors.Is(err, errVerification) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-					return removed, withCleanupErr(err)
+				// Retired trees come first in every sweep, so one that cannot
+				// be removed must not keep all the others on the disk.
+				if ctx.Err() != nil || !localCheckoutRefusal(runtime.GOOS, err) {
+					return removed, nil, err
 				}
-				if cleanupErr == nil {
-					cleanupErr = err
+				scan.cursor.advance()
+				if refuse(id, err) {
+					return removed, localRefusal, nil
 				}
-			} else {
-				removed++
+				continue
+			}
+			scan.cursor.advance()
+			removed++
+			if removed == 16 {
+				return removed, localRefusal, nil
 			}
 		}
 	}
-	if err := ctx.Err(); err != nil {
-		return removed, withCleanupErr(err)
+	// Everything had its turn, so the next sweep tries the refused ones again.
+	clear(m.refused)
+	scan.close()
+	return removed, localRefusal, nil
+}
+
+// unchangedRenameRefusal leaves a known busy checkout in place without treating
+// an ambiguous rename or a storage failure as safe to skip.
+func unchangedRenameRefusal(root *os.Root, source, target string, before os.FileInfo, err error) bool {
+	if !localCheckoutRefusal(runtime.GOOS, err) {
+		return false
 	}
-	// A finished sweep gives both phases a fresh view next pass. Until then,
-	// an exhausted retired stream stays closed even across ordinary batches.
-	c.close()
-	return removed, cleanupOnly()
+	current, statErr := root.Lstat(source)
+	if statErr != nil || !current.IsDir() || current.Mode()&os.ModeSymlink != 0 || !os.SameFile(before, current) {
+		return false
+	}
+	_, statErr = root.Lstat(target)
+	return errors.Is(statErr, os.ErrNotExist)
+}
+
+// localCheckoutRefusal classifies only permission failures and Windows sharing
+// violations. Identity checks and unexpected storage failures remain fatal.
+func localCheckoutRefusal(platform string, err error) bool {
+	const windowsSharingViolation = syscall.Errno(32)
+	return errors.Is(err, os.ErrPermission) || platform == "windows" && errors.Is(err, windowsSharingViolation)
 }
 
 func removeRetiredTree(ctx context.Context, parent *os.Root, path string, retained os.FileInfo) error {
@@ -338,7 +238,7 @@ func removeRetiredTree(ctx context.Context, parent *os.Root, path string, retain
 	defer root.Close()
 	opened, err := root.Stat(".")
 	if err != nil || !os.SameFile(retained, opened) {
-		return errors.Join(errVerification, err)
+		return errVerification
 	}
 	if err := removeRetiredChildren(ctx, root, "."); err != nil {
 		return err
@@ -348,10 +248,7 @@ func removeRetiredTree(ctx context.Context, parent *os.Root, path string, retain
 	}
 	latest, err := parent.Lstat(path)
 	if err != nil || !os.SameFile(retained, latest) {
-		return errors.Join(errVerification, err)
-	}
-	if err := ctx.Err(); err != nil {
-		return err
+		return errVerification
 	}
 	return parent.Remove(path)
 }
@@ -407,17 +304,45 @@ func removeRetiredChildren(ctx context.Context, root *os.Root, path string) erro
 	}
 }
 
+// runPrunePass returns the error to report and whether independent cache
+// maintenance may proceed. The explicit outcome preserves sweep provenance;
+// an error returned by the eligibility callback is never a local refusal.
+func (m *Manager) runPrunePass(pass context.Context, disposable func(context.Context, string) (bool, error), maintenance func(context.Context) error, rename func(*os.Root, string, string) error) (error, bool) {
+	var scan pruneScanSession
+	defer scan.close()
+	return m.runPrunePassWithScan(pass, disposable, maintenance, rename, &scan)
+}
+
+func (m *Manager) runPrunePassWithScan(pass context.Context, disposable func(context.Context, string) (bool, error), maintenance func(context.Context) error, rename func(*os.Root, string, string) error, scan *pruneScanSession) (error, bool) {
+	_, local, fatal := m.pruneSweepWithScan(pass, disposable, rename, scan)
+	if fatal != nil {
+		return fatal, false
+	}
+	var maintenanceErr error
+	if pass.Err() == nil && maintenance != nil {
+		maintenanceErr = maintenance(pass)
+	}
+	cacheAllowed := pass.Err() == nil && maintenanceErr == nil
+	if local == nil {
+		return maintenanceErr, cacheAllowed
+	}
+	if maintenanceErr == nil {
+		return local, cacheAllowed
+	}
+	return errors.Join(local, maintenanceErr), false
+}
+
 // StartPruning owns one maintenance loop independent of review result polling.
 func (m *Manager) StartPruning(ctx context.Context, disposable func(context.Context, string) (bool, error), report func(error)) (<-chan error, error) {
 	return m.StartPruningWithMaintenance(ctx, disposable, report, nil)
 }
 
 // StartPruningWithMaintenance optionally runs a cooperating local maintenance
-// callback after a prune without custody errors. It shares the same pass deadline, worker
+// callback after a successful prune or proven checkout-local refusals.
+// It shares the same pass deadline, worker
 // exclusion, cadence and shutdown context; it creates no second scheduler.
 // The callback owns its separate eligibility/custody rules and must obey ctx.
-// A nil callback disables only the optional callback. Built-in scratch cleanup
-// still runs after a successful checkout pass under the same deadline.
+// A nil callback preserves the ordinary checkout-only behavior.
 func (m *Manager) StartPruningWithMaintenance(ctx context.Context, disposable func(context.Context, string) (bool, error), report func(error), maintenance func(context.Context) error) (<-chan error, error) {
 	if m == nil || ctx == nil || disposable == nil || !m.pruning.CompareAndSwap(false, true) {
 		return nil, errConfiguration
@@ -425,20 +350,29 @@ func (m *Manager) StartPruningWithMaintenance(ctx context.Context, disposable fu
 	done := make(chan error, 1)
 	go func() {
 		defer close(done)
-		var cursor pruneCursor
-		completed := false
-		defer func() {
-			cursor.close()
-			m.pruning.Store(false)
-			if completed {
-				done <- nil
-			}
-		}()
+		defer m.pruning.Store(false)
+		var cachesChecked time.Time
+		var scan pruneScanSession
+		defer scan.close()
 		for ctx.Err() == nil {
 			pass, cancel := context.WithTimeout(ctx, 20*time.Second)
-			_, checkoutErr := m.pruneWithCursor(pass, &cursor, disposable)
-			err := completePruneMaintenance(pass, checkoutErr, maintenance, m.pruneRetainedFetchScratch)
+			err, cacheAllowed := m.runPrunePassWithScan(pass, disposable, maintenance, (*os.Root).Rename, &scan)
 			cancel()
+			// Cache repacks get their own budget and run at most hourly. A check
+			// that met live work is repeated on the next pass, so a busy day
+			// cannot keep missing the quiet minutes.
+			// A checkout that cannot be removed says nothing about the caches.
+			if now := time.Now(); cacheAllowed && ctx.Err() == nil && now.Sub(cachesChecked) >= cacheCheckInterval {
+				span, cancelSpan := context.WithTimeout(ctx, cacheMaintenanceSpan)
+				_, cacheErr := m.MaintainCaches(span, now)
+				cancelSpan()
+				if !errors.Is(cacheErr, errCachesBusy) {
+					cachesChecked = now
+					if cacheErr != nil {
+						err = errors.Join(err, cacheErr)
+					}
+				}
+			}
 			if err != nil && ctx.Err() == nil && report != nil {
 				report(err)
 			}
@@ -449,26 +383,7 @@ func (m *Manager) StartPruningWithMaintenance(ctx context.Context, disposable fu
 			case <-timer.C:
 			}
 		}
-		completed = true
+		done <- nil
 	}()
 	return done, nil
-}
-
-func completePruneMaintenance(ctx context.Context, checkoutErr error, maintenance, scratch func(context.Context) error) error {
-	_, cleanupOnly := checkoutErr.(checkoutCleanupError)
-	if checkoutErr != nil && !cleanupOnly {
-		return checkoutErr
-	}
-	if err := ctx.Err(); err != nil {
-		return errors.Join(checkoutErr, err)
-	}
-	var maintenanceErr error
-	if maintenance != nil {
-		maintenanceErr = maintenance(ctx)
-	}
-	scratchErr := ctx.Err()
-	if scratchErr == nil {
-		scratchErr = scratch(ctx)
-	}
-	return errors.Join(checkoutErr, maintenanceErr, scratchErr)
 }
