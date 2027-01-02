@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"syscall"
+	"time"
 )
 
 const processGroupsSupported = true
@@ -31,5 +32,58 @@ func configureOwnedProcess(command *exec.Cmd) (func() error, error) {
 		return err
 	}
 	command.Cancel = kill
-	return kill, nil
+	return func() error {
+		if err := kill(); err != nil {
+			return err
+		}
+		return ownedGroupCleanupReceipt(waitOwnedGroupAbsent(command.Process.Pid, syscall.Kill, time.Now, time.Sleep))
+	}, nil
+}
+
+// Only an observed absence authorizes cleanup. A timeout is not a receipt.
+func ownedGroupCleanupReceipt(absent bool, err error) error {
+	if err != nil {
+		return err
+	}
+	if absent {
+		return os.ErrProcessDone
+	}
+	return nil
+}
+
+// A successful kill acknowledges delivery, not exit. Signal zero is a
+// non-mutating existence check: only ESRCH proves the group is absent.
+// A group that is still present (even if only a zombie remains), or cannot
+// be observed, must not authorize isolated home removal or writeback.
+func ownedGroupAbsent(pid int, signal func(int, syscall.Signal) error) (bool, error) {
+	if pid <= 0 {
+		return false, os.ErrInvalid
+	}
+	err := signal(-pid, 0)
+	if errors.Is(err, syscall.ESRCH) {
+		return true, nil
+	}
+	return false, err
+}
+
+const ownedGroupExitGrace = 100 * time.Millisecond
+const ownedGroupProbeInterval = 5 * time.Millisecond
+
+// The existing termination signal has been sent once. Observe only: a
+// positive probe keeps custody unresolved, and only ESRCH establishes absence.
+func waitOwnedGroupAbsent(pid int, signal func(int, syscall.Signal) error, now func() time.Time, sleep func(time.Duration)) (bool, error) {
+	deadline := now().Add(ownedGroupExitGrace)
+	for {
+		absent, err := ownedGroupAbsent(pid, signal)
+		if absent || err != nil {
+			return absent, err
+		}
+		remaining := deadline.Sub(now())
+		if remaining <= 0 {
+			return false, nil
+		}
+		// Observe once after this sleep even if it ran past the deadline.
+		// The next iteration never sleeps again after the budget expires.
+		sleep(min(ownedGroupProbeInterval, remaining))
+	}
 }

@@ -64,6 +64,20 @@ func (r restackFixture) keepsEveryCommit(oldHead, newHead string) {
 
 // A clean restack merges the parent's new head into the child and pushes with
 // a lease; a conflict pushes nothing and names files.
+func TestRestackConflictPathsPreserveLiteralNames(t *testing.T) {
+	names := []string{" file.txt ", "quoted\"name.txt", "first\nsecond.txt", "ordinary.txt"}
+	got := restackConflictPaths(strings.Join(names, "\x00") + "\x00")
+	if !equalStrings(got, names) {
+		t.Fatalf("conflict paths changed: %q", got)
+	}
+	if got = restackConflictPaths(strings.Repeat("ordinary.txt\x00", 25)); len(got) != 20 {
+		t.Fatalf("conflict list exceeded its existing bound: %d", len(got))
+	}
+	if got = restackConflictPaths(""); len(got) != 0 {
+		t.Fatalf("empty conflict output: %q", got)
+	}
+}
+
 func TestRestackMergesTheMovedParentWithALease(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git unavailable")

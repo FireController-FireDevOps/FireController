@@ -26,21 +26,25 @@ func TestIsolatedHomesKeepRunsApartAndKeepLogin(t *testing.T) {
 	if err := os.Mkdir(seen, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	// Each run sees copied login files only, writes its own stats and refreshes login.
-	script := fmt.Sprintf(`test "$(cat "$HOME/.coderabbit/auth.json")" = '{"token":"old"}' -o "$(cat "$HOME/.coderabbit/auth.json")" = '{"token":"new"}' || exit 9
+	// Each run sees the exact expected copied login, writes its own stats and refreshes login.
+	expectedLogin := filepath.Join(f.dir, "expected-login")
+	script := fmt.Sprintf(`test "$(cat "$HOME/.coderabbit/auth.json")" = "$(cat %q)" || exit 9
 test -f "$HOME/.coderabbit/machine-id" || exit 9
 test ! -e "$HOME/.coderabbit/stats.json" || exit 9
 case "$XDG_CACHE_HOME" in "$HOME"/*) ;; *) exit 9;; esac
 printf '%%s' "$HOME" > %q/$$
 printf '{"run":true}' > "$HOME/.coderabbit/stats.json"
 printf '{"token":"new"}' > "$HOME/.coderabbit/auth.json"
-printf '%%s' %q`, seen, usageJSON("owner/repo", "owner", 4, 5, 12000, 3600000))
+printf '%%s' %q`, expectedLogin, seen, usageJSON("owner/repo", "owner", 4, 5, 12000, 3600000))
 	r, err := New(f.manager, f.executable(t, script), map[string]string{"HOME": shared, "XDG_CACHE_HOME": filepath.Join(shared, ".cache")}, WithIsolatedHomes(filepath.Join(f.dir, "homes")))
 	if err != nil {
 		t.Fatal(err)
 	}
 	// Same-workspace usage is fenced to the latest query, so run in sequence.
-	for range 3 {
+	for _, expected := range []string{`{"token":"old"}`, `{"token":"new"}`, `{"token":"new"}`} {
+		if err := os.WriteFile(expectedLogin, []byte(expected), 0o600); err != nil {
+			t.Fatal(err)
+		}
 		if _, err := r.Usage(context.Background(), f.workspace, "owner/repo", "owner"); err != nil {
 			t.Fatal(err)
 		}
