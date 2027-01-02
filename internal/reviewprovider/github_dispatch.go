@@ -82,7 +82,16 @@ func (g *GitHub) checkSourceReadGate(ctx context.Context, path string) error {
 // beginGitHubRead is called after the local gates and immediately before
 // sending. Manual reads retain their initiating caller's deadline.
 func beginGitHubRead(ctx context.Context, path string, started time.Time, limit time.Duration) (context.Context, func(error), error) {
-	budget, _ := ctx.Value(githubDispatchKey{}).(*githubDispatchBudget)
+	return beginGitHubRequest(ctx, path, started, limit, true)
+}
+
+// Only reads may inherit the collector's dispatch lifetime. Writes retain
+// the caller deadline, even when their normal request limit is longer.
+func beginGitHubRequest(ctx context.Context, path string, started time.Time, limit time.Duration, read bool) (context.Context, func(error), error) {
+	var budget *githubDispatchBudget
+	if read {
+		budget, _ = ctx.Value(githubDispatchKey{}).(*githubDispatchBudget)
+	}
 	if err := ctx.Err(); err != nil {
 		if budget != nil {
 			budget.report(ctx, path, started, 0, 0, "before_send")
