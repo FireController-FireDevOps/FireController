@@ -6,13 +6,27 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 )
 
+func requireIsolatedHomeTestPlatform(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("isolated HOME requires a supported shared lease platform")
+	}
+}
+
+func newIsolatedHomeFixture(t *testing.T) processFixture {
+	t.Helper()
+	requireIsolatedHomeTestPlatform(t)
+	return newProcessFixture(t)
+}
+
 func TestIsolatedHomesKeepRunsApartAndKeepLogin(t *testing.T) {
-	f := newProcessFixture(t)
+	f := newIsolatedHomeFixture(t)
 	shared := filepath.Join(f.dir, "shared-home")
 	if err := os.MkdirAll(filepath.Join(shared, ".coderabbit"), 0o700); err != nil {
 		t.Fatal(err)
@@ -79,7 +93,7 @@ func TestIsolatedHomesRequireConfiguredHome(t *testing.T) {
 func TestIsolatedHomeRetainsNewMachineIDWithoutReplacingNewerFile(t *testing.T) {
 	for _, concurrent := range []bool{false, true} {
 		t.Run(fmt.Sprint(concurrent), func(t *testing.T) {
-			f := newProcessFixture(t)
+			f := newIsolatedHomeFixture(t)
 			shared := filepath.Join(f.dir, "empty-profile")
 			r, err := New(f.manager, f.executable(t, "exit 0"), map[string]string{"HOME": shared}, WithIsolatedHomes(filepath.Join(f.dir, "homes")))
 			if err != nil {
@@ -121,7 +135,7 @@ func TestIsolatedHomeRetainsNewMachineIDWithoutReplacingNewerFile(t *testing.T) 
 }
 
 func TestIsolatedHomeWritebackDiagnosticDoesNotChangeReviewCapture(t *testing.T) {
-	f := newProcessFixture(t)
+	f := newIsolatedHomeFixture(t)
 	shared := filepath.Join(f.dir, "private-shared-home")
 	if err := os.Mkdir(shared, 0o700); err != nil {
 		t.Fatal(err)
@@ -164,7 +178,7 @@ exit 7`, fixtureShellQuote(usageJSON("owner/repo", "owner", 4, 5, 12000, 3600000
 }
 
 func TestIsolatedHomesPreservePeerAndUnprovenHomesAcrossStartup(t *testing.T) {
-	f := newProcessFixture(t)
+	f := newIsolatedHomeFixture(t)
 	shared, root := filepath.Join(f.dir, "shared-home"), filepath.Join(f.dir, "homes")
 	executable := f.executable(t, "exit 0")
 	newRunner := func() *Runner {
@@ -221,7 +235,7 @@ func TestIsolatedHomesPreservePeerAndUnprovenHomesAcrossStartup(t *testing.T) {
 }
 
 func TestIsolatedHomePeerStartupLeavesRunningChildHome(t *testing.T) {
-	f := newProcessFixture(t)
+	f := newIsolatedHomeFixture(t)
 	root, shared := filepath.Join(f.dir, "homes"), filepath.Join(f.dir, "shared")
 	if err := writeAtomic(filepath.Join(shared, ".coderabbit", "machine-id"), []byte("existing")); err != nil {
 		t.Fatal(err)
@@ -271,7 +285,7 @@ func TestIsolatedHomeTreatsObservedSharedLoginLinksAsReadOnly(t *testing.T) {
 		{name: "unchanged-link", atCopy: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			f := newProcessFixture(t)
+			f := newIsolatedHomeFixture(t)
 			shared := filepath.Join(f.dir, "shared-private")
 			configDir := filepath.Join(shared, ".coderabbit")
 			configPath := filepath.Join(configDir, "auth.json")
@@ -436,7 +450,7 @@ func TestIsolatedHomeLoginWritebackOnAnyExitKeepsOnlyCompleteLogins(t *testing.T
 			if tc.nested {
 				original = `{"session":{"refreshToken":"old"}}`
 			}
-			f := newProcessFixture(t)
+			f := newIsolatedHomeFixture(t)
 			shared := filepath.Join(f.dir, "shared-home")
 			if err := os.MkdirAll(filepath.Join(shared, ".coderabbit"), 0o700); err != nil {
 				t.Fatal(err)
@@ -468,6 +482,7 @@ exit %d`, usageJSON("owner/repo", "owner", 4, 5, 12000, 3600000), tc.written, tc
 }
 
 func TestIsolatedHomeReportsALoginItCannotReadBack(t *testing.T) {
+	requireIsolatedHomeTestPlatform(t)
 	r := &Runner{home: t.TempDir(), homeRoot: t.TempDir()}
 	env, release, err := r.prepareHome()
 	if err != nil {
@@ -506,7 +521,7 @@ func TestIsolatedHomesRefuseAParentStepInTheRoot(t *testing.T) {
 
 // The retry answers in time; only releasing its home runs past the deadline.
 func TestUsageKeepsARetryAnsweredBeforeTheDeadline(t *testing.T) {
-	f := newProcessFixture(t)
+	f := newIsolatedHomeFixture(t)
 	shared := filepath.Join(f.dir, "shared")
 	if err := os.Mkdir(shared, 0o700); err != nil {
 		t.Fatal(err)

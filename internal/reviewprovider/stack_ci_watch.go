@@ -69,7 +69,8 @@ func (g *GitHub) ObserveScopedStackCI(ctx context.Context, original CIObservatio
 			break
 		}
 	}
-	if run.Event != "pull_request" || !scopedStackTerminal(run.Status, run.Conclusion) {
+	if run.Event != "pull_request" || !scopedStackTerminal(run.Status, run.Conclusion) ||
+		actions.comparisonWorkflowHeld(run.WorkflowID) {
 		return nil, nil
 	}
 	if !slices.ContainsFunc(results.Checks, func(check CICheckRun) bool {
