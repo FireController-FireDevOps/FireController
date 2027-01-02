@@ -159,7 +159,7 @@ func (m *Manager) restackFrom(ctx context.Context, token, cache, remote string, 
 		}
 		// "ours" keeps Head's tree exactly: nothing of NewBase is applied.
 		contained = true
-		message += "\n\nContent already landed under " + r.ContainedTrailer + ": " + r.NewBase + "; this merge changes no file.\nWould have conflicted in: " + strings.Join(conflicted, ", ")
+		message += "\n\nContent already landed under " + r.ContainedTrailer + ": " + r.NewBase + "; this merge changes no file.\nWould have conflicted in: " + displayConflictPaths(conflicted)
 		if _, err = git("", "merge", "--quiet", "--no-edit", "-s", "ours", "-m", message, r.NewBase); err != nil {
 			return RestackResult{}, errRestack
 		}
@@ -216,13 +216,30 @@ func (m *Manager) containedMarked(git func(string, ...string) (string, error), r
 		if err != nil {
 			return false, err
 		}
-		for _, line := range strings.Split(body, "\n") {
-			if strings.TrimSpace(line) == want {
-				return true, nil
-			}
+		if containsExactLine(body, want) {
+			return true, nil
 		}
 	}
 	return false, nil
+}
+
+// containsExactLine compares the complete line, including any indentation.
+func containsExactLine(body, want string) bool {
+	for _, line := range strings.Split(body, "\n") {
+		if line == want {
+			return true
+		}
+	}
+	return false
+}
+
+// displayConflictPaths quotes only message text; the returned paths remain literal.
+func displayConflictPaths(paths []string) string {
+	quoted := make([]string, len(paths))
+	for i, path := range paths {
+		quoted[i] = strconv.Quote(path)
+	}
+	return strings.Join(quoted, ", ")
 }
 
 // restackConflictPaths decodes Git's NUL-delimited names without changing paths.

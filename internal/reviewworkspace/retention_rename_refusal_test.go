@@ -13,6 +13,16 @@ import (
 	"time"
 )
 
+// The prune-only fixtures construct their owned directory layout directly.
+func fixturePruneManager(t *testing.T, root string) *Manager {
+	t.Helper()
+	identity, err := captureCheckoutRootIdentity(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &Manager{root: root, checkoutRootIdentity: identity}
+}
+
 func TestPruneContinuesAfterConfirmedLocalRenameRefusal(t *testing.T) {
 	type testCase struct {
 		name string
@@ -40,7 +50,7 @@ func TestPruneContinuesAfterConfirmedLocalRenameRefusal(t *testing.T) {
 			}
 			var blocked string
 			checked := make(map[string]int)
-			m := &Manager{root: dir}
+			m := fixturePruneManager(t, dir)
 			n, err := m.pruneWithRename(t.Context(), func(_ context.Context, id string) (bool, error) { checked[id]++; return true, nil }, func(root *os.Root, name, target string) error {
 				if blocked == "" {
 					blocked = name
@@ -93,7 +103,7 @@ func TestPruningMaintenanceRunsOnlyAfterNonfatalSweep(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			m := &Manager{root: root}
+			m := fixturePruneManager(t, root)
 			pass, cancel := context.WithTimeout(t.Context(), time.Minute)
 			defer cancel()
 			renames := 0
@@ -149,7 +159,7 @@ func TestPruningSuccessfulSweepPermitsCacheMaintenance(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	m := &Manager{root: root}
+	m := fixturePruneManager(t, root)
 	err, cacheAllowed := m.runPrunePass(t.Context(), func(context.Context, string) (bool, error) {
 		t.Fatal("empty fixture should not require eligibility")
 		return false, nil
@@ -181,7 +191,7 @@ func TestPruneContinuesPastARetiredTreeItCannotRemove(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
-	m := &Manager{root: root}
+	m := fixturePruneManager(t, root)
 	n, err := m.Prune(t.Context(), func(context.Context, string) (bool, error) { return true, nil })
 	if n != 1 || !errors.Is(err, os.ErrPermission) {
 		t.Fatalf("removed=%d err=%v", n, err)
@@ -203,19 +213,43 @@ func TestCacheRepackRunsWhileACheckoutStaysStuck(t *testing.T) {
 	root, marker := filepath.Join(dir, "isolated"), filepath.Join(dir, "repacked")
 	packs := filepath.Join(root, "repositories", "1.git", "objects", "pack")
 	locked := filepath.Join(root, "workspaces", ".retired-review_attempt_"+strings.Repeat("1", 32), "locked")
-	for _, path := range []string{packs, locked} {
-		if err := os.MkdirAll(path, 0o700); err != nil {
-			t.Fatal(err)
-		}
+	if err := os.MkdirAll(locked, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	git := filepath.Join(dir, "git")
+	script := fmt.Sprintf(`#!/bin/sh
+set -eu
+case "$*" in
+  *"init --bare"*) for cache do :; done; mkdir -p "$cache/objects/pack" ;;
+  *"rev-parse --is-bare-repository"*) echo true ;;
+  *" repack "*) : > %s ;;
+  *) exit 91 ;;
+esac
+`, fixtureShellQuote(marker))
+	if err := os.WriteFile(git, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	m, err := New(root, git)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cache, err := m.CachePath(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(cache, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	m.fetchGate <- struct{}{}
+	initErr := m.initializeCache(t.Context(), 1, cache)
+	<-m.fetchGate
+	if initErr != nil {
+		t.Fatal(initErr)
 	}
 	for i := range cacheMaintenancePacks + 1 {
 		if err := os.WriteFile(filepath.Join(packs, fmt.Sprintf("%d.pack", i)), nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
-	}
-	git := filepath.Join(dir, "git")
-	if err := os.WriteFile(git, []byte("#!/bin/sh\n: > '"+marker+"'\n"), 0o700); err != nil {
-		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(locked, "file"), nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -224,10 +258,6 @@ func TestCacheRepackRunsWhileACheckoutStaysStuck(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
-	m, err := New(root, git)
-	if err != nil {
-		t.Fatal(err)
-	}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	var reported error
@@ -266,7 +296,7 @@ func TestPruneReachesCheckoutsBehindASweepOfRefusals(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	m := &Manager{root: root}
+	m := fixturePruneManager(t, root)
 	refused, blocked := map[string]bool{}, true
 	sweep := func() (int, error) {
 		return m.pruneWithRename(t.Context(), func(context.Context, string) (bool, error) { return true, nil }, func(r *os.Root, name, target string) error {

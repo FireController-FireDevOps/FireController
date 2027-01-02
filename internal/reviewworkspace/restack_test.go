@@ -429,3 +429,23 @@ func TestContainedMarkerWithLongCombinedHistory(t *testing.T) {
 		t.Fatalf("unmarked history should return false: %v %v", got, err)
 	}
 }
+
+func TestDisplayConflictPathsPreservesNames(t *testing.T) {
+	names := []string{"ordinary.txt", "project notes.md", "quoted\"name.txt"}
+	want := `"ordinary.txt", "project notes.md", "quoted\"name.txt"`
+	if got := displayConflictPaths(names); got != want {
+		t.Fatalf("displayed names: %q", got)
+	}
+	if !equalStrings(names, []string{"ordinary.txt", "project notes.md", "quoted\"name.txt"}) {
+		t.Fatalf("literal names changed: %q", names)
+	}
+}
+
+func TestContainsExactLinePreservesFormatting(t *testing.T) {
+	if !containsExactLine("Heading\nProject notes\nFooter", "Project notes") {
+		t.Fatal("ordinary complete line was not found")
+	}
+	if containsExactLine("Heading\n  Project notes\nFooter", "Project notes") {
+		t.Fatal("indentation was discarded")
+	}
+}

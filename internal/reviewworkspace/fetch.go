@@ -193,7 +193,10 @@ func (m *Manager) initializeCache(ctx context.Context, repositoryID int64, cache
 	}
 	staged, err := os.MkdirTemp(m.root, ".cache-init-")
 	if err != nil {
-		return errMaterialize
+		if m.rollbackCacheWriterInitialization(repositoryID, attemptID, cacheWriterConfirmedNotStarted, candidate) == nil {
+			return errMaterialize
+		}
+		return errCacheWriterUnproven
 	}
 	confirmed := false
 	defer func() {
@@ -204,7 +207,7 @@ func (m *Manager) initializeCache(ctx context.Context, repositoryID int64, cache
 	_, err, receipt := m.fetchOutputWithReceipt(ctx, m.root, "", "init", "--bare", "--template=", "--", staged)
 	confirmed = receipt.writerCompletion == cacheWriterConfirmedAbsent || receipt.writerCompletion == cacheWriterConfirmedNotStarted
 	if err != nil {
-		if confirmed && m.settleCacheWriterHold(repositoryID, attemptID, receipt.writerCompletion) == nil {
+		if confirmed && m.rollbackCacheWriterInitialization(repositoryID, attemptID, receipt.writerCompletion, candidate) == nil {
 			return errMaterialize
 		}
 		return errCacheWriterUnproven
