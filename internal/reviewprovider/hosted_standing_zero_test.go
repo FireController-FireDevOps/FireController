@@ -1194,6 +1194,12 @@ func TestHostedStandingRiskDetailsCoverage(t *testing.T) {
 	if got, ok := parseStandingZero(details); !ok || got.HeadSHA != head || got.BaseSHA != base || got.ProviderRunID != standingTestRun {
 		t.Fatal("explicit risk details presentation not read")
 	}
+	for indent := 0; indent <= 3; indent++ {
+		body := strings.Replace(details, "<!-- final_review_risk_end -->", strings.Repeat(" ", indent)+"Ordinary assessment prose.\n<!-- final_review_risk_end -->", 1)
+		if got, ok := parseStandingZero(body); !ok || got.HeadSHA != head || got.BaseSHA != base || got.ProviderRunID != standingTestRun {
+			t.Fatalf("ordinary assessment prose at indentation %d was refused", indent)
+		}
+	}
 	// An inconsistent visible assessed commit must not be retained.
 	if _, ok := parseStandingZero(strings.Replace(details, "Assessed commit `"+head[:12]+"`", "Assessed commit `"+base[:12]+"`", 1)); ok {
 		t.Fatal("inconsistent assessed commit retained")
